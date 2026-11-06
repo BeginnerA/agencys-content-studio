@@ -4,6 +4,7 @@ import { genTasks, type CharacterRow, type GenTask } from '../../db/schema'
 import { buildImageRequest, getImageAdapter, resolveEndpoint } from '../../adapters/provider'
 import { assetToDataUri } from '../../services/asset-ref'
 import { loadEntityIndex } from '../../services/character'
+import { lookupEntity } from '../../services/entity-name'
 import { combineStyleSnippets, resolveProjectStyleSnippets } from '../../services/style-preset'
 import { saveGeneratedMedia } from '../../services/net'
 import { scheduleImageCheck } from '../../services/image-check'
@@ -196,8 +197,23 @@ export async function aiImage(ctx: StepContext): Promise<StepResult> {
     }
   }
 
+  let staleCancelled = 0
   for (const shot of refReadyShots) {
-    if (reuseByShot.has(shot.id)) continue // 库内已有参考图（auto 复用）：不建任务、不计费
+    if (reuseByShot.has(shot.id)) {
+      // 复用命中后本镜不会入队；上一轮「驳回重跑」重置出的待执行行若留在库里，任务列表会一直显示待执行，
+      // 也可能在后续复用条件变化时被误当作待办提交——按本轮真实语义就地取消（已成功的历史行保留溯源）。
+      const stale = taskByShotId.get(shot.id)
+      if (stale && stale.status !== 'succeeded' && stale.status !== 'cancelled') {
+        await db
+          .update(genTasks)
+          .set({ status: 'cancelled', errorMsg: '库内已有参考图，按智能复用跳过本轮生成', updatedAt: nowMs() })
+          .where(eq(genTasks.id, stale.id))
+        stale.status = 'cancelled'
+        stale.errorMsg = '库内已有参考图，按智能复用跳过本轮生成'
+        staleCancelled += 1
+      }
+      continue // 库内已有参考图（auto 复用）：不建任务、不计费
+    }
     const existingTask = taskByShotId.get(shot.id)
     // 存量兼容：旧行（未写模型能力快照）续跑时按未收紧的总量上限取参考、且不补写快照字段，
     // 保持本能力上线前已批准 run 的发送口径不变（详见参数漂移守卫）
@@ -315,6 +331,8 @@ export async function aiImage(ctx: StepContext): Promise<StepResult> {
       }
     }
   }
+
+  if (staleCancelled > 0) ctx.log(`智能复用：${staleCancelled} 个残留待执行任务已取消（不提交、不计费）`)
 
   // 执行队列：非复用镜头中，非 succeeded 且有重试余量；cancelled 不参与
   const genShots = refReadyShots.filter((s) => !reuseByShot.has(s.id))
@@ -531,9 +549,9 @@ async function runPool<T>(items: T[], concurrency: number, fn: (item: T) => Prom
   await Promise.all(workers)
 }
 
-/** 角色索引查询：原样 → 小写兜底（与 character 服务的索引键一致） */
+/** 实体索引查询：精确优先，未命中按「限定名 ↔ 裸名」归一兜底（见 services/entity-name） */
 function lookupCharacter(index: Map<string, CharacterRow>, name: string): CharacterRow | undefined {
-  return index.get(name) ?? index.get(name.toLowerCase())
+  return lookupEntity(index, name)
 }
 
 /**

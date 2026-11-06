@@ -1,4 +1,5 @@
 import type { CharacterRow } from '../../db/schema'
+import { isBaselineIdentityShot, lookupEntity } from '../../services/entity-name'
 
 /**
  * 参考图复用判定纯函数集（定妆照 / 场景 / 道具参考图「智能判断是否需要重新生成」的确定性依据）。
@@ -22,9 +23,8 @@ type ReuseShot = {
   category?: string
 }
 
-/** 索引查询：原样 → 小写兜底（与 character 服务索引键一致） */
-const lookupRow = (index: Map<string, CharacterRow>, name: string): CharacterRow | undefined =>
-  index.get(name) ?? index.get(name.toLowerCase())
+/** 索引查询：精确优先，未命中按「限定名 ↔ 裸名」归一兜底（见 services/entity-name） */
+const lookupRow = (index: Map<string, CharacterRow>, name: string): CharacterRow | undefined => lookupEntity(index, name)
 
 /** 实体行库内已有参考图首张 id（无行 / 无 refAssetIds → undefined） */
 const firstExistingRef = (row: CharacterRow | undefined): number | undefined =>
@@ -81,8 +81,12 @@ export function pickExistingRefs(
       .filter((n): n is string => typeof n === 'string' && !!n.trim())
       .map((n) => n.trim())
     let id: number | undefined
-    // 1) 定妆照：角色名命中角色库
-    if (names.length > 0) id = firstExistingRef(lookupRow(indexes.characters, names[0]!))
+    // 1) 定妆照：仅基准身份镜头（镜头 id 即角色名 / 与角色同名）复用既有定妆照；
+    //    带场景限定（如「小小杨·梦境」）属状态变体，须以既有定妆照为参考重新生成。
+    if (names.length > 0) {
+      const row = lookupRow(indexes.characters, names[0]!)
+      if (row && isBaselineIdentityShot(shot.id, names, row.name)) id = firstExistingRef(row)
+    }
     // 2) 场景/道具参考图：按 category 定向名称库（shot.id = 名称逐字）
     if (id === undefined && shot.category === 'scene') id = firstExistingRef(lookupRow(indexes.scenes, String(shot.id).trim()))
     if (id === undefined && shot.category === 'prop') id = firstExistingRef(lookupRow(indexes.props, String(shot.id).trim()))

@@ -3,6 +3,7 @@ import { db } from '../db'
 import { characters, type CharacterRow } from '../db/schema'
 import { recordEntityVersion, type VersionSource } from './provenance'
 import { attachDerivedRefs, hasEntityRefRows } from './entity-references'
+import { lookupEntity } from './entity-name'
 
 /**
  * 角色库服务（泛化为实体素材库：kind 多态 character|scene|prop）。
@@ -41,7 +42,7 @@ export async function loadEntityIndex(projectId: number | null, kind: EntityKind
 /** 单实体查询（name 含别名命中；kind 限定）；projectId=null → 仅全局域行 */
 export async function findEntity(projectId: number | null, name: string, kind: EntityKind = 'character'): Promise<CharacterRow | null> {
   const index = await loadEntityIndex(projectId, kind)
-  return index.get(name) ?? index.get(name.toLowerCase()) ?? null
+  return lookupEntity(index, name) ?? null
 }
 
 /** 具名 upsert（kind 分派）：name（含别名命中）匹配同域同 kind 行 → 更新非空字段（保 id、保未传字段；aliases/refAssetIds 并集去重； states 非空覆盖）；否则插入。

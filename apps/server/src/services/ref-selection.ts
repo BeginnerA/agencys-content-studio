@@ -4,6 +4,7 @@
  * 实体未登记分层行时，refAssetIds 全体按隐式基准处理（旧项目零改动语义，无隐式写库）。
  */
 import type { CharacterRow } from '../db/schema'
+import { lookupEntity } from './entity-name'
 import { matchStateEntry } from './state-match'
 
 export type RefRole = 'base' | 'state' | 'view'
@@ -67,9 +68,9 @@ function parseNumArr(s: string): number[] {
   }
 }
 
-/** 实体索引查询：原样 → 小写兜底（与 character 服务的索引键一致） */
+/** 实体索引查询：精确优先，未命中按「限定名 ↔ 裸名」归一兜底（见 services/entity-name） */
 function lookupCharacter(index: Map<string, CharacterRow>, name: string): CharacterRow | undefined {
-  return index.get(name) ?? index.get(name.toLowerCase())
+  return lookupEntity(index, name)
 }
 
 /**

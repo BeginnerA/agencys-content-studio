@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNull } from 'drizzle-orm'
+import { and, asc, desc, eq, isNotNull, isNull } from 'drizzle-orm'
 import { db } from '../../db'
 import { creationMessages, creationSessions, genTasks, pipelineRuns, pipelineSteps, projects, usageRecords, type CreationSession, type PipelineRun } from '../../db/schema'
 import { CreationError, initialDraftSchema } from './contract'
@@ -11,6 +11,7 @@ import { checkBudget } from '../budget'
 import { readWorkflowContinuityBlock } from '../continuity/workflow-bridge'
 import type { TargetRequest } from '../continuity/contract'
 import { getWorkflow, parseSegments, setWorkflowStatus } from '../workflow'
+import { activatePausedWorkflow, rebindCreationSession } from './run-link'
 
 /** 只串行化短数据库操作；模型/媒体调用不占锁。数据库条件更新仍是最终仲裁。 */
 let tail: Promise<unknown> = Promise.resolve()
@@ -219,6 +220,36 @@ export async function reconcileCreationSessions(): Promise<void> {
       .where(and(eq(creationSessions.id, s.id), eq(creationSessions.status, 'starting'))).returning()
     if (!released) continue
     await db.insert(creationMessages).values({ sessionId: s.id, role: 'system', content: error, payload: JSON.stringify({ kind: 'reconcile', workflowId: s.workflowId ?? null, cancelledDraft }), createdAt: Date.now() })
+  }
+  // 旧版通用续跑遗留的孤儿派生 run：按 resumed_from_run_id 回填链归属（只补齐，不新建、不拉起、零计费）。
+  const orphans = await db
+    .select()
+    .from(pipelineRuns)
+    .where(and(isNotNull(pipelineRuns.resumedFromRunId), isNull(pipelineRuns.workflowId)))
+  for (const orphan of orphans) {
+    const [source] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, orphan.resumedFromRunId!)).limit(1)
+    if (!source || source.workflowId == null) continue
+    await db
+      .update(pipelineRuns)
+      .set({ workflowId: source.workflowId, workflowSeq: source.workflowSeq, chainKind: source.chainKind, updatedAt: Date.now() })
+      .where(and(eq(pipelineRuns.id, orphan.id), isNull(pipelineRuns.workflowId)))
+  }
+  // 制作中会话仍指向已终态 run、而链内还有未回绑的派生 run → 认领它并恢复被段失败暂停的链。
+  // 只认领派生 run（resumed_from_run_id 非空）：正常推进创建的下一段 run 由批准续跑路径自己回写。
+  const started = await db
+    .select()
+    .from(creationSessions)
+    .where(and(eq(creationSessions.status, 'started'), isNotNull(creationSessions.workflowId)))
+  for (const s of started) {
+    const runs = await db.select().from(pipelineRuns).where(eq(pipelineRuns.workflowId, s.workflowId!))
+    const current = s.runId == null ? null : runs.find((r) => r.id === s.runId) ?? null
+    if (current && !['completed', 'failed', 'cancelled'].includes(current.status)) continue
+    const candidate = runs
+      .filter((r) => r.resumedFromRunId != null && !['completed', 'failed', 'cancelled'].includes(r.status))
+      .sort((a, b) => b.id - a.id)[0]
+    if (!candidate) continue
+    await rebindCreationSession(db, s, s.runId ?? candidate.resumedFromRunId ?? candidate.id, candidate.id, 'resume-adopt')
+    await activatePausedWorkflow(s.workflowId)
   }
 }
 
