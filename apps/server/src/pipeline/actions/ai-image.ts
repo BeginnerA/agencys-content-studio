@@ -204,12 +204,10 @@ export async function aiImage(ctx: StepContext): Promise<StepResult> {
       // 也可能在后续复用条件变化时被误当作待办提交——按本轮真实语义就地取消（已成功的历史行保留溯源）。
       const stale = taskByShotId.get(shot.id)
       if (stale && stale.status !== 'succeeded' && stale.status !== 'cancelled') {
-        await db
-          .update(genTasks)
-          .set({ status: 'cancelled', errorMsg: '库内已有参考图，按智能复用跳过本轮生成', updatedAt: nowMs() })
-          .where(eq(genTasks.id, stale.id))
+        const errorMsg = '库内已有参考图，按智能复用跳过本轮生成'
+        await db.update(genTasks).set({ status: 'cancelled', errorMsg, updatedAt: nowMs() }).where(eq(genTasks.id, stale.id))
         stale.status = 'cancelled'
-        stale.errorMsg = '库内已有参考图，按智能复用跳过本轮生成'
+        stale.errorMsg = errorMsg
         staleCancelled += 1
       }
       continue // 库内已有参考图（auto 复用）：不建任务、不计费
