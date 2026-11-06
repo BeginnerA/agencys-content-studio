@@ -514,23 +514,27 @@ async function retry(
 }
 
 /**
- * 审阅决策：approve 继续制作；reject = 该阶段整体重做（再次调用图片/视频生成，调用方必须已二次确认费用）。
- * 同签名（会话+run+步骤+决策+意见）复用幂等键：连点不重复决策；改意见或改决策即新键（与 retry 同一先例）。
+ * 审阅决策：approve 继续制作；reject 缺省整阶段重做，携带 shotIds 时只重做被点名镜头
+ * （均会再次调用图片/视频生成，调用方必须已二次确认费用）。
+ * 同签名（会话+run+步骤+决策+意见+驳回范围）复用幂等键：连点不重复决策；改意见/决策/范围即新键。
  */
 async function decideGate(
   stepKey: string,
   decision: CreationGateDecision,
   note?: string,
+  shotIds?: string[],
 ): Promise<boolean> {
   const p = state.detail?.progress
   const id = state.currentId
   if (!id || !p?.review || state.busyAction) return false
+  const shotScope = shotIds?.length ? [...new Set(shotIds)].sort() : undefined
   const signature = JSON.stringify([
     id,
     p.runId,
     stepKey,
     decision,
     note?.trim() ?? '',
+    shotScope ?? [],
   ])
   if (signature !== gateTicket.signature)
     gateTicket = { signature, key: newRequestKey('gate') }
@@ -543,6 +547,7 @@ async function decideGate(
         stepKey,
         decision,
         ...(note?.trim() ? { note: note.trim() } : {}),
+        ...(shotScope ? { shotIds: shotScope } : {}),
         idempotencyKey: gateTicket.key,
       }),
     )

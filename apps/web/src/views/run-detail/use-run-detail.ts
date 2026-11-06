@@ -43,6 +43,8 @@ export function useRunDetail(deps: {
   const gateMessage = ref('')
   const gateText = ref('')
   const gateTextName = ref('')
+  /** 闸门镜头清单（仅出图步）：只列有可重跑任务的镜头，与服务端驳回校验同口径 */
+  const gateShots = ref<{ id: string; thumb: string | null }[]>([])
 
   // 日志
   const showLog = ref(false)
@@ -137,6 +139,7 @@ export function useRunDetail(deps: {
   async function loadGate() {
     gateStep.value = null
     gateText.value = ''
+    gateShots.value = []
     const step = steps.value.find((s) => s.status === 'waiting_input')
     if (!step || !run.value) return
     // 消息优先取模板定义（服务端事件已解析；此处静态插值）
@@ -148,6 +151,7 @@ export function useRunDetail(deps: {
     const assetId = (step.output?.asset_ids as number[] | undefined)?.[0]
     if (!assetId) return
     gateStep.value = step
+    if (step.actionKey === 'ai_image') void loadGateShots(step.stepKey)
     try {
       const { asset: a } = await assetApi.detail(assetId)
       if (
@@ -161,6 +165,30 @@ export function useRunDetail(deps: {
       }
     } catch {
       // 产物不可读则只显示操作按钮
+    }
+  }
+
+  /** 审阅闸门的镜头清单（出图步）：驳回时用户勾选的范围就是实际重跑范围 */
+  async function loadGateShots(stepKey: string): Promise<void> {
+    const id = run.value?.id
+    if (!id) return
+    try {
+      const board = await shotApi.board(id, stepKey)
+      if (gateStep.value?.stepKey !== stepKey) return
+      gateShots.value = board.shots
+        .filter(
+          (s) => s.task?.status === 'succeeded' || s.task?.status === 'failed',
+        )
+        .map((s) => ({
+          id: s.shotId,
+          thumb:
+            (
+              s.versions.find((v) => v.id === s.selectedAssetId) ??
+              s.versions[0]
+            )?.urls.thumb ?? null,
+        }))
+    } catch {
+      gateShots.value = []
     }
   }
 
@@ -250,7 +278,7 @@ export function useRunDetail(deps: {
 
   async function decide(
     action: 'approve' | 'reject' | 'skip' | 'abort',
-    payload: { note?: string; textOverride?: string },
+    payload: { note?: string; textOverride?: string; shotIds?: string[] },
   ) {
     if (!gateStep.value) return
     busy.value = true
@@ -268,6 +296,7 @@ export function useRunDetail(deps: {
       }
       if (payload.note) body.note = payload.note
       if (payload.textOverride) body.text_override = payload.textOverride
+      if (payload.shotIds?.length) body.shot_ids = payload.shotIds
       await runApi.gate(runId, body)
       // gate 只回 `{run}`（无 steps/会话反查/漂移信息）：直接赋值会抹掉步骤列表与恢复入口，
       // 故与取消分支一致重载全量视图（loadDetail 内部已触发 loadGate/loadBadges）
@@ -497,6 +526,7 @@ export function useRunDetail(deps: {
     gateMessage,
     gateText,
     gateTextName,
+    gateShots,
     showLog,
     logText,
     autoScroll,

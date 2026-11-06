@@ -20,18 +20,43 @@ const props = defineProps<{
   /** 版本对比：run id + 步骤 key（≥2 版文本产物时显示「对比」tab） */
   runId?: number
   stepKey?: string
+  /** 出图步的可驳回镜头（有成功/失败任务的镜头）；非空时驳回必须勾选范围 */
+  shots?: { id: string; thumb: string | null }[]
 }>()
 
 const emit = defineEmits<{
   decided: [
     action: 'approve' | 'reject' | 'skip' | 'abort',
-    payload: { note?: string; textOverride?: string },
+    payload: { note?: string; textOverride?: string; shotIds?: string[] },
   ]
 }>()
 
 const tab = ref<'view' | 'edit' | 'diff'>('view')
 const edited = ref(props.artifactText ?? '')
 const note = ref('')
+const selectedShots = ref<string[]>([])
+
+const hasShotPicker = computed(() => (props.shots?.length ?? 0) > 0)
+
+function toggleShot(id: string) {
+  selectedShots.value = selectedShots.value.includes(id)
+    ? selectedShots.value.filter((x) => x !== id)
+    : [...selectedShots.value, id]
+}
+
+function selectAllShots() {
+  const all = props.shots?.map((s) => s.id) ?? []
+  selectedShots.value = selectedShots.value.length === all.length ? [] : all
+}
+
+// 闸门切换 / 镜头列表刷新后，剔除已不在候选中的勾选，避免提交服务端会拒绝的镜头
+watch(
+  () => props.shots,
+  (shots) => {
+    const ids = new Set((shots ?? []).map((s) => s.id))
+    selectedShots.value = selectedShots.value.filter((id) => ids.has(id))
+  },
+)
 
 const showEdit = computed(() => !!props.artifactText && tab.value === 'edit')
 
@@ -125,10 +150,17 @@ function approve() {
 
 function reject() {
   if (!note.value.trim()) {
-    alert('驳回需填写修改意见（将注入重跑的 LLM 输入）')
+    alert('驳回需填写修改意见（将注入重跑的输入）')
     return
   }
-  emit('decided', 'reject', { note: note.value.trim() })
+  if (hasShotPicker.value && selectedShots.value.length === 0) {
+    alert('请勾选要重跑的镜头（未勾选的镜头保留现有产物，不重复生成）')
+    return
+  }
+  emit('decided', 'reject', {
+    note: note.value.trim(),
+    ...(hasShotPicker.value ? { shotIds: [...selectedShots.value] } : {}),
+  })
 }
 
 /** 免审放行：产物保留直接通过（模板声明 skip_label 才出现此按钮） */
@@ -251,11 +283,46 @@ async function abort() {
       「{{ skipLabel }}」= 免审放行：产物保留并继续下游，不产生修改。
     </div>
 
+    <div v-if="hasShotPicker" class="shot-picker">
+      <div class="sp-head">
+        <span class="sp-title">驳回范围（只重跑勾选的镜头）</span>
+        <span class="sp-hint"
+          >未勾选的镜头保留现有产物，不重复生成、不重复计费</span
+        >
+        <button class="btn sm" :disabled="busy" @click="selectAllShots">
+          {{ selectedShots.length === shots?.length ? '全不选' : '全选' }}
+        </button>
+      </div>
+      <div class="sp-list">
+        <label
+          v-for="s in shots"
+          :key="s.id"
+          class="sp-item"
+          :class="{ on: selectedShots.includes(s.id) }"
+        >
+          <input
+            type="checkbox"
+            :checked="selectedShots.includes(s.id)"
+            :disabled="busy"
+            @change="toggleShot(s.id)"
+          />
+          <img
+            v-if="s.thumb"
+            :src="s.thumb"
+            alt=""
+            class="sp-thumb"
+            loading="lazy"
+          />
+          <span class="sp-id">{{ s.id }}</span>
+        </label>
+      </div>
+    </div>
+
     <div class="note-row">
       <input
         v-model="note"
         type="text"
-        placeholder="驳回意见（可选，批准/跳过时忽略）：指出要修改的点…"
+        placeholder="驳回意见（驳回必填）：指出要修改的点，将写入被选镜头的重跑提示词…"
       />
     </div>
   </div>
@@ -375,6 +442,88 @@ async function abort() {
 
 .note-row {
   margin-top: 10px;
+}
+
+/* 驳回镜头多选：缩略图 + 名字，勾选即实际重跑范围 */
+.shot-picker {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--code-bg);
+}
+
+.sp-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
+.sp-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sp-hint {
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.sp-head .btn {
+  margin-left: auto;
+}
+
+.sp-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sp-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.sp-item:hover {
+  border-color: rgb(165 180 252 / 45%);
+  color: var(--text);
+}
+
+.sp-item.on {
+  border-color: rgb(99 102 241 / 55%);
+  background: var(--accent-weak);
+  color: #a5b4fc;
+}
+
+.sp-item input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.sp-thumb {
+  width: 30px;
+  height: 30px;
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--img-ph);
+}
+
+.sp-id {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 版本对比 diff 视图：+ 绿 / - 红 / 上下文灰 */

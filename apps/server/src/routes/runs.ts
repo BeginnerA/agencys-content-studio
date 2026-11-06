@@ -150,8 +150,9 @@ runsRoutes.get('/runs/:id/log', h(async (c) => {
   return c.json({ log: lines.join('\n') })
 }))
 
-// POST /runs/:id/gate —— 闸门决策 {step_key, decision: approve|reject|skip, note?, text_override?}
+// POST /runs/:id/gate —— 闸门决策 {step_key, decision: approve|reject|skip, note?, text_override?, shot_ids?}
 // skip 仅当模板该步骤 gate 声明了 skip_label 时允许（免审放行，产物保留）
+// reject 可带 shot_ids：只重跑被点名的镜头；缺省 = 整步全部重跑（兼容既有入口）
 runsRoutes.post('/runs/:id/gate', h(async (c) => {
   const runId = idParam(c)
   const run = await findRun(runId)
@@ -162,10 +163,19 @@ runsRoutes.post('/runs/:id/gate', h(async (c) => {
   if (typeof stepKey !== 'string' || !stepKey) throw new HttpError(400, 'bad_step_key', 'step_key 必填')
   const note = typeof body['note'] === 'string' ? body['note'] : undefined
   const textOverride = typeof body['text_override'] === 'string' ? body['text_override'] : undefined
+  const rawShotIds = body['shot_ids']
+  let shotIds: string[] | undefined
+  if (rawShotIds !== undefined) {
+    if (Array.isArray(rawShotIds) && rawShotIds.length > 0 && rawShotIds.every((v) => typeof v === 'string' && v.trim())) {
+      shotIds = [...new Set((rawShotIds as string[]).map((v) => v.trim()))]
+    } else {
+      throw new HttpError(400, 'bad_shot_ids', 'shot_ids 需为非空镜头 id 数组')
+    }
+  }
   if (decision === 'approve') {
     await engine.approveGate(runId, stepKey, { note, textOverride })
   } else if (decision === 'reject') {
-    await engine.rejectGate(runId, stepKey, { note })
+    await engine.rejectGate(runId, stepKey, { note, ...(shotIds ? { shotIds } : {}) })
   } else if (decision === 'skip') {
     // skip 需模板声明 skip_label（免审语义是模板作者显式授权的）
     const tpl = templateForRun(run)

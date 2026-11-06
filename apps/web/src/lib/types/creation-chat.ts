@@ -660,6 +660,8 @@ export interface CreationGateBody {
   stepKey: string
   decision: CreationGateDecision
   note?: string
+  /** 驳回范围：被点名重跑的镜头 id；缺省 = 整阶段重做 */
+  shotIds?: string[]
   idempotencyKey: string
 }
 

@@ -1,6 +1,6 @@
 /**
  * 实体名归一与创作链重跑关联探针 —— 手动执行：
- *   cd apps/server && npx tsx scripts/probe-m75.ts [--section=entity-name|ref-reuse|chain-resume|reconcile]
+ *   cd apps/server && npx tsx scripts/probe-m75.ts [--section=entity-name|ref-reuse|chain-resume|reconcile|gate-reject]
  *
  * 锁定两个真实项目缺陷的根因与修复：
  *   ① 轻松创作链 run 在项目页「重跑」后丢失 workflow/自增段序/链种，且会话 runId 不跟随派生 run
@@ -28,17 +28,19 @@ const { runEntityName } = await import('./probes/m75/entity-name')
 const { runRefReuse } = await import('./probes/m75/ref-reuse')
 const { runChainResume } = await import('./probes/m75/chain-resume')
 const { runReconcile } = await import('./probes/m75/reconcile')
+const { runGateReject } = await import('./probes/m75/gate-reject')
 
 await runSections({
   log,
   title: 'M75',
   checker,
   cleanup,
-  sections: ['entity-name', 'ref-reuse', 'chain-resume', 'reconcile'],
+  sections: ['entity-name', 'ref-reuse', 'chain-resume', 'reconcile', 'gate-reject'],
   runners: {
     'entity-name': guardNetwork('entity-name', () => runEntityName(checker)),
     'ref-reuse': guardNetwork('ref-reuse', () => runRefReuse(checker)),
     'chain-resume': guardNetwork('chain-resume', () => runChainResume(checker)),
     reconcile: guardNetwork('reconcile', () => runReconcile(checker)),
+    'gate-reject': guardNetwork('gate-reject', () => runGateReject(checker)),
   },
 })

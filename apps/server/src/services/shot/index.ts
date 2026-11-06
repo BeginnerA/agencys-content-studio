@@ -8,7 +8,8 @@
  * 局部返修批量重置（resetShotsForRework：多镜一次重置，轻松创作内部允许通道，通用工作台路径仍阻断）
  */
 
-export { WorkbenchError, WORKBENCH_ACTIONS } from './helpers'
+export { WorkbenchError, WORKBENCH_ACTIONS, reviewNoteOf } from './helpers'
+export type { ReviewNote } from './helpers'
 export type { ShotSpec } from './helpers'
 export { shotDurationSec, buildShotBoard, toVersionView } from './board'
 export type { BoardVersion, BoardTask, BoardShot, ShotBoard } from './board'

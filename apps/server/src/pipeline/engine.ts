@@ -17,6 +17,7 @@ import { currentGlobalMax, refreshGlobalConcurrency } from './concurrency'
 import { getAction } from './actions'
 import { createStepContext } from './context'
 import { stepDeps } from './dag'
+import { rejectGateStep, type StepOutputDoc } from './gate-reject'
 import { templateForRun } from './loader'
 import { evaluateWhen, interpolate, loadStepOutputs, resolveInputs } from './refs'
 import type { Template, TemplateStepDef, StepResult } from './types'
@@ -46,16 +47,6 @@ function notifySettled(runId: number): void {
 }
 
 const now = (): number => Date.now()
-
-/** gate 决策记录挂在 step.output（保留审阅痕迹供 UI 展示） */
-interface StepOutputDoc {
-  asset_ids: number[]
-  /** 智能复用溯源：镜头 → 对象库既有资产 id（工作台读回候选；改选只改 asset_ids，不丢本记录） */
-  reuse_by_shot?: Record<string, number>
-  gate?: { decision: 'approve' | 'reject'; note?: string; at: number }
-  /** 跳过痕迹：user_skip=免审放行（产物保留）/ upstream_skipped=依赖全跳过 / when_condition=条件不满足 */
-  skipped?: { reason: 'user_skip' | 'upstream_skipped' | 'when_condition'; note?: string; at: number }
-}
 
 /**
  * 流水线引擎（DAG 调度语义）：
@@ -207,8 +198,8 @@ class PipelineEngine {
     await this.resumeFromGate(runId)
   }
 
-  /** 闸门驳回：本步置回 pending（携带修改意见重跑，attempts+1） */
-  async rejectGate(runId: number, stepKey: string, opts: { note?: string } = {}): Promise<void> {
+  /** 闸门驳回：本步置回 pending 重跑；传入 shotIds 时只重排被点名镜头（未点名镜头保留产物与尝试数） */
+  async rejectGate(runId: number, stepKey: string, opts: { note?: string; shotIds?: string[] } = {}): Promise<void> {
     const run = await this.requireRun(runId)
     if (run.status !== 'waiting_input') {
       throw new Error(`run ${runId} 不在等待状态（当前 ${run.status}）`)
@@ -217,41 +208,14 @@ class PipelineEngine {
     if (step.status !== 'waiting_input') {
       throw new Error(`步骤 ${stepKey} 不在等待状态（当前 ${step.status}）`)
     }
-    const doc = this.parseOutput(step.output)
-    const output: StepOutputDoc = {
-      asset_ids: doc.asset_ids,
-      gate: { decision: 'reject', note: opts.note, at: now() },
-    }
-    if (templateForRun(run).steps.find((s) => s.key === stepKey)?.gate?.reject === 'stop') {
-      const t = now()
-      const error = '人工审阅未接受；成果已保留，请选择局部返修或本地重合成后重新审阅'
-      await db.transaction(async (tx) => {
-        await tx.update(pipelineSteps).set({ status: 'failed', output: JSON.stringify(output), error, completedAt: t, updatedAt: t }).where(eq(pipelineSteps.id, step.id))
-        await tx.update(pipelineRuns).set({ status: 'failed', currentStepKey: stepKey, error, completedAt: t, updatedAt: t }).where(eq(pipelineRuns.id, runId))
-      })
-      emitStudioEvent({ type: 'run.failed', runId, stepKey, error })
-      notifySettled(runId)
-      return
-    }
-    await db.transaction(async (tx) => {
-      await tx
-        .update(pipelineSteps)
-        .set({ status: 'pending', output: JSON.stringify(output), error: null, updatedAt: now() })
-        .where(eq(pipelineSteps.id, step.id))
-      // 驳回 = 用户不接受本轮产物，必须重做：旧成功/失败媒体任务重排队并清空第三方受理，
-      // 否则 ai_image/ai_video 的断点续跑会直接复用被拒产物或轮询旧成片。
-      await tx
-        .update(genTasks)
-        .set({ status: 'pending', attempts: 0, errorMsg: null, completedAt: null, taskId: null, updatedAt: now() })
-        .where(
-          and(
-            eq(genTasks.runId, runId),
-            eq(genTasks.stepId, step.id),
-            inArray(genTasks.status, ['succeeded', 'failed']),
-          ),
-        )
-    })
-    await this.resumeFromGate(runId)
+    await rejectGateStep(
+      run,
+      step,
+      this.parseOutput(step.output),
+      opts,
+      () => this.resumeFromGate(runId),
+      () => notifySettled(runId),
+    )
   }
 
   /** 闸门跳过（免审放行，仅模板声明 skip_label 时可调用）：置 succeeded、产物保留、output 记 user_skip */
@@ -560,7 +524,13 @@ class PipelineEngine {
         runInput,
         stepOutputs,
       })
-      if (review?.note) input['_review'] = { decision: 'reject', note: review.note }
+      if (review?.note) {
+        input['_review'] = {
+          decision: 'reject',
+          note: review.note,
+          ...(review.shots?.length ? { shots: review.shots } : {}),
+        }
+      }
       await db
         .update(pipelineSteps)
         .set({ input: JSON.stringify(input), updatedAt: now() })

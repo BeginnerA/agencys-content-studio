@@ -221,6 +221,8 @@ export const gateDecisionSchema = z.object({
   stepKey: text(40),
   decision: z.enum(['approve', 'reject']),
   note: z.string().trim().max(500).optional(),
+  /** 驳回范围：被点名重跑的镜头 id；缺省 = 整阶段重做 */
+  shotIds: z.array(text(80)).min(1).max(100).optional(),
   idempotencyKey: requestKeySchema,
 }).strict()
 export type GateDecision = z.infer<typeof gateDecisionSchema>

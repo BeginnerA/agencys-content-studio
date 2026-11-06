@@ -47,6 +47,7 @@ const {
   gateMessage,
   gateText,
   gateTextName,
+  gateShots,
   showLog,
   run,
   steps,
@@ -205,6 +206,7 @@ const {
         :busy="busy"
         :run-id="runId"
         :step-key="gateStep.stepKey"
+        :shots="gateShots"
         @decided="decide"
       />
 

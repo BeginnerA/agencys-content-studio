@@ -3,14 +3,14 @@ import { computed, ref, watch } from 'vue'
 import { confirmDialog } from '../../lib/confirm'
 import Icon from '../../components/common/Icon.vue'
 import AssetPreviewer from '../../components/asset/previewer/index.vue'
-import { assetApi } from '../../lib/api'
+import { assetApi, shotApi } from '../../lib/api'
 import type { Asset, CreationArtifact } from '../../lib/types'
 import type { useEasyCreate } from './use-creation-chat'
 
 /**
  * 中途审阅面板：run 挂在闸门上时（progress.review）置顶展示待审产物与两个决策出口。
  * 只读投影 + 一次决策请求：不预测费用数字（单价随供应商配置变化），改由文案明示「会继续调用生成、可能计费」。
- * 驳回语义按引擎既有行为如实说明：该阶段整体重做，且重跑轮不再二次暂停。
+ * 驳回语义按引擎既有行为如实说明：出图步可选只重跑被勾选镜头（未勾选保留产物）；无镜头清单时整阶段重做。
  */
 const props = defineProps<{ s: ReturnType<typeof useEasyCreate> }>()
 
@@ -53,13 +53,70 @@ const verificationIssues = computed(() =>
   ),
 )
 
-// 切会话/换闸门步即收起驳回态，避免把上一阶段的意见误提交到新的等待步
+/** 可驳回镜头（有成功/失败任务），勾选范围即实际重跑范围；对白终审与 stop 闸不重做，不给选择器 */
+const gateShots = ref<{ id: string; thumb: string | null }[]>([])
+const selectedShots = ref<string[]>([])
+const hasShotPicker = computed(
+  () => gateShots.value.length > 0 && !dialogue.value && !stopsOnReject.value,
+)
+const allShotsSelected = computed(
+  () =>
+    gateShots.value.length > 0 &&
+    selectedShots.value.length === gateShots.value.length,
+)
+
+function toggleShot(id: string): void {
+  selectedShots.value = selectedShots.value.includes(id)
+    ? selectedShots.value.filter((x) => x !== id)
+    : [...selectedShots.value, id]
+}
+
+function toggleAllShots(): void {
+  selectedShots.value = allShotsSelected.value
+    ? []
+    : gateShots.value.map((s) => s.id)
+}
+
+let shotRequest = 0
+async function loadGateShots(
+  stepKey: string,
+  runId: number | undefined,
+): Promise<void> {
+  const token = ++shotRequest
+  gateShots.value = []
+  selectedShots.value = []
+  if (!stepKey || !runId || dialogue.value || stopsOnReject.value) return
+  try {
+    const board = await shotApi.board(runId, stepKey)
+    if (token !== shotRequest) return
+    gateShots.value = board.shots
+      .filter(
+        (s) => s.task?.status === 'succeeded' || s.task?.status === 'failed',
+      )
+      .map((s) => ({
+        id: s.shotId,
+        thumb:
+          (s.versions.find((v) => v.id === s.selectedAssetId) ?? s.versions[0])
+            ?.urls.thumb ?? null,
+      }))
+  } catch {
+    // 清单加载失败退回整阶段驳回（既有语义），不阻断审阅
+    if (token === shotRequest) gateShots.value = []
+  }
+}
+
+// 切会话/换闸门步即收起驳回态并重拉镜头清单，避免把上一阶段的意见/范围误提交到新的等待步
 watch(
   () => `${props.s.state.currentId}:${review.value?.stepKey ?? ''}`,
   () => {
     note.value = ''
     rejecting.value = false
+    void loadGateShots(
+      review.value?.stepKey ?? '',
+      props.s.state.detail?.progress?.runId,
+    )
   },
+  { immediate: true },
 )
 
 // 待审产物：图文画面（slideshow）与动态首帧（i2v）都是逐镜 image，复用成果投影的在用版本
@@ -117,29 +174,41 @@ async function onApprove(): Promise<void> {
   await props.s.decideGate(review.value.stepKey, 'approve', note.value)
 }
 
-/** 驳回后果按闸门语义如实说明：stop 型闸（对白最终审阅 / 模板 reject:stop）= 保留成果暂停交付不重做；旁白阶段重做闸 = 整阶段重做（可能再次计费） */
+/** 驳回后果按闸门语义如实说明：stop 型闸（对白最终审阅 / 模板 reject:stop）= 保留成果暂停交付不重做；重做闸按是否勾选镜头区分范围（可能再次计费） */
 async function onReject(): Promise<void> {
   const r = review.value
   if (!r) return
+  if (hasShotPicker.value && selectedShots.value.length === 0) {
+    props.s.state.error =
+      '请先勾选要重跑的镜头；未勾选的镜头会保留现有产物，不重复生成。'
+    return
+  }
+  const scope = hasShotPicker.value ? [...selectedShots.value] : undefined
   const ok = await confirmDialog({
     title: dialogue.value
       ? '驳回人物对白成片'
       : stopsOnReject.value
         ? '驳回并暂停交付'
-        : '驳回并重做该阶段',
+        : scope
+          ? '驳回并重做指定镜头'
+          : '驳回并重做该阶段',
     message: dialogue.value
       ? '驳回后成片将保持待修状态并停止交付，不会自动重新生成。请用「局部返修」逐镜修正问题镜头、重新合成后再来审阅。'
       : stopsOnReject.value
         ? `「${r.title}」的当前产物会保留、交付暂停，不会自动重新生成或计费。可调整输入后重新制作，或用「局部返修 / 本地重合成」修正后再来审阅。`
-        : `「${r.title}」的全部产物都会重新生成，会再次调用图片生成，可能产生费用。重做完成后制作会自动继续，不会再暂停等你确认。确认驳回？`,
+        : scope
+          ? `只会重新生成勾选的 ${scope.length} 个镜头（${scope.join('、')}），未勾选镜头保留现有产物、不会重复生成；会再次调用图片生成，可能产生费用。重做完成后制作会自动继续。确认驳回？`
+          : `「${r.title}」的全部产物都会重新生成，会再次调用图片生成，可能产生费用。重做完成后制作会自动继续，不会再暂停等你确认。确认驳回？`,
     confirmText: dialogue.value
       ? '确认驳回（停机待修）'
       : stopsOnReject.value
         ? '确认驳回（暂停交付）'
-        : '确认驳回并重做',
+        : scope
+          ? '确认驳回并重做指定镜头'
+          : '确认驳回并重做',
   })
   if (!ok) return
-  await props.s.decideGate(r.stepKey, 'reject', note.value)
+  await props.s.decideGate(r.stepKey, 'reject', note.value, scope)
   rejecting.value = false
 }
 </script>
@@ -318,10 +387,51 @@ async function onReject(): Promise<void> {
             ? '驳回（停机待修）'
             : stopsOnReject
               ? '驳回（暂停交付）'
-              : '驳回重做该阶段'
+              : hasShotPicker
+                ? '驳回重做指定镜头'
+                : '驳回重做该阶段'
         }}
       </button>
       <template v-else>
+        <div v-if="hasShotPicker" class="ec-shot-picker">
+          <div class="sp-head">
+            <span class="sp-title">驳回范围（只重跑勾选的镜头）</span>
+            <button
+              class="btn sm"
+              type="button"
+              :disabled="busy"
+              @click="toggleAllShots"
+            >
+              {{ allShotsSelected ? '全不选' : '全选' }}
+            </button>
+          </div>
+          <p class="sp-hint">
+            未勾选的镜头保留现有产物，不重复生成、不重复计费。
+          </p>
+          <div class="sp-list">
+            <label
+              v-for="s in gateShots"
+              :key="s.id"
+              class="sp-item"
+              :class="{ on: selectedShots.includes(s.id) }"
+            >
+              <input
+                type="checkbox"
+                :checked="selectedShots.includes(s.id)"
+                :disabled="busy"
+                @change="toggleShot(s.id)"
+              />
+              <img
+                v-if="s.thumb"
+                :src="s.thumb"
+                alt=""
+                class="sp-thumb"
+                loading="lazy"
+              />
+              <span class="sp-id">{{ s.id }}</span>
+            </label>
+          </div>
+        </div>
         <span class="warnline">
           <Icon name="alert" :size="13" />
           {{
@@ -329,7 +439,9 @@ async function onReject(): Promise<void> {
               ? '驳回将停止交付并保持成片待修，不会自动重做；请逐镜返修后重新合成。'
               : stopsOnReject
                 ? '驳回将暂停交付并保留当前成果，不会自动重新生成或计费；调整后可重新制作或局部返修。'
-                : '将重新生成该阶段全部画面并自动继续制作，可能再次计费。'
+                : hasShotPicker
+                  ? '只会重新生成勾选的镜头并自动继续制作，未勾选镜头保留现有产物；可能再次计费。'
+                  : '将重新生成该阶段全部画面并自动继续制作，可能再次计费。'
           }}
         </span>
         <div class="rrow">
@@ -344,7 +456,9 @@ async function onReject(): Promise<void> {
                 ? '确认驳回（停机待修）'
                 : stopsOnReject
                   ? '确认驳回（暂停交付）'
-                  : '确认驳回并重做'
+                  : hasShotPicker
+                    ? '确认驳回并重做指定镜头'
+                    : '确认驳回并重做'
             }}
           </button>
           <button
@@ -367,7 +481,11 @@ async function onReject(): Promise<void> {
       </button>
     </div>
     <p v-if="rejecting" class="muted">
-      只想改个别镜头？驳回会整阶段重做。逐镜调整可在成片完成后用「局部返修」。
+      {{
+        hasShotPicker
+          ? '驳回只重跑勾选的镜头，未勾选镜头保留现有产物；成片完成后仍可用「局部返修」逐镜微调。'
+          : '只想改个别镜头？驳回会整阶段重做。逐镜调整可在成片完成后用「局部返修」。'
+      }}
     </p>
 
     <p v-if="loading !== null" role="status">正在加载预览…</p>
@@ -547,6 +665,87 @@ async function onReject(): Promise<void> {
   align-self: flex-end;
 }
 
+/* 驳回镜头多选：缩略图 + 名字，勾选即实际重跑范围（与运行详情闸门同款） */
+.ec-shot-picker {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--code-bg);
+}
+
+.sp-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.sp-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sp-head .btn {
+  margin-left: auto;
+}
+
+.ec-shot-picker .sp-hint {
+  margin: 6px 0 8px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.sp-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sp-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.sp-item:hover {
+  border-color: rgb(165 180 252 / 45%);
+  color: var(--text);
+}
+
+.sp-item.on {
+  border-color: rgb(99 102 241 / 55%);
+  background: var(--accent-weak);
+  color: #a5b4fc;
+}
+
+.sp-item input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.sp-thumb {
+  width: 30px;
+  height: 30px;
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--img-ph);
+}
+
+.sp-id {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .rf {
   display: flex;
   flex-direction: column;
@@ -582,7 +781,7 @@ async function onReject(): Promise<void> {
   margin-top: 2px;
 }
 
-.ec-review :is(button, textarea, a):focus-visible {
+.ec-review :is(button, textarea, input, a):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

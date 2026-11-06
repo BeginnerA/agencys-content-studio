@@ -9,7 +9,7 @@ import { combineStyleSnippets, resolveProjectStyleSnippets } from '../../service
 import { saveGeneratedMedia } from '../../services/net'
 import { scheduleImageCheck } from '../../services/image-check'
 import { emitStudioEvent } from '../../services/events'
-import { shotDurationSec } from '../../services/shot'
+import { shotDurationSec, reviewNoteOf } from '../../services/shot'
 import { recordUsage } from '../../services/usage'
 import { assetInput, entityInput, safeRecordExecSnapshot, type ExecInputSpec } from '../../services/provenance'
 import type { StepContext } from '../context'
@@ -83,9 +83,9 @@ export async function aiImage(ctx: StepContext): Promise<StepResult> {
       throw new Error(`shot ${String(s?.id ?? '?')} 缺 image_prompt`)
     }
   }
-
   // 锚定注入（快照即一致性硬证据）：角色→ 场景/道具→ 风格，逐段叠加
   const recipe = recipeOf(ctx.run)
+  const review = reviewNoteOf(ctx.input, !!recipe, ctx.log)
   const dialogue = recipe?.plan.performance === 'dialogue'
   if (dialogue && JSON.stringify(shots) !== JSON.stringify(recipe.plan.shots)) throw new Error('对白首帧输入必须与批准分镜一致')
   // 对白只消费批准角色与参考，不从同名项目实体补入未批准外貌。
@@ -221,6 +221,7 @@ export async function aiImage(ctx: StepContext): Promise<StepResult> {
     const identityId = identityRefByShot.get(shot.id)
     let promptText = dialogue ? compileDialogueShot(recipe.plan, shot.id).imagePrompt : shot.image_prompt.trim()
     if (identityId !== undefined) promptText = `严格保持参考图中人物的五官、发型、脸型与所有识别特征完全一致，仅改变视角与姿态。${promptText}`
+    promptText = review.apply(promptText, shot.id)
     // 分层参考选择：以登记索引 + 集上下文逐实体取用，产出入列 id 与逐镜语义快照。
     // shotRefLimit 必须进选择层（而不是只在合并处切片）：模型能力比宿主总量紧时，被能力砍掉的候选
     // 既不进实发列表也不进裁剪记录，params 快照会按「六张口径」谎报本镜取用了哪些参考。
