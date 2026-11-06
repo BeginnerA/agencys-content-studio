@@ -33,6 +33,7 @@ const {
   compose,
   repairable,
   canOperate,
+  canSelect,
   summary,
   draftCount,
   allPicked,
@@ -127,7 +128,7 @@ const {
         <button
           class="wb-ab pri"
           :class="{ on: draftCount > 0 }"
-          :disabled="!canOperate || draftCount === 0"
+          :disabled="!canSelect || draftCount === 0"
           @click="applySelection"
         >
           <Icon name="check" :size="12" /> 应用选择{{
@@ -206,7 +207,7 @@ const {
         <button
           class="wb-ab"
           title="清空本地 draft，回到服务端当前选择"
-          :disabled="!canOperate"
+          :disabled="!canSelect"
           @click="resetSelection"
         >
           <Icon name="undo" :size="12" /> 恢复全量默认

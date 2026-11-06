@@ -367,7 +367,7 @@ export async function aiImage(ctx: StepContext): Promise<StepResult> {
     throw new Error(`产物与镜头数不符（${assetIds.length}/${refReadyShots.length}），请重试`)
   }
   ctx.log(`出图完成：${assetIds.length} 张 → ${assetIds.join(', ')}`)
-  return { assetIds }
+  return { assetIds, reuseByShot: reuseByShot.size > 0 ? Object.fromEntries(reuseByShot) : undefined }
 }
 
 /** 单任务执行：attempts 续增，达上限后不再重试 */

@@ -1,13 +1,14 @@
 import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, genTasks, pipelineRuns, pipelineSteps, type GenTask, type PipelineRun } from '../../db/schema'
-import { WORKBENCH_ACTIONS, WorkbenchError, parseOutputJson, shotIdOfAsset, requeuePatch } from './helpers'
+import { WORKBENCH_ACTIONS, WorkbenchError, outputIdsOf, outputShotAttribution, parseOutputJson, reuseByShotOf, selectedMapOf, shotIdOfAsset, requeuePatch } from './helpers'
 import { isCreationTemplate, recipeOf } from '../creation-chat/recipe'
 import { checkBudget } from '../budget'
 import { resolveUnitPrice } from '../usage'
 import { assertRepairable, resolveStoryboardSource } from './inspect'
 import { applyStoryboardEdits } from './edits'
 import type { ShotEditItem } from './edits'
+import { derivedReuseByShot } from './reuse-candidates'
 
 export interface ShotPick {
   shot_id: string
@@ -121,14 +122,17 @@ async function estimateGateRerollCost(run: PipelineRun, task: GenTask): Promise<
 
 /**
  * 选片/选镜：picks 校验 + 改写 output.asset_ids（分镜序保序；子集语义 = 未列入的镜头剔除）。
- * reset=true → 恢复全量最新（分镜序 × 每镜 task.resultAssetId）。不触发执行。
+ * reset=true → 恢复全量最新（分镜序 × 每镜采用产物）。不触发执行。
+ *
+ * 审阅闸门暂停下同样可用（allowGatePause）：选片只改写 output 指向、不建任务不计费，
+ * 用户需要在批准前逐镜比对改用哪张既有产物；生成类操作仍在闸门下锁死。
  */
 export async function applyShotSelection(
   runId: number,
   stepKey: string,
   opts: { picks?: ShotPick[]; reset?: boolean },
 ): Promise<{ assetIds: number[] }> {
-  const { run, step } = await assertRepairable(runId, stepKey, WORKBENCH_ACTIONS)
+  const { run, step } = await assertRepairable(runId, stepKey, WORKBENCH_ACTIONS, { allowGatePause: true })
   const src = await resolveStoryboardSource(run, step)
 
   const tasks = await db
@@ -145,9 +149,18 @@ export async function applyShotSelection(
   const shotOrder = new Map(src.shots.map((s, i) => [s.id, i]))
   const kindNeed = step.actionKey === 'ai_video' ? 'video' : 'image'
 
+  // 当前 output 的资产归属：无镜头参数的复用产物（对象库图）按分镜序回填，
+  // 与工作台读侧同一口径——「换回当前在用的那张」不需要任务/项目溯源也成立。
+  const outIds = outputIdsOf(step)
+  const outRows = outIds.length ? await db.select().from(assets).where(inArray(assets.id, outIds)) : []
+  const outById = new Map(outRows.map((a) => [a.id, a]))
+  const outputShotById = outputShotAttribution(outIds, outById, src.shots)
+  // 库内定妆照候选（与生成同源）：老 run 无复用记录时，切回库里那张仍须放行
+  const derivedReuse = await derivedReuseByShot(run, step, src.shots)
+
   let nextIds: number[]
   if (opts.reset) {
-    // 恢复全量最新：分镜序 × 每镜 task.resultAssetId（无产物镜跳过）
+    // 恢复全量最新：分镜序 × 每镜任务产物；无任务的复用镜沿用当前 output 归属，避免把库内资产剔除
     const taskByShotId = new Map<string, GenTask>()
     for (const t of tasks) {
       try {
@@ -157,10 +170,12 @@ export async function applyShotSelection(
         // 跳过
       }
     }
+    const { selected: currentByShotId } = await selectedMapOf(step, src.shots)
     nextIds = []
     for (const s of src.shots) {
       const t = taskByShotId.get(s.id)
-      if (t?.resultAssetId) nextIds.push(t.resultAssetId)
+      const id = t?.resultAssetId ?? currentByShotId.get(s.id)
+      if (id != null) nextIds.push(id)
     }
   } else {
     const picks = opts.picks
@@ -183,9 +198,19 @@ export async function applyShotSelection(
     for (const r of rows) {
       const a = byId.get(r.assetId)
       if (!a) throw new WorkbenchError('bad_asset', `资产 #${r.assetId} 不存在`)
-      if (a.projectId !== run.projectId) throw new WorkbenchError('bad_asset', `资产 #${r.assetId} 不属于本项目`)
       if (a.deletedAt) throw new WorkbenchError('bad_asset', `资产 #${r.assetId} 已删除`)
       if (a.kind !== kindNeed) throw new WorkbenchError('bad_asset', `资产 #${r.assetId} 类型不符（需 ${kindNeed}）`)
+      // 当前 output 在册资产：按输出归属校验镜头后放行（含跨项目对象库复用图——它们没有本步任务/项目溯源）
+      const outputShotId = outputShotById.get(r.assetId)
+      if (outputShotId !== undefined) {
+        if (outputShotId !== r.shotId) throw new WorkbenchError('bad_asset', `资产 #${r.assetId} 与镜头 ${r.shotId} 不匹配`)
+        continue
+      }
+      // 复用候选记录（output.reuse_by_shot）：引擎/上一次改选登记过的对象库资产——即使当前未指向
+      // 也允许切回（库内图无项目/任务溯源，不登记就永远过不了下面的校验）
+      if (reuseByShotOf(step).get(r.shotId) === r.assetId) continue
+      if (derivedReuse.get(r.shotId) === r.assetId) continue
+      if (a.projectId !== run.projectId) throw new WorkbenchError('bad_asset', `资产 #${r.assetId} 不属于本项目`)
       if (shotIdOfAsset(a) !== r.shotId) throw new WorkbenchError('bad_asset', `资产 #${r.assetId} 与镜头 ${r.shotId} 不匹配`)
       if (a.taskId != null) {
         if (!taskIds.has(a.taskId) && !carriedResultIds.has(r.assetId)) throw new WorkbenchError('bad_asset', `资产 #${r.assetId} 不属于该步骤生成任务`)
@@ -199,10 +224,28 @@ export async function applyShotSelection(
     nextIds = rows.map((r) => r.assetId)
   }
 
+  // 复用候选记录（output.reuse_by_shot）只增不减：先把改选前 output 里的对象库资产登记下来，
+  // 再登记本次选中的对象库资产。否则从复用版切到任务版后，复用版失去任务/上传溯源与指向，
+  // 版本画廊就再也切不回来了（引擎落库与工作台改选必须同口径）。
+  const reuse = reuseByShotOf(step)
+  for (const [assetId, shotId] of outputShotById) {
+    const a = outById.get(assetId)
+    if (a && a.taskId == null && a.stepId !== step.id) reuse.set(shotId, assetId)
+  }
+  const nextRows = nextIds.length ? await db.select().from(assets).where(inArray(assets.id, nextIds)) : []
+  const nextById = new Map(nextRows.map((a) => [a.id, a] as const))
+  for (const [assetId, shotId] of outputShotAttribution(nextIds, nextById, src.shots)) {
+    const a = nextById.get(assetId)
+    if (a && a.taskId == null && a.stepId !== step.id) reuse.set(shotId, assetId)
+  }
+
   const out = parseOutputJson(step.output)
   await db
     .update(pipelineSteps)
-    .set({ output: JSON.stringify({ ...out, asset_ids: nextIds }), updatedAt: Date.now() })
+    .set({
+      output: JSON.stringify({ ...out, asset_ids: nextIds, ...(reuse.size > 0 ? { reuse_by_shot: Object.fromEntries(reuse) } : {}) }),
+      updatedAt: Date.now(),
+    })
     .where(eq(pipelineSteps.id, step.id))
   return { assetIds: nextIds }
 }

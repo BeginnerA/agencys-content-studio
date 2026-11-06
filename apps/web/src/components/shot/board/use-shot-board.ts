@@ -89,10 +89,13 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
   )
   const locked = computed(() => props.active || opBusy.value)
   const canOperate = computed(() => repairable.value.ok && !locked.value)
-  // 审阅闸门暂停：整块工作台仍锁（canOperate=false），但逐镜重出可用——只点亮「重生成该镜」按钮，
-  // 选片 / 上传 / 重合成 / 级联仍走 canOperate（闸门下保持禁用），与后端 gatePause 放行口径一一对应。
+  // 审阅闸门暂停：整块工作台仍锁（canOperate=false），但逐镜重出与版本选用可用——选片只改写 output 指向、
+  // 不建任务不计费，批准前需要在既有产物里改用哪张；上传 / 重合成 / 级联仍走 canOperate（闸门下保持禁用）。
   const gateRegenerate = computed(() => board.value?.gateRegenerate === true)
   const canRegenerate = computed(
+    () => !locked.value && (repairable.value.ok || gateRegenerate.value),
+  )
+  const canSelect = computed(
     () => !locked.value && (repairable.value.ok || gateRegenerate.value),
   )
   // 闸门改词（后端 gateEdit 仅对非轻松创作下发 true）：点亮改词铅笔/提示词框/保存/保存并重生成；
@@ -705,6 +708,7 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     canOperate,
     gateRegenerate,
     canRegenerate,
+    canSelect,
     gateEdit,
     canEdit,
     isVideoStep,
@@ -727,6 +731,7 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     repairable,
     canOperate,
     canRegenerate,
+    canSelect,
     canEdit,
     summary,
     draftCount,

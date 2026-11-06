@@ -44,6 +44,12 @@ const sb = props.sb
           >上传</span
         >
         <span
+          v-else-if="v.source === 'reuse'"
+          class="wb-vtag reuse"
+          title="复用对象库已有产物（本轮未重新生成）"
+          >复用</span
+        >
+        <span
           v-if="verQualityWarn(v)"
           class="wb-qbadge"
           :title="`检测异常：${verQualityWarn(v)}（仍可选用；建议换版或重生成）`"
@@ -68,7 +74,7 @@ const sb = props.sb
         <span class="muted mono wb-vtime">{{ fmtTime(v.createdAt) }}</span>
         <button
           class="wb-mini"
-          :disabled="!sb.canOperate"
+          :disabled="!sb.canSelect"
           @click="pickVersion(shot, v.id)"
         >
           {{ effSelected(shot) === v.id ? '当前' : '选用' }}
@@ -122,6 +128,11 @@ const sb = props.sb
   border-radius: 4px;
   padding: 0 4px;
   pointer-events: none;
+}
+
+/* 复用资产角标：蓝灰（区别于上传的靛色与任务版的无角标） */
+.wb-vtag.reuse {
+  background: rgb(100 116 139 / 88%);
 }
 
 .wb-vthumb img {

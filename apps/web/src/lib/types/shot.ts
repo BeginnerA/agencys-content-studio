@@ -11,8 +11,8 @@ export interface ShotVersion {
   height: number | null
   duration: number | null
   prompt: string | null
-  /** 版本来源：task=步骤任务产物 / upload=本地上传入库 */
-  source: 'task' | 'upload'
+  /** 版本来源：task=步骤任务产物 / upload=本地上传入库 / reuse=对象库既有资产（智能复用直接入步产物） */
+  source: 'task' | 'upload' | 'reuse'
   /** 收藏标记（1=已收藏；版本清理保留豁免） */
   isFavorite: number
   /** 图像检测摘要（无/坏数据 → null，前端不显示徽标） */

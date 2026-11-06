@@ -50,6 +50,8 @@ const now = (): number => Date.now()
 /** gate 决策记录挂在 step.output（保留审阅痕迹供 UI 展示） */
 interface StepOutputDoc {
   asset_ids: number[]
+  /** 智能复用溯源：镜头 → 对象库既有资产 id（工作台读回候选；改选只改 asset_ids，不丢本记录） */
+  reuse_by_shot?: Record<string, number>
   gate?: { decision: 'approve' | 'reject'; note?: string; at: number }
   /** 跳过痕迹：user_skip=免审放行（产物保留）/ upstream_skipped=依赖全跳过 / when_condition=条件不满足 */
   skipped?: { reason: 'user_skip' | 'upstream_skipped' | 'when_condition'; note?: string; at: number }
@@ -580,6 +582,7 @@ class PipelineEngine {
       ctx.log(`步骤完成，产物资产 ${result.assetIds.length} 个`)
 
       const output: StepOutputDoc = { asset_ids: result.assetIds }
+      if (result.reuseByShot && Object.keys(result.reuseByShot).length > 0) output.reuse_by_shot = result.reuseByShot
       // gate 条件门：gate.when 不满足 → 免审直过。历史 reject 意见只注入输入，
       // 不豁免本轮审阅——驳回重做后的产物必须重新由人确认。
       const gateHang = !!def.gate && this.gateShouldHang(def, runInput, stepOutputs)
@@ -649,6 +652,7 @@ class PipelineEngine {
       const parsed = JSON.parse(output) as StepOutputDoc
       return {
         asset_ids: Array.isArray(parsed.asset_ids) ? parsed.asset_ids : [],
+        reuse_by_shot: parsed.reuse_by_shot,
         gate: parsed.gate,
         skipped: parsed.skipped,
       }

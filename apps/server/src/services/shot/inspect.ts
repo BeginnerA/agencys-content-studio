@@ -23,9 +23,9 @@ export interface StoryboardSource {
  * 该 run 内除目标步骤外无 failed（失败收敛先于执行，否则重跑必失败）。
  *
  * opts.allowGatePause：审阅闸门暂停放行。当 run 与「目标步」同时停在 waiting_input（人工暂停、
- * 引擎空闲）时，本步正处于审阅闸——放行对挂闸步的单镜重出（resetShotForRegenerate 专用），
- * 使「首帧审阅时挑出不满意的一镜重投」成为可能。仅这一个入口传该标志；改词/选片/重合成/级联
- * 等价仍走默认门禁（闸门下保持锁定），避免破坏轻松创作批准链与误触下游付费步。
+ * 引擎空闲）时，本步正处于审阅闸——放行对挂闸步的单镜重出与选片（两者都不越批准链：
+ * 重出只重跑目标镜并单独计费，选片只改写 output 指向）。改词/重合成/级联等价仍走默认门禁
+ * （闸门下保持锁定），避免破坏轻松创作批准链与误触下游付费步。
  */
 export async function assertRepairable(
   runId: number,
@@ -211,7 +211,7 @@ export async function checkRepairable(
 /**
  * 审阅闸门暂停判定（单一真源，与 assertRepairable 的 gatePause 同口径）：
  * run 与本步同时停在 waiting_input 且本步为工作台类步（ai_image/ai_video）→ 本步正持有审阅闸，
- * 允许逐镜重出（不放开改词/选片/重合成等其余操作）。shot-board 据此下发 gate_regenerate 标志。
+ * 允许逐镜重出与版本选用（不放开改词/重合成等其余操作）。shot-board 据此下发 gate_regenerate 标志。
  */
 export function isGateReviewStep(run: PipelineRun, step: PipelineStep): boolean {
   return run.status === 'waiting_input' && step.status === 'waiting_input' && WORKBENCH_ACTIONS.includes(step.actionKey)

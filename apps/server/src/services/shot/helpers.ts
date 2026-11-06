@@ -69,21 +69,63 @@ export async function getStepOrThrow(runId: number, stepKey: string): Promise<Pi
   return step
 }
 
-/** output.asset_ids → 镜头选中映射（params.shotId 解析；同镜取首个命中） */
-export async function selectedMapOf(step: PipelineStep): Promise<{ outIds: number[]; selected: Map<string, number> }> {
+/**
+ * output 资产 → 镜头归属：资产自带 params.shotId 时直接归属；无镜头参数的复用产物（对象库图入步产物）
+ * 按「output 与分镜保序对应」回填——出图动作逐镜按分镜序聚合产物，长度一致才说明是同一版分镜。
+ * 显式归属先占位，保序回填只补剩余（避免把同镜的显式产物改挂到别的镜头）。
+ */
+export function outputShotAttribution(
+  outIds: number[],
+  byId: Map<number, Asset>,
+  shots: Array<{ id: string }>,
+): Map<number, string> {
+  const attributed = new Map<number, string>()
+  const taken = new Set<string>()
+  for (const id of outIds) {
+    const a = byId.get(id)
+    const sid = a ? shotIdOfAsset(a) : null
+    if (!sid) continue
+    attributed.set(id, sid)
+    taken.add(sid)
+  }
+  if (shots.length !== outIds.length) return attributed
+  for (let i = 0; i < outIds.length; i++) {
+    const id = outIds[i]!
+    if (attributed.has(id)) continue
+    const sid = shots[i]!.id
+    if (taken.has(sid)) continue
+    attributed.set(id, sid)
+    taken.add(sid)
+  }
+  return attributed
+}
+
+/** output.asset_ids → 镜头选中映射（显式 shotId 优先、无参数复用产物按分镜序回填；同镜取首个命中） */
+export async function selectedMapOf(
+  step: PipelineStep,
+  shots?: Array<{ id: string }>,
+): Promise<{ outIds: number[]; selected: Map<string, number>; assetsById: Map<number, Asset> }> {
   const outIds = outputIdsOf(step)
   const selected = new Map<string, number>()
+  const assetsById = new Map<number, Asset>()
   if (outIds.length > 0) {
     const rows = await db.select().from(assets).where(inArray(assets.id, outIds))
-    const byId = new Map(rows.map((a) => [a.id, a]))
-    for (const id of outIds) {
-      const a = byId.get(id)
-      if (!a) continue
-      const sid = shotIdOfAsset(a)
-      if (sid && !selected.has(sid)) selected.set(sid, id)
+    for (const a of rows) assetsById.set(a.id, a)
+    const entries: Array<[number, string]> = []
+    if (shots) {
+      entries.push(...outputShotAttribution(outIds, assetsById, shots))
+    } else {
+      for (const id of outIds) {
+        const a = assetsById.get(id)
+        const sid = a ? shotIdOfAsset(a) : null
+        if (sid) entries.push([id, sid])
+      }
+    }
+    for (const [assetId, sid] of entries) {
+      if (!selected.has(sid)) selected.set(sid, assetId)
     }
   }
-  return { outIds, selected }
+  return { outIds, selected, assetsById }
 }
 
 export function parseOutputJson(raw: string | null): Record<string, unknown> {
@@ -99,6 +141,18 @@ export function parseOutputJson(raw: string | null): Record<string, unknown> {
 
 export function outputIdsOf(step: PipelineStep): number[] {
   return toIdArray(parseOutputJson(step.output)['asset_ids'])
+}
+
+/** output.reuse_by_shot 解析：镜头 → 对象库复用资产（非正整数 / 空镜头 id 丢弃） */
+export function reuseByShotOf(step: PipelineStep): Map<string, number> {
+  const raw = parseOutputJson(step.output)['reuse_by_shot']
+  const out = new Map<string, number>()
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [shotId, v] of Object.entries(raw as Record<string, unknown>)) {
+    const id = Number(v)
+    if (shotId.trim() && Number.isInteger(id) && id > 0) out.set(shotId, id)
+  }
+  return out
 }
 
 export function toIdArray(v: unknown): number[] {

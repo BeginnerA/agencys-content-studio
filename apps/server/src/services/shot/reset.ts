@@ -1,8 +1,8 @@
 import { and, asc, eq, inArray, ne } from 'drizzle-orm'
 import { db } from '../../db'
-import { genTasks, pipelineRuns, pipelineSteps, type PipelineStep } from '../../db/schema'
+import { assets, genTasks, pipelineRuns, pipelineSteps, type PipelineStep } from '../../db/schema'
 import { cleanupVersions, type CleanupResult } from '../version-cleanup'
-import { WORKBENCH_ACTIONS, WorkbenchError, parseOutputJson, selectedMapOf, sameIds, toIdArray, requeuePatch, type ShotSpec } from './helpers'
+import { WORKBENCH_ACTIONS, WorkbenchError, parseOutputJson, reuseByShotOf, selectedMapOf, sameIds, toIdArray, requeuePatch, type ShotSpec } from './helpers'
 import { isCreationTemplate } from '../creation-chat/recipe'
 import { assertRepairable, assertChainRepairable } from './inspect'
 
@@ -395,7 +395,7 @@ export async function replaceProducerOutputAsset(
 
 /**
  * 镜头步骤 output 重建：按「分镜序 × 各镜当前选中」重建 asset_ids。
- * 选中映射 = 旧 output 按 params.shotId 解析；override 用于上传绑定的该镜位替换/插入；
+ * 选中映射 = 旧 output 按显式 shotId 解析、无镜头参数的复用产物按分镜序回填；override 用于上传绑定的该镜位替换/插入；
  * 未生成/无选中镜头跳过；已删除镜头的资产自然移除（重建式——历史资产仍可在版本组找回）。
  */
 export async function rebuildShotOutput(
@@ -403,19 +403,47 @@ export async function rebuildShotOutput(
   shots: ShotSpec[],
   override?: { shotId: string; assetId: number },
 ): Promise<number[]> {
-  const { outIds, selected } = await selectedMapOf(step)
+  const { outIds, selected, assetsById } = await selectedMapOf(step, shots)
+  // 复用候选记录：改写前先把「当前 output 里的对象库资产」登记下来（无本步任务且非本步上传），
+  // 否则切走后再换回来就找不到它了；随后再登记本次新选中的对象库资产。记录只增不减。
+  const reuse = reuseByShotOf(step)
+  for (const [shotId, id] of selected) {
+    const a = assetsById.get(id)
+    if (a && a.taskId == null && a.stepId !== step.id) reuse.set(shotId, id)
+  }
   if (override) selected.set(override.shotId, override.assetId)
   const nextIds: number[] = []
   for (const s of shots) {
     const id = selected.get(s.id)
     if (id != null) nextIds.push(id)
   }
-  if (!sameIds(nextIds, outIds)) {
+  if (nextIds.length > 0) {
+    const rows = await db.select().from(assets).where(inArray(assets.id, nextIds))
+    const byId = new Map(rows.map((a) => [a.id, a] as const))
+    for (const s of shots) {
+      const id = selected.get(s.id)
+      if (id == null) continue
+      const a = byId.get(id)
+      if (a && a.taskId == null && a.stepId !== step.id) reuse.set(s.id, id)
+    }
+  }
+  const reuseChanged = reuse.size > 0 && !sameReuseRecord(reuse, reuseByShotOf(step))
+  if (!sameIds(nextIds, outIds) || reuseChanged) {
     const out = parseOutputJson(step.output)
     await db
       .update(pipelineSteps)
-      .set({ output: JSON.stringify({ ...out, asset_ids: nextIds }), updatedAt: Date.now() })
+      .set({
+        output: JSON.stringify({ ...out, asset_ids: nextIds, ...(reuse.size > 0 ? { reuse_by_shot: Object.fromEntries(reuse) } : {}) }),
+        updatedAt: Date.now(),
+      })
       .where(eq(pipelineSteps.id, step.id))
   }
   return nextIds
+}
+
+/** 复用记录等价判定（镜头集合与资产 id 全等；顺序不敏感） */
+function sameReuseRecord(a: Map<string, number>, b: Map<string, number>): boolean {
+  if (a.size !== b.size) return false
+  for (const [k, v] of a) if (b.get(k) !== v) return false
+  return true
 }

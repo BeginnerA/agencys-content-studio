@@ -37,6 +37,13 @@ const props = defineProps<{
   thumbUrl: ShotBoardApi['thumbUrl']
 }>()
 const sb = props.sb
+
+/** 当前展示版本是否来自对象库复用（无本步任务产物时如实标「复用」而不是「无任务」） */
+function reuseSelected(shot: ShotBoardShot): boolean {
+  const id = props.effSelected(shot)
+  if (id === null) return false
+  return shot.versions.some((v) => v.id === id && v.source === 'reuse')
+}
 </script>
 
 <template>
@@ -119,7 +126,17 @@ const sb = props.sb
       </label>
       <span class="wb-id mono">{{ shot.shotId }}</span>
       <span
-        v-if="shot.task"
+        v-if="reuseSelected(shot)"
+        class="badge reuse"
+        :title="
+          shot.task?.status === 'cancelled'
+            ? '复用对象库已有产物，本轮生成任务已取消（未重新计费）'
+            : '复用对象库已有产物，本轮未新建生成任务'
+        "
+        >复用</span
+      >
+      <span
+        v-else-if="shot.task"
         class="badge"
         :class="shot.task.status"
         :title="shot.task.errorMsg ?? ''"
@@ -468,6 +485,13 @@ const sb = props.sb
   line-height: 17px;
   padding: 0 7px;
   flex: none;
+}
+
+/* 复用徽标：中性靛色（既有对象库产物直接入步产物，非本轮任务产出） */
+.wb-meta .badge.reuse {
+  background: var(--accent-weak);
+  color: var(--accent-h);
+  border-color: rgb(99 102 241 / 26%);
 }
 
 .wb-eye {

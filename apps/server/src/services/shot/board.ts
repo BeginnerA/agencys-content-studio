@@ -1,9 +1,10 @@
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, genTasks, pipelineSteps, type Asset, type GenTask, type PipelineRun, type PipelineStep } from '../../db/schema'
-import { WORKBENCH_ACTIONS, getRunOrThrow, getStepOrThrow, outputIdsOf, sameIds, selectedMapOf, shotIdOfAsset, type ShotSpec } from './helpers'
+import { WORKBENCH_ACTIONS, getRunOrThrow, getStepOrThrow, outputIdsOf, reuseByShotOf, sameIds, selectedMapOf, shotIdOfAsset, type ShotSpec } from './helpers'
 import { isCreationTemplate } from '../creation-chat/recipe'
 import { checkRepairable, isGateReviewStep, resolveStoryboardSource } from './inspect'
+import { derivedReuseByShot } from './reuse-candidates'
 
 /** 分镜时长双口径读取：duration 优先，回退 duration_sec（LLM 原始分镜字段）；非法值 → null */
 export function shotDurationSec(shot: object): number | null {
@@ -23,8 +24,8 @@ export interface BoardVersion {
   height: number | null
   duration: number | null
   prompt: string | null
-  /** 版本来源：task=步骤任务产物 / upload=本地上传入库 */
-  source: 'task' | 'upload'
+  /** 版本来源：task=步骤任务产物 / upload=本地上传入库 / reuse=对象库既有资产（智能复用直接入步产物） */
+  source: 'task' | 'upload' | 'reuse'
   /** 收藏标记（1=已收藏；版本清理保留豁免） */
   isFavorite: number
   /** 图像检测摘要（无/坏数据 → null，前端不显示徽标） */
@@ -152,12 +153,45 @@ export async function buildShotBoard(runId: number, stepKey: string): Promise<Sh
     uploadsByShotId.set(sid, list)
   }
 
-  // 当前选中：output 保序，同镜取首个命中
-  const { selected: selectedByShotId } = await selectedMapOf(step)
+  // 当前选中：output 保序（显式 shotId 优先，无镜头参数的复用产物按分镜序回填）
+  const { selected: selectedByShotId, assetsById } = await selectedMapOf(step, shots)
+
+  // 复用候选溯源：output.reuse_by_shot 记录本次生成命中的对象库资产。改选只改写 output 指向，
+  // 该记录保持不动——否则切走复用版后既无任务/上传溯源也无指向，版本画廊就再也切不回来了。
+  // 老 run 没有该记录时按「实体首张参考图」同源推导补位，库里现存的定妆照仍可列回。
+  const reuseByShot = new Map([
+    ...(await derivedReuseByShot(run, step, shots)),
+    ...reuseByShotOf(step),
+  ])
+  const knownAssetIds = new Set<number>([
+    ...taskIds.flatMap((id) => (versionsByTaskId.get(id) ?? []).map((a) => a.id)),
+    ...uploadRows.map((a) => a.id),
+  ])
+  const missingReuseIds = [...reuseByShot.values()].filter((id) => !knownAssetIds.has(id))
+  const reuseById = new Map<number, Asset>()
+  if (missingReuseIds.length) {
+    const rows = await db
+      .select()
+      .from(assets)
+      .where(and(inArray(assets.id, [...new Set(missingReuseIds)]), isNull(assets.deletedAt)))
+    for (const a of rows) reuseById.set(a.id, a)
+  }
 
   const boardShots: BoardShot[] = shots.map((s, order) => {
     const task = taskByShotId.get(s.id) ?? null
     const merged = [...(task ? (versionsByTaskId.get(task.id) ?? []) : []), ...(uploadsByShotId.get(s.id) ?? [])]
+    const recordedReuse = reuseByShot.get(s.id)
+    if (recordedReuse !== undefined && !merged.some((a) => a.id === recordedReuse)) {
+      const a = reuseById.get(recordedReuse)
+      if (a) merged.push(a)
+    }
+    const selectedAssetId = selectedByShotId.get(s.id) ?? null
+    // 复用产物没有本步任务/上传溯源，不在上面两个版本组里 → 把「当前在用」补进版本组：
+    // 否则卡片只有空壳缩略图与「无任务」，版本画廊也切不回正在用的那张。
+    if (selectedAssetId !== null && !merged.some((a) => a.id === selectedAssetId)) {
+      const selectedAsset = assetsById.get(selectedAssetId)
+      if (selectedAsset) merged.push(selectedAsset)
+    }
     merged.sort((x, y) => x.createdAt - y.createdAt)
     return {
       shotId: s.id,
@@ -168,8 +202,8 @@ export async function buildShotBoard(runId: number, stepKey: string): Promise<Sh
       task: task
         ? { id: task.id, status: task.status, attempts: task.attempts, errorMsg: task.errorMsg, prompt: task.prompt }
         : null,
-      selectedAssetId: selectedByShotId.get(s.id) ?? null,
-      versions: merged.map(toVersionView),
+      selectedAssetId,
+      versions: merged.map((a) => toVersionView(a, versionSource(a, step.id))),
       raw: s as Record<string, unknown>,
     }
   })
@@ -182,8 +216,8 @@ export async function buildShotBoard(runId: number, stepKey: string): Promise<Sh
   // 轻松创作批准链冻结 prompt，提示引导驳回回会话重批。
   const gateEdit = gateRegenerate && !isCreationTemplate(run.templateKey)
   const gateReason = gateEdit
-    ? '审阅暂停中：可逐镜重出或修改提示词后重生成（均重新计费），其余操作待收敛后进行'
-    : '审阅暂停中：可逐镜重出不满意的首帧（重新计费）；提示词由批准方案冻结，需改词请驳回后回轻松创作会话重新批准'
+    ? '审阅暂停中：可逐镜重出或修改提示词后重生成（均重新计费）；版本选用可随时应用，其余操作待收敛后进行'
+    : '审阅暂停中：可逐镜重出不满意的首帧（重新计费）；版本选用可随时应用；提示词由批准方案冻结，需改词请驳回后回轻松创作会话重新批准'
   const shownRepairable =
     gateRegenerate && !repairable.ok
       ? { ok: false, reason: gateReason }
@@ -283,8 +317,14 @@ async function computeStale(finalAsset: Asset, runSteps: PipelineStep[]): Promis
   return compared > 0 ? false : null
 }
 
+/** 版本来源判定：任务产物 / 本步上传 / 对象库复用（无任务与本步上传溯源的既有资产） */
+function versionSource(a: Asset, stepId: number): BoardVersion['source'] {
+  if (a.taskId != null) return 'task'
+  return a.stepId === stepId ? 'upload' : 'reuse'
+}
+
 /** 版本视图组装（导出供 probe-m12 直测 quality 摘要过滤与容错） */
-export function toVersionView(a: Asset): BoardVersion {
+export function toVersionView(a: Asset, source?: BoardVersion['source']): BoardVersion {
   return {
     id: a.id,
     name: a.name,
@@ -293,7 +333,7 @@ export function toVersionView(a: Asset): BoardVersion {
     height: a.height,
     duration: a.duration,
     prompt: a.prompt,
-    source: a.taskId == null ? 'upload' : 'task',
+    source: source ?? (a.taskId == null ? 'upload' : 'task'),
     isFavorite: a.isFavorite,
     quality: parseQualityBrief(a.params),
     urls: {

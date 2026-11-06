@@ -98,8 +98,9 @@ export async function runRefReuse(checker: Checker): Promise<void> {
     return { kind: 'base64', data: png, mime: 'image/png' }
   }
   let taskRows: Array<typeof genTasks.$inferSelect> = []
+  let resultAssetIds: number[] = []
   try {
-    await aiImage(ctx)
+    resultAssetIds = (await aiImage(ctx)).assetIds
     taskRows = await db.select().from(genTasks).where(eq(genTasks.stepId, step!.id))
   } finally {
     adapter.generate = originalGenerate
@@ -140,5 +141,137 @@ export async function runRefReuse(checker: Checker): Promise<void> {
     const prompt = promptByShot.get('小小杨·梦境') ?? ''
     assert.ok(prompt.includes('角色锚定'), `提示词应含角色锚定，实得：${prompt}`)
     assert.ok(prompt.includes('圆脸短发'), '锚定内容应是实体外貌')
+  })
+
+  // ---- 工作台读侧：复用产物的镜头归属 / 复用版本入列 / 闸门期换版与恢复默认 ----
+  // 库内参考图是跨项目对象库资产（project_id=0、无步骤/任务/镜头参数），live 形态与普通任务产物不同。
+  await db.update(assets).set({ projectId: 0 }).where(eq(assets.id, refB))
+  // 引擎落库步骤结果：产物按分镜序聚合、步输入指向分镜资产；run/step 停在审阅闸门。
+  await db
+    .update(pipelineSteps)
+    .set({
+      input: JSON.stringify({ shots: [shotsAsset!.id] }),
+      output: JSON.stringify({ asset_ids: resultAssetIds }),
+      status: 'waiting_input',
+      updatedAt: now + 3,
+    })
+    .where(eq(pipelineSteps.id, step!.id))
+  await db.update(pipelineRuns).set({ status: 'waiting_input', updatedAt: now + 3 }).where(eq(pipelineRuns.id, run!.id))
+
+  // 妈妈的历史生成版本：验证「库内复用版 + 任务版」同镜多版本可切换、恢复默认不丢复用版。
+  const [momTask] = await db
+    .insert(genTasks)
+    .values({
+      projectId,
+      runId: run!.id,
+      stepId: step!.id,
+      kind: 'image',
+      prompt: '妈妈定妆照（历史生成版本）',
+      params: JSON.stringify({ shotId: '妈妈' }),
+      status: 'succeeded',
+      attempts: 1,
+      createdAt: now + 1,
+      updatedAt: now + 1,
+    })
+    .returning()
+  const momGenId = await newImageAsset(projectId, '妈妈历史生成定妆')
+  await db
+    .update(assets)
+    .set({ taskId: momTask!.id, runId: run!.id, stepId: step!.id, params: JSON.stringify({ shotId: '妈妈' }), createdAt: now + 2 })
+    .where(eq(assets.id, momGenId))
+  await db.update(genTasks).set({ resultAssetId: momGenId }).where(eq(genTasks.id, momTask!.id))
+
+  const { buildShotBoard, applyShotSelection } = await import('../../../src/services/shot')
+  const board = await buildShotBoard(run!.id, 'gen_refs')
+  const shotOf = (id: string) => board.shots.find((s) => s.shotId === id)!
+  const dreamAssetId = resultAssetIds[1]!
+
+  await t('工作台按分镜序把无镜头参数的库内复用产物归属到对应镜头（不再显示无产物）', () => {
+    assert.equal(board.shots.length, 3, `分镜应 3 镜，实得 ${board.shots.length}`)
+    assert.equal(shotOf('小小杨').selectedAssetId, refA, `小小杨应选中复用资产 #${refA}，实得 ${shotOf('小小杨').selectedAssetId}`)
+    assert.equal(shotOf('妈妈').selectedAssetId, refB, `妈妈应选中复用资产 #${refB}，实得 ${shotOf('妈妈').selectedAssetId}`)
+    assert.equal(shotOf('小小杨·梦境').selectedAssetId, dreamAssetId, `状态变体应选中本轮新产物 #${dreamAssetId}，实得 ${shotOf('小小杨·梦境').selectedAssetId}`)
+  })
+
+  await t('当前选中的库内复用资产作为版本入列（来源 reuse，且不重复计入）', () => {
+    const x = shotOf('小小杨')
+    const hits = x.versions.filter((v) => v.id === refA)
+    assert.equal(hits.length, 1, `复用资产 #${refA} 应在版本组中恰好一次，实得 ${JSON.stringify(x.versions.map((v) => `${v.id}:${v.source}`))}`)
+    assert.equal(hits[0]!.source, 'reuse', `复用资产版本来源应为 reuse，实得 ${hits[0]!.source}`)
+    const mom = shotOf('妈妈')
+    assert.ok(mom.versions.some((v) => v.id === refB && v.source === 'reuse'), `妈妈版本组应含复用资产，实得 ${JSON.stringify(mom.versions.map((v) => `${v.id}:${v.source}`))}`)
+    assert.ok(mom.versions.some((v) => v.id === momGenId && v.source === 'task'), '妈妈版本组应含历史生成版本')
+  })
+
+  await t('审阅闸门下换版本可用（含跨项目库内资产），不必先收敛', async () => {
+    const switched = await applyShotSelection(run!.id, 'gen_refs', {
+      picks: [
+        { shot_id: '小小杨', asset_id: refA },
+        { shot_id: '小小杨·梦境', asset_id: dreamAssetId },
+        { shot_id: '妈妈', asset_id: momGenId },
+      ],
+    })
+    assert.deepEqual(switched.assetIds, [refA, dreamAssetId, momGenId], `换版后 output 应保序为 [${refA},${dreamAssetId},${momGenId}]，实得 ${JSON.stringify(switched.assetIds)}`)
+    const after = await buildShotBoard(run!.id, 'gen_refs')
+    assert.equal(after.shots.find((s) => s.shotId === '妈妈')!.selectedAssetId, momGenId, '工作台应回显妈妈切换到历史生成版本')
+  })
+
+  await t('切走复用版后复用候选仍留在版本组，可随时切回', async () => {
+    const all = [
+      { shot_id: '小小杨', asset_id: refA },
+      { shot_id: '小小杨·梦境', asset_id: dreamAssetId },
+      { shot_id: '妈妈', asset_id: momGenId },
+    ]
+    const away = await applyShotSelection(run!.id, 'gen_refs', { picks: all })
+    assert.equal(away.assetIds[2], momGenId, `妈妈应切到历史生成版 #${momGenId}，实得 ${JSON.stringify(away.assetIds)}`)
+    const after = await buildShotBoard(run!.id, 'gen_refs')
+    const mom = after.shots.find((s) => s.shotId === '妈妈')!
+    assert.equal(mom.selectedAssetId, momGenId, '工作台应回显切换后的选中版本')
+    assert.ok(
+      mom.versions.some((v) => v.id === refB && v.source === 'reuse'),
+      `切走后版本组仍应保留复用候选 #${refB}，实得 ${JSON.stringify(mom.versions.map((v) => `${v.id}:${v.source}`))}`,
+    )
+    const back = await applyShotSelection(run!.id, 'gen_refs', {
+      picks: [
+        { shot_id: '小小杨', asset_id: refA },
+        { shot_id: '小小杨·梦境', asset_id: dreamAssetId },
+        { shot_id: '妈妈', asset_id: refB },
+      ],
+    })
+    assert.equal(back.assetIds[2], refB, `应能切回复用版 #${refB}，实得 ${JSON.stringify(back.assetIds)}`)
+  })
+
+  await t('老 run 无复用记录时按实体定妆照推导候选：仍可列回并切回', async () => {
+    // 修复前落库的步结果只有 asset_ids（妈妈已指向任务版、无 reuse_by_shot）：工作台须从实体参考图
+    // 同源推导出库内定妆照，否则这类存量 run 的复用版永远切不回来。
+    const before = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, step!.id)).limit(1))[0]!
+    const out = JSON.parse(before.output!) as Record<string, unknown>
+    delete out['reuse_by_shot']
+    await db
+      .update(pipelineSteps)
+      .set({
+        input: JSON.stringify({ shots: [shotsAsset!.id], ref_mode: 'auto' }),
+        output: JSON.stringify({ ...out, asset_ids: [refA, dreamAssetId, momGenId] }),
+      })
+      .where(eq(pipelineSteps.id, step!.id))
+    const old = await buildShotBoard(run!.id, 'gen_refs')
+    const mom = old.shots.find((s) => s.shotId === '妈妈')!
+    assert.ok(
+      mom.versions.some((v) => v.id === refB && v.source === 'reuse'),
+      `无复用记录的老 run 也应列回库内定妆照 #${refB}，实得 ${JSON.stringify(mom.versions.map((v) => `${v.id}:${v.source}`))}`,
+    )
+    const back = await applyShotSelection(run!.id, 'gen_refs', {
+      picks: [
+        { shot_id: '小小杨', asset_id: refA },
+        { shot_id: '小小杨·梦境', asset_id: dreamAssetId },
+        { shot_id: '妈妈', asset_id: refB },
+      ],
+    })
+    assert.equal(back.assetIds[2], refB, `老 run 应能切回库内定妆照 #${refB}，实得 ${JSON.stringify(back.assetIds)}`)
+  })
+
+  await t('恢复全量默认保留无任务镜头的复用产物（不把库内资产剔除出 output）', async () => {
+    const reset = await applyShotSelection(run!.id, 'gen_refs', { reset: true })
+    assert.deepEqual(reset.assetIds, [refA, dreamAssetId, momGenId], `恢复默认应保留复用产物与任务产物，实得 ${JSON.stringify(reset.assetIds)}`)
   })
 }
