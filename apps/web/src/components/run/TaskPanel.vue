@@ -256,6 +256,7 @@ onBeforeUnmount(() => {
 
 .row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 5px 6px;
@@ -275,7 +276,8 @@ onBeforeUnmount(() => {
 }
 
 .pr {
-  flex: 1;
+  /* 窄栏（右栏 Inspector / 抽屉）里允许整行换行，宽容器下行为不变 */
+  flex: 1 1 160px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

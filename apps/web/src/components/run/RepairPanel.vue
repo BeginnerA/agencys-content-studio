@@ -23,6 +23,8 @@ import { dimensionLabel } from '../../lib/quality-gate-labels'
 const props = defineProps<{
   runId: number
   episodeIdx: number
+  /** 是否展示集号：单集模板（按批次运行之外的 run）没有分集概念 */
+  showEpisode?: boolean
 }>()
 
 // ─── 状态 ────────────────────────────────────────────────────────────────────
@@ -321,7 +323,7 @@ watch(
     >
       <Icon name="wand" :size="15" />
       <span style="font-size: 13px; font-weight: 600">质量修复</span>
-      <span class="chip">第 {{ episodeIdx }} 集</span>
+      <span v-if="showEpisode" class="chip">第 {{ episodeIdx }} 集</span>
       <span
         v-if="repair"
         class="badge"

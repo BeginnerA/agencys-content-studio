@@ -461,13 +461,16 @@ export const qualityGatesApi = {
    * 自造泛化文案会把「为什么被拒」吞成一句「触发检查失败」，面板就只剩用户猜。
    */
   triggerAll: (runId: number, episodeIdx: number) =>
-    api.post<{ gates: any[] }>(`/api/v1/runs/${runId}/quality-gates`, {
-      episodeIdx,
-    }),
+    api.post<{ gates: any[]; applicableStages: string[] }>(
+      `/api/v1/runs/${runId}/quality-gates`,
+      {
+        episodeIdx,
+      },
+    ),
 
   /** 查询全部门禁状态（GET /runs/:id/quality-gates?episodeIdx=N） */
   getAll: (runId: number, episodeIdx: number) =>
-    api.get<{ gates: any[] }>(
+    api.get<{ gates: any[]; applicableStages: string[] }>(
       `/api/v1/runs/${runId}/quality-gates?episodeIdx=${episodeIdx}`,
     ),
 

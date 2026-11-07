@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /**
- * 质量门禁面板：五阶段流水线检查 + 问题清单 + 豁免操作。
+ * 质量门禁面板：按本 run 适用的阶段做检查 + 问题清单 + 豁免操作。
  *
- * 五个阶段依次覆盖大纲、分集、分场、台词、成片，每阶段独立门禁状态。
+ * 阶段集合由服务端按本 run 实际产出的产物推导（没有文本产物就不查大纲/分集，
+ * 没有成片就不查台词/成片），面板只渲染这些阶段，避免对不存在的产物判出假红。
  * 点击阶段标签加载该阶段的详细问题列表，支持 blocking 问题的豁免与取消豁免。
  */
 import { computed, onMounted, ref, watch } from 'vue'
@@ -20,6 +21,8 @@ import {
 const props = defineProps<{
   runId: number
   episodeIdx: number
+  /** 是否展示集号：单集模板（按批次运行之外的 run）没有分集概念 */
+  showEpisode?: boolean
 }>()
 
 // ─── 类型定义 ────────────────────────────────────────────────────────────────
@@ -62,13 +65,23 @@ interface StageDef {
   label: string
 }
 
-const stages: StageDef[] = [
+const ALL_STAGES: StageDef[] = [
   { key: 'outline', label: '大纲' },
   { key: 'episode', label: '分集' },
   { key: 'scene', label: '分场' },
   { key: 'dialogue', label: '台词' },
   { key: 'final', label: '成片' },
 ]
+
+/** 服务端判定的适用阶段（null = 还没拉到，先按全量渲染） */
+const applicableStages = ref<string[] | null>(null)
+
+/** 渲染用的阶段序列：按服务端下发的适用阶段裁剪，顺序仍取流水线顺序 */
+const stages = computed<StageDef[]>(() => {
+  const keys = applicableStages.value
+  if (!keys) return ALL_STAGES
+  return ALL_STAGES.filter((s) => keys.includes(s.key))
+})
 
 // ─── 状态 ────────────────────────────────────────────────────────────────────
 
@@ -146,6 +159,7 @@ async function loadGates(): Promise<void> {
   try {
     const res = await qualityGatesApi.getAll(props.runId, props.episodeIdx)
     gates.value = res.gates
+    applicableStages.value = res.applicableStages
   } catch (err) {
     errText.value = err instanceof Error ? err.message : '加载门禁失败'
   } finally {
@@ -178,6 +192,7 @@ async function triggerAll(): Promise<void> {
   try {
     const res = await qualityGatesApi.triggerAll(props.runId, props.episodeIdx)
     gates.value = res.gates
+    applicableStages.value = res.applicableStages
     // 如果当前已选中阶段，刷新其问题列表
     if (selectedStage.value) {
       await loadStageIssues(selectedStage.value)
@@ -278,7 +293,7 @@ watch(
     >
       <Icon name="shield" :size="15" />
       <span style="font-size: 13px; font-weight: 600">质量门禁</span>
-      <span class="chip">第 {{ episodeIdx }} 集</span>
+      <span v-if="showEpisode" class="chip">第 {{ episodeIdx }} 集</span>
       <span v-if="loading" class="muted" style="margin-left: auto"
         >加载中...</span
       >
@@ -296,7 +311,7 @@ watch(
     <!-- 错误提示 -->
     <div v-if="errText" class="err-text">{{ errText }}</div>
 
-    <!-- 阶段时间线（横向步骤条） -->
+    <!-- 阶段时间线（横向步骤条）：节点等分宽度，窄栏不产生横向滚动 -->
     <div
       v-if="!loading"
       style="
@@ -305,7 +320,6 @@ watch(
         gap: 0;
         margin-bottom: 14px;
         padding: 8px 0;
-        overflow-x: auto;
       "
     >
       <template v-for="(stage, idx) in stages" :key="stage.key">
@@ -380,7 +394,8 @@ watch(
     >
       <Icon name="shield" :size="20" />
       <p style="margin: 8px 0 12px">
-        尚未运行门禁检查，点击「运行全部检查」启动五阶段质量门禁
+        尚未运行门禁检查，点击「运行全部检查」检查本模板适用的
+        {{ stages.length }} 个阶段
       </p>
     </div>
 
@@ -585,10 +600,13 @@ watch(
 <style scoped>
 .stage-node {
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
   align-items: center;
   gap: 3px;
-  padding: 6px 10px;
+  min-width: 0;
+  max-width: 132px;
+  padding: 6px 6px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--panel-2);
@@ -596,7 +614,6 @@ watch(
   transition:
     border-color 0.15s,
     background 0.15s;
-  min-width: 56px;
   font-family: inherit;
 }
 
@@ -617,9 +634,13 @@ watch(
 }
 
 .stage-label {
+  max-width: 100%;
+  overflow: hidden;
   font-size: 11px;
   font-weight: 500;
   color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .stage-counts {
@@ -642,9 +663,9 @@ watch(
 }
 
 .stage-connector {
-  width: 20px;
+  flex: 0 0 12px;
+  width: 12px;
   height: 2px;
-  flex: none;
   border-radius: 1px;
 }
 </style>

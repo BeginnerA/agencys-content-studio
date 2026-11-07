@@ -17,6 +17,8 @@ import { ApiError } from '../../lib/api/core'
 const props = defineProps<{
   runId: number
   episodeIdx: number
+  /** 是否展示集号：单集模板（按批次运行之外的 run）没有分集概念 */
+  showEpisode?: boolean
 }>()
 
 // ─── 状态 ────────────────────────────────────────────────────────────────────
@@ -228,7 +230,7 @@ watch(
     >
       <Icon name="shield-check" :size="15" />
       <span style="font-size: 13px; font-weight: 600">质量评分</span>
-      <span class="chip">第 {{ episodeIdx }} 集</span>
+      <span v-if="showEpisode" class="chip">第 {{ episodeIdx }} 集</span>
       <span v-if="loading" class="muted" style="margin-left: auto"
         >加载中…</span
       >

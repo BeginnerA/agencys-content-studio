@@ -184,6 +184,8 @@ async function abort() {
     <div class="ghead">
       <div class="tt"><span class="dot" /> 人工闸门 · {{ stepTitle }}</div>
       <div class="act">
+        <!-- 宿主可插入自己的旁路入口（如运行详情页的「镜头工作台」）；不传时无多余节点 -->
+        <slot name="head-actions" />
         <button class="btn sm" :disabled="busy" @click="abort">中止</button>
         <button
           v-if="skipLabel"

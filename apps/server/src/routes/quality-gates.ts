@@ -15,10 +15,11 @@
  *   GET  /runs/:id/character-consistency      — read persisted consistency results + aggregated issues (no LLM)
  */
 import { Hono } from 'hono'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, notInArray } from 'drizzle-orm'
 import { db } from '../db/index.js'
 import { characterConsistencyResults, characters, pipelineRuns, qualityGates, qualityIssues } from '../db/schema.js'
 import { runAllStages, type GateStatus, type Stage } from '../services/stage-check.js'
+import { applicableStagesOf } from '../services/stage-applicability.js'
 import { exemptIssue, unexemptIssue } from '../services/gate-eval.js'
 import { runConsistencyEval } from '../services/consistency-eval.js'
 import { HttpError, h, idParam, notFound } from './helpers.js'
@@ -42,9 +43,33 @@ qualityGatesRoutes.post('/runs/:id/quality-gates', h(async (c) => {
     throw new HttpError(400, 'bad_episode_idx', 'episodeIdx must be a non-negative integer')
   }
 
-  const gates: GateStatus[] = await runAllStages(runId, episodeIdx)
+  // 只跑本 run 有校验对象的阶段：没有文本产物就不查大纲/分集，没有成片就不查成片核验，
+  // 否则会写进一批与模板无关的假红门禁行。
+  const stages = await applicableStagesOf(runId)
+  const gates: GateStatus[] = await runAllStages(runId, episodeIdx, stages)
 
-  return c.json({ gates }, 201)
+  // 清掉不适用阶段的旧行：模板改版前跑过全量检查的 run 会留下这些行，其它调用方读到
+  // 会把与本 run 无关的阶段当成当前结论。门禁是状态快照，重算即以本次适用阶段为准。
+  await db
+    .delete(qualityGates)
+    .where(
+      and(
+        eq(qualityGates.runId, runId),
+        eq(qualityGates.episodeIdx, episodeIdx),
+        notInArray(qualityGates.stage, stages),
+      ),
+    )
+  await db
+    .delete(qualityIssues)
+    .where(
+      and(
+        eq(qualityIssues.runId, runId),
+        eq(qualityIssues.episodeIdx, episodeIdx),
+        notInArray(qualityIssues.stage, stages),
+      ),
+    )
+
+  return c.json({ gates, applicableStages: stages }, 201)
 }))
 
 // ─── GET /runs/:id/quality-gates — query all gates for a run ────────────────
@@ -68,7 +93,10 @@ qualityGatesRoutes.get('/runs/:id/quality-gates', h(async (c) => {
       ),
     )
 
-  return c.json({ gates: rows })
+  // 阶段集合由服务端统一判定：右栏阶段条只渲染这些阶段，与「运行全部检查」实际执行的阶段一致。
+  const applicableStages = await applicableStagesOf(runId)
+
+  return c.json({ gates: rows, applicableStages })
 }))
 
 // ─── GET /runs/:id/quality-gates/:stage — query single stage gate + issues ──

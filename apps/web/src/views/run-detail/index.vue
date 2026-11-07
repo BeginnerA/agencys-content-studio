@@ -1,27 +1,21 @@
 <script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import AspectDeriveModal from '../../components/run/AspectDeriveModal.vue'
 import GateDialog from '../../components/run/GateDialog.vue'
-import TaskPanel from '../../components/run/TaskPanel.vue'
 import AssetPreviewer from '../../components/asset/previewer/index.vue'
 import Icon from '../../components/common/Icon.vue'
 import ExportWizardModal from '../../components/run/ExportWizardModal.vue'
 import PublishModal from '../../components/run/PublishModal.vue'
 import RunFormModal from '../../components/run/RunFormModal.vue'
 import RerunModal from '../../components/run/RerunModal.vue'
-import { fmtMs, runStatus } from '../../lib/format'
-import RunTimeline from './RunTimeline.vue'
-import RunLogPanel from './RunLogPanel.vue'
-import RunCostPanel from './RunCostPanel.vue'
-import RunExportsPanel from './RunExportsPanel.vue'
-import RunQcPanel from '../../components/run/qc/RunQcPanel.vue'
-import RunFindingsPanel from '../../components/run/findings/RunFindingsPanel.vue'
-import RunDeliveryCertPanel from '../../components/run/cert/RunDeliveryCertPanel.vue'
-import QualityScorePanel from '../../components/run/QualityScorePanel.vue'
-import RepairPanel from '../../components/run/RepairPanel.vue'
-import QualityGatePanel from '../../components/run/QualityGatePanel.vue'
-import CharacterConsistencyPanel from '../../components/run/CharacterConsistencyPanel.vue'
-import RunParamsPanel from './RunParamsPanel.vue'
-import RunPubsPanel from './RunPubsPanel.vue'
+import { fmtCost, fmtTime, runStatus } from '../../lib/format'
+import RunAssetWall from './RunAssetWall.vue'
+import RunGantt from './RunGantt.vue'
+import RunInspector from './RunInspector.vue'
+import RunStage from './RunStage.vue'
+import RunStepCard from './RunStepCard.vue'
+import { fmtSpan } from './internals'
+import type { RunTabKey } from './internals'
 import { useRunDetail } from './use-run-detail'
 import { useRunExtras } from './use-run-extras'
 
@@ -54,8 +48,8 @@ const {
   canCancel,
   canResume,
   canDelete,
-  hasTasks,
   active,
+  creationSessionId,
   gateSkipLabel,
   parallelHint,
   snapshot,
@@ -85,33 +79,157 @@ const {
   showExport,
   showPublish,
   runAssets,
+  costUsage,
   publishCandidate,
-  showPubsPanel,
   deriveOpen,
   onDerived,
   onExportDone,
   onPubSaved,
 } = e
+
+// ===== 视图状态：Tab / 选中步骤 / 执行中时钟 =====
+const tab = ref<RunTabKey>('steps')
+const selectedStepId = ref<number | null>(null)
+const selectedStep = computed(
+  () => steps.value.find((s) => s.id === selectedStepId.value) ?? null,
+)
+
+/** 执行中每 10s 推进一次「耗时 / 时间轴现在标」，终态后停止（不留空转定时器） */
+const now = ref(Date.now())
+let nowTimer: number | undefined
+watch(
+  active,
+  (a) => {
+    now.value = Date.now()
+    if (a && nowTimer === undefined) {
+      nowTimer = window.setInterval(() => {
+        now.value = Date.now()
+      }, 10000)
+    } else if (!a && nowTimer !== undefined) {
+      window.clearInterval(nowTimer)
+      nowTimer = undefined
+    }
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  if (nowTimer !== undefined) window.clearInterval(nowTimer)
+})
+
+// 日志面板与 Tab 联动：只在「成本·日志」Tab 打开时拉取与轮询（showLog 同时是轮询开关）
+watch(tab, (t) => {
+  if (t === 'cost' && !showLog.value) toggleLog()
+  else if (t !== 'cost' && showLog.value) toggleLog()
+})
+
+/** 同一步骤再点一次 → 回到概览 */
+function pickStep(id: number) {
+  selectedStepId.value = selectedStepId.value === id ? null : id
+  if (selectedStepId.value !== null) revealBoard()
+}
+
+/**
+ * 闸门折叠：进镜头工作台时把闸门压成一条，把视口整个让给工作台。
+ * 闸门换步后自动恢复展开（避免用户没看到新闸门内容就点了批准）。
+ */
+const gateMin = ref(false)
+const gateHasBoard = computed(
+  () => !!gateStep.value && u.WB_ACTIONS.has(gateStep.value.actionKey),
+)
+watch(
+  () => gateStep.value?.stepKey,
+  () => {
+    gateMin.value = false
+  },
+)
+
+/** 闸门 → 直接打开该步的镜头工作台（省掉「右栏找行 → 点击」两步） */
+function openGateBoard() {
+  if (!gateStep.value) return
+  selectedStepId.value = gateStep.value.id
+  gateMin.value = true
+  revealBoard()
+}
+
+/** 切到工作台后把左栏顶到视口（内容在闸门/时间轴下方时不用自己再找） */
+function revealBoard() {
+  void nextTick(() => {
+    document
+      .querySelector('.rd-left')
+      ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  })
+}
+
+function openLog() {
+  tab.value = 'cost'
+  // 已在成本 Tab 时 watch 不会触发，这里补一次（showLog 同时是轮询开关）
+  if (!showLog.value) toggleLog()
+}
+
+// ===== 顶栏摘要（全部来自 run 实态，无值不占位） =====
+const headDuration = computed(() => {
+  const r = run.value
+  // 墙钟耗时：summary.durationMs 由调度器按最后一次 tick 计时，不能代表整轮运行
+  const ms = r?.startedAt ? (r.completedAt ?? now.value) - r.startedAt : null
+  return ms === null ? '' : fmtSpan(ms)
+})
+const headCost = computed(() =>
+  costUsage.value ? fmtCost(costUsage.value.totals.cost) : '',
+)
+const waitingCount = computed(
+  () => steps.value.filter((s) => s.status === 'waiting_input').length,
+)
 </script>
 
 <template>
-  <div>
-    <div class="page-h">
-      <RouterLink :to="`/projects/${run?.projectId ?? ''}`" class="back">
-        <Icon name="arrow-left" :size="14" /> 项目
-      </RouterLink>
-      <h1>Run #{{ runId }}</h1>
-      <span v-if="run" class="badge" :class="run.status">{{
-        runStatus(run.status).text
-      }}</span>
-      <span v-if="run" class="sub">{{ tplName(run.templateKey) }}</span>
-      <span v-if="snapshot" class="badge skip" :title="snapshotTip(snapshot)"
-        >快照 v{{ snapshot.rv }}</span
+  <div class="rd" :class="{ 'has-gate': !!gateStep }">
+    <div class="rd-h">
+      <RouterLink
+        :to="`/projects/${run?.projectId ?? ''}`"
+        class="back"
+        title="返回项目"
+        aria-label="返回项目"
       >
-      <span v-if="run?.summary?.durationMs" class="sub muted">{{
-        fmtMs(run.summary.durationMs)
-      }}</span>
-      <div style="margin-left: auto; display: flex; gap: 8px">
+        <Icon name="arrow-left" :size="14" />
+      </RouterLink>
+
+      <div class="ttl">
+        <h1>
+          Run #{{ runId }}
+          <span v-if="run" class="badge" :class="run.status">{{
+            runStatus(run.status).text
+          }}</span>
+          <span
+            v-if="waitingCount"
+            class="badge waiting_input"
+            :title="`${waitingCount} 步等待人工审阅`"
+            >{{ waitingCount }} 步待审阅</span
+          >
+          <span
+            v-if="snapshot"
+            class="badge skip"
+            :title="snapshotTip(snapshot)"
+            >快照 v{{ snapshot.rv }}</span
+          >
+        </h1>
+        <div v-if="run" class="sub">
+          <span>{{ tplName(run.templateKey) }}</span>
+          <template v-if="steps.length">
+            <i>|</i><span class="mono">{{ steps.length }} 步</span>
+          </template>
+          <template v-if="headDuration">
+            <i>|</i><span class="mono">{{ headDuration }}</span>
+          </template>
+          <template v-if="headCost">
+            <i>|</i><span class="mono">{{ headCost }}</span>
+          </template>
+          <template v-if="run.completedAt">
+            <i>|</i><span>{{ fmtTime(run.completedAt) }} 结束</span>
+          </template>
+        </div>
+      </div>
+
+      <div class="acts">
         <button
           class="btn"
           title="在流水线画布中查看（节点状态 / 闸门 / 任务 / 产物，可就地操作）"
@@ -119,6 +237,30 @@ const {
         >
           <Icon name="flow" :size="14" /> 画布视图
         </button>
+        <button class="btn" title="跳到「成本·日志」" @click="openLog">
+          <Icon name="doc" :size="14" /> 运行日志
+        </button>
+        <button
+          v-if="canDelete"
+          class="btn danger icon"
+          :disabled="busy"
+          title="删除运行记录（产物素材与成本记录保留）"
+          aria-label="删除运行记录"
+          @click="deleteRun"
+        >
+          <Icon name="trash" :size="14" />
+        </button>
+
+        <span class="sep" />
+
+        <RouterLink
+          v-if="canResume && creationSessionId"
+          class="btn"
+          :to="`/create/${creationSessionId}`"
+          title="查看发起该运行的轻松创作会话（完整方案 / 对话 / 供应商核验）"
+        >
+          轻松创作会话
+        </RouterLink>
         <button
           v-if="canCancel"
           class="btn danger"
@@ -127,40 +269,22 @@ const {
         >
           取消运行
         </button>
-        <template v-if="canResume">
-          <button class="btn primary" :disabled="busy" @click="resumeRun">
-            <Icon name="refresh" :size="14" /> 断点续跑
-          </button>
-          <!-- 轻松创作 run：续跑已可就地完成（含受理状态不明任务时弹窗确认成本后重发）；会话入口降为次要（查看完整方案/对话/供应商核验） -->
-          <RouterLink
-            v-if="u.creationSessionId.value"
-            class="btn"
-            :to="`/create/${u.creationSessionId.value}`"
-            title="查看发起该运行的轻松创作会话（完整方案 / 对话 / 供应商核验）"
-          >
-            去轻松创作会话
-          </RouterLink>
-        </template>
         <button
-          class="btn"
+          v-else-if="canResume"
+          class="btn primary"
+          :disabled="busy"
+          @click="resumeRun"
+        >
+          <Icon name="refresh" :size="14" /> 断点续跑
+        </button>
+        <button
+          v-else-if="canDelete"
+          class="btn primary"
           :disabled="!runAssets.length"
           title="选择产物打包下载"
           @click="showExport = true"
         >
           <Icon name="download" :size="14" /> 导出发布包
-        </button>
-        <button class="btn" @click="toggleLog">
-          <Icon :name="showLog ? 'x' : 'doc'" :size="14" />
-          {{ showLog ? '隐藏日志' : '运行日志' }}
-        </button>
-        <button
-          v-if="canDelete"
-          class="btn danger"
-          :disabled="busy"
-          title="删除运行记录（产物素材与成本记录保留）"
-          @click="deleteRun"
-        >
-          <Icon name="trash" :size="14" /> 删除运行
         </button>
       </div>
     </div>
@@ -169,105 +293,93 @@ const {
     <div v-if="notice" class="notice-box">
       <Icon name="check" :size="12" /> {{ notice }}
     </div>
+    <div v-if="run?.error" class="errbar">
+      <span class="eb-t"><Icon name="alert" :size="12" /> 失败原因</span>
+      <span class="eb-x">{{ run.error }}</span>
+    </div>
+    <div v-if="parallelHint && !gateStep" class="phint">
+      <Icon name="refresh" :size="13" /> {{ parallelHint }}（引擎并发上限 2）
+    </div>
+
     <div v-if="!run" class="empty">{{ err || '加载中…' }}</div>
 
-    <template v-if="run">
-      <div v-if="run.error" class="errbox">{{ run.error }}</div>
-
-      <!-- 完成态「下一步建议」：模板 next 声明的下游模板，点击一键接力 -->
-      <div v-if="nextOptions.length" class="nextbar panel">
-        <span class="nb-t"><Icon name="sparkles" :size="13" /> 下一步建议</span>
-        <button
-          v-for="t in nextOptions"
-          :key="t.key"
-          type="button"
-          class="nb-chip"
-          @click="openRelay(t.key)"
+    <!-- 闸门审阅（弹窗保留，触发条件不变）；包一层限高容器，矮屏不吞掉正文 -->
+    <template v-if="gateStep">
+      <div v-if="!gateMin" class="gatewrap">
+        <GateDialog
+          :step-title="gateStep.title"
+          :message="gateMessage"
+          :artifact-text="gateText || undefined"
+          :artifact-name="gateTextName"
+          :skip-label="gateSkipLabel"
+          :busy="busy"
+          :run-id="runId"
+          :step-key="gateStep.stepKey"
+          :shots="gateShots"
+          @decided="decide"
         >
-          去「{{ t.name }}」<Icon
-            name="chevron-right"
-            :size="11"
-            :stroke-width="2.2"
-          />
-        </button>
+          <!-- 闸门直接开工作台：不必先去右栏 13 行里找出这一步 -->
+          <template #head-actions>
+            <button
+              v-if="gateHasBoard"
+              class="btn sm gateboard"
+              title="打开该步镜头工作台（单张重出 / 改时长 / 换版本）"
+              @click="openGateBoard"
+            >
+              <Icon name="sliders" :size="12" /> 镜头工作台
+            </button>
+          </template>
+        </GateDialog>
       </div>
 
-      <!-- 闸门审阅 -->
-      <div v-if="parallelHint && !gateStep" class="phint">
-        <Icon name="refresh" :size="13" /> {{ parallelHint }}（引擎并发上限 2）
-      </div>
-      <GateDialog
-        v-if="gateStep"
-        :step-title="gateStep.title"
-        :message="gateMessage"
-        :artifact-text="gateText || undefined"
-        :artifact-name="gateTextName"
-        :skip-label="gateSkipLabel"
-        :busy="busy"
-        :run-id="runId"
-        :step-key="gateStep.stepKey"
-        :shots="gateShots"
-        @decided="decide"
-      />
-
-      <div class="cols">
-        <!-- 步骤时间线 -->
-        <RunTimeline :u="u" :e="e" />
-
-        <!-- 右栏：日志 + 任务 -->
-        <div class="right">
-          <RunLogPanel :u="u" />
-
-          <TaskPanel
-            v-if="hasTasks"
-            :run-id="runId"
-            :active="active"
-            :is-creation="u.isCreationRun.value"
-            class="tpanel-wrap"
-            @changed="loadDetail()"
-            @err="err = $event"
-          />
-
-          <RunParamsPanel
-            v-if="run"
-            :run="run"
-            :action-keys="steps.map((s) => s.actionKey)"
-            @changed="loadDetail()"
-          />
-
-          <RunCostPanel :e="e" />
-
-          <RunExportsPanel :e="e" />
-
-          <!-- 质量核验（只读）：成片客观测量 + 一致性 + 交付就绪判定；无成片时自动隐藏 -->
-          <RunQcPanel :run-id="runId" />
-
-          <!-- 审片问题单：定位/派修/同项复检；无成片且无历史问题时自动隐藏 -->
-          <RunFindingsPanel
-            :run-id="runId"
-            :project-id="run?.projectId ?? 0"
-            :refresh-token="run?.updatedAt ?? 0"
-          />
-
-          <!-- 交付包认证（只读）：编辑交换包结构/时长/媒体/字幕一致性 + 交付可信四态；无交付包时自动隐藏 -->
-          <RunDeliveryCertPanel :run-id="runId" />
-
-          <!-- 质量评分（R01 基线）：四维雷达图 + 权重调整 + 元数据；不调用付费模型 -->
-          <QualityScorePanel :run-id="runId" :episode-idx="run.batchSeq ?? 0" />
-
-          <!-- 质量修复（R06 闭环）：修复提案 → 批准 → 执行 → 采纳/拒绝；不调用付费模型 -->
-          <RepairPanel :run-id="runId" :episode-idx="run.batchSeq ?? 0" />
-
-          <!-- 质量门禁：五阶段流水线检查 + 问题清单 + 豁免操作 -->
-          <QualityGatePanel :run-id="runId" :episode-idx="run.batchSeq ?? 0" />
-
-          <!-- 逐出镜实体一致性：分层参考链路的评分回显与手动评价（POST 会产生供应商费用） -->
-          <CharacterConsistencyPanel :run-id="runId" />
-
-          <RunPubsPanel v-if="showPubsPanel" :e="e" />
-        </div>
+      <!-- 折叠态：闸门压成一条，视口整个让给工作台 -->
+      <div v-else class="gatemini">
+        <Icon name="alert" :size="13" class="gi" />
+        <b>人工闸门 · {{ gateStep.title }}</b>
+        <span class="gmdim">已收起，先在下方工作台改镜头，改完再回来审批</span>
+        <button class="btn sm" @click="gateMin = false">展开审阅</button>
       </div>
     </template>
+
+    <div v-if="run" class="rd-body">
+      <!-- 左栏：概览（舞台 / 时间轴 / 产物墙）或选中步骤的完整工作台 -->
+      <div class="rd-left">
+        <template v-if="selectedStep">
+          <div class="stepview-h">
+            <button
+              type="button"
+              class="linkback"
+              @click="selectedStepId = null"
+            >
+              <Icon name="arrow-left" :size="13" /> 返回概览
+            </button>
+            <span class="dim"
+              >第 {{ selectedStep.seq + 1 }} 步 · {{ selectedStep.title }}</span
+            >
+          </div>
+          <div class="panel stepview">
+            <RunStepCard :s="selectedStep" :u="u" :e="e" />
+          </div>
+        </template>
+        <template v-else>
+          <RunStage :u="u" :e="e" :now="now" />
+          <RunGantt :steps="steps" :now="now" />
+          <RunAssetWall :assets="runAssets" />
+        </template>
+      </div>
+
+      <!-- 右栏：Inspector（KPI + 五个 Tab） -->
+      <RunInspector
+        :u="u"
+        :e="e"
+        :tab="tab"
+        :selected-step-id="selectedStepId"
+        :now="now"
+        @update:tab="tab = $event"
+        @select-step="pickStep"
+        @open-relay="openRelay"
+      />
+    </div>
 
     <!-- 单 run 导出向导 / 标记发布 -->
     <ExportWizardModal
@@ -326,126 +438,293 @@ const {
 </template>
 
 <style scoped>
-.errbox {
-  background: var(--bad-weak);
-  color: var(--bad);
-  border-radius: 8px;
-  padding: 10px 14px;
-  font-size: 13px;
-  margin-bottom: 14px;
-  word-break: break-all;
-}
-
-/* 并行执行提示条 */
-.phint {
+/*
+ * 整页自然滚动（不锁 100% 高度）：
+ * 笔记本可视高度只有 600~700px，锁高后「闸门 + 头部」一占，左右两栏只能各剩一条缝，
+ * 舞台还会被 flex 压扁到看不见内容。改为整页滚动 + 右栏吸顶（矮屏自动不吸）。
+ */
+.rd {
   display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  color: var(--run);
-  background: var(--run-weak);
-  border: 1px solid rgb(129 140 248 / 22%);
-  border-radius: 8px;
-  padding: 6px 12px;
-  margin-bottom: 12px;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
 }
 
-/* 并行执行提示条 */
-.phint {
+.rd-h {
   display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  color: var(--run);
-  background: var(--run-weak);
-  border: 1px solid rgb(129 140 248 / 22%);
-  border-radius: 8px;
-  padding: 6px 12px;
-  margin-bottom: 12px;
+  align-items: flex-start;
+  gap: 12px;
+  flex: none;
 }
 
-/* 完成态「下一步建议」接力条（模板元数据 next 声明） */
-.nextbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 12px;
-  margin-bottom: 12px;
-}
-
-.nb-t {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-2);
-}
-
-.nb-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  border: 1px solid rgb(99 102 241 / 26%);
-  background: var(--accent-weak);
-  color: var(--accent);
-  border-radius: 999px;
-  padding: 3px 11px;
-  font-size: 12.5px;
-  font-family: inherit;
-  cursor: pointer;
-  transition:
-    border-color 0.15s,
-    background 0.15s;
-}
-
-.nb-chip:hover {
-  border-color: rgb(99 102 241 / 45%);
-  background: rgb(99 102 241 / 24%);
-}
-
-.cols {
+.rd-body {
   display: grid;
-  /* minmax(0,…)：避免右栏任务长 prompt（nowrap）经 auto min 撑破轨道致整页横滚（实弹修复） */
-  grid-template-columns: minmax(0, 1fr) 400px;
+  grid-template-columns: minmax(0, 1fr) 452px;
   gap: 16px;
   align-items: start;
 }
 
-.right {
+.rd-left {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  position: sticky;
-  top: 16px;
+  gap: 12px;
+  min-width: 0;
+}
+
+.rd-left > * {
+  flex: none;
+}
+
+/* 闸门限高：极矮屏上它内部滚动，不把正文挤到屏外 */
+.gatewrap {
+  max-height: 72vh;
+  overflow-y: auto;
+  flex: none;
+}
+
+/* 闸门里的旁路入口：与审批动作用高亮色区分，不被当成第五个审批按钮 */
+.gateboard {
+  color: var(--accent-h);
+  border-color: rgb(139 92 246 / 42%);
+}
+
+/* 折叠态闸门：一行高，工作台直接落在首屏 */
+.gatemini {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  border: 1px solid rgb(245 158 11 / 26%);
+  border-radius: var(--radius);
+  background: rgb(245 158 11 / 8%);
+}
+
+.gatemini .gi {
+  flex: none;
+  color: var(--warn);
+}
+
+.gmdim {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gatemini .btn {
+  margin-left: auto;
+  flex: none;
+}
+
+/*
+ * 矮屏：头部吸顶，滚到产物/步骤时仍能「返回 / 取消运行」。
+ * 有闸门时不吸顶——否则闸门自己的标题栏和审批按钮会被头部盖住。
+ */
+@media (max-height: 820px) {
+  .rd-h {
+    position: sticky;
+    /* 抵消 .main 上 padding（22px）：sticky 基准在内容框，留 0 时头部上方会透出滚动内容 */
+    top: -22px;
+    z-index: 3;
+    padding-bottom: 4px;
+    background: rgb(10 14 25 / 94%);
+    backdrop-filter: blur(6px);
+  }
+
+  .rd.has-gate .rd-h {
+    position: static;
+  }
+}
+
+.rd-h .back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-top: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  flex: none;
+}
+
+.rd-h .back:hover {
+  background: var(--hover);
+  color: #fff;
+}
+
+.ttl {
+  min-width: 0;
+  flex: 1;
+}
+
+.ttl h1 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.ttl .sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.ttl .sub i {
+  font-style: normal;
+  opacity: 0.5;
+}
+
+.acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.btn.icon {
+  padding: 5px 7px;
+}
+
+.sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 2px;
+}
+
+.errbar {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  flex: none;
+  background: var(--bad-weak);
+  border: 1px solid rgb(248 113 113 / 22%);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--bad);
+  word-break: break-all;
+}
+
+.eb-t {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  flex: none;
+}
+
+.eb-x {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  opacity: 0.92;
 }
 
 .notice-box {
   display: flex;
   align-items: center;
   gap: 7px;
+  flex: none;
   background: var(--ok-weak);
   color: var(--ok);
   border-radius: 8px;
   padding: 8px 12px;
   font-size: 12.5px;
-  margin-bottom: 12px;
   word-break: break-all;
 }
 
-.tpanel-wrap {
-  max-height: 360px;
-  overflow-y: auto;
+/* 并行执行提示条 */
+.phint {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  font-size: 12px;
+  color: var(--run);
+  background: var(--run-weak);
+  border: 1px solid rgb(129 140 248 / 22%);
+  border-radius: 8px;
+  padding: 6px 12px;
 }
 
-@media (max-width: 1080px) {
-  .cols {
+.stepview-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.linkback {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px 3px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.linkback:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.dim {
+  font-size: 11.5px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stepview {
+  padding: 14px 16px;
+}
+
+@media (max-width: 1400px) {
+  .rd-body {
+    grid-template-columns: minmax(0, 1fr) 408px;
+  }
+}
+
+@media (max-width: 1200px) {
+  .rd-body {
+    grid-template-columns: minmax(0, 1fr) 372px;
+    gap: 12px;
+  }
+}
+
+/* 窄屏：两栏堆叠（单列自然高度，右栏跟随页面滚） */
+@media (max-width: 1100px) {
+  .rd-body {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .right {
-    position: static;
+  .acts {
+    justify-content: flex-start;
   }
 }
 </style>

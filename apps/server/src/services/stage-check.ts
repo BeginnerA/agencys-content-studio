@@ -524,15 +524,17 @@ const CHECKERS: StageChecker[] = [
 const STAGE_ORDER: Stage[] = ['outline', 'episode', 'scene', 'dialogue', 'final']
 
 /**
- * Run all five stages sequentially for a given run and episode.
- * Returns the gate status for every stage.
+ * Run the given stages sequentially for a run and episode (defaults to all five).
+ * Callers that know which stages have a checkable object (see stage-applicability)
+ * pass a narrower list so unrelated stages are neither checked nor persisted.
  */
 export async function runAllStages(
   runId: number,
   episodeIdx: number,
+  stages: readonly Stage[] = STAGE_ORDER,
 ): Promise<GateStatus[]> {
   const results: GateStatus[] = []
-  for (const stage of STAGE_ORDER) {
+  for (const stage of stages) {
     const gate = await runStage(runId, episodeIdx, stage)
     results.push(gate)
   }

@@ -2,6 +2,35 @@
 import { skipReasonText } from '../../lib/format'
 import type { RunStep } from '../../lib/types'
 
+/** 详情页 Tab（视图层分组，不改变任何面板内部实现） */
+export type RunTabKey = 'steps' | 'qc' | 'ship' | 'cost' | 'params'
+
+/** 步骤耗时：已完成取实耗，执行中取到 now，未开始/未结束为 null */
+export function stepDurationMs(s: RunStep, now = Date.now()): number | null {
+  if (!s.startedAt) return null
+  const end = s.completedAt ?? (s.status === 'running' ? now : null)
+  if (end === null) return null
+  return Math.max(0, end - s.startedAt)
+}
+
+/** 长耗时展示：1h08m / 6m55s / 12s（fmtMs 只适合秒级以下） */
+export function fmtSpan(ms: number | null): string {
+  if (ms === null) return '—'
+  const total = Math.round(ms / 1000)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const sec = total % 60
+  if (h) return `${h}h${String(m).padStart(2, '0')}m`
+  if (m) return `${m}m${String(sec).padStart(2, '0')}s`
+  return `${sec}s`
+}
+
+/** HH:MM（时间轴端点标签，避免 fmtTime 的全日期噪声） */
+export function fmtHm(ms: number): string {
+  const d = new Date(ms)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
 // ===== 步骤块渲染辅助 =====
 export function nodeClass(s: RunStep): string {
   if (s.status === 'running') return 'running'
