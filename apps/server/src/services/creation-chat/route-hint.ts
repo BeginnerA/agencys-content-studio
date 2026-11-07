@@ -6,6 +6,7 @@
  * 仅当用户意图明显越出轻内容能力（整本小说改编 / 连载 / 多角色短剧质感 / 视频反推 / 现成素材拼片 / 超总时长上限单条）时，
  * 产出一条**人话方向建议**（Tier B 非阻断），前端渲染为方案卡上的「更合适的选择」提示条，
  * 一键引导至毕业通道或专业端建项目。命中不了信号返回 null——不猜、不打扰。
+ * 反推类信号带「已完成」闸：本次方案已按参考反推产出（视频 shots 标 reverse / 已交付图片反推）时不再建议反推。
  *
  * 原 spec 的机制差异（已按实态修正）：routeHint 由服务端确定性派生而非 LLM 产出，
  * 故不注入钱路径提示词、不改 planningReplySchema；routeHint 存进 assistant 方案消息 payload，
@@ -53,6 +54,16 @@ export function wantsReverseIntent(text: string): boolean {
   return includes(text, ...REVERSE_INTENT_WORDS)
 }
 
+/** 本方案是否已从参考视频反推产出（shots 由服务端权威标 source:'reverse'）——反推已完成，不再建议「先去反推」。 */
+function reversedFromVideo(plan: CreationPlan | null): boolean {
+  return !!plan?.shots.some((s) => s.source === 'reverse')
+}
+
+/** 本方案是否已随交付图片反推产物（plan.imageAnalysis 由服务端写入）——同上，避免建议去执行刚完成的事。 */
+function reversedFromImage(plan: CreationPlan | null): boolean {
+  return (plan?.imageAnalysis?.length ?? 0) > 0
+}
+
 /** 是否有「明确长于轻松成片总时长上限」诉求（上限真源 = contract PLAN_DURATION_MAX（放宽上限时自动同步），防误路由上限内请求）。 */
 function wantsLongerThanCap(text: string): boolean {
   let maxSec = 0
@@ -97,11 +108,12 @@ function detect(input: RouteSignalInput): { target: string; reason: string } | n
     return { target: 'mengbao-episode', reason: '多角色短剧质感（定妆照、逐句配音、背景音乐）是专业链能力，升级专业单集成片即可点亮' }
   }
   // 4 视频反推：已采纳内容解析参考 + vision 可用 + 想要同款 → 反推分镜（→ video-reverse）
-  if (input.hasVideoContentRef && input.hasVision && wantsReverseIntent(t)) {
+  // 本次方案已按参考视频反推（shots 标 reverse）时不再建议：反推已在本次交付中完成，再建议等于否定刚给出的方案。
+  if (input.hasVideoContentRef && input.hasVision && wantsReverseIntent(t) && !reversedFromVideo(input.plan)) {
     return { target: 'video-reverse', reason: '你上传了参考视频并想要同款成片，先反推分镜与脚本再产出，比单条轻成片更贴近原作' }
   }
   // 5 图片反推：已采纳图片参考 + vision 可用 + 反推措辞 → 专业图片反推链（含文案包；对话内已可反推提示词，此处为完整包路线建议）
-  if (input.hasImageRef && input.hasVision && wantsReverseIntent(t)) {
+  if (input.hasImageRef && input.hasVision && wantsReverseIntent(t) && !reversedFromImage(input.plan)) {
     return { target: 'image-reverse', reason: '你上传了参考图并想反推，专业图片反推链可逐图产出可投产提示词与发布文案包，比对话内反推更完整' }
   }
   // 6 现成素材拼片：强混剪词或「图片参考 + 图类词 + 合成句式」弱词 → 专业混剪链（以原素材为画面，不重新生成）；先于超时长——「3 分钟相册」不得误路由 video-plan

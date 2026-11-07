@@ -7,7 +7,7 @@
  *
  * 断言聚焦本交付契约：
  *   - 四类越界信号（连载/多角色短剧质感/视频反推/超总时长上限单条）各命中对应专业模板，无信号返 null；
- *   - vision 缺失时反推类建议不产出（沿用此前不降级）；
+ *   - vision 缺失时反推类建议不产出（沿用此前不降级）；反推已完成（方案 shots 标 reverse / 已交付图片反推）不再重复建议；
  *   - sanitize 白名单收口：越界/批准链/不存在模板/空理由一律丢弃，label 按真源回填，reason 截断 ≤80；
  *   - 优先级：连载信号高于质感信号；
  *   - 目标模板在位非批准链；routeHint 结构上不可能进 plan（strict 拒键）→ 不进 planHash（改建议不作废方案）。
@@ -53,6 +53,12 @@ async function main(): Promise<void> {
       check(deriveRouteHint({ ...base, userText: '两个孩子对手戏，要定妆照和背景音乐' })?.target === 'mengbao-episode', '多角色短剧质感（对手戏/定妆/BGM）→ mengbao-episode')
       check(deriveRouteHint({ ...base, userText: '想要逐句配音、角色形象一致' })?.target === 'mengbao-episode', '逐句配音/形象一致 → mengbao-episode')
       check(deriveRouteHint({ ...base, userText: '帮我反推这个视频的分镜，做同款视频', hasVideoContentRef: true, hasVision: true })?.target === 'video-reverse', '视频反推（有内容参考+vision）→ video-reverse')
+      // 本次方案已按参考反推产出时不得再建议「先去反推」——否则方案卡等于否定刚交付的成片（实弹：反推完仍提示去用视频反推）
+      const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+      const reversedPlan = creationPlanSchema.parse({ ...makePlan(), shots: makePlan().shots.map((s) => ({ ...s, source: 'reverse' })) })
+      check(deriveRouteHint({ ...base, plan: reversedPlan, userText: '帮我反推这个视频的分镜，做同款视频', hasVideoContentRef: true, hasVision: true }) === null, '方案分镜已按参考视频反推（shots 标 reverse）→ 不再建议视频反推')
+      const imageReversedPlan = creationPlanSchema.parse({ ...makePlan(), imageAnalysis: [{ assetId: 11, name: '参考图.jpg', imagePrompt: 'a young escort', palette: [] }] })
+      check(deriveRouteHint({ ...base, plan: imageReversedPlan, userText: '帮我反推这张图的提示词', hasImageRef: true, hasVision: true }) === null, '图片反推产物已随方案交付 → 不再建议图片反推（同律）')
       check(deriveRouteHint({ ...base, userText: '这条要 120 秒' })?.target === 'video-plan', '超总时长上限单条（120 秒）→ video-plan')
       check(deriveRouteHint({ ...base, userText: '做一个 3 分钟的长片' })?.target === 'video-plan', '超总时长上限单条（3 分钟）→ video-plan')
       // 放宽后再验：旧上限 90s 已入轻创作能力区，不得再误路由（防 route-hint 阈值与契约上限漂移）

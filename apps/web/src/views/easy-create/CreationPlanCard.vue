@@ -21,6 +21,13 @@ const est = computed(() => pf.value?.estimate ?? null)
 // 已采纳参考素材（来自服务端编译的 plan.refs）
 const refs = computed(() => plan.value?.refs ?? [])
 
+// 本次分镜是否由参考视频反推产出（服务端权威标 source:'reverse'）
+const reversedFromVideo = computed(() =>
+  (plan.value?.shots ?? []).some((s) => s.source === 'reverse'),
+)
+const reversedFromImage = computed(
+  () => (plan.value?.imageAnalysis?.length ?? 0) > 0,
+)
 // 载体路由建议：取最新一条 plan 消息 payload 的 routeHint（服务端确定性派生，无建议=无此键）
 const routeHint = computed(() => {
   const msgs = detail.value?.messages ?? []
@@ -29,6 +36,15 @@ const routeHint = computed(() => {
     if (p?.kind === 'plan') return p.routeHint ?? null
   }
   return null
+})
+
+// 已完成的反推不再显示「去做反推」建议：兼容修复前落库的历史消息 payload（服务端新方案已不再派生该建议）
+const visibleRouteHint = computed(() => {
+  const h = routeHint.value
+  if (!h) return null
+  if (h.target === 'video-reverse' && reversedFromVideo.value) return null
+  if (h.target === 'image-reverse' && reversedFromImage.value) return null
+  return h
 })
 
 const modeText = computed(() =>
@@ -158,7 +174,7 @@ async function onConfirm(): Promise<void> {
       </span>
     </div>
 
-    <CreationRouteHint v-if="routeHint" :hint="routeHint" />
+    <CreationRouteHint v-if="visibleRouteHint" :hint="visibleRouteHint" />
 
     <CreationDialogueCast
       v-if="plan.performance === 'dialogue' && plan"
@@ -271,6 +287,7 @@ async function onConfirm(): Promise<void> {
     <PlanRefsAnalysis
       v-if="plan.refsAnalysis?.length"
       :entries="plan.refsAnalysis"
+      :reversed="reversedFromVideo"
     />
 
     <!-- 图片反推产物已改到对话流随消息直接渲染（见 ConversationPanel），方案卡不再重复展示 -->

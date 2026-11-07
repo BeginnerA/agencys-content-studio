@@ -7,6 +7,8 @@
  * 反推初稿：反推意图（措辞真源与 route-hint 同源）+ 已有解析产物时，用现成 `video-storyboard.md` 提示词
  *   把时间轴转成分镜初稿喂进规划上下文；规划产出后服务端给全部 shots 权威标 `source:'reverse'`
  *   （整条成片基于反推初稿，逐镜归属不可靠故不逐镜猜）。
+ * 事实块：把实测时长/场景段数/人声/初稿镜数与体裁纪律注入规划上下文，并给用户可见摘要——防止说明文案
+ *   把关键帧数当场景段数、给虚构剧情贴错体裁（正文与解析卡必须同源一致）。
  * 本模块零网络零计费（模型调用与记账在 planning.ts 接线处）；新信号/新界须同步 probe-m58 断言。
  */
 import type { VideoAnalysisOutcome } from '../../pipeline/actions/video-analyze'
@@ -110,6 +112,35 @@ export function renderStoryboardDraft(shots: StoryboardDraftShot[]): string {
     return parts.join(' ｜ ')
   })
   return lines.join('\n')
+}
+
+/**
+ * 参考反推事实块（系统实测，纯函数，探针直测）：把解析产物的真实时长 / 场景段数 / 人声状态 / 初稿镜数
+ * 原样报给规划模型，并锁定两条纪律——说明文案只能引用这里的实测数字（关键帧数量不是场景段数），
+ * genre 按内容本体选择（剧情/叙事/漫改/特效选 story，知识讲解选 science，商品介绍选 product）。
+ */
+export function renderReverseFacts(analyses: RefsAnalysisEntry[], draftShots: StoryboardDraftShot[] | null): string {
+  const rows = analyses.map((a) => {
+    const trunc = [
+      a.truncated?.scenes ? `场景超过展示上限，仅列前 ${a.scenes.length} 段` : '',
+      a.truncated?.transcript ? '转写已截断' : '',
+    ].filter(Boolean)
+    return `- ${a.name}：时长 ${a.duration}s · ${a.scenes.length} 段场景 · ${a.transcribed ? '检出声轨人声' : '未识别人声'}${trunc.length ? `（${trunc.join('；')}）` : ''}`
+  })
+  return [
+    '【参考视频实测事实（系统自动核算，不得改写）】',
+    ...rows,
+    draftShots ? `反推分镜初稿：${draftShots.length} 镜（已作为 shots 蓝本）` : '反推分镜初稿：本轮未产出（方案按时间轴摘要规划）',
+    '事实纪律：方案说明与脚本只可引用上述实测数字；关键帧数量不是场景段数，不得混用或另行编造。',
+    '体裁纪律：genre 按内容本体选择——剧情/叙事/漫改/特效短片选 story，知识讲解选 science，商品介绍选 product；虚构剧情不得标成「科普演示」等与内容不符的体裁。',
+  ].join('\n')
+}
+
+/** 参考反推事实摘要（一条，附在方案说明尾部，用户可见）：数字与 plan.refsAnalysis 同源，正文不再与解析卡自相矛盾。 */
+export function renderReverseFactsLine(analyses: RefsAnalysisEntry[], draftShots: StoryboardDraftShot[] | null): string {
+  const shown = analyses.slice(0, 3).map((a) => `${a.name.slice(0, 40)} ${a.duration}s · ${a.scenes.length} 段场景 · ${a.transcribed ? '含人声' : '无人声'}`)
+  const more = analyses.length > 3 ? `；等 ${analyses.length} 个参考视频` : ''
+  return `参考视频实测：${shown.join('；')}${more}${draftShots ? `；反推分镜 ${draftShots.length} 镜` : ''}。`
 }
 
 /**

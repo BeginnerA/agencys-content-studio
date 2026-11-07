@@ -18,7 +18,7 @@ import { resolveAttachmentRefs, MAX_REFS } from './attachments'
 import { preflightPlan, requiredEndpoint } from './preflight'
 import { projectMetaPrompt, renderMetaNotes, resolveDefaultTemplateKey, sanitizeProjectMeta } from './project-meta'
 import { deriveRouteHint, wantsReverseIntent, wantsPhotoMontage } from './route-hint'
-import { normalizeRefsAnalysis, normalizeImageAnalysis, parseStoryboardDraft, renderStoryboardDraft, renderImageReverseBrief } from './refs-analysis'
+import { normalizeRefsAnalysis, normalizeImageAnalysis, parseStoryboardDraft, renderStoryboardDraft, renderImageReverseBrief, renderReverseFacts, renderReverseFactsLine, type StoryboardDraftShot } from './refs-analysis'
 import { applyCreationPresets, resolveCreationPresetHint } from './presets'
 import { activeProject, creationDetail, creationWrite, sessionRow } from './store'
 import { beginPlanningProgress, endPlanningProgress, setPlanningPhase } from './planning-progress'
@@ -192,7 +192,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     // 失败/非契约输出：可见说明不静默，方案仍基于时间轴摘要规划；真产出初稿才给 shots 权威标 source:'reverse'。
     // 计费口径沿用参考解析分析期事实（解析/初稿先入账后进预算闸）：creationDetail.planningUsage 自动含本笔。
     let draftNote: ChatMessage | null = null
-    let draftUsed = false
+    let draftShots: StoryboardDraftShot[] | null = null
     if (refComp.analyses.length > 0 && wantsReverseIntent(input.content)) {
       try {
         const draftMessages: ChatMessage[] = [
@@ -208,7 +208,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
         })
         const draft = parseStoryboardDraft(draftResult.content)
         if (draft) {
-          draftUsed = true
+          draftShots = draft
           draftNote = { role: 'system', content: `【反推分镜初稿（来自参考视频解析）】以下初稿由参考视频时间轴反推得出，请以其为 shots 蓝本（画面/景别/运镜/切镜节奏贴近原作），并按本方案契约调整镜头数与总时长、补齐台词与镜头映射；不得加入参考里没有的剧情元素：\n${renderStoryboardDraft(draft)}` }
         } else {
           draftNote = { role: 'system', content: '【反推分镜初稿】本轮未产出（模型输出不符合 storyboard-json 契约）：方案直接基于参考视频时间轴摘要规划，shots 不标反推来源。' }
@@ -217,6 +217,9 @@ export async function sendCreationMessage(id: number, raw: unknown) {
         draftNote = { role: 'system', content: `【反推分镜初稿】生成失败（${err instanceof Error ? err.message : String(err)}）：方案直接基于参考视频时间轴摘要规划，shots 不标反推来源；参考解析摘要仍可用。` }
       }
     }
+    // 参考视频实测事实：把解析产物的真实数字与体裁纪律独立成条注入（不依赖模型从摘要转述），
+    // 并在方案说明尾部追加同源摘要——正文与解析卡数字必须一致（实测把关键帧数当场景段数、给虚构剧情贴错体裁）。
+    const reverseFacts = refComp.analyses.length ? renderReverseFacts(refComp.analyses, draftShots) : null
     setPlanningPhase(id, 'caps')
     const recent = await db.select().from(creationMessages).where(and(eq(creationMessages.sessionId, id), ne(creationMessages.role, 'system'))).orderBy(desc(creationMessages.id)).limit(12)
     // Tier A 能力约束注入：探测当前 video 实例，命中真源表则向 LLM 预先告知合法镜头时长/画幅档位；
@@ -253,6 +256,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
       { role: 'system', content: projectMetaPrompt() },
       ...(presetHint ? [{ role: 'system' as const, content: presetHint }] : []),
       ...refComp.messages,
+      ...(reverseFacts ? [{ role: 'system' as const, content: reverseFacts }] : []),
       ...(draftNote ? [draftNote] : []),
       ...recent.reverse().map((m) => ({ role: m.role === 'user' ? 'user' as const : 'assistant' as const, content: m.content.slice(0, 6000) })),
     ]
@@ -318,6 +322,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
       // 图片反推产物同理服务端权威写/清（无图片反推 → undefined 落库时键自动脱落，老路径零漂移）
       reply.plan.imageAnalysis = refComp.imageAnalyses.length ? refComp.imageAnalyses : undefined
       // 反推初稿来源权威标记——先剥 LLM 自报的同名键再按本轮是否真用初稿统一写/清（整条成片基于反推蓝本，不逐镜猜）
+      const draftUsed = draftShots !== null
       reply.plan.shots = reply.plan.shots.map((s) => {
         const { source: _llmSource, ...rest } = s
         return draftUsed ? { ...rest, source: 'reverse' as const } : rest
@@ -326,6 +331,8 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     // 立项信息归一：不入库 plan（不入 planHash），只写 draft 项目行；回落必可见
     const projectMeta = reply.kind === 'plan' ? sanitizeProjectMeta(reply.project, reply.plan) : null
     if (reply.kind === 'plan' && projectMeta) reply.message = `${reply.message}${renderMetaNotes(projectMeta.notes)}`
+    // 参考视频实测摘要：服务端权威追加（数字与 plan.refsAnalysis 同源），正文不再与解析卡自相矛盾。
+    if (reply.kind === 'plan' && refComp.analyses.length) reply.message = `${reply.message}\n\n${renderReverseFactsLine(refComp.analyses, draftShots)}`
     const pf = reply.kind === 'plan' ? await preflightPlan(claimed.projectId, reply.plan) : null
     // 载体路由：方案产出时由服务端**确定性派生**一条专业链方向建议（零计费、不调模型、绝不改本次执行载体）。
     // 存进方案消息 payload → 天然不进 planHash=hashJson({plan,execution})（改建议不作废已确认方案）；前端在方案卡渲染非阻断提示条。

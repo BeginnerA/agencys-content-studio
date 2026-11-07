@@ -7,8 +7,13 @@ import type { CreationRefsAnalysisEntry } from '../../lib/types'
  * 「参考解析」产物区：把服务端规划期从参考视频实际读到的内容（时间轴场景/可听转写）
  * 显式渲染供用户检视——系统读到了什么、方案依据什么反推，全部可见可核对。
  * 只展示真源字段（截断有标记，缺失不编造）；无解析产物时父级完全不渲染。
+ * reversed=true 表示本次分镜已由该参考反推产出，标题改为「视频反推 · 参考解析」让能力可见。
  */
-defineProps<{ entries: CreationRefsAnalysisEntry[] }>()
+defineProps<{
+  entries: CreationRefsAnalysisEntry[]
+  /** 本次方案分镜已按参考视频反推产出（shots 标 reverse）：标题显式标明「视频反推」，避免误以为只支持图片反推 */
+  reversed?: boolean
+}>()
 
 const open = ref<number[]>([])
 const toggle = (i: number): void => {
@@ -21,9 +26,13 @@ const toggle = (i: number): void => {
 <template>
   <section class="ec-refs-analysis" aria-label="参考视频解析">
     <div class="sh">
-      <Icon name="film" :size="13" /> 参考解析<span class="sh-hint"
-        >系统从参考视频实际读到的内容 · 方案据此约束，不编造</span
-      >
+      <Icon name="film" :size="13" />
+      {{ reversed ? '视频反推 · 参考解析' : '参考解析'
+      }}<span class="sh-hint">{{
+        reversed
+          ? '本次分镜已按参考视频反推 · 以下为系统实测内容'
+          : '系统从参考视频实际读到的内容 · 方案据此约束，不编造'
+      }}</span>
     </div>
     <div v-for="(e, i) in entries" :key="e.assetId" class="ra-item">
       <button

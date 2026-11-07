@@ -1,6 +1,6 @@
 /**
  * 轻松创作参考反推交付探针（轻松创作「参考反推可检视交付」：2b 解析产物编进方案可检视 + 2a 反推分镜初稿）——手动执行：
- *   cd apps/server && npx tsx scripts/probe-m58.ts [--section=schema|normalize|draft|gating|drift|images]
+ *   cd apps/server && npx tsx scripts/probe-m58.ts [--section=schema|normalize|draft|facts|gating|drift|images]
  *
  * 隔离策略：纯函数 + 契约级（normalizeRefsAnalysis/parseStoryboardDraft/wantsReverseIntent/schema），
  *   isolatedEnv('m58', bridge templates+prompts) 即可，零 DB、零网络、零模型调用
@@ -10,6 +10,8 @@
  *   - schema 加法兼容：老方案（无 refsAnalysis/source）逐字通过；条目 strict 拒越界键；上限收口；
  *   - normalize：scenes≤24 / transcript≤2000 超限截断 + 可见标记；缺失留占位不编造；desc 含景别注记；
  *   - draft：storyboard-json 宽松解析（剥围栏/无效拒收/无画面镜丢弃/≤12 镜）；渲染只列实际存在字段；
+ *   - facts：实测事实块/用户可见摘要与 refsAnalysis 逐字同源（时长/场景段数/人声/初稿镜数），
+ *     并锁定关键帧≠场景段数与 genre 语义（叙事/特效不得标科普）；
  *   - gating：反推措辞真源与此前同源（同一措辞两边一致触发）；提示词 video-storyboard.md 真源在位；
  *   - drift：undefined 键 JSON 落库自动脱落（无视频参考老路径逐字零漂移）；解析产物进 plan → 进 planHash
  *     （改解析即改 hash → 旧确认作废重确认，与此前参考变化同律）；LLM 自报 source 键先剥后权威重写。
@@ -23,7 +25,7 @@ import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib
 
 const { cleanup: envCleanup } = isolatedEnv('m58', { bridge: ['templates', 'prompts'] })
 
-const SECTIONS = ['schema', 'normalize', 'draft', 'gating', 'drift', 'images'] as const
+const SECTIONS = ['schema', 'normalize', 'draft', 'facts', 'gating', 'drift', 'images'] as const
 
 /** 最小合法轻方案基线（无新字段——向后兼容对照） */
 function makePlan() {
@@ -73,7 +75,7 @@ async function main(): Promise<void> {
   const checker: Checker = makeChecker(log)
   const check = checker.check
 
-  const { normalizeRefsAnalysis, parseStoryboardDraft, renderStoryboardDraft, normalizeImageAnalysis, renderImageReverseBrief } = await import('../src/services/creation-chat/refs-analysis')
+  const { normalizeRefsAnalysis, parseStoryboardDraft, renderStoryboardDraft, normalizeImageAnalysis, renderImageReverseBrief, renderReverseFacts, renderReverseFactsLine } = await import('../src/services/creation-chat/refs-analysis')
   const { wantsReverseIntent, REVERSE_INTENT_WORDS, deriveRouteHint } = await import('../src/services/creation-chat/route-hint')
 
   const runners: Record<string, () => Promise<void>> = {
@@ -116,6 +118,29 @@ async function main(): Promise<void> {
       const rendered = renderStoryboardDraft(good!)
       check(rendered.includes('大漠孤城') && rendered.includes('（远景 / 推）') && rendered.includes('台词：「风沙起」'), '渲染列出实际存在的字段（画面/景别/运镜/台词）')
       check(!rendered.includes('undefined') && !rendered.includes('（）'), '渲染只列实际存在者——缺失字段不留空壳占位（不编造）')
+    },
+
+    // ================= facts：实测事实块 / 用户可见摘要同源（防正文数字与解析卡打架） =================
+    facts: async () => {
+      const voiced = normalizeRefsAnalysis({ assetId: 7, name: '参考.mp4', outcome: makeOutcome(3, 50) as never })
+      const quiet = normalizeRefsAnalysis({ assetId: 8, name: '无声.mp4', outcome: makeOutcome(2, 0) as never })
+      const shots = [
+        { t0: 0, t1: 1, visual: '镜1' },
+        { t0: 1, t1: 2, visual: '镜2' },
+      ]
+      const block = renderReverseFacts([voiced, quiet], shots)
+      check(block.includes('参考.mp4：时长 45s · 3 段场景 · 检出声轨人声'), '事实块逐条报实测时长/场景段数/人声状态（与 refsAnalysis 同源）')
+      check(block.includes('无声.mp4：时长 45s · 2 段场景 · 未识别人声'), '无人声参考如实标「未识别人声」（不假称含人声）')
+      check(block.includes('反推分镜初稿：2 镜'), '初稿镜数如实入事实块')
+      check(block.includes('关键帧数量不是场景段数'), '事实纪律明示关键帧≠场景段数（防把 8 帧写成 8 段）')
+      check(block.includes('剧情/叙事/漫改/特效短片选 story') && block.includes('知识讲解选 science') && block.includes('商品介绍选 product'), '体裁纪律锁定 genre 语义（虚构叙事/特效不得标科普）')
+      const noDraft = renderReverseFacts([voiced], null)
+      check(noDraft.includes('本轮未产出') && !noDraft.includes('0 镜'), '初稿未产出 → 如实说明，不写「0 镜」误导')
+      const line = renderReverseFactsLine([voiced, quiet], shots)
+      check(line === '参考视频实测：参考.mp4 45s · 3 段场景 · 含人声；无声.mp4 45s · 2 段场景 · 无人声；反推分镜 2 镜。', '用户可见摘要与实测数字逐字同源（正文与解析卡不再自相矛盾）')
+      check(!block.includes('undefined') && !line.includes('undefined'), '事实块/摘要无 undefined 空壳')
+      const many = Array.from({ length: 5 }, (_, i) => normalizeRefsAnalysis({ assetId: 20 + i, name: `参考${i}.mp4`, outcome: makeOutcome(1, 0) as never }))
+      check(renderReverseFactsLine(many, null).includes('等 5 个参考视频'), '摘要最多列 3 条并注明总数（可见文案有界）')
     },
 
     // ================= gating：措辞真源同源 + 提示词模板在位 =================
