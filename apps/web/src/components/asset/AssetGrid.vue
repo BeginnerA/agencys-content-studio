@@ -22,10 +22,18 @@ const props = withDefaults(
     pickable?: boolean
     selectable?: boolean
     checkedIds?: number[]
-    /** 是否开放预览器顶栏「删除」入口；默认 true（本组件唯一宿主=项目资产页需要删除） */
+    /** 是否开放预览器顶栏「删除」入口；默认 true（项目资产页需要删除） */
     removable?: boolean
+    /** 是否显示整卡收藏按钮；只读引用场景（如运行步骤产物）关闭 */
+    showFavorite?: boolean
   }>(),
-  { loading: false, pickable: false, selectable: false, removable: true },
+  {
+    loading: false,
+    pickable: false,
+    selectable: false,
+    removable: true,
+    showFavorite: true,
+  },
 )
 const emit = defineEmits<{
   pick: [asset: Asset]
@@ -122,7 +130,7 @@ function qualityWarn(a: Asset): string | null {
           <Icon name="alert" :size="11" /> {{ qualityWarn(a) }}
         </span>
         <span
-          v-if="!selectable"
+          v-if="!selectable && showFavorite"
           class="fav"
           :class="{ on: a.isFavorite === 1 }"
           role="button"

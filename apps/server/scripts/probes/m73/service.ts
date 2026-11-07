@@ -218,4 +218,64 @@ export async function runService(checker: Checker) {
 
     await cleanupRun()
   })
+
+  // ─── 用户可见文案：建议必须是中文 ─────────────────────────────────────────
+  // 门禁问题会原样显示在运行详情面板，建议文案一旦回落英文就会中英混排。
+  // 用一条无内容版本、无快照、连续性未确认的运行覆盖大纲/分集/分场分支，
+  // 再用种子运行覆盖台词与成片分支。
+
+  await t('runStage: every suggestion is written in Chinese', async () => {
+    await cleanupRun()
+    const { projects, pipelineRuns, contentContinuityRecords } = await import('../../../src/db/schema')
+
+    const [bareProject] = await db.insert(projects).values({
+      name: '门禁文案中文断言项目', createdAt: 1, updatedAt: 1,
+    }).returning()
+    const [bareRun] = await db.insert(pipelineRuns).values({
+      projectId: bareProject!.id,
+      templateKey: 'mengbao-episode',
+      input: '{}',
+      status: 'completed',
+      createdAt: 1, updatedAt: 1,
+    }).returning()
+    await db.insert(contentContinuityRecords).values({
+      projectId: bareProject!.id, scopeKind: 'series', scopeId: 1,
+      unitKind: 'episode', unitId: episodeIdx, unitOrdinal: episodeIdx,
+      rowType: 'entry', status: 'failed',
+      runId: bareRun!.id,
+      operationKey: 'entry_m73_suggestion_locale',
+      requestHash: 'c'.repeat(64),
+      createdAt: 1, updatedAt: 1,
+    })
+
+    async function stageIssues(targetRunId: number, stage: Stage) {
+      await runStage(targetRunId, episodeIdx, stage)
+      return db.select().from(qualityIssues).where(
+        and(
+          eq(qualityIssues.runId, targetRunId),
+          eq(qualityIssues.episodeIdx, episodeIdx),
+          eq(qualityIssues.stage, stage),
+        ),
+      )
+    }
+
+    function assertChinese(rows: Array<{ checker: string; suggestion: string | null }>, label: string) {
+      assert.ok(rows.length > 0, `${label}阶段必须产出问题用于文案断言`)
+      for (const row of rows) {
+        if (!row.suggestion) continue
+        assert.match(row.suggestion, /[\u4e00-\u9fff]/u, `${label}/${row.checker} 建议必须含中文：${row.suggestion}`)
+        assert.doesNotMatch(row.suggestion, /[A-Za-z]{2,}/, `${label}/${row.checker} 建议不得残留英文：${row.suggestion}`)
+      }
+    }
+
+    assertChinese(await stageIssues(bareRun!.id, 'outline'), '大纲')
+    assertChinese(await stageIssues(bareRun!.id, 'episode'), '分集')
+    assertChinese(await stageIssues(bareRun!.id, 'scene'), '分场')
+    assertChinese(await stageIssues(runId, 'dialogue'), '台词')
+    assertChinese(await stageIssues(runId, 'final'), '成片')
+
+    await db.delete(qualityIssues).where(eq(qualityIssues.runId, bareRun!.id))
+    await db.delete(qualityGates).where(eq(qualityGates.runId, bareRun!.id))
+    await cleanupRun()
+  })
 }

@@ -100,7 +100,7 @@ async function checkContentCompleteness(
       severity: 'blocking',
       checkType: 'deterministic',
       evidence: { reason: 'run_not_found', runId },
-      suggestion: 'Verify the run exists before checking outline completeness.',
+      suggestion: '运行记录不存在，无法检查大纲内容完整性。',
     }]
   }
 
@@ -119,7 +119,7 @@ async function checkContentCompleteness(
       severity: 'blocking',
       checkType: 'deterministic',
       evidence: { projectId: run.projectId, versionCount: 0 },
-      suggestion: 'Generate outline content before advancing to the episode stage.',
+      suggestion: '尚未生成大纲内容，请先生成大纲后再推进到分集阶段。',
     }]
   }
 
@@ -176,7 +176,7 @@ async function checkContinuityConfirmed(
         confirmationRate: Math.round(rate * 1000) / 10,
         threshold: 80,
       },
-      suggestion: `Confirm remaining continuity entries (currently ${Math.round(rate * 100)}%, need ≥ 80%).`,
+      suggestion: `请确认剩余剧情连续性条目（当前确认率 ${Math.round(rate * 100)}%，需达到 80% 以上）。`,
     }]
   }
 
@@ -209,7 +209,7 @@ async function checkSnapshotCoverage(
       severity: 'warning',
       checkType: 'deterministic',
       evidence: { snapshotCount: 0 },
-      suggestion: 'Run at least one generation step to produce execution snapshots.',
+      suggestion: '尚未产生执行快照，请至少运行一次生成步骤。',
     }]
   }
 
@@ -275,7 +275,7 @@ async function checkReviewFindings(
           severity: f.severity,
         })),
       },
-      suggestion: 'Address or dismiss open review findings before advancing.',
+      suggestion: '存在未处理的审片问题，请先处理或驳回后再继续。',
     }]
   }
 

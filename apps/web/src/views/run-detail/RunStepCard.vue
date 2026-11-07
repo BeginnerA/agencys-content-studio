@@ -12,6 +12,7 @@ import NovelBoard from '../../components/NovelBoard.vue'
 import Icon from '../../components/common/Icon.vue'
 import SubtitleBurnToggle from '../../components/run/SubtitleBurnToggle.vue'
 import SubtitleReworkEntry from '../../components/run/subtitle-rework/SubtitleReworkEntry.vue'
+import StepArtifacts from './StepArtifacts.vue'
 import { fmtTime, stepStatus } from '../../lib/format'
 import {
   EDIT_EX_FORMATS,
@@ -28,8 +29,6 @@ const {
   run,
   active,
   loadDetail,
-  previewBusy,
-  openAssetPreview,
   WB_ACTIONS,
   composeInfo,
   onComposeInfo,
@@ -185,21 +184,9 @@ const {
         </button>
       </div>
 
-      <details v-if="s.output && assetIds(s).length" class="prods">
+      <details v-if="s.output && assetIds(s).length" class="prods" open>
         <summary>产物（{{ assetIds(s).length }} 项）</summary>
-        <div class="links">
-          <button
-            v-for="aid in assetIds(s)"
-            :key="aid"
-            class="prod"
-            :disabled="previewBusy !== null"
-            :title="previewBusy === aid ? '正在载入资产…' : '内联预览资产'"
-            @click="openAssetPreview(assetIds(s), aid)"
-          >
-            <Icon name="eye" :size="11" />
-            {{ previewBusy === aid ? '载入中…' : `资产 #${aid}` }}
-          </button>
-        </div>
+        <StepArtifacts :asset-ids="assetIds(s)" />
       </details>
       <details class="raw">
         <summary>输入 / 输出快照</summary>
@@ -264,39 +251,6 @@ const {
   cursor: pointer;
   color: var(--accent);
   font-size: 12px;
-}
-
-.links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 5px;
-}
-
-.prod {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  background: var(--accent-weak);
-  border: 1px solid transparent;
-  color: var(--accent-h);
-  padding: 2px 9px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition:
-    border-color 0.15s,
-    color 0.15s;
-}
-
-.prod:hover {
-  border-color: rgb(99 102 241 / 45%);
-  color: #fff;
-}
-
-.prod:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .raw {

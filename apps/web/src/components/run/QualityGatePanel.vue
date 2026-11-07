@@ -8,6 +8,12 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import Icon from '../common/Icon.vue'
 import { qualityGatesApi } from '../../lib/api/runs'
+import {
+  checkerLabel,
+  dimensionLabel,
+  evidenceSummary,
+  severityLabel,
+} from '../../lib/quality-gate-labels'
 
 // ─── Props ───────────────────────────────────────────────────────────────────
 
@@ -129,18 +135,6 @@ function severityBadgeClass(severity: string): string {
     default:
       return ''
   }
-}
-
-/** evidence 摘要文本（取前 3 个键值对） */
-function evidenceSummary(evidence: Record<string, unknown>): string {
-  const entries = Object.entries(evidence).slice(0, 3)
-  if (entries.length === 0) return ''
-  return entries
-    .map(([k, v]) => {
-      const val = typeof v === 'string' ? v : JSON.stringify(v)
-      return `${k}: ${val.length > 40 ? val.slice(0, 40) + '...' : val}`
-    })
-    .join('; ')
 }
 
 // ─── 数据加载 ────────────────────────────────────────────────────────────────
@@ -432,19 +426,13 @@ watch(
             "
           >
             <span style="font-size: 12px; font-weight: 600">{{
-              issue.checker
+              checkerLabel(issue.checker)
             }}</span>
             <span class="badge" :class="severityBadgeClass(issue.severity)">
-              {{
-                issue.severity === 'blocking'
-                  ? '阻断'
-                  : issue.severity === 'warning'
-                    ? '警告'
-                    : issue.severity
-              }}
+              {{ severityLabel(issue.severity) }}
             </span>
             <span class="chip" style="font-size: 10px">{{
-              issue.dimension
+              dimensionLabel(issue.dimension)
             }}</span>
             <!-- 已豁免标记 -->
             <span

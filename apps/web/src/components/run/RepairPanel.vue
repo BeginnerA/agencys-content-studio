@@ -3,7 +3,7 @@
  * 修复面板（R06 修复闭环）：质量修复提案 → 批准 → 执行 → 采纳/拒绝。
  *
  * 基于四维质量评分识别低分维度，生成修复建议并评估影响范围。
- * 修复状态机：proposed → approved → running → completed/cancelled/failed
+ * 修复状态机：proposed → approved → running → completed/cancelled/failed → accepted
  * 所有操作均通过 REST 端点，不调用真实付费模型。
  */
 import { computed, onMounted, ref, watch } from 'vue'
@@ -16,6 +16,7 @@ import {
   type RepairImpactScope,
 } from '../../lib/api/runs'
 import { ApiError } from '../../lib/api/core'
+import { dimensionLabel } from '../../lib/quality-gate-labels'
 
 // ─── Props ───────────────────────────────────────────────────────────────────
 
@@ -43,15 +44,6 @@ const errText = ref('')
 /** 轮询定时器（修复执行中定时刷新状态） */
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
-// ─── 维度标签映射 ────────────────────────────────────────────────────────────
-
-const DIMENSION_LABELS: Record<string, string> = {
-  citation: '引文完整度',
-  consistency: '角色一致性',
-  coherence: '剧情连贯度',
-  cost: '费用效率',
-}
-
 // ─── 计算属性 ────────────────────────────────────────────────────────────────
 
 /** 修复状态是否为「待批准」（显示批准/取消按钮） */
@@ -71,7 +63,7 @@ const isCompleted = computed(() => repair.value?.status === 'completed')
 /** 修复状态是否为「终态」（取消/失败/已采纳） */
 const isTerminal = computed(() => {
   const s = repair.value?.status
-  return s === 'cancelled' || s === 'failed'
+  return s === 'cancelled' || s === 'failed' || s === 'accepted'
 })
 
 /** 状态文案 */
@@ -85,6 +77,7 @@ const statusText = computed(() => {
     completed: '已完成',
     cancelled: '已取消',
     failed: '失败',
+    accepted: '已采纳',
   }
   return map[s] ?? s
 })
@@ -100,6 +93,7 @@ const statusBadgeClass = computed(() => {
     completed: 'succeeded',
     cancelled: 'failed',
     failed: 'failed',
+    accepted: 'succeeded',
   }
   return map[s] ?? ''
 })
@@ -147,28 +141,42 @@ const estimatedCost = computed(() => {
 // ─── 数据加载 ────────────────────────────────────────────────────────────────
 
 /**
- * 尝试加载已有的修复记录。
- * 当前实现：由于前端不持久化 repairId，每次打开面板时无法反查。
- * 实际场景中应由父组件传入 repairId 或通过 runId 反查。
- * 此处仅作为占位，首次进入时 repair 为 null，等待用户主动触发 propose。
+ * 加载修复记录。
+ * 已有 repairId 时按其查询；没有时按 runId + episodeIdx 恢复最近一次修复，
+ * 否则刷新页面后记录只剩在数据库里，界面无从继续批准或采纳。
  */
 async function loadRepair(): Promise<void> {
-  if (!repairId.value) return
   loading.value = true
   errText.value = ''
   try {
-    const res = await repairsApi.get(repairId.value)
-    repair.value = res.repair
-    proposal.value = null
+    if (repairId.value) {
+      const res = await repairsApi.get(repairId.value)
+      repair.value = res.repair
+      proposal.value = null
+    } else {
+      const res = await repairsApi.latest(props.runId, props.episodeIdx)
+      repair.value = res.repair
+      repairId.value = res.repair?.id ?? null
+      proposal.value = null
+    }
+    if (isRunning.value) startPolling()
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
       repair.value = null
+      repairId.value = null
     } else {
       errText.value = err instanceof Error ? err.message : '加载修复记录失败'
     }
   } finally {
     loading.value = false
   }
+}
+
+/** 取当前修复 id；缺失时把原因显示出来，避免按钮点了像没反应 */
+function requireRepairId(): string | null {
+  if (repairId.value) return repairId.value
+  errText.value = '修复记录尚未加载完成，请稍后重试'
+  return null
 }
 
 // ─── 操作 ────────────────────────────────────────────────────────────────────
@@ -195,14 +203,14 @@ async function doPropose(): Promise<void> {
 
 /** 批准修复（POST /repairs/:id/approve） */
 async function doApprove(): Promise<void> {
-  if (!repairId.value) return
+  const id = requireRepairId()
+  if (!id) return
   operating.value = true
   errText.value = ''
   try {
-    await repairsApi.approve(repairId.value)
-    // 批准后开始轮询执行进度
+    await repairsApi.approve(id)
+    // 批准后重新加载并开始轮询执行进度
     await loadRepair()
-    startPolling()
   } catch (err) {
     errText.value = err instanceof Error ? err.message : '批准修复失败'
   } finally {
@@ -212,11 +220,12 @@ async function doApprove(): Promise<void> {
 
 /** 取消修复（POST /repairs/:id/cancel） */
 async function doCancel(): Promise<void> {
-  if (!repairId.value) return
+  const id = requireRepairId()
+  if (!id) return
   operating.value = true
   errText.value = ''
   try {
-    await repairsApi.cancel(repairId.value)
+    await repairsApi.cancel(id)
     stopPolling()
     await loadRepair()
   } catch (err) {
@@ -228,11 +237,12 @@ async function doCancel(): Promise<void> {
 
 /** 采纳修复结果（POST /repairs/:id/accept） */
 async function doAccept(): Promise<void> {
-  if (!repairId.value) return
+  const id = requireRepairId()
+  if (!id) return
   operating.value = true
   errText.value = ''
   try {
-    await repairsApi.accept(repairId.value)
+    await repairsApi.accept(id)
     await loadRepair()
   } catch (err) {
     errText.value = err instanceof Error ? err.message : '采纳修复失败'
@@ -243,11 +253,12 @@ async function doAccept(): Promise<void> {
 
 /** 拒绝修复 / 保留旧版本（POST /repairs/:id/reject） */
 async function doReject(): Promise<void> {
-  if (!repairId.value) return
+  const id = requireRepairId()
+  if (!id) return
   operating.value = true
   errText.value = ''
   try {
-    await repairsApi.reject(repairId.value)
+    await repairsApi.reject(id)
     await loadRepair()
   } catch (err) {
     errText.value = err instanceof Error ? err.message : '拒绝修复失败'
@@ -260,14 +271,15 @@ async function doReject(): Promise<void> {
 
 /** 启动轮询（每 3 秒刷新修复状态，直到进入终态） */
 function startPolling(): void {
-  stopPolling()
+  if (pollTimer != null) return
   pollTimer = setInterval(async () => {
     await loadRepair()
     if (
       repair.value &&
       (repair.value.status === 'completed' ||
         repair.value.status === 'cancelled' ||
-        repair.value.status === 'failed')
+        repair.value.status === 'failed' ||
+        repair.value.status === 'accepted')
     ) {
       stopPolling()
     }
@@ -390,7 +402,7 @@ watch(
             "
           >
             <span style="font-size: 12px; font-weight: 600">
-              {{ DIMENSION_LABELS[issue.dimension] ?? issue.dimension }}
+              {{ dimensionLabel(issue.dimension) }}
             </span>
             <span
               class="badge"

@@ -2,18 +2,19 @@
  * R06 修复闭环：修复端点
  *
  * 提供修复提案、批准、取消、采纳、拒绝等 REST 端点。
- * 修复状态机：proposed → approved → running → completed/cancelled/failed
+ * 修复状态机：proposed → approved → running → completed/cancelled/failed → accepted
  *
  * 端点清单：
- *   POST /runs/:id/repair       — 启动修复（生成修复计划）
- *   GET  /repairs/:id           — 查询修复状态
- *   POST /repairs/:id/approve   — 批准修复（异步执行）
- *   POST /repairs/:id/cancel    — 取消修复
- *   POST /repairs/:id/accept    — 采纳修复结果
- *   POST /repairs/:id/reject    — 拒绝修复（保留旧版本）
+ *   POST /runs/:id/repair        — 启动修复（生成修复计划）
+ *   GET  /runs/:id/repair/latest — 按运行与集恢复最近一次修复（刷新后可继续审阅）
+ *   GET  /repairs/:id            — 查询修复状态
+ *   POST /repairs/:id/approve    — 批准修复（异步执行）
+ *   POST /repairs/:id/cancel     — 取消修复
+ *   POST /repairs/:id/accept     — 采纳修复结果
+ *   POST /repairs/:id/reject     — 拒绝修复（保留旧版本）
  */
 import { Hono } from 'hono'
-import { eq } from 'drizzle-orm'
+import { and, desc, eq } from 'drizzle-orm'
 import { db } from '../db'
 import { pipelineRuns, repairRuns, type RepairRun } from '../db/schema'
 import { proposeRepair } from '../services/repair-service'
@@ -73,6 +74,34 @@ repairsRoutes.post('/runs/:id/repair', h(async (c) => {
   })
 
   return c.json({ repairId, proposal }, 202)
+}))
+
+// ─── GET /runs/:id/repair/latest —— 按运行与集恢复最近一次修复 ────────────────
+
+repairsRoutes.get('/runs/:id/repair/latest', h(async (c) => {
+  const runId = idParam(c)
+
+  const runRows = await db
+    .select({ id: pipelineRuns.id })
+    .from(pipelineRuns)
+    .where(eq(pipelineRuns.id, runId))
+    .limit(1)
+  if (runRows.length === 0) return notFound(c, `run ${runId}`)
+
+  const rawEpisodeIdx = c.req.query('episode_idx')
+  const episodeIdx = Number(rawEpisodeIdx)
+  if (rawEpisodeIdx === undefined || rawEpisodeIdx === '' || !Number.isInteger(episodeIdx) || episodeIdx < 0) {
+    throw new HttpError(400, 'bad_episode_idx', 'episode_idx 必须是非负整数')
+  }
+
+  const rows = await db
+    .select()
+    .from(repairRuns)
+    .where(and(eq(repairRuns.sourceRunId, runId), eq(repairRuns.episodeIdx, episodeIdx)))
+    .orderBy(desc(repairRuns.createdAt))
+    .limit(1)
+
+  return c.json({ repair: rows[0] ? toRepairView(rows[0]) : null })
 }))
 
 // ─── GET /repairs/:id —— 查询修复状态 ─────────────────────────────────────────
@@ -160,11 +189,11 @@ repairsRoutes.post('/repairs/:id/accept', h(async (c) => {
     throw new HttpError(409, 'bad_status', `只有 completed 状态可采纳（当前 ${repair.status}）`)
   }
 
-  // 记录采纳时间戳（完整版本管理需更复杂的逻辑，本次仅更新 updatedAt）
+  // 采纳后进入 accepted 终态：刷新页面仍能读到「已采纳」，也不再允许重复采纳
   const now = Date.now()
   await db
     .update(repairRuns)
-    .set({ updatedAt: now })
+    .set({ status: 'accepted', updatedAt: now })
     .where(eq(repairRuns.id, repairId))
 
   return c.json({ success: true })

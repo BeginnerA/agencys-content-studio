@@ -429,7 +429,13 @@ export interface RepairProposal {
 
 /** 修复运行状态（与 repair_runs.status 枚举对齐） */
 export type RepairStatus =
-  'proposed' | 'approved' | 'running' | 'completed' | 'cancelled' | 'failed'
+  | 'proposed'
+  | 'approved'
+  | 'running'
+  | 'completed'
+  | 'cancelled'
+  | 'failed'
+  | 'accepted'
 
 /** 修复运行视图（GET /repairs/:id 响应中的 repair 字段） */
 export interface RepairView {
@@ -547,6 +553,14 @@ export const repairsApi = {
   /** 查询修复状态（GET /repairs/:id） */
   get: (repairId: string) =>
     api.get<{ repair: RepairView }>(`/api/v1/repairs/${repairId}`),
+  /**
+   * 按运行与集恢复最近一次修复（GET /runs/:id/repair/latest）。
+   * 修复 id 不落前端持久化，刷新或切换运行后靠这里找回记录，才谈得上继续批准/采纳。
+   */
+  latest: (runId: number, episodeIdx: number) =>
+    api.get<{ repair: RepairView | null }>(
+      `/api/v1/runs/${runId}/repair/latest?episode_idx=${episodeIdx}`,
+    ),
   /** 批准修复（POST /repairs/:id/approve） */
   approve: (repairId: string) =>
     api.post<{ success: boolean }>(`/api/v1/repairs/${repairId}/approve`),
