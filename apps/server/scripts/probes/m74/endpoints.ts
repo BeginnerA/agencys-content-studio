@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict'
 import type { Checker } from '../../probe-lib'
-import { getSeededEntityIds, getSeededRunId, initDatabase, newAppearingSnapshot, newImageAsset, newRunFixture, newTaskFixture } from './bootstrap'
+import { getSeededEntityIds, getSeededRunId, initDatabase, newAppearingSnapshot, newImageAsset, newRunFixture, newRunOutput, newTaskFixture } from './bootstrap'
 import { api, call, count, flatRefIds, getApp, rowsOf, test } from './helpers'
 import { installStubFetch, restoreFetch, replyScore, stubCallCount } from './llm-stub'
 import { runDeleteCascades } from './delete-cascades'
@@ -481,14 +481,17 @@ export async function runEndpoints(checker: Checker): Promise<void> {
     await call('POST', `/entities/${gateEntity}/references`, { assetId: gateBase, role: 'base' })
     const gateRun = await gateRunFixture(gateProject, gateEntity)
 
-    await t('门禁端点：整轮触发返回五段结果且低分把末段翻为失败', async () => {
+    await t('门禁端点：按适用阶段触发且低分把末段翻为失败', async () => {
       replyScore(4)
       const evalRes = await call('POST', `/runs/${gateRun}/consistency-eval`)
       assert.equal(evalRes.status, 200, `评价应 200，实得 ${evalRes.status} ${evalRes.body}`)
       const gates = await call('POST', `/runs/${gateRun}/quality-gates`, { episodeIdx: 0 })
       assert.equal(gates.status, 201, `门禁触发应 201，实得 ${gates.status} ${gates.body}`)
       const list = gates.data?.gates ?? []
-      assert.equal(list.length, 5, `五个阶段各一条结果，实得 ${list.length}`)
+      const applicable = gates.data?.applicableStages ?? []
+      assert.equal(list.length, applicable.length, `返回条目数应与适用阶段一致（适用 ${JSON.stringify(applicable)}），实得 ${list.length}`)
+      assert.deepEqual(list.map((g: { stage: string }) => g.stage), applicable, '结果顺序与适用阶段一致')
+      assert.ok(applicable.includes('final'), `末段应适用，实得 ${JSON.stringify(applicable)}`)
       const final = list.find((g: { stage: string }) => g.stage === 'final')
       assert.equal(final?.status, 'fail', `低分把末段翻为失败，实得 ${final?.status}`)
       assert.ok(final?.blockingCount >= 1, `阻断计数非零，实得 ${final?.blockingCount}`)
@@ -681,5 +684,11 @@ async function gateRunFixture(projectId: number, entityId: number): Promise<numb
   const shot = await newImageAsset(projectId, '门禁出图')
   await newTaskFixture(projectId, runId, entityId, shot, 'shot-gate', 1000)
   await newAppearingSnapshot(projectId, runId, [entityId])
+  // 门禁只跑存在可校验对象的阶段，给本 run 各阶段各备一份产物；
+  // 单集运行集序为 0，连续性台账的集号约束要求 > 0，故分集阶段在此不适用。
+  await newRunOutput(projectId, runId, { kind: 'text', purpose: 'script', name: '门禁正文.md' })
+  await newRunOutput(projectId, runId, { kind: 'image', purpose: 'shot_image', name: '门禁分镜.png' })
+  await newRunOutput(projectId, runId, { kind: 'text', purpose: 'subtitle', name: '门禁字幕.srt' })
+  await newRunOutput(projectId, runId, { kind: 'video', purpose: 'final_video', name: '门禁成片.mp4' })
   return runId
 }

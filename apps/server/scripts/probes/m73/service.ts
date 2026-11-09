@@ -54,12 +54,12 @@ export async function runService(checker: Checker) {
     await cleanupRun()
   })
 
-  await t('runStage(outline): seed data has content versions → pass', async () => {
+  await t('runStage(outline): seed 有本 run 正文产物 → pass', async () => {
     await cleanupRun()
     const gate = await runStage(runId, episodeIdx, 'outline')
 
-    // Seed data includes 2 content versions → content.completeness check passes
-    assert.equal(gate.status, 'pass', 'outline should pass when content versions exist')
+    // Seed data 有 1 条本 run 的 text 资产 → content.completeness 通过
+    assert.equal(gate.status, 'pass', 'outline should pass when the run wrote a text asset')
     assert.equal(gate.blockingCount, 0, 'no blocking issues expected')
 
     await cleanupRun()
@@ -207,7 +207,7 @@ export async function runService(checker: Checker) {
     const issues = await db.select().from(qualityIssues).where(
       and(eq(qualityIssues.runId, runId), eq(qualityIssues.episodeIdx, episodeIdx), eq(qualityIssues.stage, 'outline')),
     )
-    // Outline stage with seed data should produce 0 issues (content versions exist)
+    // Outline stage with seed data should produce 0 issues（本 run 有正文产物）
     assert.equal(issues.length, 0, 're-running should not create duplicate issues')
 
     // Gate row should still exist (upserted)
@@ -221,8 +221,8 @@ export async function runService(checker: Checker) {
 
   // ─── 用户可见文案：建议必须是中文 ─────────────────────────────────────────
   // 门禁问题会原样显示在运行详情面板，建议文案一旦回落英文就会中英混排。
-  // 用一条无内容版本、无快照、连续性未确认的运行覆盖大纲/分集/分场分支，
-  // 再用种子运行覆盖台词与成片分支。
+  // 用一条无正文产物、无快照、连续性未确认的运行覆盖内容/连续性/画面分支，
+  // 再用种子运行覆盖声音与成片分支。
 
   await t('runStage: every suggestion is written in Chinese', async () => {
     await cleanupRun()
@@ -268,10 +268,10 @@ export async function runService(checker: Checker) {
       }
     }
 
-    assertChinese(await stageIssues(bareRun!.id, 'outline'), '大纲')
-    assertChinese(await stageIssues(bareRun!.id, 'episode'), '分集')
-    assertChinese(await stageIssues(bareRun!.id, 'scene'), '分场')
-    assertChinese(await stageIssues(runId, 'dialogue'), '台词')
+    assertChinese(await stageIssues(bareRun!.id, 'outline'), '内容')
+    assertChinese(await stageIssues(bareRun!.id, 'episode'), '连续性')
+    assertChinese(await stageIssues(bareRun!.id, 'scene'), '画面')
+    assertChinese(await stageIssues(runId, 'dialogue'), '声音')
     assertChinese(await stageIssues(runId, 'final'), '成片')
 
     await db.delete(qualityIssues).where(eq(qualityIssues.runId, bareRun!.id))

@@ -102,7 +102,8 @@ async function initializeDatabase() {
  * Seed test data covering all five pipeline stages:
  *   - 1 project
  *   - 1 pipeline_run (completed)
- *   - 2 content_versions (so outline completeness check passes)
+ *   - 1 条本 run 的正文 text 产物（大纲完整性只认本 run 落地的正文）
+ *   - 2 content_versions（项目内的实体基线类版本，不构成本 run 的正文）
  *   - 2 exec_snapshots (so scene snapshot coverage check passes)
  *   - 10 continuity entry records (8 confirmed → 80% rate, episode check passes)
  *   - 2 review_findings (1 unresolved, for dialogue stage)
@@ -110,7 +111,7 @@ async function initializeDatabase() {
 async function seedQualityCheckData() {
   const { db } = await import('../../../src/db')
   const {
-    projects, pipelineRuns, contentVersions, execSnapshots,
+    projects, pipelineRuns, assets, contentVersions, execSnapshots,
     contentContinuityRecords, reviewFindings,
   } = await import('../../../src/db/schema')
 
@@ -130,7 +131,15 @@ async function seedQualityCheckData() {
   }).returning()
   const runId = run!.id
 
-  // Content versions (2 → outline completeness check passes)
+  // 本 run 的正文产物：大纲完整性以本 run 落地的正文为准，不看项目累计版本
+  await db.insert(assets).values({
+    projectId: pid, runId,
+    kind: 'text', purpose: 'script',
+    name: '第1集正文.md', ext: 'md', mime: 'text/markdown', fileSize: 128,
+    createdAt: 1, updatedAt: 1,
+  })
+
+  // Content versions：项目内的实体基线类版本，不构成本 run 的正文（反例保留）
   await db.insert(contentVersions).values([
     {
       projectId: pid, objKind: 'asset', objId: 100, revision: 1,

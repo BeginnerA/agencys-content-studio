@@ -6,7 +6,7 @@
  */
 
 const CHECKER_LABELS: Record<string, string> = {
-  'content.completeness': '大纲内容完整性',
+  'content.completeness': '内容完整性',
   'continuity.confirmed': '剧情连续性确认',
   'snapshot.coverage': '执行快照覆盖',
   'qc.subtitle_alignment': '字幕对齐核验',

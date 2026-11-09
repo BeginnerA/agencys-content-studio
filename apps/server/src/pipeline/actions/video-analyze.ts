@@ -8,8 +8,11 @@ import { extractVideoFrame } from '../../services/creation/gen/frame'
 import { chatCompleteDetailed, loadPromptTemplate, resolveLlmEndpoint, type ChatContentPart, type LlmUsage } from '../../services/llm'
 import { absPathOf, writeTextAsset } from '../../services/storage'
 import { recordLlmUsage } from '../../services/usage'
+import { createLogger } from '../../logger'
 import type { StepContext } from '../context'
 import { StepError, type StepResult } from '../types'
+
+const log = createLogger('video-analyze')
 
 // video_analyze 视频解析 action（批 3 全接线；用户拍板「全链含音频转写」）。
 // 流程：ffprobe 时长 → 均匀抽帧（临时目录，帧不落资产）→ ffmpeg 抽音轨 → ASR（宽容降级 null）
@@ -274,7 +277,16 @@ export async function analyzeVideoSource(args: {
     await args.onUsage?.({ provider: res.provider, model: res.model, usage: res.usage })
 
     const tl = parseTimelineJson(res.content)
-    if (!tl) throw new Error(`时间轴输出不合契约。开头 200 字符：${res.content.slice(0, 200)}`)
+    if (!tl) {
+      // 原始输出只进服务端日志（截断/损坏形态供定位），用户侧错误保持通用文案
+      log.warn('时间轴输出不合契约', {
+        finishReason: res.finishReason ?? null,
+        contentLen: res.content.length,
+        head: res.content.slice(0, 300).replace(/\s+/g, ' '),
+        tail: res.content.slice(-300).replace(/\s+/g, ' '),
+      })
+      throw new Error(`时间轴输出不合契约。开头 200 字符：${res.content.slice(0, 200)}`)
+    }
     tl.duration = Math.round(duration * 10) / 10
     if (!tl.transcript || tl.transcript.length === 0) {
       if (asr?.segments?.length) tl.transcript = asr.segments.map((s) => ({ t0: s.t0, t1: s.t1, text: s.text }))

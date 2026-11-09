@@ -17,13 +17,23 @@ const roleKey = z.string().trim().min(1).max(40)
 const templateKey = z.string().trim().min(1).max(60)
 const rationale = z.string().trim().min(1).max(2000)
 
+/**
+ * 素材 id：模型常把 id 写成十进制字符串（"1729"）。契约层归一为数字，其余形态
+ * （空串/字母/小数/负数/带空白）仍拒——不因引号让整条路由回复判格式异常，也不放宽成任意字符串。
+ * 归一结果照旧过归一层的会话可用集合核验：接受引号不等于接受编造。
+ */
+const assetIdValue = z.preprocess(
+  (v) => (typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v),
+  z.number().int().positive(),
+)
+
 /** 输入物化描述：LLM 声明每个模板输入从哪来，确认前由服务端物化核验（不编造） */
 export const inputSpecItemSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('text'), value: z.string().max(8000) }).strict(),
   z.object({ kind: z.literal('number'), value: z.number() }).strict(),
   z.object({ kind: z.literal('boolean'), value: z.boolean() }).strict(),
-  z.object({ kind: z.literal('asset'), assetId: z.number().int().positive(), source: z.string().trim().min(1).max(200) }).strict(),
-  z.object({ kind: z.literal('assets'), assetIds: z.array(z.number().int().positive()).min(1).max(12), source: z.string().trim().min(1).max(200) }).strict(),
+  z.object({ kind: z.literal('asset'), assetId: assetIdValue, source: z.string().trim().min(1).max(200) }).strict(),
+  z.object({ kind: z.literal('assets'), assetIds: z.array(assetIdValue).min(1).max(12), source: z.string().trim().min(1).max(200) }).strict(),
   z.object({ kind: z.literal('default') }).strict(),
   // 链上游段产物引用（沿用 workflow inputSpec 的 $prev.text: 语法真源）
   z.object({ kind: z.literal('prev'), ref: z.string().trim().min(1).max(200) }).strict(),

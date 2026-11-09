@@ -200,6 +200,32 @@ export async function newRunFixture(projectId: number): Promise<number> {
   return row.id
 }
 
+/** 给运行绑定一份产物：门禁按本 run 产出的对象判定阶段适用性，不拿项目级资产充数。 */
+export async function newRunOutput(
+  projectId: number,
+  runId: number,
+  output: { kind: string; purpose: string; name: string },
+): Promise<number> {
+  const { db } = await import('../../../src/db')
+  const { assets } = await import('../../../src/db/schema')
+  const now = Date.now()
+  const [row] = await db
+    .insert(assets)
+    .values({
+      projectId,
+      runId,
+      kind: output.kind,
+      purpose: output.purpose,
+      name: output.name,
+      fileSize: 64,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning()
+  if (!row) throw new Error(`运行产物登记失败：${output.name}`)
+  return row.id
+}
+
 /** 出图任务行同上：评价的输入历史，无服务形态可造「已成功」的出图结果。 */
 export async function newTaskFixture(projectId: number, runId: number, entityId: number, assetId: number, shotId: string, completedAt: number): Promise<void> {
   const { db } = await import('../../../src/db')

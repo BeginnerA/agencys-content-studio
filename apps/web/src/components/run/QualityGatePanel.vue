@@ -2,8 +2,9 @@
 /**
  * 质量门禁面板：按本 run 适用的阶段做检查 + 问题清单 + 豁免操作。
  *
- * 阶段集合由服务端按本 run 实际产出的产物推导（没有文本产物就不查大纲/分集，
- * 没有成片就不查台词/成片），面板只渲染这些阶段，避免对不存在的产物判出假红。
+ * 阶段集合由服务端按本 run 实际产出的产物推导（有正文才查内容，有画面才查画面
+ * 覆盖，有配音字幕或审片问题才查声音，合成出成片才查成片），面板只渲染这些阶段，
+ * 避免对不存在的产物判出假红。
  * 点击阶段标签加载该阶段的详细问题列表，支持 blocking 问题的豁免与取消豁免。
  */
 import { computed, onMounted, ref, watch } from 'vue'
@@ -21,7 +22,7 @@ import {
 const props = defineProps<{
   runId: number
   episodeIdx: number
-  /** 是否展示集号：单集模板（按批次运行之外的 run）没有分集概念 */
+  /** 是否展示集号：非按集运行的模板没有按集切分的概念 */
   showEpisode?: boolean
 }>()
 
@@ -65,11 +66,16 @@ interface StageDef {
   label: string
 }
 
+/**
+ * 阶段显示名取「检查对象」而非生产工序：同一套门禁要服务选题雷达、图文笔记、设定包
+ * 这些不产分场的模板，工序名（大纲 / 分集 / 分场 / 台词）只对影视流水线成立。
+ * 数据库存的是 key，改显示名不影响存量门禁行。
+ */
 const ALL_STAGES: StageDef[] = [
-  { key: 'outline', label: '大纲' },
-  { key: 'episode', label: '分集' },
-  { key: 'scene', label: '分场' },
-  { key: 'dialogue', label: '台词' },
+  { key: 'outline', label: '内容' },
+  { key: 'episode', label: '连续性' },
+  { key: 'scene', label: '画面' },
+  { key: 'dialogue', label: '声音' },
   { key: 'final', label: '成片' },
 ]
 
@@ -82,6 +88,11 @@ const stages = computed<StageDef[]>(() => {
   if (!keys) return ALL_STAGES
   return ALL_STAGES.filter((s) => keys.includes(s.key))
 })
+
+/** 本运行没有任何可校验对象：不出阶段条，也不该允许触发检查 */
+const noStages = computed(
+  () => applicableStages.value !== null && applicableStages.value.length === 0,
+)
 
 // ─── 状态 ────────────────────────────────────────────────────────────────────
 
@@ -300,7 +311,7 @@ watch(
       <button
         class="btn sm"
         style="margin-left: auto"
-        :disabled="triggering || loading"
+        :disabled="triggering || loading || noStages"
         @click="triggerAll"
       >
         <Icon :name="triggering ? 'refresh' : 'play'" :size="12" />
@@ -313,7 +324,7 @@ watch(
 
     <!-- 阶段时间线（横向步骤条）：节点等分宽度，窄栏不产生横向滚动 -->
     <div
-      v-if="!loading"
+      v-if="!loading && stages.length > 0"
       style="
         display: flex;
         align-items: center;
@@ -386,9 +397,21 @@ watch(
       <p style="margin: 8px 0 0">加载门禁状态...</p>
     </div>
 
+    <!-- 无适用阶段占位：本运行没产出任何可校验对象，任何门禁结论都是空话 -->
+    <div
+      v-if="!loading && noStages && !errText"
+      class="empty"
+      style="padding: 20px 0"
+    >
+      <Icon name="shield" :size="20" />
+      <p style="margin: 8px 0 0">
+        本运行还没有产出可校验的内容，暂无适用的门禁阶段
+      </p>
+    </div>
+
     <!-- 无数据占位 -->
     <div
-      v-if="!loading && gates.length === 0 && !errText"
+      v-if="!loading && !noStages && gates.length === 0 && !errText"
       class="empty"
       style="padding: 20px 0"
     >

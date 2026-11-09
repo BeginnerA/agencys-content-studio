@@ -265,6 +265,9 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     // 上传素材拼片意图的确定性路由指令（agent 模式）：命中混剪措辞 + 有图片参考 → 显式令模型 route 到 photo-montage 并把原图 id 填进 photos，
     // 兜住「模型把上传图当风格参考、面对『把这些图剪成视频』无所适从吐散文」这一实弹暴露的路由盲区。
     if (isAgent) messages.push(...buildMontageRouteNudge(input.content, effectiveRefs.filter((r) => r.kind === 'image').map((r) => r.assetId)))
+    // 反推参考视频：解析与分镜初稿已在规划期产出 → 确定性令模型走 plan 形直出方案（与图片反推同形），
+    // 不再落 video-reverse 的「确认执行计划」决策卡（专业独立交付包只作升级建议）。
+    if (isAgent) messages.push(...buildVideoReversePlanNudge(input.content, refComp.analyses.length))
     // 预算估算取 reasoning+正文 的典型用量（24000）而非上限——上限只用于防 provider 拒单，不该把预算内规划硬挡
     const budget = await checkBudget({ projectId: claimed.projectId, estimatedCost: Buffer.byteLength(JSON.stringify(messages)) * (prices[0] ?? 0) + 24000 * (prices[1] ?? 0) })
     if (budget) throw new CreationError(budget.code, budget.message, 409)
@@ -425,6 +428,17 @@ export async function persistReverseFallback(id: number, claimed: CreationSessio
 export function buildMontageRouteNudge(content: string, imageAssetIds: number[]): ChatMessage[] {
   if (!imageAssetIds.length || !wantsPhotoMontage(content, true)) return []
   return [{ role: 'system', content: `【本轮路由指令】检测到「把已上传素材直接拼成成片」意图（相册/混剪/剪辑成视频）。请输出 kind="route"、mode="template"、templateKey="photo-montage"：photos 用 {"kind":"assets","assetIds":[${imageAssetIds.join(', ')}],"source":"用户上传的图片"}，视频片段（若有）填 clips，其余字段用 {"kind":"default"}。不要产出 easy 生成式方案（那会重新生成画面而非使用原图），也不要因「没有脚本/台词」而降级或澄清。` }]
+}
+
+/**
+ * 反推参考视频的确定性路由指令（agent 模式专用，纯函数可探针直测）：命中反推措辞且本轮已有视频解析产物 → 一条决定性 system 指令，
+ * 令模型输出 plan 形并直接以反推初稿为 shots 蓝本（与图片反推同形：对话内直接交付反推结果与方案）。
+ * 禁止 route 到 video-reverse：那是专业端的独立交付包（分镜 JSON + 文案包，带分镜审阅闸门），
+ * 在轻松创作里应作为升级建议而非本轮执行载体。未命中（非反推措辞 / 无解析产物）→ 空数组（不干扰其它意图）。
+ */
+export function buildVideoReversePlanNudge(content: string, videoAnalysisCount: number): ChatMessage[] {
+  if (!videoAnalysisCount || !wantsReverseIntent(content)) return []
+  return [{ role: 'system', content: '【本轮路由指令】检测到「反推参考视频」意图；系统已随消息注入参考视频的时间轴事实与反推分镜初稿。请输出 kind="plan" 的完整方案，shots 以初稿为蓝本（画面/景别/运镜/切镜节奏贴近原作）并按《方案契约》调整镜头数与总时长。不要输出 route、也不要选 templateKey="video-reverse"：video-reverse 是专业端的独立交付包（分镜 JSON + 文案包），本轮对话内的反推结果应随方案直接可见。若用户明确只要独立反推交付物而无成片方案，请在 message 里说明并建议升级专业链。' }]
 }
 
 /**

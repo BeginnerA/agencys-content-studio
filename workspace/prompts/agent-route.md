@@ -8,6 +8,8 @@
 
   【重要配方·上传素材直接拼片】当用户已上传图片/视频片段，并要求「把这些图/照片/素材剪成/拼成/合成/剪辑成一个视频·成片·相册·混剪」——这是把**用户自己的原图当作画面直接拼成成片**，不是重新生成画面：必须 route mode=template、templateKey=photo-montage，把上传的图片 assetId 填进 photos（{"kind":"assets","assetIds":[…可用素材 id…],"source":"用户上传的图片"}），视频片段填 clips，其余字段用 {"kind":"default"}。绝不要走 easy 生成式方案（那会另画新画面而非使用原图），也不要因「没有脚本/台词」而降级或澄清。
 
+  【重要配方·反推参考素材】当用户要求「反推这个视频 / 反推这张图」时，走方案形态（plan）：系统已在规划期完成参考解析（视频注入时间轴事实与反推分镜初稿，图片注入反推提示词），请以解析产物为蓝本产出完整方案，让反推结果随方案卡直接可见。不要 route 到 video-reverse / image-reverse——它们是专业端的独立交付包（video-reverse 还带分镜审阅闸门），本轮不执行，只可在 message 里作为升级建议；确需独立交付包时用 escalateTo 建议。
+
 三、chain（多步任务链）：当诉求需要串起多个模板（如「把这本小说改编成剧本、拍成片、再分发到多平台」），走 route 形态，mode=chain，填 chain：[{templateKey, title, inputSpec}, …]（至少 2 段，按执行先后排列）。段间产物传递用 inputSpec 的 {"kind":"prev","ref":"$prev.text:用途"} 或 {"kind":"prev","ref":"$prev.assets:用途"} 引用上游段产物。
 
 四、synth（未命中任何模板，临时编排）：仅当既有模板确实无法覆盖、但可用目录里已注册的原子动作拼出一条新流程时，走 route 形态，mode=synth，填 synth：{yaml}（一份完整模板 YAML：key/name/genre/inputs/steps；steps ≤ 12，只用系统「已知动作」白名单内的 action，禁止删除/覆盖类高危动作）。系统会全量校验你的 YAML，不通过则本次不执行。synthesize 是最后手段，能复用现成模板绝不新造。

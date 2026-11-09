@@ -6,19 +6,22 @@
  * database state and produce quality issues. Issues are persisted to the
  * quality_issues table, and a gate summary is upserted into quality_gates.
  *
+ * Not every run reaches every stage: a topic list never has a scene, a montage
+ * never has an outline. `applicableStagesOf` 报告本 run 有哪些阶段存在可校验对象，
+ * 调用方据此裁剪阶段集合——没有对象的阶段既不出现在界面上，也不产出结论。
+ *
  * Checkers that depend on external services (QC, delivery-cert, quality-scoring)
  * are connected through adapter functions in stage-check-adapters.ts.
  */
 
-import { and, count, eq, sql } from 'drizzle-orm'
+import { and, count, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { db } from '../db/index.js'
 import {
+  assets,
   characterConsistencyResults,
   characters,
   contentContinuityRecords,
-  contentVersions,
   execSnapshots,
-  pipelineRuns,
   qualityGates,
   qualityIssues,
   reviewFindings,
@@ -75,55 +78,47 @@ interface StageChecker {
 /**
  * Outline → content.completeness
  *
- * Verifies that the project backing this run has at least one content version
- * record. When no versions exist the outline has not produced any durable
- * content, so the checker emits a blocking issue.
+ * Verifies that this run wrote at least one non-empty text asset. 判据只看本 run：
+ * 内容版本表主要由角色/场景实体的基线、参考图挂接与手工编辑写入，与某次运行是否产出正文
+ * 无关，按项目累计版本数判定会让任何带实体的项目凭空通过；而 ai_text 的产物默认不落内容
+ * 版本，按版本判定又会把真正产出过正文的模板判红。产物资产是这两类情况的公共事实。
+ *
+ * 记忆台账（memory / memory_log）记录的是召回与沉淀日志，不是正文，不计入。
  */
 async function checkContentCompleteness(
   runId: number,
   episodeIdx: number,
 ): Promise<QualityIssueInput[]> {
-  // Resolve the project that owns this run
-  const [run] = await db
-    .select({ projectId: pipelineRuns.projectId })
-    .from(pipelineRuns)
-    .where(eq(pipelineRuns.id, runId))
-    .limit(1)
+  const rows = await db
+    .select({ name: assets.name, fileSize: assets.fileSize })
+    .from(assets)
+    .where(
+      and(
+        eq(assets.runId, runId),
+        eq(assets.kind, 'text'),
+        isNull(assets.deletedAt),
+        sql`(${assets.purpose} IS NULL OR ${assets.purpose} NOT IN ('memory', 'memory_log'))`,
+      ),
+    )
 
-  if (!run) {
-    return [{
-      runId,
-      episodeIdx,
-      stage: 'outline',
-      checker: 'content.completeness',
-      dimension: 'content.completeness',
-      severity: 'blocking',
-      checkType: 'deterministic',
-      evidence: { reason: 'run_not_found', runId },
-      suggestion: '运行记录不存在，无法检查大纲内容完整性。',
-    }]
-  }
+  const filled = rows.filter((row) => (row.fileSize ?? 0) > 0)
+  if (filled.length > 0) return []
 
-  const [row] = await db
-    .select({ n: count() })
-    .from(contentVersions)
-    .where(eq(contentVersions.projectId, run.projectId))
-
-  if ((row?.n ?? 0) === 0) {
-    return [{
-      runId,
-      episodeIdx,
-      stage: 'outline',
-      checker: 'content.completeness',
-      dimension: 'content.completeness',
-      severity: 'blocking',
-      checkType: 'deterministic',
-      evidence: { projectId: run.projectId, versionCount: 0 },
-      suggestion: '尚未生成大纲内容，请先生成大纲后再推进到分集阶段。',
-    }]
-  }
-
-  return []
+  return [{
+    runId,
+    episodeIdx,
+    stage: 'outline',
+    checker: 'content.completeness',
+    dimension: 'content.completeness',
+    severity: 'blocking',
+    checkType: 'deterministic',
+    evidence: {
+      textAssetCount: rows.length,
+      filledAssetCount: filled.length,
+      names: rows.map((row) => row.name),
+    },
+    suggestion: '本运行还没有落地正文文件，请先完成内容生成步骤。',
+  }]
 }
 
 /**
@@ -523,9 +518,121 @@ const CHECKERS: StageChecker[] = [
 /** Stage order used for sequential iteration. */
 const STAGE_ORDER: Stage[] = ['outline', 'episode', 'scene', 'dialogue', 'final']
 
+// ─── Stage applicability ─────────────────────────────────────────────────────
+// 判定与 checker 读同一批数据：本 run 自有的产物资产、本集的连续性台账、本 run 的审片问题。
+// 因此「显示哪些阶段」「执行哪些阶段」「查什么」始终是同一套口径，不会两处漂移；
+// 没有可校验对象的阶段既不展示，也不产生门禁结论。
+
+/** 本 run 是否写下了正文产物（记忆台账只是召回/沉淀日志，不算正文） */
+async function hasTextOutput(runId: number): Promise<boolean> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(assets)
+    .where(
+      and(
+        eq(assets.runId, runId),
+        eq(assets.kind, 'text'),
+        isNull(assets.deletedAt),
+        sql`(${assets.purpose} IS NULL OR ${assets.purpose} NOT IN ('memory', 'memory_log'))`,
+      ),
+    )
+  return (row?.n ?? 0) > 0
+}
+
+/** 本 run 是否有该集的内容连续性条目（台账为空就没有可确认的对象） */
+async function hasContinuityEntries(runId: number, episodeIdx: number): Promise<boolean> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(contentContinuityRecords)
+    .where(
+      and(
+        eq(contentContinuityRecords.runId, runId),
+        eq(contentContinuityRecords.rowType, 'entry'),
+        eq(contentContinuityRecords.unitId, episodeIdx),
+      ),
+    )
+  return (row?.n ?? 0) > 0
+}
+
+/** 本 run 是否产出了画面（图像或视频）；快照覆盖检查以画面为对象，不以快照本身为对象 */
+async function hasVisualOutput(runId: number): Promise<boolean> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(assets)
+    .where(
+      and(
+        eq(assets.runId, runId),
+        inArray(assets.kind, ['image', 'video']),
+        isNull(assets.deletedAt),
+      ),
+    )
+  return (row?.n ?? 0) > 0
+}
+
+/** 本 run 是否产出了声音或字幕，或存在待处理的审片问题 */
+async function hasDialogueSubject(runId: number): Promise<boolean> {
+  const [voice] = await db
+    .select({ n: count() })
+    .from(assets)
+    .where(
+      and(
+        eq(assets.runId, runId),
+        isNull(assets.deletedAt),
+        inArray(assets.purpose, ['subtitle', 'voice']),
+      ),
+    )
+  if ((voice?.n ?? 0) > 0) return true
+
+  const [finding] = await db
+    .select({ n: count() })
+    .from(reviewFindings)
+    .where(eq(reviewFindings.runId, runId))
+  return (finding?.n ?? 0) > 0
+}
+
+/** 本 run 是否合成出成片（与 QC 定位成片的取值口径一致） */
+async function hasFinalOutput(runId: number): Promise<boolean> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(assets)
+    .where(
+      and(
+        eq(assets.runId, runId),
+        eq(assets.kind, 'video'),
+        eq(assets.purpose, 'final_video'),
+        isNull(assets.deletedAt),
+      ),
+    )
+  return (row?.n ?? 0) > 0
+}
+
+/** 阶段 → 适用性判定。新增阶段时必须在此登记，否则该阶段永不适用 */
+const STAGE_APPLICABLE: Record<
+  Stage,
+  (runId: number, episodeIdx: number) => Promise<boolean>
+> = {
+  outline: (runId) => hasTextOutput(runId),
+  episode: hasContinuityEntries,
+  scene: (runId) => hasVisualOutput(runId),
+  dialogue: (runId) => hasDialogueSubject(runId),
+  final: (runId) => hasFinalOutput(runId),
+}
+
+/** 本 run 适用的门禁阶段（按流水线顺序）；空数组表示本运行没有可校验对象 */
+export async function applicableStagesOf(
+  runId: number,
+  episodeIdx: number,
+): Promise<Stage[]> {
+  const stages: Stage[] = []
+  for (const stage of STAGE_ORDER) {
+    if (await STAGE_APPLICABLE[stage](runId, episodeIdx)) stages.push(stage)
+  }
+  return stages
+}
+
 /**
  * Run the given stages sequentially for a run and episode (defaults to all five).
- * Callers that know which stages have a checkable object (see stage-applicability)
+ * Callers that know which stages have a checkable object (see applicableStagesOf)
  * pass a narrower list so unrelated stages are neither checked nor persisted.
  */
 export async function runAllStages(

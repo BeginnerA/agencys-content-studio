@@ -18,8 +18,7 @@ import { Hono } from 'hono'
 import { and, eq, notInArray } from 'drizzle-orm'
 import { db } from '../db/index.js'
 import { characterConsistencyResults, characters, pipelineRuns, qualityGates, qualityIssues } from '../db/schema.js'
-import { runAllStages, type GateStatus, type Stage } from '../services/stage-check.js'
-import { applicableStagesOf } from '../services/stage-applicability.js'
+import { runAllStages, applicableStagesOf, type GateStatus, type Stage } from '../services/stage-check.js'
 import { exemptIssue, unexemptIssue } from '../services/gate-eval.js'
 import { runConsistencyEval } from '../services/consistency-eval.js'
 import { HttpError, h, idParam, notFound } from './helpers.js'
@@ -43,9 +42,9 @@ qualityGatesRoutes.post('/runs/:id/quality-gates', h(async (c) => {
     throw new HttpError(400, 'bad_episode_idx', 'episodeIdx must be a non-negative integer')
   }
 
-  // 只跑本 run 有校验对象的阶段：没有文本产物就不查大纲/分集，没有成片就不查成片核验，
-  // 否则会写进一批与模板无关的假红门禁行。
-  const stages = await applicableStagesOf(runId)
+  // 只跑本 run 有校验对象的阶段：没有正文就不查内容，没有连续性台账就不查连续性，没有成片
+  // 就不查成片核验，否则会写进一批与模板无关的假红/假绿门禁行。
+  const stages = await applicableStagesOf(runId, episodeIdx)
   const gates: GateStatus[] = await runAllStages(runId, episodeIdx, stages)
 
   // 清掉不适用阶段的旧行：模板改版前跑过全量检查的 run 会留下这些行，其它调用方读到
@@ -94,7 +93,7 @@ qualityGatesRoutes.get('/runs/:id/quality-gates', h(async (c) => {
     )
 
   // 阶段集合由服务端统一判定：右栏阶段条只渲染这些阶段，与「运行全部检查」实际执行的阶段一致。
-  const applicableStages = await applicableStagesOf(runId)
+  const applicableStages = await applicableStagesOf(runId, episodeIdx)
 
   return c.json({ gates: rows, applicableStages })
 }))

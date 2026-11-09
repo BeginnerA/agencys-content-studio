@@ -98,6 +98,27 @@ async function main(): Promise<void> {
       const okKept = tplDecision?.templateRun?.inputSpec?.['ok']
       check(!coverKept && okKept?.kind === 'asset', '幽灵 asset(999) 剔除、会话内 asset(1) 保留（不编造来料）')
       check(!!tplDecision && tplDecision.capabilityNotes.some((n) => n.includes('999')), '剔除幽灵 asset 留痕 capabilityNotes')
+      // 引号化 id：模型常把素材 id 写成 "1"，契约层归一为数字后再过白名单——不因引号整条判格式异常，也不因引号放行任意字符串
+      const quotedRoute = (inputSpec: Record<string, unknown>) => JSON.stringify({
+        kind: 'route', mode: 'template', message: 'm', rationale: 'r', templateRun: { templateKey: tplKey, inputSpec },
+      })
+      const quotedReply = (() => { try { return parseAgentReply(quotedRoute({ video: { kind: 'asset', assetId: '1', source: '本轮上传' } })) } catch { return null } })()
+      check(quotedReply !== null, 'assetId 为数字串 "1" 的 route 回复仍可解析（不整条判格式异常）')
+      const quotedDec = quotedReply ? normalizeAgentReply(quotedReply, catalog, ctx) : null
+      const quotedVideo = quotedDec?.templateRun?.inputSpec?.['video']
+      check(quotedVideo?.kind === 'asset' && (quotedVideo as { assetId: unknown }).assetId === 1, '数字串 assetId 归一为数字 1（物化/哈希同数字口径）')
+      const quotedMany = (() => {
+        try {
+          const parsed = parseAgentReply(quotedRoute({ pics: { kind: 'assets', assetIds: ['1', '2'], source: '本轮上传' } }))
+          return normalizeAgentReply(parsed, catalog, ctx)?.templateRun?.inputSpec?.['pics']
+        } catch { return null }
+      })()
+      check(quotedMany?.kind === 'assets' && JSON.stringify((quotedMany as { assetIds: unknown }).assetIds) === '[1,2]', '数字串 assetIds 逐项归一为数字数组 [1,2]')
+      const quotedGhost = quotedReply && normalizeAgentReply(parseAgentReply(quotedRoute({ ghost: { kind: 'asset', assetId: '999', source: 'x' } })), catalog, ctx)
+      check(!quotedGhost?.templateRun?.inputSpec?.['ghost'] && !!quotedGhost?.capabilityNotes.some((n) => n.includes('999')), '数字串幽灵 asset("999") 仍按白名单剔除并留痕（引号不放行编造）')
+      const badIdAccepted = ['', 'abc', '1.5', '-1', ' 1', '1e3'].filter((bad) =>
+        agentReplySchema.safeParse(JSON.parse(quotedRoute({ x: { kind: 'asset', assetId: bad, source: 'x' } }))).success)
+      check(badIdAccepted.length === 0, `非纯十进制 id（空串/字母/小数/负数/空白/科学计数）仍拒：${badIdAccepted.join(',') || '无'}`)
       // route·chain 归一（≥2 段）
       const chainKeys = [catalog[0]!.key, catalog[1]!.key]
       const chainDecision = normalizeAgentReply({ kind: 'route', mode: 'chain', message: 'm', rationale: 'r', chain: chainKeys.map((k) => ({ templateKey: k })) } as never, catalog, ctx)
