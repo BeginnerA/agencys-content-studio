@@ -125,6 +125,7 @@ export async function proposeRepair(runId: number, episodeIdx: number): Promise<
 
   const issues: RepairIssue[] = []
   for (const dim of dimensions) {
+    if (dim.score === null) continue // 数据不足，跳过该维度
     const percentile = dim.score * SCALE_FACTOR
     if (percentile < QUALITY_THRESHOLD) {
       issues.push({

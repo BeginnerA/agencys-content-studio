@@ -1,16 +1,16 @@
 import { Hono } from 'hono'
-import { and, asc, desc, eq, inArray, isNull, ne, notInArray } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../db'
 import { genTasks, pipelineRuns, pipelineSteps, projects, assets, creationSessions, qualityScores, type PipelineRun } from '../db/schema'
 import { engine, recoverInterruptedState, refreshGlobalConcurrency } from '../pipeline/engine'
 import { templateForRun } from '../pipeline/loader'
-import { createRunRow, InvalidRunInputError, stripResumeSubtitleEdits } from '../services/run-create'
-import { ContinuityError, type Approval, type Executor } from '../services/continuity/contract'
-import { bindContinuityResume, continuityRerunInput, prepareContinuityResume, previewContinuityResume,
-  type ResumeContinuityRequest, type ResumeDecision, type ResumePreflight } from '../services/continuity/resume'
+import { createRunRow, InvalidRunInputError } from '../services/run-create'
+import { ContinuityError, type Approval } from '../services/continuity/contract'
+import { prepareContinuityResume, previewContinuityResume,
+  type ResumeContinuityRequest, type ResumePreflight } from '../services/continuity/resume'
 import { checkBudget } from '../services/budget'
 import { randomUUID } from 'node:crypto'
-import { describeRunConfigDrift, isAmbiguousSubmitted, isCreationTemplate } from '../services/creation-chat/recipe'
+import { describeRunConfigDrift, isAmbiguousSubmitted, isCreationTemplate, recipeOf, remainingUnpriced } from '../services/creation-chat/recipe'
 import { activatePausedWorkflow, adoptDerivedRun, findAdoptableOrphan, findCreationSessionForRun,
   isCreationChatRun, rebindCreationSession } from '../services/creation-chat/run-link'
 import { retryCreation } from '../services/creation-chat/execution'
@@ -22,6 +22,16 @@ import { RUN_LOGS_DIR } from '../env'
 import { HttpError, h, idParam, notFound, wb } from './helpers'
 import { isRunDeletable, purgeRunRecords, removeRunLogFiles } from '../services/run-delete'
 import { recountBatch } from '../services/batch'
+import {
+  InPlaceResumeError,
+  assertNoDerivedSuccessor,
+  assertResumeTasksEligible,
+  claimRunForResume,
+  isResubmittableTask,
+  resetRunForResume,
+  resumeClaimWrite,
+  startResumedRunInPlace,
+} from '../services/run-resume'
 import { resetStepForRerun, describeChainRerun, resetChainForRerun } from '../services/shot'
 import { mapRunToEpisode } from '../services/series'
 import { scoreQuality } from '../services/eval-quality.js'
@@ -89,19 +99,55 @@ runsRoutes.get('/runs/:id', h(async (c) => {
   // 反查归属轻松创作会话：先按会话持有的 run_id，未命中再按链归属兜底（派生 run 尚未回绑时两端仍可互认），
   // 专业端据此把「断点续跑/任务重试」死路换成直达会话的恢复入口
   const creationSessionId = (await findCreationSessionForRun(run))?.id ?? null
-  // 专业端「断点续跑」能否就地恢复：对话调度来源的 run 若存在「受理状态不明」任务（可能已计费），
-  // 通用续跑会拒 needs_verification → 前端改呈现直达会话核验链接；否则放行就地续跑。
-  const ambiguousTaskIds: number[] = []
-  if (isCreationChatRun(run) && ['failed', 'cancelled'].includes(run.status)) {
-    const tRows = await db
-      .select({ id: genTasks.id, status: genTasks.status, attempts: genTasks.attempts, taskId: genTasks.taskId, resultAssetId: genTasks.resultAssetId })
-      .from(genTasks)
-      .where(eq(genTasks.runId, run.id))
-    for (const t of tRows) if (isAmbiguousSubmitted(t)) ambiguousTaskIds.push(t.id)
-  }
+  // 终态失败/取消的 run 才谈续跑：详情同时给出续跑会落在哪个 run、哪些任务会被重置，
+  // 前端据此解释「留在原运行」与「认领旧派生运行」两种恢复路径，不必自行推断。
+  const resumableStatus = ['failed', 'cancelled'].includes(run.status)
+  const tRows = resumableStatus
+    ? await db
+        .select({
+          id: genTasks.id,
+          kind: genTasks.kind,
+          status: genTasks.status,
+          attempts: genTasks.attempts,
+          taskId: genTasks.taskId,
+          resultAssetId: genTasks.resultAssetId,
+          errorMsg: genTasks.errorMsg,
+          params: genTasks.params,
+        })
+        .from(genTasks)
+        .where(eq(genTasks.runId, run.id))
+    : []
+  // 受理状态不明的任务任何来源的 run 都要先核验（可能已在供应商侧计费），口径与续跑端点同一判据。
+  const ambiguousTaskIds = tRows.filter(isAmbiguousSubmitted).map((t) => t.id)
   const resumeNeedsVerification = ambiguousTaskIds.length > 0
+  const resumeTasks = tRows
+    .filter((t) => t.status !== 'succeeded')
+    .map((t) => ({
+      id: t.id,
+      kind: t.kind,
+      label: resumeTaskLabel(t),
+      status: t.status,
+      attempts: t.attempts,
+      has_task_id: t.taskId !== null,
+      has_result_asset: t.resultAssetId !== null,
+      resubmittable: isResubmittableTask(t),
+      error: t.errorMsg,
+    }))
+  const resumeMode: 'same_run' | 'derived' | null = resumableStatus
+    ? (await findAdoptableOrphan(run))
+      ? 'derived'
+      : 'same_run'
+    : null
   // 配置漂移就地续跑：已批准端点相对当前配置漂移（改模型/改价/删实例）→ 续跑需 accept_config_drift 确认改用当前配置。
   const resumeConfigDrift = await describeRunConfigDrift(run)
+  // 续跑剩余工作的未计价项：与续跑闸门同一判据，只算会被重跑的任务所绑定的端点快照。
+  let resumeUnpriced: string[] = []
+  if (resumableStatus) {
+    try {
+      const recipe = recipeOf(run)
+      if (recipe) resumeUnpriced = remainingUnpriced(recipe, tRows)
+    } catch { /* 历史 recipe 无法解析时不臆造未计价项 */ }
+  }
   // 续跑目标预检：与 POST /runs/:id/resume 同一决策函数（只读）；前端不再自行推断 off/inherit/rerun。
   let continuityResume: ResumePreflight | { kind: 'blocked'; code: string } | undefined
   if (['failed', 'cancelled'].includes(run.status)) {
@@ -118,7 +164,10 @@ runsRoutes.get('/runs/:id', h(async (c) => {
     creationSessionId,
     resumeNeedsVerification,
     ambiguousTaskIds,
+    resumeMode,
+    resumeTasks,
     resumeConfigDrift,
+    resumeUnpriced,
     continuityResume,
     steps: steps.map((s) => ({
       id: s.id,
@@ -216,16 +265,17 @@ runsRoutes.delete('/runs/:id', h(async (c) => {
   return c.json({ ok: true, ...purged })
 }))
 
-// POST /runs/:id/resume —— 断点续跑：failed(interrupted)/cancelled → 新 run 复制（succeeded 步骤标记跳过）
+// POST /runs/:id/resume —— 断点续跑：failed/cancelled 就地重置原 run（保留 succeeded 步骤/任务与产物，重跑其余部分）；
+// 轻松创作链委派会话 retryCreation，历史孤儿派生只认领既有 run 不新建
 runsRoutes.post('/runs/:id/resume', h(async (c) => {
   const runId = idParam(c)
   const src = await findRun(runId)
   if (!src) return notFound(c, `run ${runId}`)
-  // 单次读取请求体：easy 分支（confirm_ambiguous/accept_config_drift）与普通分支（连续性续跑字段）共用，
+  // 单次读取请求体：easy 分支（confirm_ambiguous/accept_config_drift/accept_unpriced）与普通分支（连续性续跑字段）共用，
   // 避免 Hono body 二次读取的语义漂移
   const rawBody = await c.req.text()
-  // confirm_ambiguous / accept_config_drift 对 easy 委派与通用链续跑同义：解析一次，避免 Body 二次读取
-  const { confirmAmbiguous, acceptConfigDrift } = parseResumeFlags(rawBody)
+  // confirm_ambiguous / accept_config_drift / accept_unpriced 对 easy 委派与通用链续跑同义：解析一次，避免 Body 二次读取
+  const { confirmAmbiguous, acceptConfigDrift, acceptUnpriced } = parseResumeFlags(rawBody)
   // 轻松创作批准链（easy-* 内部模板）：不在专业端走朴素 generic resume（其迁移会把已拿到外部 taskId 的在途任务
   // 归零重投=重复计费风险），而委派会话恢复真源 retryCreation（有 taskId 者仅恢复查询、有产物者复用缓存、
   // 仅拦「受理状态不明」）。存在受理状态不明任务时 retryCreation 抛 needs_verification(409) → 引导回会话核验。
@@ -243,49 +293,52 @@ runsRoutes.post('/runs/:id/resume', h(async (c) => {
     // 前端在成本确认弹窗后带 confirm_ambiguous=true：服务端据单一真源 isAmbiguousSubmitted 算出
     // 「受理状态不明」任务并作为 verifiedFailedTaskIds 交给 retryCreation（重发这些、其余成功复用/在途仅续轮询）。
     // 未确认时 verifiedFailedTaskIds 留空 → retryCreation 命中 needs_verification 409（引导先核验）。
-    let verifiedFailedTaskIds: number[] = []
+    const verifiedFailedTaskIds = parseVerifiedFailedTaskIds(rawBody)
     if (confirmAmbiguous) {
       const tRows = await db
         .select({ id: genTasks.id, status: genTasks.status, attempts: genTasks.attempts, taskId: genTasks.taskId, resultAssetId: genTasks.resultAssetId })
         .from(genTasks)
         .where(eq(genTasks.runId, runId))
-      verifiedFailedTaskIds = tRows.filter(isAmbiguousSubmitted).map((t) => t.id)
+      for (const t of tRows) {
+        if (isAmbiguousSubmitted(t) && !verifiedFailedTaskIds.includes(t.id)) verifiedFailedTaskIds.push(t.id)
+      }
     }
     try {
-      const { runId: newRunId } = await retryCreation(s.id, {
+      const retried = await retryCreation(s.id, {
         runId,
         planHash: s.planHash,
         planRevision: s.planRevision,
         idempotencyKey: randomUUID(),
         verifiedFailedTaskIds,
         acceptConfigDrift,
-      })
-      const newRun = await findRun(newRunId)
-      if (!newRun) throw new HttpError(500, 'resume_failed', '续跑已提交但新 run 未生成，请到轻松创作会话中查看')
-      return c.json({ run: toRunView(newRun) }, 202)
+        acceptUnpriced,
+      }) as { runId: number; mode: 'same_run' | 'derived' }
+      const { runId: resumedRunId, mode } = retried
+      const newRun = await findRun(resumedRunId)
+      if (!newRun) throw new HttpError(500, 'resume_failed', '续跑已提交但运行未找到，请到轻松创作会话中查看')
+      return c.json({ run: toRunView(newRun), mode }, 202)
     } catch (e) {
       if (e instanceof CreationError) throw new HttpError(e.status, e.code, e.message)
+      if (e instanceof InPlaceResumeError) throw new HttpError(e.status, e.code, e.message)
       // retryCreation 的停机型普通 Error（已批准模板/方案/资产/项目漂移、assertRecipeSources 抛错）：
       // 专业端无法处理，一律归为「须回会话核验」409（不泄漏成 400 bad_request），与 needs_verification 同类引导
       throw new HttpError(409, 'creation_confirmation_required', `该轻松创作 run 无法就地续跑（${e instanceof Error ? e.message : String(e)}），请回到轻松创作会话处理`)
     }
   }
+  // 历史孤儿派生认领需要回绑创建会话：只有对话调度来源的 run 才可能持有会话。
+  const creationSession = isCreationChatRun(src) ? await findCreationSessionForRun(src) : null
   if (!['failed', 'cancelled'].includes(src.status)) {
     throw new HttpError(400, 'bad_status', `仅 failed/cancelled 可续跑（当前 ${src.status}）；如需重跑请直接新建 run`)
   }
-  // 对话调度来源的 run（含专业模板链段）不在此重投「受理状态不明」的付费请求：
-  // 与 easy 分支同一判据，必须先由用户核验并显式确认，否则一律 409 引导回会话/运行详情。
-  const creationSession = isCreationChatRun(src) ? await findCreationSessionForRun(src) : null
-  if (isCreationChatRun(src) && !confirmAmbiguous) {
-    const ambiguous = await findAmbiguousTaskIds(runId)
-    if (ambiguous.length) {
-      throw new HttpError(409, 'needs_verification', `存在受理状态不明的付费请求（任务 #${ambiguous.join('、#')}），可能已在供应商侧计费；请先核验，确认后携带 confirm_ambiguous=true 再重跑`)
-    }
+  const verifiedFailedTaskIds = parseVerifiedFailedTaskIds(rawBody)
+  // 受理状态不明的付费请求对任何 run 都必须先核验（不再只限对话调度来源）。
+  const ambiguous = await findAmbiguousTaskIds(runId)
+  if (ambiguous.length && !confirmAmbiguous) {
+    throw new HttpError(409, 'needs_verification', `存在受理状态不明的付费请求（任务 #${ambiguous.join('、#')}），可能已在供应商侧计费；请先核验，确认后携带 confirm_ambiguous=true 再续跑`)
   }
-  // [审计G4] 闸门复查刷新全局上限：startRun 同步读缓存，陈旧缓存会把本应 defer 的 run 拉起真实执行链
+  // 闸门复查刷新全局上限：startRun 同步读缓存，陈旧缓存会把本应 defer 的 run 拉起
   await refreshGlobalConcurrency()
-  // 旧版通用续跑遗留：派生 run 已存在但丢了链归属。认领它而不是再建一条（否则会重复迁移付费任务）；
-  // 认领只补归属与会话回绑，不重投任何请求（零计费）。
+  // 历史孤儿派生认领保持原逻辑：认领既有 run，零计费、不新建
   const orphan = await findAdoptableOrphan(src)
   if (orphan) {
     const adopted = await db.transaction(async (tx) => {
@@ -294,132 +347,84 @@ runsRoutes.post('/runs/:id/resume', h(async (c) => {
       return fresh
     })
     await activatePausedWorkflow(adopted.workflowId)
-    // 孤儿若从未被拉起（queued）才补启动；已在途/等待输入的 run 不重复驱动
     if (adopted.status === 'queued' && !engine.isRunning(adopted.id)) engine.startRun(adopted.id)
     await linkEpisode(adopted.projectId, adopted.input, adopted.id)
-    return c.json({ run: toRunView(adopted) }, 202)
+    return c.json({ run: toRunView(adopted), mode: 'derived' }, 202)
   }
-  // [审计G2] resume 去重：同一源 run 只允许存在一个进行中的派生 run——gen_tasks 已整体迁移到
-  // 首个派生 run，第二个派生 run 重跑付费步骤会全量重新提交（二次扣费）；派生均已终态则允许再次续跑
-  const activeResume = await db
-    .select({ id: pipelineRuns.id })
-    .from(pipelineRuns)
-    .where(and(eq(pipelineRuns.resumedFromRunId, runId), notInArray(pipelineRuns.status, ['completed', 'failed', 'cancelled'])))
-    .limit(1)
-  if (activeResume.length) {
-    throw new HttpError(409, 'already_resumed', `该 run 已有进行中的续跑派生 run（#${activeResume[0]!.id}），请等待其结束或先取消，避免重复计费`)
-  }
-  // [审计G3] 预算闸门：resume 创建新 run 并重新提交失败步骤 = 新付费承诺，与 POST /projects/:id/runs 同源拦截
-  const budgetHit = await checkBudget({ projectId: src.projectId })
-  if (budgetHit) throw new HttpError(409, budgetHit.code, budgetHit.message)
-  // 连续性续跑决策：off/inherit/rerun 由源 run 模板快照与持久消费证据裁决（先于任何落库）；
-  // 随后派生复制（原字段/字幕剥离/genTasks 迁移逐字保留）→ 绑定（rerun 同事务 CAS 认领 /
-  // inherit 持久证据权威回写）。单事务原子：任一步失败整体回滚，不留孤儿 run 或半绑定台账。
-  const request = parseResumeContinuityRequest(rawBody)
-  let newRun: PipelineRun
+  // 历史派生后继（终态或在途）都阻断：任务已迁走，在祖先上续跑会重复付费。
+  // 该判断在事务外，领域错误在此就地翻译为 HTTP 状态，避免落入兜底 400 而丢掉 already_resumed 码。
   try {
-    newRun = await db.transaction(async (tx) => {
-      const decision = await prepareContinuityResume(tx, src.id, request)
-      const run = await insertResumedRunAndSteps(tx, src, decision)
-      await bindContinuityResume(tx, run, decision)
-      // 会话回绑与派生 run 同事务：提交后「run 在库、会话仍指旧 run」的失联窗口不再存在
-      if (creationSession) await rebindCreationSession(tx, creationSession, src.id, run.id, 'resume-link')
-      return run
-    })
+    await assertNoDerivedSuccessor(db, runId)
   } catch (err) {
-    if (err instanceof ContinuityError) throw new HttpError(err.status, err.code, err.message)
+    if (err instanceof InPlaceResumeError) throw new HttpError(err.status, err.code, err.message)
     throw err
   }
-  // 段失败会把链暂停；续跑的就是该段，链必须回到 active，段完成后才能继续推进
-  await activatePausedWorkflow(newRun.workflowId)
-  engine.startRun(newRun.id)
-  // 续跑同款联动（latest_run_id 指向本集最新 run）
-  await linkEpisode(newRun.projectId, newRun.input, newRun.id)
-  return c.json({ run: toRunView(newRun) }, 202)
+  // 预算闸门：续跑重新提交失败步骤 = 新付费承诺
+  const budgetHit = await checkBudget({ projectId: src.projectId })
+  if (budgetHit) throw new HttpError(409, budgetHit.code, budgetHit.message)
+  const request = parseResumeContinuityRequest(rawBody)
+  let resumed: PipelineRun
+  try {
+    // 认领事务串行化：并发续跑的输家读到的已是 queued，稳定返回 409 already_resuming，
+    // 不会把单连接上的 SQLITE_BUSY 泄漏成兜底 400
+    resumed = await resumeClaimWrite(() => db.transaction(async (tx) => {
+      const decision = await prepareContinuityResume(tx, src.id, request)
+      const run = await claimRunForResume(tx, src.id)
+      // 先认领再校验任务资格：并发输家应看到 already_resuming，而不是赢家重置后过期的任务状态。
+      await assertResumeTasksEligible(tx, src.id, verifiedFailedTaskIds)
+      await resetRunForResume(tx, run, {
+        verifiedFailedTaskIds,
+        continuity: decision,
+        source: 'run_detail',
+        previousError: src.error,
+      })
+      return run
+    }))
+  } catch (err) {
+    if (err instanceof ContinuityError) throw new HttpError(err.status, err.code, err.message)
+    if (err instanceof InPlaceResumeError) throw new HttpError(err.status, err.code, err.message)
+    throw err
+  }
+  await startResumedRunInPlace(resumed)
+  await linkEpisode(resumed.projectId, resumed.input, resumed.id)
+  return c.json({ run: toRunView(resumed), mode: 'same_run' }, 202)
 }))
 
-/** 派生 run 复制（自普通续跑事务逐字提取）：run 行 + 步骤复制 + gen_tasks 迁移。
- * 原字段、字幕剥离与 genTasks 迁移口径逐字保留；仅 rerun 决策把
- * 输入换挂本次冻结批准的包资产（continuityRerunInput）。 */
-async function insertResumedRunAndSteps(ex: Executor, src: PipelineRun, decision: ResumeDecision): Promise<PipelineRun> {
-  const t = Date.now()
-  // 字幕修订指针不盲目跨 run 复制：新 run 不带 _subtitleEdits，需重新基准确认；源 run 指针保留为历史
-  const resumeInput = decision.kind === 'rerun'
-    ? stripResumeSubtitleEdits(JSON.stringify(continuityRerunInput(JSON.parse(src.input) as Record<string, unknown>, decision.approval)))
-    : stripResumeSubtitleEdits(src.input)
-  // [审计G4] 新 run + 步骤复制 + gen_tasks 迁移单事务原子落库（中途崩溃不留缺步孤儿 run；创作线事务先例同源）
-  const run = (
-    await ex
-      .insert(pipelineRuns)
-      .values({
-        projectId: src.projectId,
-        templateKey: src.templateKey,
-        status: 'queued',
-        input: resumeInput,
-        // 续跑继承源 run 模板快照（断点续跑语义与源 run 一致）
-        templateSnapshot: src.templateSnapshot,
-        // 链归属逐字段继承：派生 run 丢了 workflowId 会让 advanceWorkflow 直接返回，链永久卡住
-        workflowId: src.workflowId,
-        workflowSeq: src.workflowSeq,
-        chainKind: src.chainKind,
-        resumedFromRunId: src.id,
-        createdAt: t,
-        updatedAt: t,
-      })
-      .returning()
-  )[0]!
-  const steps = await ex
-    .select()
-    .from(pipelineSteps)
-    .where(eq(pipelineSteps.runId, src.id))
-    .orderBy(asc(pipelineSteps.seq))
-  for (const s of steps) {
-    // 断点续跑：succeeded/skipped（含免审放行痕迹）保留终态直接跳过；其余重置 pending 续跑
-    // （inherit 决策的目标步终态随后由 bindContinuityResume 以持久证据权威回写）
-    const keep = s.status === 'succeeded' || s.status === 'skipped'
-    const newStep = (
-      await ex
-        .insert(pipelineSteps)
-        .values({
-          runId: run.id,
-          seq: s.seq,
-          stepKey: s.stepKey,
-          actionKey: s.actionKey,
-          title: s.title,
-          status: keep ? s.status : 'pending',
-          input: keep ? s.input : null,
-          output: keep ? s.output : null,
-          attempts: keep ? s.attempts : 0,
-          createdAt: t,
-          updatedAt: t,
-        })
-        .returning()
-    )[0]!
-    // 断点续跑幂等：把旧 run 待重跑步骤的 gen_task 迁移到新 step——终态步骤保留产物
-    // 引用（ai_image 等按 stepId 幂等复用成功图），failed/cancelled/pending 归零重置续跑
-    if (!keep) {
-      await ex
-        .update(genTasks)
-        .set({ runId: run.id, stepId: newStep.id, status: 'pending', attempts: 0, errorMsg: null, updatedAt: t })
-        .where(and(eq(genTasks.runId, src.id), eq(genTasks.stepId, s.id), ne(genTasks.status, 'succeeded')))
-    }
-    await ex
-      .update(genTasks)
-      .set({ runId: run.id, stepId: newStep.id, updatedAt: t })
-      .where(and(eq(genTasks.runId, src.id), eq(genTasks.stepId, s.id), eq(genTasks.status, 'succeeded')))
-  }
-  return run
-}
-
-/** 续跑的两个显式确认开关（空体/非法 JSON 视为未确认，与原 easy 分支口径一致）。 */
-function parseResumeFlags(raw: string): { confirmAmbiguous: boolean; acceptConfigDrift: boolean } {
-  if (!raw.trim()) return { confirmAmbiguous: false, acceptConfigDrift: false }
+/** 续跑的显式确认开关（空体/非法 JSON 视为未确认，与原 easy 分支口径一致）。 */
+function parseResumeFlags(raw: string): { confirmAmbiguous: boolean; acceptConfigDrift: boolean; acceptUnpriced: boolean } {
+  if (!raw.trim()) return { confirmAmbiguous: false, acceptConfigDrift: false, acceptUnpriced: false }
   try {
     const body = JSON.parse(raw) as Record<string, unknown>
-    return { confirmAmbiguous: body['confirm_ambiguous'] === true, acceptConfigDrift: body['accept_config_drift'] === true }
+    return {
+      confirmAmbiguous: body['confirm_ambiguous'] === true,
+      acceptConfigDrift: body['accept_config_drift'] === true,
+      acceptUnpriced: body['accept_unpriced'] === true,
+    }
   } catch {
-    return { confirmAmbiguous: false, acceptConfigDrift: false }
+    return { confirmAmbiguous: false, acceptConfigDrift: false, acceptUnpriced: false }
   }
+}
+
+/** 核验重投名单：正整数、最多 100 个、去重；类型非法 400，空体视为未携带。 */
+function parseVerifiedFailedTaskIds(raw: string): number[] {
+  if (!raw.trim()) return []
+  let body: Record<string, unknown>
+  try {
+    body = JSON.parse(raw) as Record<string, unknown>
+  } catch {
+    return []
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return []
+  const value = body['verified_failed_task_ids']
+  if (value === undefined || value === null) return []
+  if (
+    !Array.isArray(value) ||
+    value.length > 100 ||
+    value.some((id) => typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0)
+  ) {
+    throw new HttpError(400, 'bad_input', 'verified_failed_task_ids 需为不超过 100 个的正整数任务 id')
+  }
+  return [...new Set(value as number[])]
 }
 
 /** 「受理状态不明」任务 id 列表（与详情面/任务重试同一判据 isAmbiguousSubmitted）。 */
@@ -429,6 +434,13 @@ async function findAmbiguousTaskIds(runId: number): Promise<number[]> {
     .from(genTasks)
     .where(eq(genTasks.runId, runId))
   return rows.filter(isAmbiguousSubmitted).map((t) => t.id)
+}
+
+/** 续跑任务标签：供应商任务号与镜头号不在详情面重算，按类型 + 主键自解释。 */
+function resumeTaskLabel(t: { id: number; kind: string }): string {
+  const kind =
+    ({ video: '视频', image: '图像', audio: '音频', asr: '转写', text: '文本' } as Record<string, string>)[t.kind] ?? t.kind
+  return `${kind}任务 #${t.id}`
 }
 
 /** 解析普通续跑的连续性请求字段。body 解析失败与 easy 分支同口径视为「未携带」
@@ -647,6 +659,7 @@ runsRoutes.get('/runs/:id/quality/:episodeIdx', h(async (c) => {
       costScore: score.costScore,
       overallScore: score.overallScore,
       metadata: JSON.parse(score.metadata),
+      evaluability: JSON.parse(score.evaluability),
     },
     createdAt: new Date(score.createdAt).toISOString(),
   })
@@ -669,6 +682,7 @@ runsRoutes.get('/runs/:id/quality', h(async (c) => {
       costScore: s.costScore,
       overallScore: s.overallScore,
       metadata: JSON.parse(s.metadata),
+      evaluability: JSON.parse(s.evaluability),
     })),
     episodeCount: rows.length,
   })

@@ -9,6 +9,7 @@ import { absPathOf, readTextAsset, sha256Hex } from '../storage'
 import { creationPlanSchema, hashJson, refSchema, type CreationRef } from './contract'
 import type { RunSettings } from '../../pipeline/context'
 import { resolveStrictAsrEndpoint } from '../strict-asr'
+import { resolveAudioEndpoint, resolveTtsVoice } from '../tts'
 
 export const endpointSnapshotSchema = z.object({
   configId: z.number().int().positive(), configHash: z.string().length(64),
@@ -71,13 +72,53 @@ export const isAmbiguousSubmitted = (
   t: { status: string; attempts: number; taskId?: string | null; resultAssetId?: number | null },
 ): boolean => t.status !== 'succeeded' && t.attempts > 0 && !t.taskId && !t.resultAssetId
 
+function taskParams(raw: string | null): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(raw ?? '{}')
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+
+/** 已成功任务按 (kind, params[key] === id) 归属：剩余预算与剩余未计价共用同一「还会重跑什么」判据。 */
+export function succeededTaskOf(
+  tasks: Array<{ kind: string; status: string; params: string | null }>,
+): (kind: string, key: 'shotId' | 'lineId', id: string) => boolean {
+  return (kind, key, id) =>
+    tasks.some((t) => t.kind === kind && t.status === 'succeeded' && taskParams(t.params)[key] === id)
+}
+
+/**
+ * 续跑「剩余工作」的未计价项：只看会被重跑的任务所绑定的端点快照。
+ * 规划期已消费的参考解析与已成功任务不计入——旧预检快照里的它们曾是永久闸门。
+ */
+export function remainingUnpriced(
+  recipe: CreationRecipe,
+  tasks: Array<{ kind: string; status: string; params: string | null }>,
+): string[] {
+  const done = succeededTaskOf(tasks)
+  const pendingShots = (kind: string): number => recipe.plan.shots.filter((s) => !done(kind, 'shotId', s.id)).length
+  const items: string[] = []
+  const push = (pin: EndpointSnapshot | undefined, label: string, count: number): void => {
+    if (pin && pin.unitPrice === null && count > 0) items.push(`${pin.provider} / ${pin.model}（${label} × ${count}）`)
+  }
+  if (recipe.plan.performance !== 'dialogue') {
+    push(recipe.endpoints.audio, '配音', recipe.plan.lines.filter((l) => !done('audio', 'lineId', l.id)).length)
+  }
+  if (recipe.asr) push(recipe.asr, '原声转写', pendingShots('asr'))
+  push(recipe.endpoints.image, recipe.videoMode === 'i2v' ? '动态首帧' : '图文画面', pendingShots('image'))
+  push(recipe.endpoints.video, '动态镜头', pendingShots('video'))
+  return items
+}
+
 export function recipeOf(run: Pick<PipelineRun, 'templateKey' | 'input' | 'chainKind'>): CreationRecipe | null {
   if (!isEasyChainRun(run)) return null
   const input = JSON.parse(run.input)
   return recipeSchema.parse(JSON.parse(input.recipe))
 }
 
-export interface ResumeConfigDrift { service: string; from: string; to: string | null }
+export interface ResumeConfigDrift { service: string; from: string; to: string | null; detail?: string }
 
 /** 恢复前只读配置检查，供运行详情和会话详情共用；不重钉快照、不触发供应商请求。 */
 export async function describeRunConfigDrift(run: Pick<PipelineRun, 'templateKey' | 'input' | 'status' | 'chainKind'>): Promise<ResumeConfigDrift[]> {
@@ -93,7 +134,17 @@ export async function describeRunConfigDrift(run: Pick<PipelineRun, 'templateKey
     catch {
       let to: string | null = null
       try { to = (await resolveEndpoint(service, pin.provider, { configId: pin.configId })).model ?? null } catch { /* 当前实例不可用 */ }
-      drift.push({ service, from: pin.model, to })
+      const entry: ResumeConfigDrift = { service, from: pin.model, to }
+      // 音色不在端点快照里却随配置生效：音频漂移时一并透出演色变化，避免用户在不知情下改声或撞上跨族冲突。
+      if (service === 'audio' && recipe.voice) {
+        try {
+          const ep = await resolveAudioEndpoint(pin.provider, { configId: pin.configId })
+          const resolved = resolveTtsVoice(ep.providerKey, ep.model, ep.voice || recipe.voice)
+          if (resolved.issue) entry.detail = `音色「${recipe.voice}」不适用于当前语音模型，恢复前需在语音实例改选音色`
+          else if (resolved.voice && resolved.voice !== recipe.voice) entry.detail = `音色 ${recipe.voice} → ${resolved.voice}`
+        } catch { /* 实例不可解析时 to=null 已表达 */ }
+      }
+      drift.push(entry)
     }
   }
   if (recipe.asr) {
@@ -194,9 +245,44 @@ export async function frozenSettings(run: PipelineRun, action: string): Promise<
   }
 }
 
-/** 固定错误文本不回显供应商响应体，避免网关回显凭证进入日志/对话。 */
+/**
+ * 账户余额类硬失败：钱不到位时重试与「核验供应商任务状态」都没有意义，必须先充值。
+ * 只认现场确证过的形态（MiniMax 任务错误 [1008] insufficient balance、HTTP 402、
+ * 通用 insufficient balance/quota 与欠费字样）——限速、参数非法、内容审核不在其列，
+ * 归到「请充值」会把用户引向错误的处置方向。
+ */
+const BILLING_FAILURE = /insufficient[_\s-]?(?:balance|quota)|exceeded your current quota|arrearage|余额不足|欠费|\[1008\]/i
+
+/** 固定错误文本不回显供应商响应体，避免网关回显凭证进入日志/对话；仅保留可读的 code/message。 */
 export function mediaFailure(error: unknown, pinned: boolean): string {
-  if (!pinned) return error instanceof Error ? error.message : String(error)
-  const status = /HTTP\s+(\d{3})/.exec(error instanceof Error ? error.message : '')?.[1]
-  return `媒体请求未完成${status ? `（HTTP ${status}）` : ''}，请核验供应商任务状态后显式恢复；可能已计费`
+  const raw = error instanceof Error ? error.message : String(error)
+  if (!pinned) return raw
+  const match = /HTTP\s+(\d{3})(?::\s*([\s\S]{1,300}))?/.exec(raw)
+  const status = match?.[1]
+  // 异步任务轮询失败由供应商状态回传错误（无 HTTP 前缀），同样保留方括号 code 与 message
+  const task = /\[[A-Za-z0-9._-]{1,40}\][^\n]{0,240}/.exec(raw)
+  const detail = providerErrorDetail(match?.[2] ?? task?.[0] ?? '')
+  // 余额不足先行分支：该类失败既无产物可恢复也无状态可核验，走通用文案只会把用户引向错误的处置方向。
+  if (status === '402' || BILLING_FAILURE.test(raw)) return billingFailure(status, detail)
+  return `媒体请求未完成${status ? `（HTTP ${status}）` : ''}${detail ? `：${detail}` : ''}，请核验供应商任务状态后显式恢复；可能已计费`
+}
+
+/** 余额不足的可行动文案：直接指向充值；本次未落产物、未计入用量，不必再到供应商侧核验任务状态。 */
+function billingFailure(status: string | undefined, detail: string): string {
+  return `供应商账户余额不足${status ? `（HTTP ${status}）` : ''}${detail ? `：${detail}` : ''}，本次未产出结果，请充值后重新提交`
+}
+
+/**
+ * 供应商错误细节脱敏：保留 code/message 便于判断（如音色不兼容、参数非法），
+ * 但剥离 URL 查询串、Bearer 令牌与 key/token 赋值，避免凭证经失败文案落库或回显。
+ */
+function providerErrorDetail(raw: string): string {
+  let detail = raw.replace(/\s+/g, ' ').trim()
+  if (!detail) return ''
+  detail = detail
+    .replace(/https?:\/\/[^\s?]+\?[^\s]*/gi, (url) => url.split('?')[0]!)
+    .replace(/bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'bearer ***')
+    .replace(/\b(?:sk|pk)-[A-Za-z0-9_-]{6,}/g, '***')
+    .replace(/((?:api[_-]?key|apikey|token|secret|authorization)\s*[=:]\s*)[A-Za-z0-9._~+/=-]+/gi, '$1***')
+  return detail.slice(0, 200)
 }

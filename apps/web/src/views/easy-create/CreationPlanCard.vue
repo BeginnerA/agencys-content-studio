@@ -9,6 +9,7 @@ import PlanRefsAnalysis from './PlanRefsAnalysis.vue'
 import CreationStartupOptions from './CreationStartupOptions.vue'
 import CreationDialogueCast from './CreationDialogueCast.vue'
 import CreationRouteHint from './CreationRouteHint.vue'
+import ReverseReuseActions from './ReverseReuseActions.vue'
 
 const props = defineProps<{ s: ReturnType<typeof useEasyCreate> }>()
 
@@ -180,6 +181,9 @@ async function onConfirm(): Promise<void> {
       v-if="plan.performance === 'dialogue' && plan"
       :plan="plan"
     />
+
+    <!-- 反推产物复用：存档为参考包 / 带着参考与结构直接开新创作（零计费，不替代下方确认制作） -->
+    <ReverseReuseActions v-if="reversedFromVideo || reversedFromImage" :s="s" />
 
     <div class="sections">
       <div class="sec">

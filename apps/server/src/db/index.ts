@@ -676,6 +676,7 @@ async function ensureSchemaColumns(): Promise<void> {
         overall_score real NOT NULL,
         weights text NOT NULL,
         metadata text NOT NULL,
+        evaluability text DEFAULT '{"citation":false,"consistency":false,"coherence":false,"cost":false}' NOT NULL,
         created_at integer NOT NULL,
         updated_at integer NOT NULL
       )`,
@@ -684,6 +685,18 @@ async function ensureSchemaColumns(): Promise<void> {
     await sqlite.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_quality_scores_run_episode ON quality_scores (run_id, episode_idx)')
   } catch (err) {
     log.warn(`ensureTable failed: ${(err as Error).message}`)
+  }
+
+  // quality_scores.evaluability 列补齐（存量库升级）
+  try {
+    const qsCols = await sqlite.execute('PRAGMA table_info(quality_scores)')
+    const qsHas = new Set((qsCols.rows as unknown as Array<{ name: string }>).map((r) => r.name))
+    if (!qsHas.has('evaluability')) {
+      await sqlite.execute(`ALTER TABLE quality_scores ADD COLUMN evaluability text DEFAULT '{"citation":false,"consistency":false,"coherence":false,"cost":false}' NOT NULL`)
+      log.info('ensureColumn: quality_scores.evaluability 已补齐')
+    }
+  } catch (err) {
+    log.warn(`ensureColumn quality_scores.evaluability failed: ${(err as Error).message}`)
   }
 
   // R06 修复闭环：repair_runs 建表兜底（migrate 体系外旧库；幂等）

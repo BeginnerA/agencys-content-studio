@@ -5,7 +5,7 @@ import { assets, type CreationSession, type PipelineRun, type pipelineSteps, typ
 import { absPathOf } from '../storage'
 import { readComposeConfig } from '../compose-config'
 import { creationPlanSchema } from './contract'
-import { describeRunConfigDrift, isEasyChainRun, type ResumeConfigDrift } from './recipe'
+import { describeRunConfigDrift, isEasyChainRun, recipeSchema, remainingUnpriced, type ResumeConfigDrift } from './recipe'
 
 type Asset = typeof assets.$inferSelect
 type Step = typeof pipelineSteps.$inferSelect
@@ -164,11 +164,12 @@ export function projectCreation(session: CreationSession, run: PipelineRun, step
     const stageStatus = applicable === false ? 'not_applicable' : applicable === null ? 'unknown' : d.key === 'compose' && (run.status === 'completed' || step?.status === 'succeeded') && !final ? 'failed' : step?.status ?? 'pending'
     return { key: d.key, title: d.title, applicable, status: stageStatus, completed: counted ? done.size : null, total: counted ? knownIds.length : null }
   })
-  const uncertainTasks = eligibleTasks.filter((t) => t.attempts > 0 && t.status !== 'succeeded' && !(dialogue && t.resultAssetId)).map((t) => {
+  // 已捕获 resultAssetId 的任务是落库的供应商响应，续跑会确定性复用，不再算「受理/完成状态待核实」。
+  const uncertainTasks = eligibleTasks.filter((t) => t.attempts > 0 && t.status !== 'succeeded' && !t.resultAssetId).map((t) => {
     const params = jsonRecord(t.params)
     const shotIndex = plan?.shots.findIndex((s) => s.id === params.shotId) ?? -1
     const lineIndex = plan?.lines.findIndex((l) => l.id === params.lineId) ?? -1
-    return { id: t.id, kind: t.kind, provider: t.provider, hasExternalId: !!t.taskId, label: shotIndex >= 0 ? `第 ${shotIndex + 1} 镜` : lineIndex >= 0 ? `第 ${lineIndex + 1} 句配音` : `任务 #${t.id}` }
+    return { id: t.id, kind: t.kind, provider: t.provider, hasExternalId: !!t.taskId, label: shotIndex >= 0 ? `第 ${shotIndex + 1} 镜` : lineIndex >= 0 ? `第 ${lineIndex + 1} 句配音` : `任务 #${t.id}`, status: t.status }
   })
   const technical = new Map<string, string[]>()
   for (const [scope, message] of [['制作', error], ...steps.map((s) => [s.title ?? s.stepKey, s.error])] as Array<[string, string | null]>) {
@@ -191,9 +192,9 @@ export function projectCreation(session: CreationSession, run: PipelineRun, step
   const savedCount = [...new Set([...artifacts.shots.flatMap((s) => [s.image.selected, s.video.selected, ...s.voices]), ...documents].filter((a): a is CreationArtifact => !!a?.available).map((a) => a.assetId))].length
   const settledBad = ['failed', 'cancelled'].includes(status)
   const failedStage = stages.find((s) => s.status === 'failed')
-  const preflight = jsonRecord(session.preflight)
-  const estimate = preflight.estimate as { unpriced?: unknown } | undefined
-  const unpriced = Array.isArray(estimate?.unpriced) ? estimate.unpriced.filter((x): x is string => typeof x === 'string') : []
+  // 续跑未计价按「剩余工作」计算：已成功任务与规划期已消费项不再阻断，与续跑闸门同源。
+  const frozen = recipeSchema.safeParse(recipe)
+  const unpriced = frozen.success ? remainingUnpriced(frozen.data, eligibleTasks) : []
   // 中途审阅：等待闸门时把挂起步与模板 gate 文案透出，前端据此渲染审阅面板（不改引擎语义，仅投影）
   const waitingStep = run.status === 'waiting_input' ? steps.find((s) => s.status === 'waiting_input') : undefined
   const gateMessage = (() => {
@@ -212,7 +213,11 @@ export function projectCreation(session: CreationSession, run: PipelineRun, step
       needsVerification: settledBad && uncertainTasks.length > 0, uncertainTasks,
       completedShots: stages.find((s) => s.key === (plan?.mode === 'dynamic' ? 'motion' : 'images'))?.completed ?? 0,
       steps: steps.map((s) => ({ key: s.stepKey, title: s.title, status: s.status, error: s.error })), stages,
-      recovery: { resumable: settledBad && ['failed', 'cancelled'].includes(run.status), requiredTaskIds: uncertainTasks.filter((t) => !t.hasExternalId).map((t) => t.id), queryTaskCount: uncertainTasks.filter((t) => t.hasExternalId).length, unpriced, configDrift: [] as ResumeConfigDrift[] },
+      recovery: { resumable: settledBad && ['failed', 'cancelled'].includes(run.status), requiredTaskIds: uncertainTasks.filter((t) => !t.hasExternalId).map((t) => t.id), queryTaskCount: uncertainTasks.filter((t) => t.hasExternalId).length,
+        resubmitTasks: uncertainTasks
+          .filter((t) => t.hasExternalId && ['failed', 'cancelled'].includes(t.status))
+          .map((t) => ({ id: t.id, label: t.label })),
+        unpriced, configDrift: [] as ResumeConfigDrift[] },
       issue: settledBad ? { summary: `${failedStage ? `${failedStage.title}未完成` : status === 'cancelled' ? '制作已取消' : '制作未完成'}；已有 ${savedCount} 项成果可查看。${uncertainTasks.length ? `有 ${uncertainTasks.length} 个请求的受理或完成状态需核实，是否已计费尚不确定。` : '请查看阶段状态后决定是否恢复。'}`, details: [...technical].map(([message, scopes]) => ({ message, scopes })) } : null,
     }, artifacts,
     result: run.status === 'completed' && delivered && final ? { videoId: final.id, coverId: cover?.id ?? null, duration: final.duration } : null,

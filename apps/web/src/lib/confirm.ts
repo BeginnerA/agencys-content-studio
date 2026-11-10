@@ -66,7 +66,7 @@ export function configDriftText(d: ResumeConfigDrift): string {
         asr: '原声转写 ASR',
       } as Record<string, string>
     )[d.service] ?? d.service
-  return `${label}：${d.from} → ${d.to ?? '当前无可用配置'}（配置 / 价格变化）`
+  return `${label}：${d.from} → ${d.to ?? '当前无可用配置'}（配置 / 价格变化${d.detail ? `；${d.detail}` : ''}）`
 }
 
 /** 运行详情与画布共用：先读取最新风险，再确认；取消或切换目标不提交。 */
@@ -91,11 +91,11 @@ export async function confirmRunResume(
   if (plan.kind === 'blocked') throw new Error(plan.reason)
   const kind = plan.kind
   const notes = [
-    `将从 run #${id} 新建续跑运行，复用已成功产物；后续制作可能产生费用。`,
+    `将在运行 #${id} 内从失败步骤继续，已完成步骤与产物保留；后续制作可能产生费用。`,
   ]
   if (kind === 'inherit')
     notes.push(
-      '源运行已持久继承前集承接包：本次免费复用同一继承证据，不重新冻结。',
+      '源运行已持久继承前集承接包：本次免费复用同一继承证据，不重新冻结；仍在同一运行内继续。',
     )
   let preview: {
     doc: {
@@ -134,7 +134,9 @@ export async function confirmRunResume(
       notes.push(
         `未知费用遗留 #${preview.unknownUseId}：该笔消费可能已被计费，继续将重新提交并可能重复计费。`,
       )
-    notes.push('本次续跑需重新冻结承接包（冻结免费，实际制作可能产生费用）。')
+    notes.push(
+      `本次续跑将用批准的承接包更新连续性输入，仍在运行 #${id} 内继续（冻结免费，实际制作可能产生费用）。`,
+    )
   }
   if (needVerify)
     notes.push(
@@ -142,8 +144,23 @@ export async function confirmRunResume(
     )
   if (drift.length)
     notes.push(
-      `已批准配置已变化：${drift.map(configDriftText).join('；')}。继续将改用当前配置，模型、协议或价格可能与批准时不同。`,
+      `已批准配置已变化：${drift.map(configDriftText).join('；')}。继续将改用当前配置，模型、协议、音色或价格可能与批准时不同。`,
     )
+  const unpriced = detail.resumeUnpriced ?? []
+  if (unpriced.length)
+    notes.push(
+      `剩余工作含未计价项：${unpriced.join('；')}。价格依供应商，继续将按实际用量计费。`,
+    )
+  const resubmittable = (detail.resumeTasks ?? []).filter(
+    (t) => t.resubmittable,
+  )
+  if (resubmittable.length) {
+    notes.push(
+      `以下任务已提交但失败，重新提交可能再次产生费用：${resubmittable
+        .map((t) => `${t.label}（${t.status}；${t.error ?? '无错误信息'}）`)
+        .join('；')}。`,
+    )
+  }
   const ok = await confirmDialog({
     title: '断点续跑',
     message: notes.join('\n'),
@@ -154,12 +171,15 @@ export async function confirmRunResume(
           ? '已核验，继续重发'
           : drift.length
             ? '接受改用当前配置'
-            : '开始续跑',
+            : unpriced.length
+              ? '接受未计价并继续'
+              : '开始续跑',
   })
   if (!ok || !isCurrent()) return null
   const extra: Record<string, unknown> = {}
   if (needVerify) extra.confirm_ambiguous = true
   if (drift.length) extra.accept_config_drift = true
+  if (unpriced.length) extra.accept_unpriced = true
   let approval = null
   const unknownUseId = preview?.unknownUseId ?? null
   if (kind === 'rerun' && preview) {
@@ -189,6 +209,7 @@ export async function confirmRunResume(
       unknownUseId,
       acceptedDuplicateCost: unknownUseId !== null,
       acceptedUnknownUseId: unknownUseId,
+      verifiedFailedTaskIds: resubmittable.map((t) => t.id),
       extra,
     },
   )

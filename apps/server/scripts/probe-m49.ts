@@ -10,8 +10,9 @@
  * 断言面：
  *  - claim（G1）：同一条 pending 排产计划并发双触发 → CAS 单赢家，仅建 1 批 2 run；重复触发零新建；
  *    空 inputTemplate → failed 终态（不再悬 pending 风暴）；
- *  - resume（G2+G4）：首跑 202 派生新 run（resumedFromRunId 戳记 / 步骤复制终态保留 / gen_tasks 整体迁移
- *    succeeded 保产物、非终态归零）；派生进行中 → 二次 resume 409 already_resumed；派生终态后 → 允许再续跑；
+ *  - resume（G2+G4）：首跑 202 在原 run 内继续（不写 resumedFromRunId / 步骤不复制、终态保留且失败步重置 /
+ *    gen_tasks 留在原 step、succeeded 保产物、非终态归零）；已 queued 时二次 resume 400 bad_status；
+ *    再次失败后允许继续在原 run 续跑；
  *  - budget（G3）：超限项目 resume → 409 budget_monthly_exceeded；createBatch service → BudgetBlockedError；
  *    POST /projects/:id/batches route → 409 同 code。
  *
@@ -119,33 +120,66 @@ await runSections({ log, title: 'M49', checker, cleanup, sections: SECTIONS, reg
     const { app } = await import('../src/app')
     const scene = await buildRunScene('m49-resume', 'failed')
     const callResume = async (runId: number) =>
-      app.request(`/api/v1/runs/${runId}/resume`, { method: 'POST' })
+      app.request(`/api/v1/runs/${runId}/resume`, { method: 'POST',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm_ambiguous: true }) })
+    // 夹具的 pending 子任务 attempts>0 且无 taskId，属受理状态不明：未确认不得自动重投
+    const unconfirmed = await app.request(`/api/v1/runs/${scene.run.id}/resume`, { method: 'POST' })
+    const unconfirmedBody = await unconfirmed.json() as { error?: { code?: string } }
+    check(unconfirmed.status === 409 && unconfirmedBody.error?.code === 'needs_verification',
+      `G2 未确认闸门：受理状态不明任务必须先核验（${unconfirmed.status}/${unconfirmedBody.error?.code}）`)
     const first = await callResume(scene.run.id)
     check(first.status === 202, `G2 resume 首跑：202 受理（实际 HTTP ${first.status}）`)
-    const body = await first.json() as { run: { id: number } }
-    const derivedId = body.run.id
+    const body = await first.json() as { run: { id: number }; mode?: string }
+    check(body.run.id === scene.run.id && body.mode === 'same_run', 'G2 resume 首跑：在原 run 内继续，不派生新 run')
     const { db, genTasks, pipelineRuns } = scene
     const { pipelineSteps } = await import('../src/db/schema')
     const { eq, and, asc } = await import('drizzle-orm')
-    const [derived] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, derivedId))
-    check(derived!.resumedFromRunId === scene.run.id, 'G2 resume 首跑：派生 run 戳记 resumedFromRunId=源 run')
-    const dSteps = await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, derivedId)).orderBy(asc(pipelineSteps.seq))
-    check(dSteps.length === 2 && dSteps[0]!.status === 'succeeded' && dSteps[1]!.status === 'pending',
-      `G4 迁移原子：步骤复制 2 条且终态保留/重置正确（实际 ${dSteps.map((s) => s.status).join('/')}）`)
-    const [taskSucceeded] = await db.select().from(genTasks).where(and(eq(genTasks.runId, derivedId), eq(genTasks.kind, 'text')))
-    const [taskPending] = await db.select().from(genTasks).where(and(eq(genTasks.runId, derivedId), eq(genTasks.kind, 'audio')))
-    check(taskSucceeded?.resultAssetId === 4242, 'G4 迁移原子：succeeded 子任务随派生保留 resultAssetId（复用不二次计费）')
-    check(taskPending?.status === 'pending' && taskPending.attempts === 0 && taskPending.stepId === dSteps[1]!.id,
-      'G4 迁移原子：非终态子任务归零并挂到派生 step')
-    // 派生 run 进行中（占槽 → 恒 queued 非终态）：二次 resume 必须 409 already_resumed
+    const [same] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, scene.run.id))
+    check(same!.resumedFromRunId === null, 'G2 resume 首跑：原 run 不写派生关系')
+    const steps = await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, scene.run.id)).orderBy(asc(pipelineSteps.seq))
+    check(steps.length === 2 && steps[0]!.status === 'succeeded' && steps[1]!.status === 'pending',
+      `G4 就地重置：原 run 步骤数不变且终态保留/失败重置正确（实际 ${steps.map((s) => s.status).join('/')}）`)
+    const [taskSucceeded] = await db.select().from(genTasks).where(and(eq(genTasks.runId, scene.run.id), eq(genTasks.kind, 'text')))
+    const [taskPending] = await db.select().from(genTasks).where(and(eq(genTasks.runId, scene.run.id), eq(genTasks.kind, 'audio')))
+    check(taskSucceeded?.resultAssetId === 4242, 'G4 就地重置：succeeded 子任务保留 resultAssetId（复用不二次计费）')
+    check(taskPending?.status === 'pending' && taskPending.attempts === 0 && taskPending.stepId === steps[1]!.id,
+      'G4 就地重置：非终态子任务归零并留在原 step')
+    // 已 queued 的 run 二次 resume → 400 bad_status（不再有「活跃派生」概念）
     const second = await callResume(scene.run.id)
     const secondBody = await second.json() as { error?: { code?: string } }
-    check(second.status === 409 && secondBody.error?.code === 'already_resumed',
-      `G2 防双击：派生进行中二次 resume 拦截（${second.status}/${secondBody.error?.code}）`)
-    // 派生进入终态后允许再次续跑（「同时至多一个活跃派生」语义闭环）
-    await db.update(pipelineRuns).set({ status: 'completed' }).where(eq(pipelineRuns.id, derivedId))
+    check(second.status === 400 && secondBody.error?.code === 'bad_status',
+      `G2 防双击：同 run 已受理后二次 resume 由状态闸拦截（${second.status}/${secondBody.error?.code}）`)
+    // 再次失败后允许继续在原 run 续跑
+    await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.id, scene.run.id))
     const third = await callResume(scene.run.id)
-    check(third.status === 202, `G2 防双击：派生终态后允许再续跑（实际 HTTP ${third.status}）`)
+    const thirdBody = await third.json() as { run?: { id?: number } }
+    check(third.status === 202 && thirdBody.run?.id === scene.run.id, `G2 再次失败后仍在原 run 续跑（实际 HTTP ${third.status}）`)
+    // 两个续跑请求同时到达：认领串行化后恰一次受理，输家按认领语义得到 409 already_resuming
+    await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.id, scene.run.id))
+    const racing = await Promise.all([callResume(scene.run.id), callResume(scene.run.id)])
+    const raced = await Promise.all(racing.map(async (r) => ({ status: r.status, body: await r.json() as Record<string, unknown> })))
+    const winners = raced.filter((r) => r.status === 202)
+    const losers = raced.filter((r) => r.status === 409)
+    check(winners.length === 1 && winners[0]!.body['mode'] === 'same_run',
+      `G2 并发续跑：恰一个 202 且同一 run（实际 ${raced.map((r) => r.status).join('/')}）`)
+    check(losers.length === 1
+      && ((losers[0]!.body['error'] as { code?: string } | undefined)?.code === 'already_resuming'),
+      'G2 并发续跑：输家 409 already_resuming，不退化为驱动层错误')
+    // 已捕获供应商产物的失败任务不得列为可重投：缓存会被续跑复用，重投会清缓存并重复付费
+    const cached = await buildRunScene('m49-cached', 'failed')
+    const [cachedTask] = await db.select().from(genTasks).where(and(eq(genTasks.runId, cached.run.id), eq(genTasks.kind, 'audio')))
+    await db.update(genTasks).set({ status: 'failed', taskId: 'ext-cached', resultAssetId: 777 }).where(eq(genTasks.id, cachedTask!.id))
+    const cachedDetail = await app.request(`/api/v1/runs/${cached.run.id}`)
+    const cachedBody = await cachedDetail.json() as { resumeTasks: Array<{ id: number; resubmittable: boolean; has_result_asset: boolean }> }
+    const cachedItem = cachedBody.resumeTasks.find((t) => t.id === cachedTask!.id)!
+    check(cachedItem.resubmittable === false && cachedItem.has_result_asset === true,
+      'G2 缓存判定：已捕获产物的失败任务不列为可重投')
+    const cachedResume = await app.request(`/api/v1/runs/${cached.run.id}/resume`, { method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ confirm_ambiguous: true, verified_failed_task_ids: [cachedTask!.id] }) })
+    const cachedResumeBody = await cachedResume.json() as { error?: { code?: string } }
+    check(cachedResume.status === 422 && cachedResumeBody.error?.code === 'bad_task',
+      'G2 缓存判定：把缓存任务列入重投名单被 422 bad_task 拒绝')
   },
 
   // ============ G3：新承诺入口预算闸门（resume route + createBatch service/route） ============
@@ -163,7 +197,10 @@ await runSections({ log, title: 'M49', checker, cleanup, sections: SECTIONS, reg
     } as never)
     await saveBudget({ projects: { [String(scene.project.id)]: { monthly: 40 } } })
     const { app } = await import('../src/app')
-    const res = await app.request(`/api/v1/runs/${scene.run.id}/resume`, { method: 'POST' })
+    // 夹具的 pending 子任务受理状态不明，先显式确认才能走到预算闸门
+    const res = await app.request(`/api/v1/runs/${scene.run.id}/resume`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm_ambiguous: true }),
+    })
     const resBody = await res.json() as { error?: { code?: string } }
     check(res.status === 409 && resBody.error?.code === 'budget_monthly_exceeded',
       `G3 预算闸门：resume 超限拦截（${res.status}/${resBody.error?.code}）`)

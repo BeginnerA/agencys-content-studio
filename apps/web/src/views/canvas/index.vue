@@ -405,7 +405,10 @@ async function resumeRun(): Promise<void> {
   err.value = ''
   try {
     const res = await confirmRunResume(id, isCurrent)
-    if (res && isCurrent()) goRun(res.run.id)
+    if (res && isCurrent()) {
+      if (res.run.id !== id) goRun(res.run.id)
+      else await loadRun(true)
+    }
   } catch (e) {
     if (isCurrent()) err.value = e instanceof Error ? e.message : String(e)
   } finally {

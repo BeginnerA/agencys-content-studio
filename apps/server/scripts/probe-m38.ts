@@ -30,7 +30,7 @@ async function main(): Promise<void> {
 
   // ================= registry：字段清单 + 默认音色（纯函数，不触库） =================
   const registry = async (): Promise<void> => {
-    const { resolveExtraSchema, defaultVoice } = await import('../src/adapters/extra-params')
+    const { resolveExtraSchema, defaultVoice } = await import('@agencys/ai-provider-kit')
 
     const aliyun = resolveExtraSchema('aliyun_bailian_tts', 'audio')
     const aVoice = aliyun.find((f) => f.key === 'voice')

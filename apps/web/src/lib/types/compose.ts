@@ -41,12 +41,18 @@ export interface SubtitleStyleConfig {
   bold?: boolean
 }
 
+/** 合规角标配置（显式「AI生成」角标；缺省 enabled=true） */
+export interface ComplianceConfig {
+  enabled?: boolean // 缺省 true；仅显式 false 关闭
+}
+
 /** 品牌配置（run 级 _compose.brand 同构；PUT 槽位传 null = 清除该槽覆盖回落继承） */
 export interface BrandConfig {
   subtitle?: SubtitleStyleConfig | null
   watermark?: WatermarkConfig | null
   intro?: BrandMaterialSlot | null
   outro?: BrandMaterialSlot | null
+  compliance?: ComplianceConfig | null
 }
 
 // ===== 单步重跑 / 合成设置（BGM·转场） =====

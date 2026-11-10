@@ -11,7 +11,7 @@ import { engine, settleDanglingSteps } from '../pipeline/engine'
 import { BudgetBlockedError, checkBudget } from './budget'
 import { emitStudioEvent } from './events'
 import { createRunRow, loadTemplateOrThrow, prepareRunInput, InvalidRunInputError } from './run-create'
-import { ContinuityError, type Approval } from './continuity/contract'
+import { ContinuityError, type Approval, type Executor } from './continuity/contract'
 import { assertRawContinuityIntent } from './continuity/run-binding'
 
 const log = createLogger('batch')
@@ -210,9 +210,9 @@ export async function cancelBatch(batchId: number): Promise<void> {
 }
 
 /** 批内 run 删除后的批次计数权威重算（不改批次状态；与 cancelBatch 收尾同口径；批已删时为空写） */
-export async function recountBatch(batchId: number): Promise<void> {
-  const runs = await db.select({ status: pipelineRuns.status }).from(pipelineRuns).where(eq(pipelineRuns.batchId, batchId))
-  await db
+export async function recountBatch(batchId: number, ex: Executor = db): Promise<void> {
+  const runs = await ex.select({ status: pipelineRuns.status }).from(pipelineRuns).where(eq(pipelineRuns.batchId, batchId))
+  await ex
     .update(batches)
     .set({
       total: runs.length,

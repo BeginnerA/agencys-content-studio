@@ -354,7 +354,10 @@ export function useRunDetail(deps: {
     err.value = ''
     try {
       const res = await confirmRunResume(runId, isCurrent)
-      if (res && isCurrent()) void router.push(`/runs/${res.run.id}`)
+      if (res && isCurrent()) {
+        if (res.run.id !== runId) void router.push(`/runs/${res.run.id}`)
+        else void loadDetail()
+      }
     } catch (e) {
       if (isCurrent()) err.value = e instanceof Error ? e.message : String(e)
     } finally {

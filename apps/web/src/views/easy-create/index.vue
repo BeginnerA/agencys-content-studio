@@ -11,16 +11,19 @@ import {
   templateApi,
   stylePresetApi,
   entityApi,
+  creationChatApi,
 } from '../../lib/api'
 import { confirmDialog } from '../../lib/confirm'
 import type {
   Asset,
+  CreationReversePackItem,
   CreationSessionListItem,
   RecommendItem,
   StylePresetItem,
   EntityItem,
 } from '../../lib/types'
 import { useEasyCreate } from './use-creation-chat'
+import { useReverseReuse } from './use-reverse-reuse'
 
 const s = useEasyCreate()
 const router = useRouter()
@@ -251,6 +254,7 @@ onMounted(() => {
   void s.loadSessions()
   void loadTopicChips()
   void loadPresets()
+  void loadPacks()
   document.addEventListener('click', onDocClick, true)
 })
 
@@ -324,6 +328,23 @@ async function removeItem(c: CreationSessionListItem): Promise<void> {
     res.mode === 'draft_purged'
       ? '已删除（尚未立项，没留任何项目）'
       : res.reason || '已删除创作记录（项目保留）'
+}
+
+// ===== 反推参考包：反推结果归档成的可复用结构（图片提示词 / 视频分镜），从首页直接开新创作 =====
+// 列表包含尚未立项的草稿项目（草稿不进项目列表，不借这个出口就找不回来）；拉取失败静默，不挡首页主入口。
+const { busy: packBusy, error: packError, openFromPack } = useReverseReuse()
+const packs = ref<CreationReversePackItem[]>([])
+const PACK_KIND: Record<CreationReversePackItem['kind'], string> = {
+  image: '图片反推',
+  video: '视频反推',
+  mixed: '图片+视频反推',
+}
+async function loadPacks(): Promise<void> {
+  try {
+    packs.value = (await creationChatApi.listReversePacks()).items
+  } catch {
+    /* 参考包列表不是创作前置条件，失败时保持不渲染 */
+  }
 }
 </script>
 
@@ -637,6 +658,39 @@ async function removeItem(c: CreationSessionListItem): Promise<void> {
         <Icon name="alert" :size="13" /> {{ delError }}
       </div>
     </section>
+
+    <!-- ===== 反推参考包：从任何反推会话存下来的可复用结构，点一下带着参考开新创作 ===== -->
+    <section v-if="packs.length" class="recent" aria-label="反推参考包">
+      <div class="rh">
+        <h2 class="rt"><Icon name="layers" :size="16" /> 反推参考包</h2>
+        <span class="rcnt mono">{{ packs.length }}</span>
+      </div>
+      <div class="grid">
+        <div v-for="p in packs" :key="p.assetId" class="item panel pack">
+          <div class="it-top">
+            <span class="badge pending">{{ PACK_KIND[p.kind] }}</span>
+            <span class="it-time muted">{{ fmtTime(p.createdAt) }}</span>
+          </div>
+          <div class="it-name p-title" :title="p.title">{{ p.title }}</div>
+          <p class="p-meta muted">
+            {{ p.projectName }} · 参考 {{ p.refCount }} 项 · 提示词
+            {{ p.imageCount }} 条 · 分镜 {{ p.shotCount }} 镜
+          </p>
+          <button
+            class="p-go"
+            type="button"
+            :disabled="packBusy"
+            @click="openFromPack(p.assetId, p.title)"
+          >
+            <Icon name="sparkles" :size="13" /> 用于新创作
+          </button>
+        </div>
+      </div>
+      <div v-if="packError" class="del-notice err" role="alert">
+        <Icon name="alert" :size="13" /> {{ packError }}
+      </div>
+    </section>
+
     <AssetPickerModal
       v-if="showPicker"
       @close="showPicker = false"

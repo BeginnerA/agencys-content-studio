@@ -6,7 +6,7 @@
 
 - **编排语义**：步骤 `after` 显式依赖 + 就绪集并行（进程内并发 ≤2）；`when` / `when_any` 条件跳过（依赖全跳过自动传播）；`skipped` 状态全链路（落库 / 事件 / UI 灰显 + 原因 badge）
 - **模板快照**：run 创建时固化模板正文（`template_snapshot`），在线改模板不影响运行中 run 的续跑语义（M1 存量 run 无快照时回退当前模板文件）
-- **断点续跑（resume）**：failed / cancelled run → 新 run 继承快照；succeeded / skipped 步骤保留，未完成 gen_task 迁移重置重跑（幂等复用已产资产，不重复计费）
+- **断点续跑（resume）**：failed / cancelled run → 新 run 继承快照；succeeded / skipped 步骤保留，未完成 gen_task 迁移重置重跑（幂等复用已产资产，不重复计费）。现行为：断点续跑改为原 run 内继续；历史孤儿派生 run 仅做认领，不再新建。
 - **Gate 三态**：批准（可带修改稿 text_override）/ 驳回（意见回流 LLM 重跑）/ 跳过（模板声明 `skip_label` 才出现，免审放行、产物保留、记 `user_skip`）；`gate.when` 条件门（不满足免审直过）
 - **action 面**：`ai_video`（轮询型视频供应商任务化）/ `tts`（OpenAI 兼容 `/audio/speech`）/ `subtitle`（LLM 对白切句估时 → SRT）/ `ffmpeg_merge` 三流合成（镜头流 + 人声轨 + 字幕烧录）
 - **模板与提示词在线管理**：`/templates` 页 — 列表 / 新建 / 编辑（YAML 校验内联报错，不合法不落盘）/ 复制 / 删除（被项目引用 409）；prompts 同页管理；workspace 文件为唯一事实源
@@ -679,7 +679,7 @@ M44 严格对白执行链落地后一直冻结在「未接真实 whisper-1 即 `
 审计修复 G1–G4，把「无人值守可双扣费 / 双击可双派生 / 新入口漏预算 / 落库半事务」四处幂等与计费缺口一次收口：**G1 排产触发 CAS claim**——条件 `UPDATE pending→triggered` 原子翻转（单赢家），修复 `setInterval` tick 重叠可双建批次（= 无人值守双扣费），空 `inputTemplate` 定 `failed` 终态不再悬 pending 风暴；**G2 resume 防双击**——`pipeline_runs` 新列 `resumed_from_run_id`（`ensureColumn` 兜底），同一源 run 存在进行中派生 run 时 `409 already_resumed`，派生终态后可再续跑；**G3 新承诺入口预算闸门收口**——`resume` 与 `createBatch`（service 层单一真源，覆盖 REST 直建 + 排产触发）接入 `checkBudget`，`BudgetBlockedError` → 路由 `409`，与 runs POST / workflow 同口径；**G4 落库事务化**——resume 新 run + 步骤复制 + `gen_tasks` 迁移单事务；createBatch 批行 + N run 行单事务（pump 在提交后）；resume 启动前 `refreshGlobalConcurrency` 防陈旧缓存误拉起。
 
 - **排产 CAS（claim / G1）**：同一 pending 计划并发双触发 → 单赢家、仅建 1 批 2 run；重复触发零新建；空 `inputTemplate` → `failed` 终态
-- **续跑去重（resume / G2+G4）**：首跑 202 派生新 run（`resumed_from_run_id` 戳记 / 步骤复制终态保留 / `gen_tasks` 整体迁移 succeeded 保产物、非终态归零）；派生进行中二次 resume `409 already_resumed`；派生终态后允许再续跑
+- **续跑去重（resume / G2+G4）**：首跑 202 派生新 run（`resumed_from_run_id` 戳记 / 步骤复制终态保留 / `gen_tasks` 整体迁移 succeeded 保产物、非终态归零）；派生进行中二次 resume `409 already_resumed`；派生终态后允许再续跑。现行为：断点续跑改为原 run 内继续；历史孤儿派生 run 仅做认领，不再新建。
 - **预算收口（budget / G3）**：超限项目 resume `409 budget_monthly_exceeded`；`createBatch` service 抛 `BudgetBlockedError`；`POST /projects/:id/batches` 路由 `409` 同 code
 
 验证：`probe-m49`（三节 **17 项断言全绿**：claim / resume / budget；`isolatedEnv('m49')` + 占槽策略 `concurrency.max=1` 哨兵预占 → 所有 `engine.startRun` deferred 归一 queued（不拉起真实执行链、零第三方提交），真实模板经复制 `quick-video.yaml` 进隔离区提供，零网络零付费）。

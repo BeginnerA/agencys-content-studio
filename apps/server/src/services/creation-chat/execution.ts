@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { and, asc, eq, isNull } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import { db } from '../../db'
-import { assets, creationMessages, creationSessions, genTasks, pipelineRuns, pipelineSteps, projects } from '../../db/schema'
+import { assets, creationMessages, creationSessions, genTasks, pipelineRuns, projects } from '../../db/schema'
 import { resolveEndpoint } from '../../adapters/provider'
 import { resolveStrictAsrEndpoint, snapshotStrictAsr } from '../strict-asr'
 import { mapResolution } from '../../adapters/video-capabilities'
@@ -12,12 +13,20 @@ import { writeTextAsset } from '../storage'
 import { checkBudget } from '../budget'
 import { resolveUnitPrice } from '../usage'
 import { confirmationSchema, creationPlanSchema, CreationError, hashJson } from './contract'
-import { assertRecipeSources, recipeOf, recipeSchema, type CreationRecipe, type EndpointSnapshot } from './recipe'
-import { preflightPlan, type CreationPreflight } from './preflight'
+import { assertRecipeSources, recipeOf, recipeSchema, remainingUnpriced, succeededTaskOf, type CreationRecipe, type EndpointSnapshot } from './recipe'
+import { preflightPlan } from './preflight'
 import { projectMetaFromRow, renderMetaNotes, sanitizeProjectMeta } from './project-meta'
 import { activeProject, creationWrite, parseJson, sessionRow } from './store'
 import { confirmRoute, routeDecisionOf } from './route-execution'
 import { setWorkflowStatus } from '../workflow'
+import { resolveAudioEndpoint, resolveTtsVoice } from '../tts'
+import {
+  assertNoDerivedSuccessor,
+  assertResumeTasksEligible,
+  claimRunForResume,
+  resetRunForResume,
+  startResumedRunInPlace,
+} from '../run-resume'
 
 /**
  * 确认即立项：点「开始制作」前项目一直为 draft 影子态，本函数在同一事务里
@@ -89,7 +98,8 @@ async function confirmEasy(id: number, raw: unknown): Promise<{ runId: number }>
       } }, tx)
       // 启动方式开关落 _compose（brandApply / subtitleBurn）：仅逐次关闭时落对应 false 键（默认不写键 → run.input 与旧版逐字一致）；不入 recipe/planHash。
       // createRunRow→normalizeInput 只保留模板声明 inputs 与 _params（非声明的 _compose 会被静默丢弃），
-      // 故与工作台 updateComposeConfig 同法在建好后直接落库该内部键；合成期 ffmpeg-merge 读取；retryCreation 显式克隆 _compose → 开关随续跑保留。
+      // 故与工作台 updateComposeConfig 同法在建好后直接落库该内部键；合成期 ffmpeg-merge 读取；
+      // 续跑在原 run 内重写 input，未声明的 _compose 键原样保留 → 开关随续跑生效。
       const composeFlags: Record<string, boolean> = {}
       if (request.brandApply === false) composeFlags.brandApply = false
       if (request.subtitleBurn === false) composeFlags.subtitleBurn = false
@@ -145,7 +155,10 @@ async function rePinEndpoint(service: 'audio' | 'image' | 'video', pin: Endpoint
   const price = await resolveUnitPrice({ configId: ep.configId, provider: ep.providerKey, model: ep.model, ...spec })
   return { configId: ep.configId, configHash: ep.configHash, provider: ep.providerKey, model: ep.model!, unitPrice: price !== null && price >= 0 ? price : null }
 }
-export async function retryCreation(id: number, raw: unknown): Promise<{ runId: number }> {
+export async function retryCreation(
+  id: number,
+  raw: unknown,
+): Promise<{ runId: number; mode: 'same_run' }> {
   const request = retryCreationSchema.parse(raw)
   const result = await creationWrite(async () => {
     const s = await sessionRow(id)
@@ -153,87 +166,140 @@ export async function retryCreation(id: number, raw: unknown): Promise<{ runId: 
     const prior = history.find((r) => r.key === request.idempotencyKey)
     if (prior) {
       if (prior.from !== request.runId) throw new CreationError('idempotency_conflict', '恢复请求键冲突', 409)
-      return { runId: prior.to, start: false }
+      return { runId: prior.to, mode: 'same_run' as const, start: false, run: null }
     }
-    if (s.runId !== request.runId || s.planHash !== request.planHash || s.planRevision !== request.planRevision) throw new CreationError('stale_run', '运行或方案已变化，请刷新', 409)
+    if (s.runId !== request.runId || s.planHash !== request.planHash || s.planRevision !== request.planRevision) {
+      throw new CreationError('stale_run', '运行或方案已变化，请刷新', 409)
+    }
     await activeProject(s.projectId)
     const [src] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, request.runId))
-    if (!src || !['failed', 'cancelled'].includes(src.status) || engine.isRunning(src.id)) throw new CreationError('busy', '请等待在途任务结束后恢复', 409)
+    if (!src || !['failed', 'cancelled'].includes(src.status) || engine.isRunning(src.id)) {
+      throw new CreationError('busy', '请等待在途任务结束后恢复', 409)
+    }
     const recipe = recipeOf(src)!
     await assertRecipeSources(src, recipe)
+    const previousRecipeHash = recipeHashOf(src)
+    const drift: Array<{ service: string; from: string; to: string | null }> = []
     let recipeRewritten = false
     const eps = recipe.endpoints as Record<string, EndpointSnapshot | undefined>
     for (const [service, pin] of Object.entries(recipe.endpoints)) {
       if (!pin) continue
-      try { await resolveEndpoint(service as 'audio' | 'image' | 'video', pin.provider, pin) }
-      catch {
-        if (!request.acceptConfigDrift) throw new CreationError('configuration_changed', '已批准实例不可用或配置已变化；确认接受改用当前配置（模型/价格可能不同）后可就地续跑', 409)
-        eps[service] = await rePinEndpoint(service as 'audio' | 'image' | 'video', pin)
+      try {
+        await resolveEndpoint(service as 'audio' | 'image' | 'video', pin.provider, pin)
+      } catch {
+        if (!request.acceptConfigDrift) {
+          throw new CreationError('configuration_changed', '已批准实例不可用或配置已变化；确认接受改用当前配置（模型/价格可能不同）后可就地续跑', 409)
+        }
+        const next = await rePinEndpoint(service as 'audio' | 'image' | 'video', pin)
+        if (next.model !== pin.model || next.unitPrice !== pin.unitPrice) {
+          drift.push({ service, from: pin.model ?? pin.provider, to: next.model ?? next.provider })
+        }
+        eps[service] = next
+        if (service === 'audio' && recipe.voice) {
+          const ep = await resolveAudioEndpoint(pin.provider, { configId: pin.configId })
+          const resolved = resolveTtsVoice(ep.providerKey, ep.model, ep.voice || recipe.voice)
+          if (resolved.issue) throw new CreationError('voice_incompatible', resolved.issue, 422)
+          if (resolved.voice) recipe.voice = resolved.voice
+        }
         recipeRewritten = true
       }
     }
-    // 对白的严格 ASR 同样是批准快照：默认漂移即阻止；显式接受漂移则按当前配置重钉（不偷偷换模型或协议）。
     if (recipe.asr) {
-      try { await resolveStrictAsrEndpoint(recipe.asr) }
-      catch {
-        if (!request.acceptConfigDrift) throw new CreationError('configuration_changed', '严格 ASR 实例不可用或配置已变化；确认接受改用当前配置后可就地续跑', 409)
-        recipe.asr = await snapshotStrictAsr()
+      try {
+        await resolveStrictAsrEndpoint(recipe.asr)
+      } catch {
+        if (!request.acceptConfigDrift) {
+          throw new CreationError('configuration_changed', '严格 ASR 实例不可用或配置已变化；确认接受改用当前配置后可就地续跑', 409)
+        }
+        const next = await snapshotStrictAsr()
+        if (next.model !== recipe.asr.model || next.unitPrice !== recipe.asr.unitPrice) {
+          drift.push({ service: 'asr', from: recipe.asr.model, to: next.model })
+        }
+        recipe.asr = next
         recipeRewritten = true
       }
     }
-    // 模板哈希按 run 自身模板键校验（review 变体恢复不被误拦；原 easy-video 会话因模板未变仍通过）
-    if (recipe.templateHash !== hashJson(loadTemplate(src.templateKey))) throw new CreationError('template_changed', '模板已变化，请复制需求重新规划', 409)
+    if (recipe.templateHash !== hashJson(loadTemplate(src.templateKey))) {
+      throw new CreationError('template_changed', '模板已变化，请复制需求重新规划', 409)
+    }
     const tasks = await db.select().from(genTasks).where(eq(genTasks.runId, src.id))
-    const uncertain = tasks.filter((t) => t.status !== 'succeeded' && t.attempts > 0)
-    if (request.verifiedFailedTaskIds.some((tid) => !uncertain.some((t) => t.id === tid))) throw new CreationError('bad_task', '核验任务不属于当前待恢复任务', 422)
-    // 已存原始响应/产物的失败任务（如严格 ASR 转写落库但台词或时间戳校验未过）恢复时会确定性复用缓存、不重复付费，
-    // 不属于「受理状态不明」；只有既无外部任务号又无已捕获产物的请求才需人工核验后授权重发。
-    if (uncertain.some((t) => !t.taskId && !t.resultAssetId && !request.verifiedFailedTaskIds.includes(t.id))) throw new CreationError('needs_verification', '存在受理状态不明的请求，请先在供应商侧核验，不能自动重复提交', 409)
-    const pf = parseJson<CreationPreflight>(s.preflight, {} as CreationPreflight)
-    if (pf.estimate.unpriced.length && !request.acceptUnpriced) throw new CreationError('unpriced', '恢复仍有未计价项，请显式接受', 409)
+    // 既无外部任务号又无已捕获产物的请求才需人工核验；已有缓存产物的失败任务确定性复用，不重复付费。
+    if (
+      tasks.some(
+        (t) =>
+          t.status !== 'succeeded' &&
+          t.attempts > 0 &&
+          !t.taskId &&
+          !t.resultAssetId &&
+          !request.verifiedFailedTaskIds.includes(t.id),
+      )
+    ) {
+      throw new CreationError('needs_verification', '存在受理状态不明的请求，请先在供应商侧核验，不能自动重复提交', 409)
+    }
+    const unpriced = remainingUnpriced(recipe, tasks)
+    if (unpriced.length && !request.acceptUnpriced) {
+      throw new CreationError('unpriced', `恢复仍有未计价项：${unpriced.join('、')}；请确认接受后重试`, 409)
+    }
     const budget = await checkBudget({ projectId: s.projectId, estimatedCost: remainingCost(recipe, tasks) })
     if (budget) throw new CreationError(budget.code, budget.message, 409)
-    const steps = await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, src.id)).orderBy(asc(pipelineSteps.seq))
-    return db.transaction(async (tx) => {
+    const outcome = await db.transaction(async (tx) => {
       const [project] = await tx.select().from(projects).where(and(eq(projects.id, s.projectId), isNull(projects.deletedAt)))
       if (!project) throw new CreationError('project_deleted', '项目已删除', 409)
-      const claim = await tx.update(creationSessions).set({ status: 'starting' }).where(and(eq(creationSessions.id, id), eq(creationSessions.runId, src.id), eq(creationSessions.status, 'started'))).returning()
+      const claim = await tx
+        .update(creationSessions)
+        .set({ status: 'starting' })
+        .where(and(eq(creationSessions.id, id), eq(creationSessions.runId, src.id), eq(creationSessions.status, 'started')))
+        .returning()
       if (!claim.length) throw new CreationError('conflict', '会话已被恢复，请刷新', 409)
-      const newInput = JSON.parse(src.input) as Record<string, unknown>
-      if (recipeRewritten) newInput.recipe = JSON.stringify(recipe)
-      const newRun = await createRunRow({ projectId: src.projectId, templateKey: src.templateKey, input: newInput, creationSessionId: id, resumedFromRunId: src.id, chainKind: (src.chainKind as 'easy' | 'route' | null) ?? 'easy' }, tx)
-      // 开关随续跑保留：src.input 的 _compose（轻松创作仅含 brandApply/subtitleBurn）经 createRunRow 的 normalizeInput 会被丢弃，故在此显式克隆回新 run（与 confirm 同法直接落库）。
-      const srcCompose = (JSON.parse(src.input) as Record<string, unknown>)['_compose']
-      if (srcCompose && typeof srcCompose === 'object' && !Array.isArray(srcCompose)) {
-        const cur = JSON.parse(newRun.input) as Record<string, unknown>
-        await tx.update(pipelineRuns).set({ input: JSON.stringify({ ...cur, _compose: srcCompose }), updatedAt: Date.now() }).where(eq(pipelineRuns.id, newRun.id))
-      }
-      for (const step of steps) {
-        const keep = ['succeeded', 'skipped'].includes(step.status)
-        const [created] = await tx.insert(pipelineSteps).values({ runId: newRun.id, seq: step.seq, stepKey: step.stepKey, actionKey: step.actionKey, title: step.title,
-          status: keep ? step.status : 'pending', input: keep ? step.input : null, output: keep ? step.output : null, attempts: keep ? step.attempts : 0, createdAt: Date.now(), updatedAt: Date.now() }).returning()
-        for (const task of tasks.filter((t) => t.stepId === step.id)) {
-          const { id: _id, ...copy } = task
-          const verified = request.verifiedFailedTaskIds.includes(task.id)
-          await tx.insert(genTasks).values({ ...copy, runId: newRun.id, stepId: created!.id, status: task.status === 'succeeded' ? 'succeeded' : 'pending',
-            attempts: verified ? 0 : task.attempts, taskId: verified ? null : task.taskId, errorMsg: null, createdAt: Date.now(), updatedAt: Date.now() })
-        }
-      }
-      history.push({ from: src.id, to: newRun.id, key: request.idempotencyKey })
-      // 配置漂移重钉后 recipe 已改写（新 configHash/model/unitPrice）：必须同步刷新批准锚点 approvedPlan，
-      // 否则新 run 执行期 assertRecipeSources 比对 approvedPlan vs recipe 会失配 → 报「运行未关联当前已批准方案」而停机。
-      // 仅重钉时改写（与 rework 改写批准链同源做法）；planHash 不动（resume 路由回传既有 planHash，且 assertRecipeSources 不校验 planHash）。
-      await tx.update(creationSessions).set({ status: 'started', runId: newRun.id, runHistory: JSON.stringify(history), ...(recipeRewritten ? { approvedPlan: JSON.stringify(recipe) } : {}), updatedAt: Date.now() }).where(eq(creationSessions.id, id))
-      await tx.insert(creationMessages).values({ sessionId: id, role: 'assistant', content: '已从断点恢复，成功任务将复用。有外部任务编号的未完成视频仅恢复查询，除非你明确核实失败并授权重新提交。', payload: JSON.stringify({ kind: 'retry', runId: newRun.id, verifiedFailedTaskIds: request.verifiedFailedTaskIds }), createdAt: Date.now() })
-      return { runId: newRun.id, start: true }
+      // 祖先 run 的任务可能已迁到派生后继：先认领后守卫的顺序保证命中后继时仍报 already_resumed，
+      // 而不是先被任务资格校验误报成 bad_task。
+      const run = await claimRunForResume(tx, src.id)
+      await assertNoDerivedSuccessor(tx, src.id)
+      await assertResumeTasksEligible(tx, src.id, request.verifiedFailedTaskIds)
+      await resetRunForResume(tx, run, {
+        verifiedFailedTaskIds: request.verifiedFailedTaskIds,
+        continuity: { kind: 'off' },
+        source: 'creation_retry',
+        previousError: src.error,
+        ...(recipeRewritten
+          ? { configRepin: { recipe, previousRecipeHash, drift } }
+          : {}),
+      })
+      history.push({ from: src.id, to: src.id, key: request.idempotencyKey })
+      await tx
+        .update(creationSessions)
+        .set({ status: 'started', runId: src.id, runHistory: JSON.stringify(history), updatedAt: Date.now() })
+        .where(eq(creationSessions.id, id))
+      await tx.insert(creationMessages).values({
+        sessionId: id,
+        role: 'assistant',
+        content: '已从断点恢复并在原运行内继续；成功任务与产物将复用。有外部任务编号的未完成视频仅恢复查询，除非你明确核实失败并授权重新提交。',
+        payload: JSON.stringify({
+          kind: 'retry',
+          runId: src.id,
+          inPlace: true,
+          verifiedFailedTaskIds: request.verifiedFailedTaskIds,
+          ...(recipeRewritten ? { configDrift: drift } : {}),
+        }),
+        createdAt: Date.now(),
+      })
+      return { run: (await tx.select().from(pipelineRuns).where(eq(pipelineRuns.id, src.id)))[0]!, start: true }
     })
+    return { runId: src.id, mode: 'same_run' as const, ...outcome }
   })
-  if (result.start) engine.startRun(result.runId)
-  return { runId: result.runId }
+  if (result.start && result.run) await startResumedRunInPlace(result.run)
+  return { runId: result.runId, mode: 'same_run' }
+}
+
+/** 旧 recipe 的内容哈希（写审计用）：仅摘要，不复制整份快照。 */
+function recipeHashOf(run: { input: string }): string {
+  const raw = JSON.parse(run.input) as Record<string, unknown>
+  const text = typeof raw['recipe'] === 'string' ? raw['recipe'] : JSON.stringify(raw['recipe'] ?? null)
+  return createHash('sha256').update(text).digest('hex')
 }
 
 function remainingCost(recipe: CreationRecipe, tasks: Array<{ kind: string; status: string; params: string | null }>): number {
-  const done = (kind: string, key: string, id: string) => tasks.some((t) => t.kind === kind && t.status === 'succeeded' && parseJson<Record<string, unknown>>(t.params, {})[key] === id)
+  const done = succeededTaskOf(tasks)
   let cost = recipe.plan.lines.filter((l) => !done('audio', 'lineId', l.id)).reduce((n, l) => n + l.text.length * (recipe.endpoints.audio?.unitPrice ?? 0), 0)
   for (const s of recipe.plan.shots) {
     if (!done('image', 'shotId', s.id)) cost += recipe.endpoints.image?.unitPrice ?? 0

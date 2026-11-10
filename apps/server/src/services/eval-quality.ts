@@ -8,6 +8,11 @@
  *   4. 费用效率 —— usage_records 中已计价（cost 非 NULL）的比例
  *
  * 加权平均使用调用方传入的权重（默认等权 0.3/0.3/0.2/0.2），结果写入 quality_scores 表。
+ *
+ * 数据不足处理（v2）：
+ *   - 单维度无数据时返回 null（不伪造默认分），该维度不参与加权，权重按剩余维度归一化
+ *   - 全部维度均无数据时 overallScore=null，前端展示「数据不足，无法评估」
+ *   - evaluability 字段记录各维度是否有足够数据，供前端差异化展示
  */
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { db } from '../db'
@@ -38,12 +43,20 @@ export interface QualityScoreInput {
 }
 
 export interface QualityScoreResult {
-  citationScore: number
-  consistencyScore: number
-  coherenceScore: number
-  costScore: number
-  overallScore: number
+  citationScore: number | null
+  consistencyScore: number | null
+  coherenceScore: number | null
+  costScore: number | null
+  overallScore: number | null
   metadata: QualityMetadata
+  evaluability: QualityEvaluability
+}
+
+export interface QualityEvaluability {
+  citation: boolean
+  consistency: boolean
+  coherence: boolean
+  cost: boolean
 }
 
 export interface QualityMetadata {
@@ -80,25 +93,29 @@ export async function scoreQuality(input: QualityScoreInput): Promise<QualitySco
     .limit(1)
   if (!run) throw new Error(`scoreQuality: run ${input.runId} not found`)
 
-  // 1. 引文完整度
+  // 1-4. 各维度计算（无数据返回 null，不伪造默认分）
   const citationScore = await calculateCitationScore(input.runId)
-
-  // 2. 角色一致性
   const consistencyScore = await calculateConsistencyScore(input.runId)
-
-  // 3. 剧情连贯度
   const coherenceScore = await calculateCoherenceScore(run.projectId, input.episodeIdx)
-
-  // 4. 费用效率
   const costScore = await calculateCostScore(input.runId)
 
-  // 5. 加权平均
-  const overallScore = clamp01(
-    citationScore * weights.citation +
-    consistencyScore * weights.consistency +
-    coherenceScore * weights.coherence +
-    costScore * weights.cost,
-  )
+  // 5. 动态权重：排除 null 维度后归一化
+  const evaluability: QualityEvaluability = {
+    citation: citationScore !== null,
+    consistency: consistencyScore !== null,
+    coherence: coherenceScore !== null,
+    cost: costScore !== null,
+  }
+
+  const activeDims: Array<{ score: number; weight: number }> = []
+  if (citationScore !== null) activeDims.push({ score: citationScore, weight: weights.citation })
+  if (consistencyScore !== null) activeDims.push({ score: consistencyScore, weight: weights.consistency })
+  if (coherenceScore !== null) activeDims.push({ score: coherenceScore, weight: weights.coherence })
+  if (costScore !== null) activeDims.push({ score: costScore, weight: weights.cost })
+
+  const overallScore = activeDims.length === 0
+    ? null
+    : clamp01(activeDims.reduce((sum, d) => sum + d.score * d.weight, 0) / activeDims.reduce((sum, d) => sum + d.weight, 0))
 
   // 6. 收集元数据
   const metadata = await collectMetadata(input.runId, run.templateSnapshot)
@@ -116,13 +133,14 @@ export async function scoreQuality(input: QualityScoreInput): Promise<QualitySco
     await db
       .update(qualityScores)
       .set({
-        citationScore,
-        consistencyScore,
-        coherenceScore,
-        costScore,
-        overallScore,
+        citationScore: citationScore ?? 0,
+        consistencyScore: consistencyScore ?? 0,
+        coherenceScore: coherenceScore ?? 0,
+        costScore: costScore ?? 0,
+        overallScore: overallScore ?? 0,
         weights: JSON.stringify(weights),
         metadata: JSON.stringify(metadata),
+        evaluability: JSON.stringify(evaluability),
         updatedAt: now,
       })
       .where(eq(qualityScores.id, existingId))
@@ -130,13 +148,14 @@ export async function scoreQuality(input: QualityScoreInput): Promise<QualitySco
     await db.insert(qualityScores).values({
       runId: input.runId,
       episodeIdx: input.episodeIdx,
-      citationScore,
-      consistencyScore,
-      coherenceScore,
-      costScore,
-      overallScore,
+      citationScore: citationScore ?? 0,
+      consistencyScore: consistencyScore ?? 0,
+      coherenceScore: coherenceScore ?? 0,
+      costScore: costScore ?? 0,
+      overallScore: overallScore ?? 0,
       weights: JSON.stringify(weights),
       metadata: JSON.stringify(metadata),
+      evaluability: JSON.stringify(evaluability),
       createdAt: now,
       updatedAt: now,
     })
@@ -152,7 +171,7 @@ export async function scoreQuality(input: QualityScoreInput): Promise<QualitySco
     overallScore,
   })
 
-  return { citationScore, consistencyScore, coherenceScore, costScore, overallScore, metadata }
+  return { citationScore, consistencyScore, coherenceScore, costScore, overallScore, metadata, evaluability }
 }
 
 // ─── 维度 1：引文完整度 ──────────────────────────────────────────────────────
@@ -160,15 +179,15 @@ export async function scoreQuality(input: QualityScoreInput): Promise<QualitySco
 /**
  * 语义：本 run 所有执行快照的输入依赖中，携带版本指针（version_id IS NOT NULL）的比例。
  * 版本指针意味着该输入可追溯到 content_versions 表的不可变记录，满足引文可复现要求。
- * 无执行快照时返回 0（无法评估 = 零分，不伪造正分）。
+ * 无执行快照或无输入行时返回 null（数据不足，不伪造零分或满分）。
  */
-async function calculateCitationScore(runId: number): Promise<number> {
+async function calculateCitationScore(runId: number): Promise<number | null> {
   // 先取本 run 关联的 exec_snapshot ids
   const snapshots = await db
     .select({ id: execSnapshots.id })
     .from(execSnapshots)
     .where(eq(execSnapshots.runId, runId))
-  if (snapshots.length === 0) return 0
+  if (snapshots.length === 0) return null
 
   const snapshotIds = snapshots.map((s) => s.id)
 
@@ -182,7 +201,7 @@ async function calculateCitationScore(runId: number): Promise<number> {
     .where(sql`${execInputs.snapshotId} IN (${sql.join(snapshotIds, sql`, `)})`)
 
   const total = Number(stats?.total ?? 0)
-  if (total === 0) return 0
+  if (total === 0) return null
   const traced = Number(stats?.traced ?? 0)
   return clamp01(traced / total)
 }
@@ -192,15 +211,15 @@ async function calculateCitationScore(runId: number): Promise<number> {
 /**
  * 语义：本 run 引用的实体（角色/场景/道具）版本中，处于稳定态（非 superseded/failed）的比例。
  * 稳定版本意味着该实体在评分时刻仍然有效，角色外观/人设未发生漂移。
- * 无实体引用时返回 1（没有不一致的证据 = 默认满分，不惩罚空集）。
+ * 无实体引用时返回 null（没有评估对象 = 数据不足，不默认满分）。
  */
-async function calculateConsistencyScore(runId: number): Promise<number> {
+async function calculateConsistencyScore(runId: number): Promise<number | null> {
   // 取本 run 所有 exec_inputs 中 src_kind='entity' 且带 version_id 的行
   const snapshots = await db
     .select({ id: execSnapshots.id })
     .from(execSnapshots)
     .where(eq(execSnapshots.runId, runId))
-  if (snapshots.length === 0) return 1
+  if (snapshots.length === 0) return null
 
   const snapshotIds = snapshots.map((s) => s.id)
 
@@ -215,7 +234,7 @@ async function calculateConsistencyScore(runId: number): Promise<number> {
       ),
     )
 
-  if (entityInputs.length === 0) return 1
+  if (entityInputs.length === 0) return null
 
   // 去重 version ids
   const versionIds = [...new Set(entityInputs.map((e) => e.versionId as number))]
@@ -235,7 +254,7 @@ async function calculateConsistencyScore(runId: number): Promise<number> {
   const missingCount = versionIds.filter((id) => !foundIds.has(id)).length
 
   const total = versionIds.length
-  if (total === 0) return 1
+  if (total === 0) return null
   return clamp01((stableCount - missingCount) / total)
 }
 
@@ -244,9 +263,9 @@ async function calculateConsistencyScore(runId: number): Promise<number> {
 /**
  * 语义：指定项目 & 集号下，continuity 台账中 context 类型记录处于已确认（confirmed/frozen/bound）
  * 状态的比例。已确认的上下文意味着前序剧情信息已被正确提取并可用于后续集的创作参考。
- * 无台账记录时返回 0.5（中性分：无法评估但不惩罚）。
+ * 无台账记录时返回 null（无法评估，不给中性分）。
  */
-async function calculateCoherenceScore(projectId: number, episodeIdx: number): Promise<number> {
+async function calculateCoherenceScore(projectId: number, episodeIdx: number): Promise<number | null> {
   const confirmedStates = ['confirmed', 'frozen', 'bound'] as const
 
   // 查询本集相关的 context 类型台账记录
@@ -276,8 +295,8 @@ async function calculateCoherenceScore(projectId: number, episodeIdx: number): P
         ),
       )
       .limit(1)
-    // 有 entry 无 context = 提取不完整，给低分；完全无记录 = 中性分
-    return entries.length > 0 ? 0.3 : 0.5
+    // 有 entry 无 context = 提取不完整，给低分；完全无记录 = 数据不足
+    return entries.length > 0 ? 0.3 : null
   }
 
   const confirmedCount = records.filter((r) =>
@@ -292,9 +311,9 @@ async function calculateCoherenceScore(projectId: number, episodeIdx: number): P
 /**
  * 语义：本 run 的用量记录中，已计价（cost IS NOT NULL）的比例。
  * 高计价覆盖率意味着成本可追溯、可审计，满足费用透明要求。
- * 无用量记录时返回 1（无消耗 = 无费用问题）。
+ * 无用量记录时返回 null（无消耗 = 无法评估效率，不默认满分）。
  */
-async function calculateCostScore(runId: number): Promise<number> {
+async function calculateCostScore(runId: number): Promise<number | null> {
   const [stats] = await db
     .select({
       total: sql<number>`count(*)`,
@@ -304,7 +323,7 @@ async function calculateCostScore(runId: number): Promise<number> {
     .where(eq(usageRecords.runId, runId))
 
   const total = Number(stats?.total ?? 0)
-  if (total === 0) return 1
+  if (total === 0) return null
   const priced = Number(stats?.priced ?? 0)
   return clamp01(priced / total)
 }

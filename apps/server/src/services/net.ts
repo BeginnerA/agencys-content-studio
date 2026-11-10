@@ -1,7 +1,11 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sha256Hex } from './storage'
 import { labelGeneratedFile } from './compliance-label'
+import { recordAssetMediaVersion } from './provenance'
+import { createLogger } from '../logger'
 import type { Asset } from '../db/schema'
+
+const log = createLogger('net')
 
 /** base64 产物 mime → 落盘扩展名（未收录回退：video/* → mp4，其余 png） */
 const MIME_TO_EXT: Record<string, string> = {
@@ -66,7 +70,7 @@ export async function saveGeneratedMedia(opts: {
   const labeledBuf = readFileSync(abs)
   // ok 且拿到 produceId 才写 aigc 留痕；其余（打标失败/载体不支持）→ tags 标记 compliance_failed
   const aigc = label.ok && label.produceId ? { produceId: label.produceId, produceAt: Date.now() } : null
-  return registerAsset(opts.projectId, {
+  const asset = await registerAsset(opts.projectId, {
     stepId: opts.stepId,
     taskId: opts.taskId,
     runId: opts.runId,
@@ -85,4 +89,18 @@ export async function saveGeneratedMedia(opts: {
     params: aigc ? { ...opts.params, aigc } : opts.params,
     tags: aigc ? ['aigc'] : ['aigc', 'compliance_failed'],
   })
+  // 媒体资产版本链：为新生成的媒体资产创建 content_versions 行，纳入引文完整度评分
+  try {
+    await recordAssetMediaVersion({
+      assetId: asset.id,
+      projectId: opts.projectId,
+      relPath,
+      sha256: asset.sha256 ?? sha256Hex(labeledBuf),
+      source: 'generate',
+      label: `${opts.kind}:${opts.purpose}`,
+    })
+  } catch (err) {
+    log.warn(`媒体资产版本记录失败（不影响资产登记）：${(err as Error).message}`)
+  }
+  return asset
 }

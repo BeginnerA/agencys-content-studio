@@ -33,7 +33,7 @@ async function main(): Promise<void> {
 
   // ================= registry：逐模型 profile 解析（纯函数，不触库） =================
   const registry = async (): Promise<void> => {
-    const { resolveExtraSchema, defaultVoice, defaultImageSize } = await import('../src/adapters/extra-params')
+    const { resolveExtraSchema, defaultVoice, defaultImageSize } = await import('@agencys/ai-provider-kit')
     const voiceField = (p: string, m?: string) => resolveExtraSchema(p, 'audio', m).find((f) => f.key === 'voice')
     const sizeField = (p: string, m?: string) => resolveExtraSchema(p, 'image', m).find((f) => f.key === 'size')
 

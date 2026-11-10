@@ -160,6 +160,50 @@ export async function recordEntityVersion(p: {
   return inserted[0]!
 }
 
+/**
+ * 媒体资产版本记录（图片/视频/音频）：为生成的媒体资产创建 content_versions 行，
+ * 使其纳入引文完整度评分链路。媒体资产不可变，每个 asset 只记一次版本（幂等）。
+ * payloadKind='file'，relPath 指向实际落盘文件。
+ */
+export async function recordAssetMediaVersion(p: {
+  assetId: number
+  projectId: number
+  relPath: string
+  sha256: string
+  source: VersionSource
+  label?: string | null
+}): Promise<ContentVersion | null> {
+  // 幂等：已有版本记录则直接返回（媒体资产不可变，不需要 revision 递增）
+  const existing = await db
+    .select()
+    .from(contentVersions)
+    .where(and(eq(contentVersions.objKind, 'asset'), eq(contentVersions.objId, p.assetId)))
+    .orderBy(desc(contentVersions.revision))
+    .limit(1)
+  if (existing.length > 0) return existing[0]!
+
+  const revision = 1
+  const now = Date.now()
+  const inserted = await db
+    .insert(contentVersions)
+    .values({
+      projectId: p.projectId,
+      objKind: 'asset',
+      objId: p.assetId,
+      revision,
+      payloadKind: 'file',
+      relPath: p.relPath,
+      sha256: p.sha256,
+      doc: null,
+      label: p.label ?? null,
+      source: p.source,
+      meta: '{}',
+      createdAt: now,
+    })
+    .returning()
+  return inserted[0]!
+}
+
 /** 校验版本归属（防跨对象读取/还原）：返回该版本行或抛 not_found/mismatch。 */
 export async function assertVersionOwned(versionId: number, objKind: ObjKind, objId: number): Promise<ContentVersion> {
   const rows = await db.select().from(contentVersions).where(eq(contentVersions.id, versionId)).limit(1)

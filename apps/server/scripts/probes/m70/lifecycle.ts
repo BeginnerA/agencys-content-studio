@@ -574,12 +574,13 @@ async function runLifecycleBody(checker: Checker) {
       { continuity_approval: approval, unknown_use_id: r2, accept_possible_duplicate_cost: true })
     assert.equal(res.status, 202)
     const body = await res.json() as { run: { id: number; resumedFromRunId: number | null } }
-    assert.equal(body.run.resumedFromRunId, runId)
+    assert.equal(body.run.id, runId)
+    assert.equal(body.run.resumedFromRunId, null)
     for (const rid of [r1, r2]) {
       const [row] = await db.select().from(records).where(eq(records.id, rid))
       assert.equal(row!.status, 'unknown', '同意只放行本次续跑，遗留台账行不得被顺带翻转')
     }
-    assert.ok(engineGuard.calls.includes(body.run.id))
+    assert.ok(engineGuard.calls.includes(runId))
   })
 
   await t('L25 succeeded-无证据 off 分支（守卫：202 原样复制 + 零台账绑定）', async () => {
@@ -590,11 +591,12 @@ async function runLifecycleBody(checker: Checker) {
     const res = await post(`/api/v1/runs/${runId}/resume`, {})
     assert.equal(res.status, 202)
     const body = await res.json() as { run: { id: number; resumedFromRunId: number | null; input: Record<string, unknown> } }
-    assert.equal(body.run.resumedFromRunId, runId)
+    assert.equal(body.run.id, runId)
+    assert.equal(body.run.resumedFromRunId, null)
     assert.equal(body.run.input['with_continuity'], true)
-    assert.equal((await db.select({ id: records.id }).from(records).where(eq(records.runId, body.run.id))).length, 0)
-    const [newStep] = await db.select().from(pipelineSteps).where(and(eq(pipelineSteps.runId, body.run.id), eq(pipelineSteps.stepKey, 'write_script')))
-    assert.equal(newStep!.status, 'succeeded')
+    assert.equal((await db.select({ id: records.id }).from(records).where(eq(records.runId, runId))).length, 0)
+    const [sameStep] = await db.select().from(pipelineSteps).where(and(eq(pipelineSteps.runId, runId), eq(pipelineSteps.stepKey, 'write_script')))
+    assert.equal(sameStep!.status, 'succeeded')
   })
 
   await t('L26 端点级源缺失 404（守卫：路由存在性前置 not_found；服务级 continuity_source_invalid 由 resume 节覆盖）', async () => {

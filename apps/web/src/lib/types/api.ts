@@ -151,7 +151,7 @@ export interface FetchModelsResult {
 
 /**
  * 扩展参数单一真源字段描述（GET /api-configs/extra-schema）。
- * 服务端 adapters/extra-params.ts 逐条登记（仅核实事实，不猜）；前端据此按供应商动态渲染
+ * 服务端经 @agencys/ai-provider-kit 目录逐条登记（仅核实事实，不猜）；前端据此按供应商动态渲染
  * 结构化表单（替代裸 JSON 天书框）。type 决定控件：select 下拉 / boolean 开关 / number 数字 /
  * text 文本 / url-list 多行 URL / json 对象。default 为 Tier A 预填（用户可覆盖），required 标必填。
  */

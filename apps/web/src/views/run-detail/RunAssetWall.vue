@@ -2,6 +2,7 @@
 /**
  * 产物墙：按 kind/purpose 分组浏览本 run 全部资产。
  * 缩略图走 /assets/:id/thumb（服务端 480px WebP 缓存），非图/视频类只出类型与文件名。
+ * 点击交给宿主的内置查看器（全组可左右切换），不再新开标签；带修饰键点击才回落到原件。
  */
 import { computed, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
@@ -9,6 +10,7 @@ import { fmtSize, purposeText } from '../../lib/format'
 import type { RunAssetLite } from '../../lib/types'
 
 const props = defineProps<{ assets: RunAssetLite[] }>()
+const emit = defineEmits<{ open: [ids: number[], firstId: number] }>()
 
 /** 单次渲染上限：run 产物可达数百项，超出引导去项目资产页 */
 const TILE_CAP = 48
@@ -80,6 +82,20 @@ function fileOf(a: RunAssetLite): string {
   return `/api/v1/assets/${a.id}/file`
 }
 
+/**
+ * 本分类可见的产物交给查看器，点击项作为起始位：查看器内左右切换即在同一分类里翻页。
+ * Ctrl / ⌘ / Shift 点击不拦截，保留浏览器「新标签打开原件」的习惯。
+ */
+function onTileClick(e: MouseEvent, a: RunAssetLite) {
+  if (e.ctrlKey || e.metaKey || e.shiftKey) return
+  e.preventDefault()
+  emit(
+    'open',
+    shown.value.map((x) => x.id),
+    a.id,
+  )
+}
+
 function tag(a: RunAssetLite): string {
   if (a.purpose === 'final_video') return '成片'
   if (a.purpose === 'final_video_derived') return '派生'
@@ -119,6 +135,7 @@ function tip(a: RunAssetLite): string {
         target="_blank"
         rel="noopener"
         :title="tip(a)"
+        @click="onTileClick($event, a)"
       >
         <img v-if="thumb(a)" :src="thumb(a)!" :alt="a.name" loading="lazy" />
         <span v-else class="ph">

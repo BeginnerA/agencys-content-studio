@@ -4,8 +4,8 @@ import { getVideoAdapter } from '../../adapters/video'
 import { mapResolution, resolveVideoCaps } from '../../adapters/video-capabilities'
 import { loadTemplate } from '../../pipeline/loader'
 import { resolveFfmpeg, resolveFfprobe } from '../ffmpeg'
-import { defaultVoice, defaultImageSize } from '../../adapters/extra-params'
-import { defaultTtsModel } from '../tts'
+import { defaultImageSize } from '@agencys/ai-provider-kit'
+import { defaultTtsModel, resolveTtsVoice } from '../tts'
 import { checkBudget } from '../budget'
 import { resolveBrandConfig } from '../brand-config'
 import { resolveUnitPrice, type UsageKind, type UsageUnit } from '../usage'
@@ -74,14 +74,18 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
     result.planningModel = { provider: llm.providerKey, model: llm.model! }
     if (!resolveFfmpeg() || !resolveFfprobe()) throw new CreationError('missing_ffmpeg', '请安装可用的 ffmpeg 和 ffprobe 后重新预检', 422)
     const audio = dialogue ? null : await requiredEndpoint('audio')
+    const audioModel = audio ? audio.model || (await defaultTtsModel(audio.providerKey)) : undefined
     const asr = dialogue && !estimatedDialogue ? await snapshotStrictAsr() : undefined
     const configured = typeof audio?.extra.voice === 'string' ? audio.extra.voice.trim() : ''
     // 音色 Tier A 收敛：未配置时按供应商真源默认兜底（不再强制用户手填裸 JSON）；
-    // 兜底升级为逐模型：命中 profile 用模型级默认（如 CosyVoice2→alex），未命中回落 provider 级；
+    // 兜底升级为逐模型：命中 profile 用模型级默认（如 qwen-audio→longanhuan_v3.6、CosyVoice2→alex），未命中回落 provider 级；
     // 克隆音色（clone:）仍拒（轻松创作不用克隆声音，既定红线）；两层均无安全默认（如 elevenlabs 未核实集）仍须显式配置（不猜）。
     if (configured.startsWith('clone:')) throw new CreationError('missing_voice', '轻松创作不使用克隆声音；请在语音实例选择现成音色', 422)
-    const voice = audio ? configured || defaultVoice(audio.providerKey, audio.model || (await defaultTtsModel(audio.providerKey))) : undefined
+    const resolvedVoice = audio ? resolveTtsVoice(audio.providerKey, audioModel, configured) : { voice: undefined, issue: null }
+    const voice = resolvedVoice.voice
     if (!dialogue && !voice) throw new CreationError('missing_voice', '该语音供应商无通用默认音色（需「模型:音色」格式），请在语音实例的「音色」中显式填写', 422)
+    // 跨协议音色（如 qwen-audio 配了 qwen3 的 Cherry）在供应商侧只会得到 400：付费提交前拦截并给出改正路径
+    if (!dialogue && resolvedVoice.issue) throw new CreationError('voice_incompatible', resolvedVoice.issue, 422)
     const execution: PreparedRecipe = {
       plan, endpoints: audio ? { audio: await snapshot(audio, 'tts', 'char') } : {},
       videoMode: 'none', requestDurations: {}, ...(dialogue ? {} : { voice }), imageSize: '1024x1024', resolution: '720p',

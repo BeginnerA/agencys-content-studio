@@ -373,12 +373,17 @@ export interface ResumeRunRequest {
   acceptedDuplicateCost: boolean
   /** 用户本次点选同意的确切 useId（必须与 unknownUseId 一致才发请求） */
   acceptedUnknownUseId?: number | null
-  /** 既有非连续性续跑字段（confirm_ambiguous / accept_config_drift） */
+  /** 用户已核实失败、允许重新提交的任务 id（有编号任务默认仅恢复查询） */
+  verifiedFailedTaskIds?: number[]
+  /** 既有非连续性续跑字段（confirm_ambiguous / accept_config_drift / accept_unpriced） */
   extra?: Record<string, unknown>
 }
 
 export function resumeRunBody(req: ResumeRunRequest): Record<string, unknown> {
   const body: Record<string, unknown> = { ...(req.extra ?? {}) }
+  if (req.verifiedFailedTaskIds?.length) {
+    body['verified_failed_task_ids'] = req.verifiedFailedTaskIds
+  }
   if (req.kind !== 'rerun') return body
   if (req.approval) body['continuity_approval'] = req.approval
   if (req.unknownUseId !== null) {

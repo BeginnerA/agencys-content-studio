@@ -31,11 +31,15 @@ export interface RunStartBody {
   continuity_approval?: Approval
 }
 
-/** 断点续跑请求体：批准句柄 + 未知费用精确同意三要素 */
+/** 断点续跑请求体：批准句柄 + 未知费用精确同意三要素 + 核验重投名单 */
 export interface RunResumeBody extends Record<string, unknown> {
   continuity_approval?: Approval
   unknown_use_id?: number
   accept_possible_duplicate_cost?: true
+  /** 用户已核实供应商侧失败、授权重新提交的任务 id。 */
+  verified_failed_task_ids?: number[]
+  /** 用户显式接受剩余工作里的未计价项（价格依供应商，无法事前估算）。 */
+  accept_unpriced?: boolean
 }
 
 export const runApi = {
@@ -59,7 +63,10 @@ export const runApi = {
       `/api/v1/runs/${id}`,
     ),
   resume: (id: number, body?: RunResumeBody) =>
-    api.post<{ run: Run }>(`/api/v1/runs/${id}/resume`, body ?? {}),
+    api.post<{ run: Run; mode: 'same_run' | 'derived' }>(
+      `/api/v1/runs/${id}/resume`,
+      body ?? {},
+    ),
   /** 步骤文本产物版本链（倒序；current = step.output.asset_ids[0]） */
   revisions: (id: number, stepKey: string) =>
     api.get<{ items: RevisionItem[] }>(
@@ -346,17 +353,26 @@ export const novelApi = {
 
 /** 单集评分结果（与 POST/GET /runs/:id/quality 响应契约对齐） */
 export interface QualityScoreView {
-  citationScore: number
-  consistencyScore: number
-  coherenceScore: number
-  costScore: number
-  overallScore: number
+  /** 各维度得分；null 表示该维度数据不足未参与评估 */
+  citationScore: number | null
+  consistencyScore: number | null
+  coherenceScore: number | null
+  costScore: number | null
+  /** 综合分；null 表示全部维度数据不足 */
+  overallScore: number | null
   metadata: {
     templateVersion: string
     promptVersion: string
     model: string
     params: Record<string, unknown>
     assetVersions: Record<string, string>
+  }
+  /** 各维度是否有足够数据参与评估 */
+  evaluability: {
+    citation: boolean
+    consistency: boolean
+    coherence: boolean
+    cost: boolean
   }
 }
 

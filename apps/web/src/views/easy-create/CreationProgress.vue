@@ -61,8 +61,10 @@ const stepMeta = (s: string) =>
       : s === 'waiting_input'
         ? { text: '等待审阅' }
         : stepStatus(s as never)
-// 无编号的请求必须逐项核实；有编号的未完成任务默认恢复查询。
+// 无编号的请求必须逐项核实；有编号的未完成任务默认恢复查询，已失败的可在下方勾选重投。
 const resubmitIds = ref<number[]>([])
+const resubmitVerifiedIds = ref<number[]>([])
+const resubmitTasks = computed(() => recovery.value?.resubmitTasks ?? [])
 watch(
   () =>
     JSON.stringify([
@@ -74,6 +76,7 @@ watch(
     ]),
   () => {
     resubmitIds.value = []
+    resubmitVerifiedIds.value = []
     acceptUnpriced.value = false
     acceptConfigDrift.value = false
   },
@@ -86,13 +89,19 @@ function toggle(id: number): void {
   else resubmitIds.value.push(id)
 }
 
+function toggleVerified(id: number): void {
+  const i = resubmitVerifiedIds.value.indexOf(id)
+  if (i >= 0) resubmitVerifiedIds.value.splice(i, 1)
+  else resubmitVerifiedIds.value.push(id)
+}
+
 async function onCancel(): Promise<void> {
   await props.s.cancel()
 }
 async function onRetry(): Promise<void> {
   if (canRetry.value)
     await props.s.retry(
-      resubmitIds.value,
+      [...new Set([...resubmitIds.value, ...resubmitVerifiedIds.value])],
       acceptUnpriced.value,
       acceptConfigDrift.value,
     )
@@ -140,6 +149,20 @@ async function onRetry(): Promise<void> {
         恢复将复用成功产物；{{ recovery.queryTaskCount }}
         个有编号的未完成任务默认恢复查询。后续制作及核实后重新提交可能产生费用，不承诺预算硬封顶。
       </p>
+      <div v-if="resubmitTasks.length" class="ec-recovery-verify">
+        <p class="muted">
+          以下 {{ resubmitTasks.length }} 个有编号任务已在供应商侧失败；
+          勾选即授权重新提交（可能再次计费）。
+        </p>
+        <label v-for="task in resubmitTasks" :key="task.id" class="check-row">
+          <input
+            type="checkbox"
+            :checked="resubmitVerifiedIds.includes(task.id)"
+            @change="toggleVerified(task.id)"
+          />
+          {{ task.label }}（已核实失败）
+        </label>
+      </div>
       <p v-if="recovery.requiredTaskIds.length" class="vt">
         以下无编号请求必须先在供应商侧逐项核实失败，全部勾选后才可恢复。
       </p>
@@ -159,7 +182,7 @@ async function onRetry(): Promise<void> {
       </label>
       <template v-if="configDrift.length">
         <p class="vt">
-          已批准配置已变化，恢复需重新确认；同型号也可能发生价格或协议变化。
+          已批准配置已变化，恢复需重新确认；同型号也可能发生价格、协议或音色变化。
         </p>
         <ul class="ec-progress-drift">
           <li v-for="d in configDrift" :key="d.service">
@@ -175,7 +198,7 @@ async function onRetry(): Promise<void> {
             type="checkbox"
             :disabled="s.state.busyAction"
           />
-          我接受改用当前配置，模型、协议或价格可能与批准时不同，后续制作可能产生费用
+          我接受改用当前配置，模型、协议、音色或价格可能与批准时不同，后续制作可能产生费用
         </label>
       </template>
       <label v-if="recovery.unpriced.length" class="vrow">
@@ -283,6 +306,14 @@ async function onRetry(): Promise<void> {
   flex-direction: column;
   gap: 7px;
 }
+.ec-recovery-verify {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ec-recovery-verify .muted {
+  margin: 0;
+}
 .vt {
   margin: 0;
   font-size: 12.5px;
@@ -291,7 +322,8 @@ async function onRetry(): Promise<void> {
   gap: 6px;
   align-items: flex-start;
 }
-.vrow {
+.vrow,
+.check-row {
   font-size: 12px;
   color: var(--text-2);
   display: flex;
@@ -329,7 +361,8 @@ async function onRetry(): Promise<void> {
 .ec-progress-local {
   color: var(--text-2);
 }
-.vrow {
+.vrow,
+.check-row {
   min-height: 44px;
   font-size: 13px;
 }

@@ -71,19 +71,39 @@ const dimensions: Dimension[] = [
 
 // ─── 计算属性 ────────────────────────────────────────────────────────────────
 
-/** 综合分百分比（0~100） */
+/** 综合分百分比（0~100）；null 表示数据不足 */
 const overallPercent = computed(() => {
-  if (!score.value) return 0
+  if (!score.value || score.value.overallScore === null) return null
   return Math.round(score.value.overallScore * 100)
 })
 
 /** 综合分等级文案 */
 const overallGrade = computed(() => {
   const p = overallPercent.value
+  if (p === null) return '数据不足'
   if (p >= 90) return '优秀'
   if (p >= 70) return '良好'
   if (p >= 50) return '一般'
   return '待改进'
+})
+
+/** 是否有任意维度数据不足 */
+const hasInsufficientData = computed(() => {
+  if (!score.value) return false
+  const e = score.value.evaluability
+  return !(e.citation && e.consistency && e.coherence && e.cost)
+})
+
+/** 数据不足的维度标签列表 */
+const insufficientDimensions = computed(() => {
+  if (!score.value) return []
+  const e = score.value.evaluability
+  const labels: string[] = []
+  if (!e.citation) labels.push('引文完整度')
+  if (!e.consistency) labels.push('角色一致性')
+  if (!e.coherence) labels.push('剧情连贯度')
+  if (!e.cost) labels.push('费用效率')
+  return labels
 })
 
 /** 权重总和（用于校验） */
@@ -122,14 +142,14 @@ function radarPoint(index: number, value: number): { x: number; y: number } {
   }
 }
 
-/** 雷达图数据多边形路径 */
+/** 雷达图数据多边形路径（null 维度按 0 处理，但标注数据不足） */
 const radarPath = computed(() => {
   if (!score.value) return ''
   const values = [
-    score.value.citationScore,
-    score.value.consistencyScore,
-    score.value.coherenceScore,
-    score.value.costScore,
+    score.value.citationScore ?? 0,
+    score.value.consistencyScore ?? 0,
+    score.value.coherenceScore ?? 0,
+    score.value.costScore ?? 0,
   ]
   const points = values.map((v, i) => radarPoint(i, v))
   return (
@@ -281,29 +301,42 @@ watch(
             "
             :style="{
               color:
-                overallPercent >= 70
-                  ? 'var(--ok)'
-                  : overallPercent >= 50
-                    ? 'var(--warn)'
-                    : 'var(--bad)',
+                overallPercent === null
+                  ? 'var(--text-2)'
+                  : overallPercent >= 70
+                    ? 'var(--ok)'
+                    : overallPercent >= 50
+                      ? 'var(--warn)'
+                      : 'var(--bad)',
             }"
           >
-            {{ overallPercent }}
+            {{ overallPercent !== null ? overallPercent : '—' }}
           </div>
           <div class="muted" style="margin-top: 4px">综合分</div>
           <span
             class="badge"
             :class="
-              overallPercent >= 70
-                ? 'succeeded'
-                : overallPercent >= 50
-                  ? 'queued'
-                  : 'failed'
+              overallPercent === null
+                ? 'queued'
+                : overallPercent >= 70
+                  ? 'succeeded'
+                  : overallPercent >= 50
+                    ? 'queued'
+                    : 'failed'
             "
             style="margin-top: 6px"
           >
             {{ overallGrade }}
           </span>
+          <div
+            v-if="hasInsufficientData"
+            class="muted"
+            style="margin-top: 6px; font-size: 11px"
+            :title="`以下维度数据不足，未参与加权：${insufficientDimensions.join('、')}`"
+          >
+            <Icon name="info" :size="10" style="vertical-align: -1px" />
+            {{ insufficientDimensions.length }} 个维度数据不足
+          </div>
         </div>
 
         <!-- 雷达图 SVG -->
@@ -345,10 +378,11 @@ watch(
             <circle
               v-for="(dim, idx) in dimensions"
               :key="'dot-' + idx"
-              :cx="radarPoint(idx, score[dim.key] as number).x"
-              :cy="radarPoint(idx, score[dim.key] as number).y"
+              :cx="radarPoint(idx, (score[dim.key] as number | null) ?? 0).x"
+              :cy="radarPoint(idx, (score[dim.key] as number | null) ?? 0).y"
               r="3"
               :fill="dim.color"
+              :opacity="score.evaluability[dim.weightKey] ? 1 : 0.3"
             />
             <!-- 维度标签 -->
             <text
@@ -402,11 +436,12 @@ watch(
           >
             <div
               :style="{
-                width: Math.round((score[dim.key] as number) * 100) + '%',
+                width: Math.round((score[dim.key] ?? 0) * 100) + '%',
                 height: '100%',
                 background: dim.color,
                 borderRadius: '3px',
                 transition: 'width 0.3s ease',
+                opacity: score.evaluability[dim.weightKey] ? 1 : 0.3,
               }"
             />
           </div>
@@ -419,8 +454,17 @@ watch(
               color: var(--text);
             "
           >
-            {{ Math.round((score[dim.key] as number) * 100) }}
+            <template v-if="score[dim.key] !== null">
+              {{ Math.round((score[dim.key] as number) * 100) }}
+            </template>
+            <span v-else class="muted" :title="`该维度数据不足，未参与评估`">—</span>
           </span>
+          <span
+            v-if="!score.evaluability[dim.weightKey]"
+            class="muted"
+            style="font-size: 10px; width: 48px; text-align: right"
+            title="数据不足，未纳入加权"
+          >数据不足</span>
         </div>
       </div>
 

@@ -70,6 +70,7 @@ export function mergeFront(...layers: unknown[]): BrandConfig {
     if (isObj(l.watermark)) out.watermark = { ...out.watermark, ...l.watermark }
     if (isObj(l.intro)) out.intro = { ...out.intro, ...l.intro }
     if (isObj(l.outro)) out.outro = { ...out.outro, ...l.outro }
+    if (isObj(l.compliance)) out.compliance = { ...out.compliance, ...l.compliance }
   }
   return out
 }

@@ -690,6 +690,52 @@
   transform: rotate(180deg);
 }
 
+/* ---------- 反推参考包 ---------- */
+.pack {
+  align-items: stretch;
+}
+/* 反推标题是整句信息（如「赛博街景 · 雨夜霓虹镜头结构」），单行省略会看不出区别，放宽到两行 */
+.p-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  line-height: 1.55;
+}
+.p-meta {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.p-go {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  padding: 5px 12px;
+  font-size: 12px;
+  border-radius: 8px;
+  border: 1px solid rgb(99 102 241 / 45%);
+  background: var(--accent-weak);
+  color: var(--accent-h);
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background 0.15s,
+    color 0.15s;
+}
+.p-go:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--img-ph);
+  color: #fff;
+}
+.p-go:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 @media (max-width: 640px) {
   .title {
     font-size: 24px;

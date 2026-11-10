@@ -13,6 +13,7 @@ import { creationShotBoard, recomposeCreation, selectCreationShots } from '../se
 import { applyRework, planRework } from '../services/creation-chat/rework'
 import { deleteCreationSession } from '../services/creation-chat/session-delete'
 import { creationDetail, listCreationSessions } from '../services/creation-chat/store'
+import { applyReversePack, listReversePacks, saveReversePack } from '../services/creation-chat/reverse-pack-store'
 
 export const creationChatRoutes = new Hono()
 const path = '/creation-sessions'
@@ -42,8 +43,13 @@ function route(fn: (c: Context) => Promise<Response>) {
   }
 }
 creationChatRoutes.get(path, route(async (c) => c.json({ items: await listCreationSessions() })))
+// 反推参考包：跨项目列出 / 从包开新创作（deferred，不自动规划、零计费）。声明在 /:id 之前，避免被会话编号路由吞掉。
+creationChatRoutes.get(`${path}/reverse-packs`, route(async (c) => c.json({ items: await listReversePacks() })))
+creationChatRoutes.post(`${path}/from-pack`, route(async (c) => c.json(await applyReversePack(await body(c)), 201)))
 creationChatRoutes.post(path, route(async (c) => c.json(await createSession(await body(c)), 201)))
 creationChatRoutes.get(`${path}/:id`, route(async (c) => c.json(await creationDetail(id(c)))))
+// 把本会话反推结果保存为可复用参考包（零模型调用、零计费；同内容去重）
+creationChatRoutes.post(`${path}/:id/reverse-pack`, route(async (c) => c.json(await saveReversePack(id(c)), 201)))
 // 附件上传（multipart file+role）：落会话所属项目、核验类型/大小、记 attachment 消息；不触发规划、不计费。
 creationChatRoutes.post(`${path}/:id/attachments`, route(async (c) => {
   const sessionId = id(c)

@@ -78,6 +78,8 @@ export interface ResumeConfigDrift {
   service: string
   from: string
   to: string | null
+  /** 型号之外的连带变化（如语音音色换新或跨族不兼容），供确认文案展示。 */
+  detail?: string
 }
 
 /** 服务端续跑预检（GET /runs/:id → continuityResume）：与 POST /runs/:id/resume 同一决策函数。 */
@@ -86,6 +88,19 @@ export type ContinuityResumePreflight =
   | { kind: 'inherit' }
   | { kind: 'rerun'; unknownUseId: number | null }
   | { kind: 'blocked'; code: string }
+
+/** 断点续跑可核验重投任务（与 GET /runs/:id 的 resumeTasks 契约一致）。 */
+export interface ResumeTaskItem {
+  id: number
+  kind: string
+  label: string
+  status: string
+  attempts: number
+  has_task_id: boolean
+  has_result_asset: boolean
+  resubmittable: boolean
+  error: string | null
+}
 
 export interface RunDetail {
   run: Run
@@ -98,8 +113,14 @@ export interface RunDetail {
   ambiguousTaskIds?: number[]
   /** 已批准端点漂移清单（改模型/改价/删实例）；非空 → 续跑需 accept_config_drift 确认改用当前配置 */
   resumeConfigDrift?: ResumeConfigDrift[]
+  /** 剩余工作里的未计价项（只算会被重跑的任务）；非空 → 续跑需 accept_unpriced 显式接受 */
+  resumeUnpriced?: string[]
   /** 续跑承接目标预检（仅 failed/cancelled 返回）；前端据此决定是否先冻 resume 包 */
   continuityResume?: ContinuityResumePreflight
+  /** 续跑落点：same_run = 在原运行内继续；derived = 仅认领历史孤儿时新建派生运行；null = 当前不可续跑 */
+  resumeMode?: 'same_run' | 'derived' | null
+  /** 非成功任务清单（含是否可核验重投）；确认面据此把 resubmittable 项并入重投名单 */
+  resumeTasks?: ResumeTaskItem[]
 }
 
 /** Gate 文本产物版本链条目（GET /runs/:id/steps/:key/revisions） */

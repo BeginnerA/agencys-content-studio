@@ -114,7 +114,7 @@ export async function executeRepair(repairRunId: string): Promise<RepairExecutio
       runId: repairRun.sourceRunId,
       episodeIdx: repairRun.episodeIdx,
     })
-    const scoreBefore = beforeScore.overallScore * SCORE_SCALE_FACTOR
+    const scoreBefore = (beforeScore.overallScore ?? 0) * SCORE_SCALE_FACTOR
 
     log.info('executeRepair: starting repair loop', {
       repairRunId,
@@ -203,7 +203,7 @@ async function runRepairLoop(ctx: ExecutionContext): Promise<void> {
       runId: ctx.sourceRunId,
       episodeIdx: ctx.episodeIdx,
     })
-    const newOverall = newScore.overallScore * SCORE_SCALE_FACTOR
+    const newOverall = (newScore.overallScore ?? 0) * SCORE_SCALE_FACTOR
 
     // 更新修复后分数
     const scoreAfter = newOverall

@@ -9,6 +9,7 @@
 import { computed } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import PlanImageAnalysis from './PlanImageAnalysis.vue'
+import ReverseReuseActions from './ReverseReuseActions.vue'
 import type { CreationImageAnalysisEntry } from '../../lib/types'
 import type { useEasyCreate } from './use-creation-chat'
 
@@ -33,6 +34,9 @@ const entries = computed<CreationImageAnalysisEntry[]>(() => {
       </p>
     </header>
     <PlanImageAnalysis :entries="entries" />
+
+    <!-- 反推产物复用：存档为参考包 / 带着提示词直接开新创作（零计费，不自动规划） -->
+    <ReverseReuseActions :s="s" />
   </div>
 </template>
 

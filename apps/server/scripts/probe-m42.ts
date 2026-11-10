@@ -190,7 +190,7 @@ async function main(): Promise<void> {
         await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.id, runA.id))
         const retriedA = await retryCreation(a.sessionId, { planRevision: sA.planRevision, planHash: sA.planHash, idempotencyKey: 'm42revA0002', acceptUnpriced: false, runId: runA.id })
         const runA2 = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, retriedA.runId)))[0]!
-        check(runA2.id !== runA.id && runA2.templateKey === 'easy-video-review' && started === 3, '审阅会话断点恢复 → 新 run 沿用变体模板（原实现会误拦）')
+        check(runA2.id === runA.id && runA2.templateKey === 'easy-video-review' && started === 3, '审阅会话断点恢复 → 仍在原 run，模板不变（原实现会误拦）')
         await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.id, runA2.id))
         const wrongHash = JSON.stringify({ ...JSON.parse(String(JSON.parse(runA2.input).recipe)), templateHash: hashJson(loadTemplate('easy-video')) })
         await db.update(pipelineRuns).set({ input: JSON.stringify({ ...JSON.parse(runA2.input), recipe: wrongHash }) }).where(eq(pipelineRuns.id, runA2.id))
@@ -200,7 +200,7 @@ async function main(): Promise<void> {
         const tamperErr = await errOf(() => retryCreation(a.sessionId, { planRevision: sA.planRevision, planHash: sA.planHash, idempotencyKey: 'm42revA0004', acceptUnpriced: false, runId: runA2.id }))
         check(!!tamperErr && /模板/.test(tamperErr.message), '审阅 run 的哈希被换成原模板值 → 执行期与恢复期双重拦截')
         await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.id, runB.id))
-        check((await retryCreation(b.sessionId, { planRevision: sB.planRevision, planHash: sB.planHash, idempotencyKey: 'm42revB0002', acceptUnpriced: false, runId: runB.id })).runId > 0, '原 easy-video 失败会话恢复仍通过（模板未变，零破坏）')
+        check((await retryCreation(b.sessionId, { planRevision: sB.planRevision, planHash: sB.planHash, idempotencyKey: 'm42revB0002', acceptUnpriced: false, runId: runB.id })).runId === runB.id, '原 easy-video 失败会话仍在原 run 恢复（模板未变，零破坏）')
         // 恢复产生的 queued run 在本节不会真启动；先落终态，避免下游导入 app 时的启动恢复发出媒体请求
         await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.status, 'queued'))
 
@@ -214,17 +214,17 @@ async function main(): Promise<void> {
         const resume = await app.request(`/api/v1/runs/${runA2.id}/resume`, { method: 'POST' })
         const resumeBody = (await resume.json()) as { error?: { code?: string; message?: string } }
         check(resume.status === 409 && String(resumeBody.error?.code) === 'creation_confirmation_required', 'C：被篡改创作 run 走专业 resume → 委派 retryCreation 命中模板漂移守卫，映射为 409 引导回会话（防越权/重复计费）')
-        // 全新干净失败 run（无 gen_tasks → 无状态不明任务、recipe 未篡改）：专业 resume 就地委派恢复成功、产出新 run
+        // 全新干净失败 run（无 gen_tasks → 无状态不明任务、recipe 未篡改）：专业 resume 委派恢复成功、留在原 run
         const c3 = await makeReadySession('slideshow')
         const sC = (await db.select().from(creationSessions).where(eq(creationSessions.id, c3.sessionId)))[0]!
         const runC = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, (await confirmCreation(c3.sessionId, { planRevision: sC.planRevision, planHash: sC.planHash, idempotencyKey: 'm42pro-clean-1', acceptUnpriced: false })).runId)))[0]!
         await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.id, runC.id))
         const resumeC = await app.request(`/api/v1/runs/${runC.id}/resume`, { method: 'POST' })
         const bodyC = (await resumeC.json()) as { run?: { id?: number } }
-        check(resumeC.status === 202 && typeof bodyC.run?.id === 'number' && bodyC.run.id > runC.id, 'C：干净失败创作 run 专业 resume 就地委派 retryCreation 成功、返回续跑新 run（免跳会话）')
-        // 会话已把 runId 前移到续跑新 run：原 runC 再 resume → 无归属会话 → 409 creation_confirmation_required
+        check(resumeC.status === 202 && bodyC.run?.id === runC.id, 'C：干净失败创作 run 专业 resume 委派 retryCreation，在原 run 内继续（免跳会话）')
+        // 会话 runId 未变化：原 run 已 queued，再 resume → 状态闸 busy 409
         const resumeC2 = await app.request(`/api/v1/runs/${runC.id}/resume`, { method: 'POST' })
-        check(resumeC2.status === 409 && String((await resumeC2.json() as { error?: { code?: string } }).error?.code) === 'creation_confirmation_required', 'C：会话 runId 已前移，原失败 run 再 resume → 409 引导回会话（避免脱离会话状态机）')
+        check(resumeC2.status === 409 && String((await resumeC2.json() as { error?: { code?: string } }).error?.code) === 'busy', 'C：同 run 已 queued 后再 resume → 409 busy（状态闸）')
         // [方案C 同源收口] 级联重跑也是重复计费入口：含「受理状态不明」任务的失败创作 run，
         // 级联会重置链内非成功任务（歧义任务无 task_id 可续轮询→引擎重新提交）→ assertChainRepairable 必须与 resume 同源 409
         const c4 = await makeReadySession('slideshow')
@@ -240,7 +240,7 @@ async function main(): Promise<void> {
         const cascadeBody = (await cascadePrev.json()) as { error?: { code?: string } }
         check(cascadePrev.status === 409 && String(cascadeBody.error?.code) === 'creation_confirmation_required', 'C：含受理状态不明任务的创作 run 级联重跑预览 → 409 同源拦截（防级联重新提交重复扣费）')
         // —— [配置漂移就地续跑] 改图像模型 → 默认 resume 409 configuration_changed；GET 透出 resumeConfigDrift；
-        //     显式 accept_config_drift → 202 就地续跑且新 run 端点快照已按当前配置重钉 ——
+        //     显式 accept_config_drift → 202 原 run 内继续且端点快照已按当前配置重钉 ——
         const c5 = await makeReadySession('slideshow')
         const sC5 = (await db.select().from(creationSessions).where(eq(creationSessions.id, c5.sessionId)))[0]!
         const runC5 = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, (await confirmCreation(c5.sessionId, { planRevision: sC5.planRevision, planHash: sC5.planHash, idempotencyKey: 'm42-drift-1', acceptUnpriced: false })).runId)))[0]!
@@ -254,14 +254,14 @@ async function main(): Promise<void> {
         check((driftBody.resumeConfigDrift ?? []).some((d) => d.service === 'image' && d.to === 'probe-img-drifted'), 'GET /runs/:id 透出 resumeConfigDrift（漂移服务与新旧模型），供前端确认弹窗')
         const resumeDrift = await app.request(`/api/v1/runs/${runC5.id}/resume`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accept_config_drift: true }) })
         const driftRun = (await resumeDrift.json()) as { run?: { id?: number } }
-        check(resumeDrift.status === 202 && typeof driftRun.run?.id === 'number' && driftRun.run.id > runC5.id, '配置漂移：显式 accept_config_drift → 就地续跑成功返回新 run（202）')
-        const newImg = recipeOf((await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, driftRun.run!.id!)))[0]!)!.endpoints.image!
-        check(newImg.configHash !== imgPin.configHash && newImg.model === 'probe-img-drifted', '新 run 已按当前配置重钉端点快照（configHash 刷新、model=probe-img-drifted）')
-        // 回归锁：重钉后必须同步刷新会话 approvedPlan，否则新 run 执行期 assertRecipeSources 会因
-        // approvedPlan(旧) vs recipe(重钉) 失配抛「运行未关联当前已批准方案」（run131 现场报错，startRun 被 stub 时探针曾漏测）。
-        const newRunRow = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, driftRun.run!.id!)))[0]!
-        const driftAnchorErr = await errOf(() => assertRecipeSources(newRunRow, recipeOf(newRunRow)!))
-        check(driftAnchorErr === null, '配置漂移续跑：新 run 通过执行期 assertRecipeSources 真源锚点校验（approvedPlan 已随重钉同步）')
+        check(resumeDrift.status === 202 && driftRun.run?.id === runC5.id, '配置漂移：显式 accept_config_drift 后在原运行内继续（202）')
+        const [newRunRow] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runC5.id))
+        const newImg = recipeOf(newRunRow!)!.endpoints.image!
+        check(newImg.configHash !== imgPin.configHash && newImg.model === 'probe-img-drifted', '原 run 已按当前配置重钉端点快照（configHash 刷新、model=probe-img-drifted）')
+        const driftAnchorErr = await errOf(() => assertRecipeSources(newRunRow!, recipeOf(newRunRow!)!))
+        check(driftAnchorErr === null, '配置漂移续跑：原 run 通过执行期 assertRecipeSources 真源锚点校验（approvedPlan 已随重钉同步）')
+        const driftLog = JSON.parse(newRunRow!.input)['_resumeLog'] as Array<{ configRepin?: { previousRecipeHash?: string } }>
+        check(driftLog.length === 1 && typeof driftLog[0]!.configRepin?.previousRecipeHash === 'string', '配置漂移续跑：旧 recipe 哈希写入 _resumeLog')
       } finally {
         engine.engine.startRun = origStart as typeof engine.engine.startRun
       }

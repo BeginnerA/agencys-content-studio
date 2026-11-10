@@ -132,7 +132,7 @@ export async function adaptScoreToIssues(
   const result = await scoreQuality({ runId, episodeIdx })
   const issues: QualityIssueInput[] = []
 
-  if (result.citationScore < SCORE_THRESHOLD) {
+  if (result.citationScore !== null && result.citationScore < SCORE_THRESHOLD) {
     issues.push({
       runId,
       episodeIdx,
@@ -146,7 +146,7 @@ export async function adaptScoreToIssues(
     })
   }
 
-  if (result.consistencyScore < SCORE_THRESHOLD) {
+  if (result.consistencyScore !== null && result.consistencyScore < SCORE_THRESHOLD) {
     issues.push({
       runId,
       episodeIdx,
@@ -160,7 +160,7 @@ export async function adaptScoreToIssues(
     })
   }
 
-  if (result.coherenceScore < SCORE_THRESHOLD) {
+  if (result.coherenceScore !== null && result.coherenceScore < SCORE_THRESHOLD) {
     issues.push({
       runId,
       episodeIdx,
@@ -174,7 +174,7 @@ export async function adaptScoreToIssues(
     })
   }
 
-  if (result.costScore < SCORE_THRESHOLD) {
+  if (result.costScore !== null && result.costScore < SCORE_THRESHOLD) {
     issues.push({
       runId,
       episodeIdx,

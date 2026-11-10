@@ -37,12 +37,14 @@ export async function runService(checker: Checker) {
       costScore: result.costScore,
       overallScore: result.overallScore,
     })) {
+      assert.ok(value !== null, `${key} must not be null (seed data populates all dimensions)`)
       assert.ok(value >= 0 && value <= 1, `${key}=${value} out of [0,1]`)
     }
   })
 
   await t('引文完整度 = 有版本指针的 exec_input 比例（种子数据 3/5 = 0.6）', async () => {
     const result = await scoreQuality({ runId, episodeIdx: 1 })
+    assert.ok(result.citationScore !== null, 'citationScore must not be null')
     assert.ok(
       Math.abs(result.citationScore - EXPECTED.citationScore) < 0.01,
       `citationScore=${result.citationScore} expected≈${EXPECTED.citationScore}`,
@@ -51,6 +53,7 @@ export async function runService(checker: Checker) {
 
   await t('角色一致性 = 稳定版本比例（种子数据 entity→superseded → 0）', async () => {
     const result = await scoreQuality({ runId, episodeIdx: 1 })
+    assert.ok(result.consistencyScore !== null, 'consistencyScore must not be null')
     assert.ok(
       Math.abs(result.consistencyScore - EXPECTED.consistencyScore) < 0.01,
       `consistencyScore=${result.consistencyScore} expected≈${EXPECTED.consistencyScore}`,
@@ -59,6 +62,7 @@ export async function runService(checker: Checker) {
 
   await t('剧情连贯度 = context 已确认比例（种子数据 2/2 frozen+bound → 1.0）', async () => {
     const result = await scoreQuality({ runId, episodeIdx: 1 })
+    assert.ok(result.coherenceScore !== null, 'coherenceScore must not be null')
     assert.ok(
       Math.abs(result.coherenceScore - EXPECTED.coherenceScore) < 0.01,
       `coherenceScore=${result.coherenceScore} expected≈${EXPECTED.coherenceScore}`,
@@ -67,6 +71,7 @@ export async function runService(checker: Checker) {
 
   await t('费用效率 = 已计价 usage 比例（种子数据 2/3）', async () => {
     const result = await scoreQuality({ runId, episodeIdx: 1 })
+    assert.ok(result.costScore !== null, 'costScore must not be null')
     assert.ok(
       Math.abs(result.costScore - EXPECTED.costScore) < 0.01,
       `costScore=${result.costScore} expected≈${EXPECTED.costScore}`,
@@ -80,6 +85,7 @@ export async function runService(checker: Checker) {
       EXPECTED.consistencyScore * 0.3 +
       EXPECTED.coherenceScore * 0.2 +
       EXPECTED.costScore * 0.2
+    assert.ok(result.overallScore !== null, 'overallScore must not be null')
     assert.ok(
       Math.abs(result.overallScore - expected) < 0.02,
       `overallScore=${result.overallScore} expected≈${expected}`,

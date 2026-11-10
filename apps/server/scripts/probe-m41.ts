@@ -78,7 +78,7 @@ async function main() {
       p = projectCreation(session!, recoveredRun, recoveredSteps, tasks, [...media, { ...firstImage, id: 9000, runId: 9000 }])
       check(p.artifacts.shots[0]?.image.selected?.assetId === firstImage.id && p.artifacts.shots[0].image.candidates.every((c) => c.assetId === firstImage.id), '不扫描无关项目历史新版本')
       const localTasks = tasks.map((t) => ({ ...t, runId: run!.id, stepId: t.stepId! - 100 }))
-      const uncertain = { ...localTasks[0]!, id: 1000, status: 'failed', kind: 'video', attempts: 1, taskId: null, params: '{bad' }
+      const uncertain = { ...localTasks[0]!, id: 1000, status: 'failed', kind: 'video', attempts: 1, taskId: null, resultAssetId: null, params: '{bad' }
       p = projectCreation(session!, run!, steps, [...localTasks, uncertain, { ...uncertain, id: 1001, taskId: 'external-id' }], media)
       check(p.progress.recovery.requiredTaskIds.join() === '1000' && p.progress.recovery.queryTaskCount === 1 && p.progress.uncertainTasks[0]?.label === '任务 #1000', '无编号核实项与有编号恢复查询分离，未知关联不虚构镜头')
       const finalRel = relPathOf(projectId, 'final_video', 'offline.mp4')

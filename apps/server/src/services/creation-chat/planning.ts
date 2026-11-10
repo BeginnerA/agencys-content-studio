@@ -19,6 +19,7 @@ import { preflightPlan, requiredEndpoint } from './preflight'
 import { projectMetaPrompt, renderMetaNotes, resolveDefaultTemplateKey, sanitizeProjectMeta } from './project-meta'
 import { deriveRouteHint, wantsReverseIntent, wantsPhotoMontage } from './route-hint'
 import { normalizeRefsAnalysis, normalizeImageAnalysis, parseStoryboardDraft, renderStoryboardDraft, renderImageReverseBrief, renderReverseFacts, renderReverseFactsLine, type StoryboardDraftShot } from './refs-analysis'
+import { loadReverseSeed, seedContext, selectUnseededRefs } from './reverse-pack'
 import { applyCreationPresets, resolveCreationPresetHint } from './presets'
 import { activeProject, creationDetail, creationWrite, sessionRow } from './store'
 import { beginPlanningProgress, endPlanningProgress, setPlanningPhase } from './planning-progress'
@@ -186,14 +187,23 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     // route 物化输入的 asset 引用只能落此集合（已编译 refs ∪ 本轮上传附件）；幽灵 id 由归一层剔除并留痕。
     const allowedAssetIds = new Set<number>([...effectiveRefs.map((r) => r.assetId), ...(input.attachments ?? [])])
     const reverseIntent = wantsReverseIntent(input.content)
-    const refComp = effectiveRefs.length ? await compileReferenceContext(claimed.projectId, effectiveRefs, vision, reverseIntent) : { messages: [] as ChatMessage[], analyses: [] as RefsAnalysisEntry[], imageAnalyses: [] as ImageAnalysisEntry[] }
+    // 反推参考包种子：应用包时已把反推产物与参考素材冻结进会话。种子覆盖的参考不再重复解析（零额外视觉/文本计费），
+    // 分镜蓝本直接进规划上下文；同轮新上传/新绑定的参考仍走常规编译链（增量分析，不丢新输入）。
+    const seed = await loadReverseSeed(id)
+    const unseededRefs = selectUnseededRefs(effectiveRefs, seed)
+    const refComp = unseededRefs.length ? await compileReferenceContext(claimed.projectId, unseededRefs, vision, reverseIntent) : { messages: [] as ChatMessage[], analyses: [] as RefsAnalysisEntry[], imageAnalyses: [] as ImageAnalysisEntry[] }
+    const seedComp = seed
+      ? seedContext(seed, effectiveRefs)
+      : { messages: [] as ChatMessage[], analyses: [] as RefsAnalysisEntry[], imageAnalyses: [] as ImageAnalysisEntry[], shots: [] as StoryboardDraftShot[] }
+    const analyses = [...seedComp.analyses, ...refComp.analyses].slice(0, MAX_REFS_ANALYSIS)
+    const imageAnalyses = [...seedComp.imageAnalyses, ...refComp.imageAnalyses].slice(0, MAX_IMAGE_ANALYSIS)
     // 反推分镜初稿：命中反推措辞（措辞真源与 route-hint 同源）且本轮已有解析产物时，用现成 video-storyboard.md
     // 把时间轴转成 shots 蓝本喂进规划上下文（复用同一 llm 端点、tokens 计价同口径入账，不新增付费面）。
     // 失败/非契约输出：可见说明不静默，方案仍基于时间轴摘要规划；真产出初稿才给 shots 权威标 source:'reverse'。
     // 计费口径沿用参考解析分析期事实（解析/初稿先入账后进预算闸）：creationDetail.planningUsage 自动含本笔。
     let draftNote: ChatMessage | null = null
-    let draftShots: StoryboardDraftShot[] | null = null
-    if (refComp.analyses.length > 0 && wantsReverseIntent(input.content)) {
+    let draftShots: StoryboardDraftShot[] | null = seedComp.shots.length ? seedComp.shots : null
+    if (!draftShots && refComp.analyses.length > 0 && wantsReverseIntent(input.content)) {
       try {
         const draftMessages: ChatMessage[] = [
           { role: 'system', content: loadPromptTemplate('video-storyboard.md') },
@@ -219,7 +229,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     }
     // 参考视频实测事实：把解析产物的真实数字与体裁纪律独立成条注入（不依赖模型从摘要转述），
     // 并在方案说明尾部追加同源摘要——正文与解析卡数字必须一致（实测把关键帧数当场景段数、给虚构剧情贴错体裁）。
-    const reverseFacts = refComp.analyses.length ? renderReverseFacts(refComp.analyses, draftShots) : null
+    const reverseFacts = analyses.length ? renderReverseFacts(analyses, draftShots) : null
     setPlanningPhase(id, 'caps')
     const recent = await db.select().from(creationMessages).where(and(eq(creationMessages.sessionId, id), ne(creationMessages.role, 'system'))).orderBy(desc(creationMessages.id)).limit(12)
     // Tier A 能力约束注入：探测当前 video 实例，命中真源表则向 LLM 预先告知合法镜头时长/画幅档位；
@@ -255,6 +265,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
       // 立项信息真源注入（载体字典 + 模板候选），使 project 建议可直接入库而不靠猜
       { role: 'system', content: projectMetaPrompt() },
       ...(presetHint ? [{ role: 'system' as const, content: presetHint }] : []),
+      ...seedComp.messages,
       ...refComp.messages,
       ...(reverseFacts ? [{ role: 'system' as const, content: reverseFacts }] : []),
       ...(draftNote ? [draftNote] : []),
@@ -267,7 +278,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     if (isAgent) messages.push(...buildMontageRouteNudge(input.content, effectiveRefs.filter((r) => r.kind === 'image').map((r) => r.assetId)))
     // 反推参考视频：解析与分镜初稿已在规划期产出 → 确定性令模型走 plan 形直出方案（与图片反推同形），
     // 不再落 video-reverse 的「确认执行计划」决策卡（专业独立交付包只作升级建议）。
-    if (isAgent) messages.push(...buildVideoReversePlanNudge(input.content, refComp.analyses.length))
+    if (isAgent) messages.push(...buildVideoReversePlanNudge(input.content, analyses.length))
     // 预算估算取 reasoning+正文 的典型用量（24000）而非上限——上限只用于防 provider 拒单，不该把预算内规划硬挡
     const budget = await checkBudget({ projectId: claimed.projectId, estimatedCost: Buffer.byteLength(JSON.stringify(messages)) * (prices[0] ?? 0) + 24000 * (prices[1] ?? 0) })
     if (budget) throw new CreationError(budget.code, budget.message, 409)
@@ -290,8 +301,8 @@ export async function sendCreationMessage(id: number, raw: unknown) {
       // 纯图片反推意图 + 本轮已反推出交付物：决策模型未产出合法视频方案（clarify/plan/route 三形皆不合）时不判死，
       // 把已从参考图反推出的可投产提示词作为交付物透出（前端随 payload.imageAnalysis 渲染），并追问下一步。
       // 判定与落库各抽为可探针直测的导出单元（行为等价重构）；普通成片诉求解析失败仍按 invalid_plan 可见拒绝。
-      if (shouldDeliverReverseFallback({ reverseIntent, imageAnalysisCount: refComp.imageAnalyses.length, error: err })) {
-        await persistReverseFallback(id, claimed, refComp.imageAnalyses)
+      if (shouldDeliverReverseFallback({ reverseIntent, imageAnalysisCount: imageAnalyses.length, error: err })) {
+        await persistReverseFallback(id, claimed, imageAnalyses)
         endPlanningProgress(id)
         return creationDetail(id)
       }
@@ -321,9 +332,9 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     if (reply.kind === 'plan') {
       reply.plan.refs = effectiveRefs
       // 参考解析：产物随方案持久化（服务端权威写/清：无视频参考则 undefined → JSON 落库时键自动脱落，老路径零漂移）
-      reply.plan.refsAnalysis = refComp.analyses.length ? refComp.analyses : undefined
+      reply.plan.refsAnalysis = analyses.length ? analyses : undefined
       // 图片反推产物同理服务端权威写/清（无图片反推 → undefined 落库时键自动脱落，老路径零漂移）
-      reply.plan.imageAnalysis = refComp.imageAnalyses.length ? refComp.imageAnalyses : undefined
+      reply.plan.imageAnalysis = imageAnalyses.length ? imageAnalyses : undefined
       // 反推初稿来源权威标记——先剥 LLM 自报的同名键再按本轮是否真用初稿统一写/清（整条成片基于反推蓝本，不逐镜猜）
       const draftUsed = draftShots !== null
       reply.plan.shots = reply.plan.shots.map((s) => {
@@ -335,7 +346,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     const projectMeta = reply.kind === 'plan' ? sanitizeProjectMeta(reply.project, reply.plan) : null
     if (reply.kind === 'plan' && projectMeta) reply.message = `${reply.message}${renderMetaNotes(projectMeta.notes)}`
     // 参考视频实测摘要：服务端权威追加（数字与 plan.refsAnalysis 同源），正文不再与解析卡自相矛盾。
-    if (reply.kind === 'plan' && refComp.analyses.length) reply.message = `${reply.message}\n\n${renderReverseFactsLine(refComp.analyses, draftShots)}`
+    if (reply.kind === 'plan' && analyses.length) reply.message = `${reply.message}\n\n${renderReverseFactsLine(analyses, draftShots)}`
     const pf = reply.kind === 'plan' ? await preflightPlan(claimed.projectId, reply.plan) : null
     // 载体路由：方案产出时由服务端**确定性派生**一条专业链方向建议（零计费、不调模型、绝不改本次执行载体）。
     // 存进方案消息 payload → 天然不进 planHash=hashJson({plan,execution})（改建议不作废已确认方案）；前端在方案卡渲染非阻断提示条。
@@ -345,7 +356,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     // 图片反推产物随 assistant 消息 payload 透出（plan/clarify 皆带）——用户「反推图片提示词」的
     // 直接交付物应在对话流可见，不受「本轮规划模型返回 clarify 而非 plan」影响（旧逻辑仅 plan 才写方案卡，
     // clarify 轮反推虽已在 L180 算出却不可见，即用户所报「反推不对」根因）。无图片反推 → 无此键（老路径零漂移）。
-    const imgAnalysisPayload = refComp.imageAnalyses.length ? { imageAnalysis: refComp.imageAnalyses } : {}
+    const imgAnalysisPayload = imageAnalyses.length ? { imageAnalysis: imageAnalyses } : {}
     // easy 决策旁注（仅 agent 模式）：plan 形派生展示用 decision + 角色署名；clarify 无决策 → 不写。legacy 会话恒 null，零回归。
     const easyDecision = isAgent && reply.kind === 'plan' ? normalizeAgentReply(parsed as AgentReply, catalog, { sessionId: id, allowedAssetIds }) : null
     const agentRoleKey = easyDecision?.roleKey ?? null

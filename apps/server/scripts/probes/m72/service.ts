@@ -89,19 +89,19 @@ export async function runService(checker: Checker) {
   await t('评分快照包含四维分数', async () => {
     const proposal = await proposeRepair(runId, 1)
     const { scoreSnapshot } = proposal
-    assert.ok(typeof scoreSnapshot.citationScore === 'number', 'citationScore must exist')
-    assert.ok(typeof scoreSnapshot.consistencyScore === 'number', 'consistencyScore must exist')
-    assert.ok(typeof scoreSnapshot.coherenceScore === 'number', 'coherenceScore must exist')
-    assert.ok(typeof scoreSnapshot.costScore === 'number', 'costScore must exist')
-    assert.ok(typeof scoreSnapshot.overallScore === 'number', 'overallScore must exist')
+    assert.ok(typeof scoreSnapshot.citationScore === 'number' && scoreSnapshot.citationScore !== null, 'citationScore must exist')
+    assert.ok(typeof scoreSnapshot.consistencyScore === 'number' && scoreSnapshot.consistencyScore !== null, 'consistencyScore must exist')
+    assert.ok(typeof scoreSnapshot.coherenceScore === 'number' && scoreSnapshot.coherenceScore !== null, 'coherenceScore must exist')
+    assert.ok(typeof scoreSnapshot.costScore === 'number' && scoreSnapshot.costScore !== null, 'costScore must exist')
+    assert.ok(typeof scoreSnapshot.overallScore === 'number' && scoreSnapshot.overallScore !== null, 'overallScore must exist')
   })
 
   await t('评分快照与预期分数一致', async () => {
     const proposal = await proposeRepair(runId, 1)
     const { scoreSnapshot } = proposal
-    assert.ok(Math.abs(scoreSnapshot.citationScore - EXPECTED.citationScore) < 0.01, 'citationScore mismatch')
-    assert.ok(Math.abs(scoreSnapshot.consistencyScore - EXPECTED.consistencyScore) < 0.01, 'consistencyScore mismatch')
-    assert.ok(Math.abs(scoreSnapshot.coherenceScore - EXPECTED.coherenceScore) < 0.01, 'coherenceScore mismatch')
-    assert.ok(Math.abs(scoreSnapshot.costScore - EXPECTED.costScore) < 0.01, 'costScore mismatch')
+    assert.ok(scoreSnapshot.citationScore !== null && Math.abs(scoreSnapshot.citationScore - EXPECTED.citationScore) < 0.01, 'citationScore mismatch')
+    assert.ok(scoreSnapshot.consistencyScore !== null && Math.abs(scoreSnapshot.consistencyScore - EXPECTED.consistencyScore) < 0.01, 'consistencyScore mismatch')
+    assert.ok(scoreSnapshot.coherenceScore !== null && Math.abs(scoreSnapshot.coherenceScore - EXPECTED.coherenceScore) < 0.01, 'coherenceScore mismatch')
+    assert.ok(scoreSnapshot.costScore !== null && Math.abs(scoreSnapshot.costScore - EXPECTED.costScore) < 0.01, 'costScore mismatch')
   })
 }

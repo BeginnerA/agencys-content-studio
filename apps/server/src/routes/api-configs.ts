@@ -6,10 +6,9 @@ import { deleteSecret, resolveApiKey, writeSecret } from '../services/secrets'
 import { vendorPriorityRank } from '../db/seed'
 import { providerDefaultUrl } from '../services/llm'
 import { resolveVideoCaps } from '../adapters/video-capabilities'
-import { resolveExtraSchema } from '../adapters/extra-params'
 import { resolveModelPricing, type PricingServiceType } from '../adapters/pricing-capabilities'
 // 连通测试用例 + 模型目录拉取直连 kit（协议实现与用例服务已抽包，adapters/ 下不再有对应实现文件）
-import { fetchModelList, listMusicAdapterKeys, testConnection } from '@agencys/ai-provider-kit'
+import { fetchModelList, listMusicAdapterKeys, resolveExtraSchema, testConnection } from '@agencys/ai-provider-kit'
 import { defaultTtsModel, synthSpeech } from '../services/tts'
 import { HttpError, h, idParam, notFound } from './helpers'
 

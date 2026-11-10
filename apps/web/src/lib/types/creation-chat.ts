@@ -354,10 +354,11 @@ export function creationRoleLabel(m: {
   return m.roleName || CREATION_ROLE_LABELS.assistant
 }
 
-/** system 留痕按类型给来源标签（审阅 / 返修 / 合成），不与策划助手的话混同 */
+/** system 留痕按类型给来源标签（审阅 / 返修 / 合成 / 反推包），不与策划助手的话混同 */
 export function creationSystemLabel(kind?: string | null): string {
   if (kind === 'rework' || kind === 'rework_plan') return '返修记录'
   if (kind === 'recompose') return '合成记录'
+  if (kind === 'reverse_seed') return '反推参考包'
   return '审阅记录'
 }
 
@@ -447,9 +448,10 @@ export interface CreationProgressStep {
 export interface CreationUncertainTask {
   id: number
   kind: string
-  provider: string | null
+  provider: string
   hasExternalId: boolean
   label: string
+  status: string
 }
 
 /** 制作状态从真实 run/step/task 投影（不另建生产状态机） */
@@ -476,6 +478,8 @@ export interface CreationProgress {
     resumable: boolean
     requiredTaskIds: number[]
     queryTaskCount: number
+    /** 有供应商编号且已失败/取消的任务：用户可勾选核验后重投（默认只恢复查询） */
+    resubmitTasks?: Array<{ id: number; label: string }>
     unpriced: string[]
     configDrift?: ResumeConfigDrift[]
   }
@@ -611,8 +615,37 @@ export interface CreationSessionListItem {
   confirmable: boolean
 }
 
-/** 确认请求：planHash 为 64 位十六进制（仅在 ready 且哈希存在时发起） */
-export interface CreationConfirmBody {
+/** 反推参考包保存结果：created=false 表示同内容已存过（按 SHA 去重，复用既有资产） */
+export interface CreationReversePackSaved {
+  assetId: number
+  created: boolean
+  title: string
+  kind: 'image' | 'video' | 'mixed'
+}
+
+/** 反推参考包列表项（含尚未转正的草稿项目；摘要免读全文） */
+export interface CreationReversePackItem {
+  assetId: number
+  projectId: number
+  projectName: string
+  purpose: string
+  title: string
+  kind: 'image' | 'video' | 'mixed'
+  imageCount: number
+  shotCount: number
+  refCount: number
+  createdAt: number
+  sourceSessionId: number | null
+}
+
+/** 从参考包开新创作：packAssetId + 用户创作要求；新会话为 deferred 草稿，不自动规划不计费 */
+export interface CreationFromPackBody {
+  packAssetId: number
+  content: string
+  requestKey: string
+}
+
+/** 确认请求：planHash 为 64 位十六进制（仅在 ready 且哈希存在时发起） */ export interface CreationConfirmBody {
   planRevision: number
   planHash: string
   idempotencyKey: string

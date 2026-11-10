@@ -59,6 +59,7 @@ const {
   wmMargin,
   introEnabled,
   outroEnabled,
+  complianceEnabled,
   subOn,
   subFont,
   subSize,
@@ -95,6 +96,7 @@ const {
   loadPlatform,
   savePlatformSlot,
   savePlatformSubtitle,
+  savePlatformCompliance,
 } = platform
 
 // ---------- run scope（拆至：./use-brand-run） ----------
@@ -130,6 +132,7 @@ const {
   clearSlot,
   saveProjectSlot,
   saveProjectSubtitle,
+  saveProjectCompliance,
   wmParamsDisabled,
 } = useBrandActions({
   props,
@@ -688,6 +691,45 @@ const {
             }}
           </button>
         </div>
+      </section>
+
+      <!-- ===== 合规角标（AI生成） ===== -->
+      <section v-if="scope !== 'run'" class="bs-sec">
+        <div class="bs-h">
+          <Icon name="shield" :size="12" />
+          <span>合规角标</span>
+          <span class="muted bs-tip"
+            >{{
+              scope === 'platform'
+                ? '平台默认（项目与 run 可覆盖）'
+                : '项目覆盖（run 可覆盖）'
+            }}；视频右下角「AI生成」白字角标（GB 45438-2025 合规要求）；元数据隐式标识恒写不可关</span
+          >
+        </div>
+        <div class="bs-row">
+          <label class="bs-ck">
+            <input v-model="complianceEnabled" type="checkbox" :disabled="busy" />
+            <span class="muted">启用合规角标（AI生成）</span>
+          </label>
+          <span class="grow" />
+          <button
+            v-if="scope === 'platform'"
+            class="btn sm primary"
+            :disabled="busy"
+            @click="savePlatformCompliance()"
+          >
+            <Icon name="check" :size="12" /> 保存合规角标设置
+          </button>
+          <button
+            v-else
+            class="btn sm primary"
+            :disabled="busy"
+            @click="saveProjectCompliance()"
+          >
+            <Icon name="check" :size="12" /> 保存项目合规角标
+          </button>
+        </div>
+        <div class="muted bs-tip">保存后重新合成生效</div>
       </section>
 
       <input

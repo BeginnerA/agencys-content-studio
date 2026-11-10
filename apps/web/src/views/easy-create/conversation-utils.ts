@@ -19,6 +19,7 @@ export function avatarIcon(m: CreationChatMessage): string {
   if (m.role === 'user') return 'users'
   if (m.role !== 'system') return 'wand'
   const kind = m.payload?.kind
+  if (kind === 'reverse_seed') return 'layers'
   return kind === 'rework' || kind === 'rework_plan' || kind === 'recompose'
     ? 'pencil'
     : 'eye'

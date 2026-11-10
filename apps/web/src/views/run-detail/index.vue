@@ -63,6 +63,7 @@ const {
   previewAssets,
   previewOpen,
   previewStart,
+  openAssetPreview,
   rerunStep,
   rerunAllowSingle,
   rerunAllowCascade,
@@ -364,7 +365,7 @@ const waitingCount = computed(
         <template v-else>
           <RunStage :u="u" :e="e" :now="now" />
           <RunGantt :steps="steps" :now="now" />
-          <RunAssetWall :assets="runAssets" />
+          <RunAssetWall :assets="runAssets" @open="openAssetPreview" />
         </template>
       </div>
 

@@ -121,6 +121,8 @@ export const PURPOSE_TEXT: Record<string, string> = {
   // 记忆系统
   memory: '记忆召回',
   memory_log: '记忆日志',
+  // 轻松创作反推复用：图片/视频反推结果归档成的可携带参考包
+  reverse_pack: '反推参考包',
 }
 
 export function purposeText(p: string): string {

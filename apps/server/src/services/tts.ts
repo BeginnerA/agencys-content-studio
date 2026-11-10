@@ -4,11 +4,13 @@ import { db } from '../db'
 import { apiProviders } from '../db/schema'
 import { synthAliyunQwenSpeech, synthGeminiSpeech, synthMiniMaxSpeech, synthVolcengineSpeech } from '@agencys/ai-provider-kit'
 
+export { resolveTtsVoice } from '@agencys/ai-provider-kit'
+
 /**
  * TTS 语音合成服务（默认 OpenAI 兼容 /audio/speech）。
  * 端点取 service_type=audio 的 api_configs（Settings → 语音合成 tab）；
  * 模型默认取供应商目录预设首项（如 aliyun_bailian_tts → qwen-tts），无目录时 OpenAI 系回退 tts-1；
- * aliyun_bailian_tts 为 DashScope 私有协议（kit protocols/speech/aliyun）；
+ * aliyun_bailian_tts 为 DashScope 私有协议（kit protocols/speech/aliyun，按模型族分流 qwen-audio / qwen3-tts）；
  * volcengine_audio 为豆包语音大模型 V3 私有协议（kit protocols/speech/volcengine，仅需 API Key）；
  * minimax_audio 为 MiniMax T2A V2 同步私有协议（kit protocols/speech/minimax，voice_id 音色）；
  * google_audio 为 Gemini 原生 TTS（kit protocols/speech/gemini，/v1beta generateContent responseModalities=AUDIO，音色 voiceName prebuilt 枚举，PCM 包 WAV）。
@@ -99,6 +101,17 @@ export interface SynthSpeechOptions {
   emotion?: { param: string; value: string }
 }
 
+/** 合成协议族（按供应商分派；阿里百炼内部再按模型族分流 qwen-audio / qwen3-tts）。 */
+export type TtsProtocol = 'aliyun_qwen' | 'volcengine' | 'minimax' | 'gemini' | 'openai_compatible'
+
+export function resolveTtsProtocol(providerKey: string): TtsProtocol {
+  if (providerKey === 'aliyun_bailian_tts') return 'aliyun_qwen'
+  if (providerKey === 'volcengine_audio') return 'volcengine'
+  if (providerKey === 'minimax_audio') return 'minimax'
+  if (providerKey === 'google_audio') return 'gemini'
+  return 'openai_compatible'
+}
+
 /** 文本 → mp3 音频 Buffer；非 2xx 抛错含 HTTP 细节 */
 export async function synthSpeech(
   text: string,
@@ -106,11 +119,17 @@ export async function synthSpeech(
   opts: SynthSpeechOptions = {},
 ): Promise<Uint8Array> {
   if (!text.trim()) throw new Error('TTS 输入文本为空')
-  // 阿里云百炼/火山为私有协议（各自派发）；其余统一 OpenAI 兼容 /audio/speech
-  if (ep.providerKey === 'aliyun_bailian_tts') return synthAliyunQwenSpeech(text, ep, opts)
-  if (ep.providerKey === 'volcengine_audio') return synthVolcengineSpeech(text, ep, opts)
-  if (ep.providerKey === 'minimax_audio') return synthMiniMaxSpeech(text, ep, opts)
-  if (ep.providerKey === 'google_audio') return synthGeminiSpeech(text, ep, opts)
+  // 阿里云百炼两套互斥协议由 kit 按模型族内部分流；火山/MiniMax/Gemini 各自私有协议；其余统一 OpenAI 兼容 /audio/speech
+  switch (resolveTtsProtocol(ep.providerKey)) {
+    case 'aliyun_qwen':
+      return synthAliyunQwenSpeech(text, ep, opts)
+    case 'volcengine':
+      return synthVolcengineSpeech(text, ep, opts)
+    case 'minimax':
+      return synthMiniMaxSpeech(text, ep, opts)
+    case 'gemini':
+      return synthGeminiSpeech(text, ep, opts)
+  }
   const body: Record<string, unknown> = {
     model: ep.model,
     input: text,

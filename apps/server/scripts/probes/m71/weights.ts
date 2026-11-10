@@ -31,6 +31,7 @@ export async function runWeights(checker: Checker) {
       EXPECTED.consistencyScore * 0.2 +
       EXPECTED.coherenceScore * 0.2 +
       EXPECTED.costScore * 0.1
+    assert.ok(result.overallScore !== null, 'overallScore must not be null')
     assert.ok(
       Math.abs(result.overallScore - expected) < 0.02,
       `overallScore=${result.overallScore} expected≈${expected}`,
@@ -40,6 +41,7 @@ export async function runWeights(checker: Checker) {
   await t('极端权重（仅引文 1.0）综合分退化为引文分数', async () => {
     // 使用不同 episodeIdx 避免与既有记录冲突
     const result = await scoreQuality({ runId, episodeIdx: 99, weights: { citation: 1.0, consistency: 0, coherence: 0, cost: 0 } })
+    assert.ok(result.overallScore !== null, 'overallScore must not be null')
     assert.ok(
       Math.abs(result.overallScore - EXPECTED.citationScore) < 0.02,
       `overallScore=${result.overallScore} expected≈citationScore=${EXPECTED.citationScore}`,
@@ -62,13 +64,16 @@ export async function runWeights(checker: Checker) {
     const result = await scoreQuality({ runId, episodeIdx: 1, weights: { citation: 0.6 } })
     // 默认值：consistency=0.3, coherence=0.2, cost=0.2
     // 传入 citation=0.6 覆盖默认 0.3
-    const expected =
+    // 权重之和 = 0.6+0.3+0.2+0.2 = 1.3
+    // 动态权重会归一化：citation=0.6/1.3, consistency=0.3/1.3, coherence=0.2/1.3, cost=0.2/1.3
+    const rawExpected =
       EXPECTED.citationScore * 0.6 +
       EXPECTED.consistencyScore * 0.3 +
       EXPECTED.coherenceScore * 0.2 +
       EXPECTED.costScore * 0.2
-    // 权重之和 = 0.6+0.3+0.2+0.2 = 1.3，服务层不重新归一化，直接加权后 clamp01
-    const clampedExpected = Math.max(0, Math.min(1, expected))
+    const normalizedExpected = rawExpected / 1.3
+    const clampedExpected = Math.max(0, Math.min(1, normalizedExpected))
+    assert.ok(result.overallScore !== null, 'overallScore must not be null')
     assert.ok(
       Math.abs(result.overallScore - clampedExpected) < 0.02,
       `overallScore=${result.overallScore} expected≈${clampedExpected}`,

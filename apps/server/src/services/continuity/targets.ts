@@ -77,6 +77,8 @@ function declaredValue(kind: Template['inputs'][number]['kind'], value: unknown)
 export function effectiveInput(template: Template, unit: Unit, raw: Record<string, unknown>): Record<string, unknown> {
   const input: Record<string, unknown> = { ...raw }
   delete input['continuity_context']
+  // 同 run 续跑的审计日志不是执行输入：参与 inputHash 会让第二次续跑被自己的历史误判为来源漂移。
+  delete input['_resumeLog']
   if (declaredInput(template, 'episode_number') && input['episode_number'] !== unit.unitOrdinal) invalid()
   if (declaredInput(template, 'with_continuity')) input['with_continuity'] = true
   for (const def of template.inputs) {

@@ -23,7 +23,7 @@ export async function runEndpoints(checker: Checker) {
   const t = (name: string, body: () => void | Promise<void>) => test(checker, name, body)
 
   const { db } = await import('../../../src/db')
-  const { qualityGates, qualityIssues, pipelineRuns } = await import('../../../src/db/schema')
+  const { qualityGates, qualityIssues, pipelineRuns, projects, assets } = await import('../../../src/db/schema')
   const { and, eq } = await import('drizzle-orm')
   const { qualityGatesRoutes } = await import('../../../src/routes/quality-gates')
   const { Hono } = await import('hono')
@@ -52,7 +52,18 @@ export async function runEndpoints(checker: Checker) {
     assert.equal(res.status, 201, `status must be 201, got ${res.status}`)
     const data = await json(res)
     assert.ok(Array.isArray(data.gates), 'response must contain gates array')
-    assert.equal(data.gates.length, 5, `must have 5 gates (one per stage), got ${data.gates.length}`)
+    // 门禁只覆盖本 run 有可校验产物的阶段：正文资产令大纲适用、未处理审片问题令台词适用；
+    // 本集无台账、无画面、无成片，因此分集 / 分场 / 成片不适用，也不应写出门禁结论。
+    assert.deepEqual(
+      data.applicableStages,
+      ['outline', 'dialogue'],
+      `applicableStages must match fixture, got ${JSON.stringify(data.applicableStages)}`,
+    )
+    assert.deepEqual(
+      data.gates.map((g: { stage: string }) => g.stage),
+      ['outline', 'dialogue'],
+      `gates must match applicable stages, got ${data.gates.map((g: { stage: string }) => g.stage).join(',')}`,
+    )
     await cleanupRun()
   })
 
@@ -131,13 +142,12 @@ export async function runEndpoints(checker: Checker) {
     assert.equal(res.status, 200, `status must be 200, got ${res.status}`)
     const data = await json(res)
     assert.ok(Array.isArray(data.gates), 'response must contain gates array')
-    // Unconditional count: the trigger above writes exactly one gate per stage, so a missing
-    // gate (a dropped stage) must fail here rather than pass on "any gate present".
-    assert.equal(data.gates.length, 5, `trigger creates one gate per stage (5), got ${data.gates.length}`)
+    // 门禁行与适用阶段严格一一对应：不适用阶段不写门禁，漏写或多写都必须失败。
+    // 查询接口按 stage 名排序返回，与 POST 的流水线顺序不同，故两侧都排序后再比对集合。
     assert.deepEqual(
-      [...data.gates].map((g: { stage: string }) => g.stage).sort(),
-      ['dialogue', 'episode', 'final', 'outline', 'scene'],
-      'all five stages carry a gate row',
+      data.gates.map((g: { stage: string }) => g.stage).sort(),
+      ['dialogue', 'outline'],
+      `trigger creates exactly one gate per applicable stage, got ${data.gates.map((g: { stage: string }) => g.stage).join(',')}`,
     )
     await cleanupRun()
   })
@@ -227,19 +237,37 @@ export async function runEndpoints(checker: Checker) {
 
   await t('POST /quality-gates/issues/:id/exempt: valid exemption returns gate', async () => {
     await cleanupRun()
+    // 阶段适用性与检查项同源后，成片阶段没有成片就不适用、也不再产出阻断问题；
+    // 因此豁免夹具改用「只有零字节正文的运行」：大纲阶段适用，内容完整性检查判阻断。
+    const [exemptionProject] = await db.insert(projects).values({
+      name: '豁免夹具项目', createdAt: 1, updatedAt: 1,
+    }).returning()
+    const [exemptionRun] = await db.insert(pipelineRuns).values({
+      projectId: exemptionProject!.id,
+      templateKey: 'mengbao-episode',
+      input: JSON.stringify({ episode_number: 1 }),
+      status: 'completed',
+      createdAt: 1, updatedAt: 1,
+    }).returning()
+    await db.insert(assets).values({
+      projectId: exemptionProject!.id, runId: exemptionRun!.id,
+      kind: 'text', purpose: 'script',
+      name: '空正文.md', ext: 'md', mime: 'text/markdown', fileSize: 0,
+      createdAt: 1, updatedAt: 1,
+    })
+    const exemptionRunId = exemptionRun!.id
+
     // Trigger to create issues
-    await app.request(`/runs/${runId}/quality-gates`, {
+    await app.request(`/runs/${exemptionRunId}/quality-gates`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ episodeIdx: 0 }),
     })
 
-    // The final stage always emits a blocking qc.verdict issue when the run has no final video,
-    // which is the isolated-env case — so a blocking issue to exempt is guaranteed, never skipped.
     const blockingIssues = await db.select().from(qualityIssues).where(
-      and(eq(qualityIssues.runId, runId), eq(qualityIssues.severity, 'blocking'), eq(qualityIssues.exempted, 0)),
+      and(eq(qualityIssues.runId, exemptionRunId), eq(qualityIssues.severity, 'blocking'), eq(qualityIssues.exempted, 0)),
     )
-    assert.ok(blockingIssues.length > 0, 'fixture must produce a blocking issue to exempt (final-stage qc.verdict)')
+    assert.ok(blockingIssues.length > 0, 'fixture must produce a blocking issue to exempt (outline content.completeness)')
 
     const issueId = blockingIssues[0]!.id
     const res = await app.request(`/quality-gates/issues/${issueId}/exempt`, {
@@ -257,10 +285,16 @@ export async function runEndpoints(checker: Checker) {
     assert.equal(row!.exempted, 1, 'issue row must record the exemption')
     assert.equal(row!.exemptReason, 'acceptable for testing', 'exemption reason persisted verbatim')
     const [gateRow] = await db.select().from(qualityGates).where(
-      and(eq(qualityGates.runId, runId), eq(qualityGates.episodeIdx, 0), eq(qualityGates.stage, row!.stage)),
+      and(eq(qualityGates.runId, exemptionRunId), eq(qualityGates.episodeIdx, 0), eq(qualityGates.stage, row!.stage)),
     ).limit(1)
     assert.ok(gateRow, 're-evaluated gate row must exist for the stage')
     assert.equal(gateRow!.status, 'exempt', `stage gate becomes exempt once its blocking issue is waived, got ${gateRow!.status}`)
+
+    await db.delete(qualityIssues).where(eq(qualityIssues.runId, exemptionRunId))
+    await db.delete(qualityGates).where(eq(qualityGates.runId, exemptionRunId))
+    await db.delete(assets).where(eq(assets.runId, exemptionRunId))
+    await db.delete(pipelineRuns).where(eq(pipelineRuns.id, exemptionRunId))
+    await db.delete(projects).where(eq(projects.id, exemptionProject!.id))
     await cleanupRun()
   })
 

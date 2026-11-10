@@ -1,17 +1,18 @@
 /**
  * 探针：普通断点续跑与未知费用闸（resume 节）
  * - 真实端点 POST /runs/:id/resume 全程必测（helper 不替代端点旁路），9.1 五场景各自独立 fixture；
- * - inherit：源目标步已成功 / 崩溃（输出已持久、步骤未提交）→ 保留终态 + 消费证据继承 + 零模型调用
- *   + 旧 context 绑定不挪给新 run + continuity_inherit 元数据可跨代传递；
- * - rerun：目标步需重跑且无新包 → 409 continuity_gaps_unaccepted 零 queued run；携 resume 包批准
- *   → 新 run 落库且同事务认领台账（CAS）；源快照/输入漂移 → 409 continuity_context_changed；
+ * - 所有可恢复场景都留在原 run：run id 不变、成功步骤/任务/产物复用、失败步骤重置 pending；
+ * - inherit：源目标步已成功 / 崩溃（输出已持久、步骤未提交）→ 原 run 内保留终态 + 消费证据继承 + 零模型调用，
+ *   continuity_inherit 元数据可跨多次续跑传递；
+ * - rerun：目标步需重跑且无新包 → 409 continuity_gaps_unaccepted 零写入；携 resume 包批准
+ *   → 原 run 输入换挂新包且同事务认领台账；源快照/输入漂移 → 409 continuity_context_changed；
  * - 未知费用闸：undecided（unknown/dispatching）消费遗留必须精确 consent（exact useId + 包内
  *   duplicateCostAcceptance + accept_possible_duplicate_cost），缺任一 → 409 continuity_outcome_unknown；
- * - 9.2 故障注入：bind 阶段 before_publish fault 与 claim CAS 输家 → 事务回滚，新 run/绑定均不残留；
- * - off：未启用源 run 语义原样（genTasks 迁移 + 字幕剥离 + 快照继承）；null 快照启用 run 阻断 400；
- * - ：off/inherit 决策携带批准 → 409 continuity_conflict 显式拒绝，绝不静默忽略。
+ * - 故障注入：bind 阶段 before_publish fault 与 claim CAS 输家 → 事务回滚，run 仍 failed、台账不残留；
+ * - off：原 run 内重置失败步骤，_subtitleEdits 与其他输入原样保留；
+ * - 9.5：_resumeLog 不进入连续性输入哈希。
  * 隔离：临时 SQLite（bootstrap 每次新建），fixtures 模板仅写临时目录；fetch 全程桩死；不启动媒体生成；
- * 节级 engine.startRun 桩（不真实执行任何 run）。canary 自愈沿用 route 节同款探针基建（仅探针侧）。
+ * 节级 engine.startRun 桩（不真实执行任何 run）。
  */
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -231,7 +232,7 @@ async function runResumeBody(checker: Checker) {
       db.transaction(tx => prepareContinuityResume(tx, 9_999_999, {}))), codeOf(404, 'continuity_source_invalid'))
   })
 
-  await t('9.1① inherit：源目标步已成功 → 新 run 保留终态+证据继承+零模型调用，旧绑定不挪', async () => {
+  await t('9.1① inherit：源目标步已成功 → 原 run 内保留终态+证据继承+零模型调用，旧绑定不挪', async () => {
     const { f, ef } = await setupStory()
     const src = await seedDerivedRunWithUse(f, ef, '第三集续跑源简报', 'succeeded')
     // 详情预检与端点同源：目标步已成功且有持久证据 → inherit（前端不得误判 rerun 而携批准）。
@@ -246,11 +247,12 @@ async function runResumeBody(checker: Checker) {
     const res = await withContinuityIO(ef.io, () => post(resumeUrl(src.runId), {}))
     assert.equal(res.status, 202)
     const body = await res.json() as { run: { id: number; resumedFromRunId: number | null; templateSnapshot: string | null } }
-    const fresh = await runById(body.run.id)
-    assert.equal(fresh.resumedFromRunId, src.runId)
+    assert.equal(body.run.id, src.runId, 'inherit 续跑必须留在原 run')
+    const fresh = await runById(src.runId)
     assert.equal(fresh.status, 'queued')
+    assert.equal(fresh.resumedFromRunId, null)
     // 继承不重新执行目标步：终态保留 + 持久产物复用 + 元数据指向实际产生的原 run/step
-    const step = await stepOf(fresh.id, 'write_script')
+    const step = await stepOf(src.runId, 'write_script')
     assert.equal(step.status, 'succeeded')
     const output = stepOutput(step.output)
     assert.deepEqual(output['asset_ids'], [src.assetId])
@@ -266,28 +268,29 @@ async function runResumeBody(checker: Checker) {
     assert.equal(fresh.templateSnapshot, (await runById(src.runId)).templateSnapshot)
     // 零模型调用（fake.calls 不变）
     assert.equal(ef.calls(), callsBefore)
-    // 旧 context 绑定绝不挪给新 run：台账行仍绑定源 run
+    // 旧 context 绑定不挪：台账行仍绑定本 run，且本 run 只有这一条 context 行
     const row = await contextRow(src.approval.contextId)
     assert.equal(row.status, 'bound')
     assert.equal(row.runId, src.runId)
-    // 本 run 未新增 context 行，也无重复消费行
-    assert.equal((await db.select().from(records).where(and(eq(records.runId, fresh.id), eq(records.rowType, 'context')))).length, 0)
-    assert.equal(await countRuns(f.projectId), runsBefore + 1)
-    assert.deepEqual(engineGuard.calls, [fresh.id])
-    // 跨代传递：对派生 run 再续跑 → 继承仍成立且 useId 逐字传递（定位到实际产生的原 run/step）
-    await db.update(pipelineRuns).set({ status: 'failed', updatedAt: Date.now() }).where(eq(pipelineRuns.id, fresh.id))
+    assert.equal((await db.select().from(records).where(and(eq(records.runId, src.runId), eq(records.rowType, 'context')))).length, 1)
+    assert.equal(await countRuns(f.projectId), runsBefore)
+    assert.deepEqual(engineGuard.calls, [src.runId])
+    // 再次续跑：仍留在同一 run，useId 逐字传递
+    await db.update(pipelineRuns).set({ status: 'failed', updatedAt: Date.now() }).where(eq(pipelineRuns.id, src.runId))
     resetEngineCalls()
-    const again = await withContinuityIO(ef.io, () => post(resumeUrl(fresh.id), {}))
+    const again = await withContinuityIO(ef.io, () => post(resumeUrl(src.runId), {}))
     assert.equal(again.status, 202)
     const againBody = await again.json() as { run: { id: number } }
-    const step2 = await stepOf(againBody.run.id, 'write_script')
+    assert.equal(againBody.run.id, src.runId)
+    const step2 = await stepOf(src.runId, 'write_script')
     assert.equal(step2.status, 'succeeded')
     const inherited = stepOutput(step2.output)['continuity_inherit'] as Record<string, unknown>
     assert.equal(inherited['originalRunId'], src.runId)
     assert.equal(inherited['originalStepId'], src.stepId)
     assert.equal(inherited['useId'], (output['continuity_inherit'] as Record<string, unknown>)['useId'])
     assert.equal(ef.calls(), callsBefore)
-    assert.deepEqual(engineGuard.calls, [againBody.run.id])
+    assert.equal(await countRuns(f.projectId), runsBefore)
+    assert.deepEqual(engineGuard.calls, [src.runId])
   })
 
   await t('9.1⑤ 输出已持久、步骤未提交（崩溃态）：completed 消费优先复用，零模型调用', async () => {
@@ -298,14 +301,15 @@ async function runResumeBody(checker: Checker) {
     const res = await withContinuityIO(ef.io, () => post(resumeUrl(src.runId), {}))
     assert.equal(res.status, 202)
     const body = await res.json() as { run: { id: number } }
-    const step = await stepOf(body.run.id, 'write_script')
+    assert.equal(body.run.id, src.runId)
+    const step = await stepOf(src.runId, 'write_script')
     assert.equal(step.status, 'succeeded')
     assert.deepEqual(stepOutput(step.output)['asset_ids'], [src.assetId])
     assert.ok(stepOutput(step.output)['continuity_inherit'])
     assert.equal(ef.calls(), callsBefore)
     const [asset] = await db.select().from(assets).where(eq(assets.id, src.assetId))
     assert.equal(asset!.runId, src.runId)
-    assert.equal(engineGuard.calls.length, 1)
+    assert.deepEqual(engineGuard.calls, [src.runId])
   })
 
   await t('9.1② rerun 需重跑且无新包：409 continuity_gaps_unaccepted，零 queued run 零台账', async () => {
@@ -329,7 +333,7 @@ async function runResumeBody(checker: Checker) {
     assert.equal(ef.calls(), callsBefore)
   })
 
-  await t('9.1③ 携 resume 包批准：rerun 新 run 落库 + 同事务认领台账 + 重复续跑 409 already_resumed', async () => {
+  await t('9.1③ 携 resume 包批准：rerun 在原 run 内换挂新包 + 同事务认领台账 + 已 queued 时重复续跑 400 bad_status', async () => {
     const { f, ef } = await setupStory()
     const src = await seedSourceWithStep(f, { brief: '第三集重跑源B', episode_number: 3, with_continuity: true })
     const approval = await freezeResumePack(f, ef, src.runId)
@@ -338,25 +342,26 @@ async function runResumeBody(checker: Checker) {
     const res = await withContinuityIO(ef.io, () => post(resumeUrl(src.runId), { continuity_approval: approval }))
     assert.equal(res.status, 202)
     const body = await res.json() as { run: { id: number } }
-    const fresh = await runById(body.run.id)
-    assert.equal(fresh.resumedFromRunId, src.runId)
+    assert.equal(body.run.id, src.runId, 'rerun 续跑必须留在原 run')
+    const fresh = await runById(src.runId)
     assert.equal(fresh.status, 'queued')
+    assert.equal(fresh.resumedFromRunId, null)
     const input = runInput(fresh)
     assert.deepEqual(input['continuity_context'], [approval.document.assetId])
     assert.equal(input['with_continuity'], true)
-    // 新 run 目标步 pending（将重新执行，走 continuity llm 链）
-    const step = await stepOf(fresh.id, 'write_script')
+    // 目标步回 pending（将重新执行，走 continuity llm 链）
+    const step = await stepOf(src.runId, 'write_script')
     assert.equal(step.status, 'pending')
-    // 同事务认领：台账行 bound 且指向新 run
+    // 同事务认领：台账行 bound 且指向本 run
     const row = await contextRow(approval.contextId)
     assert.equal(row.status, 'bound')
-    assert.equal(row.runId, fresh.id)
-    assert.equal(await countRuns(f.projectId), runsBefore + 1)
-    assert.deepEqual(engineGuard.calls, [fresh.id])
-    // 审计 G2 去重原样：同源已有进行中派生 run → 409 already_resumed
+    assert.equal(row.runId, src.runId)
+    assert.equal(await countRuns(f.projectId), runsBefore)
+    assert.deepEqual(engineGuard.calls, [src.runId])
+    // 已 queued 的 run 再 resume：状态闸 400 bad_status
     const dup = await withContinuityIO(ef.io, () => post(resumeUrl(src.runId), { continuity_approval: approval }))
-    assert.equal(dup.status, 409)
-    assert.equal(await errCode(dup), 'already_resumed')
+    assert.equal(dup.status, 400)
+    assert.equal(await errCode(dup), 'bad_status')
   })
 
   await t('9.1④ undecided 消费未同意：409 continuity_outcome_unknown 零 run；exact useId 矩阵', async () => {
@@ -384,10 +389,11 @@ async function runResumeBody(checker: Checker) {
       { continuity_approval: approval, unknown_use_id: unknownId, accept_possible_duplicate_cost: true }))
     assert.equal(ok.status, 202)
     const okBody = await ok.json() as { run: { id: number } }
+    assert.equal(okBody.run.id, src.runId)
     const row = await contextRow(approval.contextId)
     assert.equal(row.status, 'bound')
-    assert.equal(row.runId, okBody.run.id)
-    assert.equal(await countRuns(f.projectId), runsBefore + 1)
+    assert.equal(row.runId, src.runId)
+    assert.equal(await countRuns(f.projectId), runsBefore)
   })
 
   await t('9.1④b dispatching 遗留：预检暴露 exact useId；缺同意冻结被拒，精确同意后放行', async () => {
@@ -406,11 +412,11 @@ async function runResumeBody(checker: Checker) {
     const res = await withContinuityIO(ef.io, () => post(resumeUrl(src.runId),
       { continuity_approval: approval, unknown_use_id: dispatchingId, accept_possible_duplicate_cost: true }))
     assert.equal(res.status, 202)
-    assert.equal(await countRuns(f.projectId), runsBefore + 1)
-    assert.equal(engineGuard.calls.length, 1)
+    assert.equal(await countRuns(f.projectId), runsBefore)
+    assert.deepEqual(engineGuard.calls, [src.runId])
   })
 
-  await t('9.2 故障注入：bind 阶段 before_publish 抛错 → 事务回滚，新 run/绑定均不残留；重试可恢复', async () => {
+  await t('9.2 故障注入：bind 阶段 before_publish 抛错 → 事务回滚，run 仍 failed 且绑定不残留；重试可恢复', async () => {
     const { f, ef } = await setupStory()
     const src = await seedSourceWithStep(f, { brief: '第三集故障源', episode_number: 3, with_continuity: true })
     const approval = await freezeResumePack(f, ef, src.runId)
@@ -421,20 +427,22 @@ async function runResumeBody(checker: Checker) {
     const res = await withContinuityIO(faultFake.io, () => post(resumeUrl(src.runId), { continuity_approval: approval }))
     // 注入的非领域错误经路由层既有约定映射（非 202 即失败路径）；回滚完整性才是本测核心。
     assert.notEqual(res.status, 202)
-    // 新 run 与绑定均不残留：零孤儿 run；台账退回 frozen 且未指向任何 run
+    // 事务回滚：run 仍 failed、无新行、台账仍 frozen 且未指向任何 run
+    assert.equal((await runById(src.runId)).status, 'failed')
     assert.equal(await countRuns(f.projectId), runsBefore)
     const row = await contextRow(approval.contextId)
     assert.equal(row.status, 'frozen')
     assert.equal(row.runId, null)
     assert.equal(engineGuard.calls.length, 0)
-    // 清除故障后重试成功（自愈路径）
+    // 清除故障后重试成功（同一 run 自愈）
     const retry = await withContinuityIO(ef.io, () => post(resumeUrl(src.runId), { continuity_approval: approval }))
     assert.equal(retry.status, 202)
     const retryBody = await retry.json() as { run: { id: number } }
-    assert.equal((await contextRow(approval.contextId)).runId, retryBody.run.id)
+    assert.equal(retryBody.run.id, src.runId)
+    assert.equal((await contextRow(approval.contextId)).runId, src.runId)
   })
 
-  await t('9.2 claim CAS 输家：包已绑定他 run → 409 continuity_context_claimed 回滚零孤儿', async () => {
+  await t('9.2 claim CAS 输家：包已绑定他 run → 409 continuity_context_claimed 回滚且 run 仍 failed', async () => {
     const { f, ef } = await setupStory()
     const { claimContext } = await import('../../../src/services/continuity/run-binding')
     const src = await seedSourceWithStep(f, { brief: '第三集竞争源', episode_number: 3, with_continuity: true })
@@ -447,6 +455,7 @@ async function runResumeBody(checker: Checker) {
     const res = await withContinuityIO(ef.io, () => post(resumeUrl(src.runId), { continuity_approval: approval }))
     assert.equal(res.status, 409)
     assert.equal(await errCode(res), 'continuity_context_claimed')
+    assert.equal((await runById(src.runId)).status, 'failed')
     assert.equal(await countRuns(f.projectId), runsBefore)
     assert.equal((await contextRow(approval.contextId)).runId, dummy!.id)
     assert.equal(engineGuard.calls.length, 0)
@@ -499,30 +508,35 @@ async function runResumeBody(checker: Checker) {
     assert.equal(engineGuard.calls.length, 0)
   })
 
-  await t('9.4 off 路径零漂移：未启用源 run 续跑语义原样（genTasks 迁移 + 字幕剥离 + 快照继承）', async () => {
+  await t('9.4 off 路径零漂移：未启用源 run 就地重置失败步、输入原样保留、快照不变', async () => {
     const { f, ef } = await setupStory()
     const src = await seedSourceWithStep(f, { brief: '第三集普通源', episode_number: 3, _subtitleEdits: { baseline: '旧指针' } },
       { tasks: true })
     resetEngineCalls()
     const runsBefore = await countRuns(f.projectId)
     assert.deepEqual(await preflightOf(src.runId), { kind: 'off' })
-    const res = await withContinuityIO(ef.io, () => post(resumeUrl(src.runId), {}))
+    // 夹具的 pending 子任务 attempts>0 且无 taskId，属受理状态不明：未确认必须被闸门拦下
+    const unconfirmed = await withContinuityIO(ef.io, () => post(resumeUrl(src.runId), {}))
+    assert.equal(unconfirmed.status, 409)
+    assert.equal(await errCode(unconfirmed), 'needs_verification')
+    const res = await withContinuityIO(ef.io, () => post(resumeUrl(src.runId), { confirm_ambiguous: true }))
     assert.equal(res.status, 202)
     const body = await res.json() as { run: { id: number } }
-    const fresh = await runById(body.run.id)
-    // 原字段保留 + 字幕剥离：新 run 不带 _subtitleEdits，也无连续性键
+    assert.equal(body.run.id, src.runId, 'off 续跑必须留在原 run')
+    const fresh = await runById(src.runId)
+    // 原字段保留（含字幕修订指针），无新 run 的剥离语义
     const input = runInput(fresh)
     assert.equal(input['brief'], '第三集普通源')
-    assert.equal(input['_subtitleEdits'], undefined)
+    assert.deepEqual(input['_subtitleEdits'], { baseline: '旧指针' })
     assert.equal(input['with_continuity'], undefined)
     assert.equal(input['continuity_context'], undefined)
     assert.equal(fresh.templateSnapshot, (await runById(src.runId)).templateSnapshot)
-    // 步骤复制与 genTasks 迁移口径原样：failed 步重置续跑
-    const step = await stepOf(fresh.id, 'write_script')
+    // failed 步重置续跑；成功任务保留
+    const step = await stepOf(src.runId, 'write_script')
     assert.equal(step.status, 'pending')
     assert.equal(step.input, null)
     assert.equal(step.attempts, 0)
-    const tasks = await db.select().from(genTasks).where(eq(genTasks.runId, fresh.id))
+    const tasks = await db.select().from(genTasks).where(eq(genTasks.runId, src.runId))
     assert.equal(tasks.length, 2)
     const pendingTask = tasks.find(x => x.status === 'pending')!
     assert.ok(pendingTask)
@@ -532,9 +546,9 @@ async function runResumeBody(checker: Checker) {
     const succeededTask = tasks.find(x => x.status === 'succeeded')!
     assert.ok(succeededTask)
     assert.equal(succeededTask.stepId, step.id)
-    assert.equal((await db.select().from(records).where(eq(records.runId, fresh.id))).length, 0)
-    assert.equal(await countRuns(f.projectId), runsBefore + 1)
-    assert.deepEqual(engineGuard.calls, [fresh.id])
+    assert.equal((await db.select().from(records).where(eq(records.runId, src.runId))).length, 0)
+    assert.equal(await countRuns(f.projectId), runsBefore)
+    assert.deepEqual(engineGuard.calls, [src.runId])
   })
 
   await t('9.4 快照边界：null 快照未启用 run 直接 off 续跑；启用 run 缺快照阻断 400 unsupported', async () => {
@@ -545,8 +559,9 @@ async function runResumeBody(checker: Checker) {
     const res = await withContinuityIO(ef.io, () => post(resumeUrl(legacy.runId), {}))
     assert.equal(res.status, 202)
     const legacyBody = await res.json() as { run: { id: number } }
-    assert.equal((await runById(legacyBody.run.id)).templateSnapshot, null)
-    assert.equal(engineGuard.calls.length, 1)
+    assert.equal(legacyBody.run.id, legacy.runId)
+    assert.equal((await runById(legacy.runId)).templateSnapshot, null)
+    assert.deepEqual(engineGuard.calls, [legacy.runId])
     // ② 启用但快照缺失：阻断（不许静默换最新模板或当关闭放行）
     const broken = await seedSourceWithStep(f, { brief: '第三集缺快照源', episode_number: 3, with_continuity: true },
       { snapshot: false })
@@ -566,7 +581,8 @@ async function runResumeBody(checker: Checker) {
     const res = await withContinuityIO(ef.io, () => post(resumeUrl(src.runId), {}))
     assert.equal(res.status, 202)
     const body = await res.json() as { run: { id: number } }
-    const step = await stepOf(body.run.id, 'write_script')
+    assert.equal(body.run.id, src.runId)
+    const step = await stepOf(src.runId, 'write_script')
     const meta = stepOutput(step.output)['continuity_inherit'] as { originalRunId: number; originalStepId: number; useId: number }
     const [useRow] = await db.select().from(records).where(eq(records.id, meta.useId))
     assert.equal(useRow!.rowType, 'consumption')
@@ -575,6 +591,18 @@ async function runResumeBody(checker: Checker) {
     assert.equal(useRow!.stepId, meta.originalStepId)
     const doc = await readContext(f.projectId, src.approval, db)
     assert.equal(doc.target.request.kind, 'manual')
+  })
+
+  await t('9.5 审计日志不进入连续性输入哈希：_resumeLog 被 effectiveInput 剔除', async () => {
+    const { f } = await setupStory()
+    const { resolveUnit } = await import('../../../src/services/continuity/scope')
+    const { effectiveInput } = await import('../../../src/services/continuity/targets')
+    const tpl = loadTemplate('m70-fixture-episode')
+    const unit = await resolveUnit(f.projectId, f.episodes[2]!, db)
+    const base = { brief: '审计日志排除', episode_number: 3, with_continuity: true, continuity_context: [1] }
+    const withLog = { ...base, _resumeLog: [{ at: 1, source: 'run_detail', mode: 'same_run' }] }
+    assert.deepEqual(effectiveInput(tpl, unit, withLog), effectiveInput(tpl, unit, base))
+    assert.equal(effectiveInput(tpl, unit, withLog)['_resumeLog'], undefined)
   })
 
   await t('引文漂移：源文本删引后零模型复核阻断，不可变版本与当前文件哈希不一致即拒绝', async () => {
