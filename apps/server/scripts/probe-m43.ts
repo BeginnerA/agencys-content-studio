@@ -114,6 +114,18 @@ async function main(): Promise<void> {
     return { projectId, sessionId: s!.id, plan, pf }
   }
 
+  /** 项目内一支可用音频：新方案默认带库内配乐档，确认真源要求在此之前真有候选（否则预检按设计拒绝确认） */
+  const seedAudioAsset = async (projectId: number): Promise<number> => {
+    const { mkdirSync, writeFileSync } = await import('node:fs')
+    const { registerAsset, relPathOf, absPathOf } = await import('../src/services/storage')
+    const name = 'm43-probe-track.mp3'
+    const rel = relPathOf(projectId, 'audio', name)
+    mkdirSync(join(absPathOf(rel), '..'), { recursive: true })
+    writeFileSync(absPathOf(rel), Buffer.from('ID3 m43 probe audio placeholder'))
+    const a = await registerAsset(projectId, { name, kind: 'audio', purpose: 'source', relPath: rel, ext: 'mp3', mime: 'audio/mpeg', fileSize: 31, duration: 30, tags: [], params: {} })
+    return a.id
+  }
+
   const sessRow = async (id: number) => {
     const { db } = await import('../src/db')
     const { creationSessions } = await import('../src/db/schema')
@@ -194,6 +206,8 @@ async function main(): Promise<void> {
       await seedEndpoints(ALIYUN)
 
       const s = await makeReadySession('dynamic')
+      // 经规划链再出方案后仍要能确认：新方案默认库内配乐档，故先给该项目一支可用音频（候选数 1）。
+      await seedAudioAsset(s.projectId)
       const att = await addAttachment(s.sessionId, { name: `m43-ref-${Date.now()}.png`, data: pngData(1) })
       check(att.kind === 'image' && att.role === 'style', '图片参考默认用途 style（登记零计费）')
       // 登记只写 payload；进 plan.refs 须经规划编译链（真实写链口径，bind 的 patch 分支以方案已含该资产为前提）

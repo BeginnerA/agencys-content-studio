@@ -20,7 +20,7 @@ export type EndpointSnapshot = z.infer<typeof endpointSnapshotSchema>
 export const recipeSchema = z.object({
   sessionId: z.number().int().positive(),
   plan: creationPlanSchema,
-  endpoints: z.object({ image: endpointSnapshotSchema.optional(), video: endpointSnapshotSchema.optional(), audio: endpointSnapshotSchema.optional() }),
+  endpoints: z.object({ image: endpointSnapshotSchema.optional(), video: endpointSnapshotSchema.optional(), audio: endpointSnapshotSchema.optional(), music: endpointSnapshotSchema.optional() }),
   videoMode: z.enum(['i2v', 't2v', 'none']),
   requestDurations: z.record(z.string(), z.number().positive()),
   voice: z.string().min(1).optional(), imageSize: z.string(), resolution: z.string(),
@@ -36,6 +36,10 @@ export const recipeSchema = z.object({
   estimatedDialogue: z.literal(true).optional(),
 }).strict().superRefine((recipe, ctx) => {
   const issue = (message: string): void => ctx.addIssue({ code: 'custom', message })
+  // 配乐档与端点快照互斥：生乐必须有已批准快照，免费/不配乐档不得挂计费端点。
+  // 批准 bgm 参考与配乐档并存不在此拒绝（执行期参考优先，属正常输入）。
+  if (recipe.plan.music === 'generated' && !recipe.endpoints.music) issue('AI 生乐缺少已批准端点快照')
+  if (recipe.plan.music !== 'generated' && recipe.endpoints.music) issue('非 AI 生乐档不得携带配乐端点快照')
   if (recipe.plan.performance !== 'dialogue') {
     if (!recipe.endpoints.audio || !recipe.voice) issue('旁白必须包含 TTS 实例和音色')
     if (recipe.asr) issue('旁白不得携带对白 ASR 快照')
@@ -92,10 +96,13 @@ export function succeededTaskOf(
 /**
  * 续跑「剩余工作」的未计价项：只看会被重跑的任务所绑定的端点快照。
  * 规划期已消费的参考解析与已成功任务不计入——旧预检快照里的它们曾是永久闸门。
+ * musicPending 表达「本 run 是否仍可能出乐」：调用点按 loadBgmAsset(runId) === null 传入；
+ * 缺省 true 为保守取值——宁可多问一次，不可漏计费。
  */
 export function remainingUnpriced(
   recipe: CreationRecipe,
   tasks: Array<{ kind: string; status: string; params: string | null }>,
+  musicPending = true,
 ): string[] {
   const done = succeededTaskOf(tasks)
   const pendingShots = (kind: string): number => recipe.plan.shots.filter((s) => !done(kind, 'shotId', s.id)).length
@@ -109,6 +116,8 @@ export function remainingUnpriced(
   if (recipe.asr) push(recipe.asr, '原声转写', pendingShots('asr'))
   push(recipe.endpoints.image, recipe.videoMode === 'i2v' ? '动态首帧' : '图文画面', pendingShots('image'))
   push(recipe.endpoints.video, '动态镜头', pendingShots('video'))
+  // 生乐按「一次」计：尚未绑定乐曲且档位快照未计价时，续跑必须先让用户确认这笔可能的费用。
+  if (musicPending) push(recipe.endpoints.music, 'AI 生乐', 1)
   return items
 }
 
@@ -154,6 +163,16 @@ export async function describeRunConfigDrift(run: Pick<PipelineRun, 'templateKey
       // 与显式接受漂移后的 snapshotStrictAsr 同源；展示 ASR 型号，不拿语音实例的 TTS 型号替代。
       try { to = (await resolveStrictAsrEndpoint()).model } catch { /* 无合格严格 ASR */ }
       drift.push({ service: 'asr', from: recipe.asr.model, to })
+    }
+  }
+  // 生乐快照与 audio/image/video 同一判据：实例被删或改到不可解析 → 恢复前如实报告漂移。
+  if (recipe.endpoints.music) {
+    const pin = recipe.endpoints.music
+    try { await resolveEndpoint('music', pin.provider, pin) }
+    catch {
+      let to: string | null = null
+      try { to = (await resolveEndpoint('music', pin.provider, { configId: pin.configId })).model ?? null } catch { /* 当前实例不可用 */ }
+      drift.push({ service: 'music', from: pin.model, to })
     }
   }
   return drift

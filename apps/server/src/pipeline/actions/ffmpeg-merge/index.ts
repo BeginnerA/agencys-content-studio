@@ -374,8 +374,8 @@ export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
   const bgmFade = clamp(composeCfg.bgm_fade ?? numParam(params['bgm_fade'], 2), 0, Math.min(2, total / 2))
   const { asset: bgmAsset, path: bgmPath, autoSelected: bgmAutoSelected } = await resolveMergeBgm({
     ctx, strict, params, total,
-    // 严格合成 BGM 窄口径 opt-in：仅方案批准 role:'bgm' 时放行用户上传/已存在 BGM
-    strictBgmAssetId: recipe?.refs.find((r) => r.role === 'bgm')?.assetId ?? null,
+    strictBgmAssetId: recipe?.refs.find((r) => r.role === 'bgm')?.assetId ?? null, // 严格合成 BGM 窄口径 opt-in：仅方案批准 role:'bgm' 时放行用户上传/已存在 BGM；配乐档/生乐快照/风格随批准方案冻结
+    musicMode: recipe?.plan.music ?? null, musicPin: recipe?.endpoints.music ?? null, musicStyle: recipe?.plan.style ?? '',
   })
   if (bgmPath) {
     ctx.log(`BGM 就绪：asset#${bgmAsset!.id}（音量 ${bgmVolume}${bgmFade > 0 ? `，淡入淡出 ${bgmFade}s` : ''}）`)

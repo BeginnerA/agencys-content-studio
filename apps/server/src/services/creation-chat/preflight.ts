@@ -14,6 +14,7 @@ import type { CreationRecipe, EndpointSnapshot } from './recipe'
 import { snapshotStrictAsr } from '../strict-asr'
 import { resolveDialogueAsrPolicy } from '../dialogue-asr-policy'
 import { assertDialogueCapacity, dialogueAudioOptions } from './dialogue'
+import { countBgmCandidates } from '../smart-bgm'
 
 /** 声明绑定精确模型；仅记录经供应商文档/实测核实的能力，不按名称推测。 */
 export const videoCapabilitiesSchema = z.object({
@@ -41,6 +42,14 @@ export interface CreationPreflight {
   /** 对白执行路线（仅信息透出，仿 resolutionOptions 顶层加法先例：不进 execution → 不改 planHash）：
    *  strict = 严格 ASR 路线（执行链仍冻结）；estimated = 免核验原生出声 + 估算字幕；null = 非对白。 */
   dialogueMode: 'strict' | 'estimated' | null
+  /** 配乐摘要（仅确认卡信息透出，仿 resolutionOptions 顶层加法先例：不进 execution → 不改 planHash）。
+   *  plan.music 缺省（存量方案）时为 null，不打扰；choices 恒为三档全集（改档是用户权利）。 */
+  musicPreview: {
+    mode: 'library' | 'generated' | 'off'
+    library: { count: number; unlicensed: number }
+    generated: { available: boolean; provider: string | null; model: string | null; unitPrice: number | null } | null
+    choices: Array<'library' | 'generated' | 'off'>
+  } | null
 }
 
 export async function requiredEndpoint(service: 'image' | 'video' | 'audio' | 'llm'): Promise<ResolvedEndpoint> {
@@ -65,7 +74,7 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
   // 硬闸不放宽：下方 dialogueAudioOptions 仍要求命中原生对白背书型号，未命中照常 422 可行动拒绝。
   const estimatedDialogue = dialogue && (await resolveDialogueAsrPolicy(projectId)).strict === false
   const result: CreationPreflight = {
-    ready: false, issues: [], execution: null, planningModel: null, resolutionOptions: null, brandSummary: null, dialogueMode: dialogue ? (estimatedDialogue ? 'estimated' : 'strict') : null,
+    ready: false, issues: [], execution: null, planningModel: null, resolutionOptions: null, brandSummary: null, musicPreview: null, dialogueMode: dialogue ? (estimatedDialogue ? 'estimated' : 'strict') : null,
     estimate: { knownCost: 0, unpriced: [], imageCount: 0, videoSeconds: 0, voiceChars: dialogue ? 0 : plan.lines.reduce((n, l) => n + l.text.length, 0), refCount: plan.refs.length, videoAnalysisCount: plan.refs.filter((r) => r.role === 'content').length, ...(dialogue && !estimatedDialogue ? { asrSeconds: 0 } : {}) },
   }
   try {
@@ -161,7 +170,24 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
     if (!execution.endpoints.image && plan.refs.some((r) => r.kind === 'image' && r.role !== 'first_frame')) {
       throw new CreationError('ref_image_unsupported', '方案含图片参考（主体/风格）但未解析到可用图像实例，请检查 AI 配置', 422)
     }
-    for (const [key, qty] of [['audio', result.estimate.voiceChars], ['image', result.estimate.imageCount], ['video', result.estimate.videoSeconds]] as const) {
+    // 配乐档位闸门：库内档要求真有候选（空库必须显式给三条出路，绝不静默按无 BGM 继续）；
+    // 生乐档要求已解析音乐实例并钉快照（进 planHash → 实例/价格变化即作废旧确认）。
+    // plan.music 缺省（存量方案）不进任何分支：逐字节现状。
+    if (plan.music === 'library') {
+      const lib = await countBgmCandidates(projectId)
+      if (lib.total === 0) throw new CreationError('bgm_library_empty', '当前没有可用背景音乐：曲库为空。可在对话里挂一段音频作为参考、改用 AI 生成配乐，或选择不配乐', 422)
+    }
+    if (plan.music === 'generated') {
+      let musicEp
+      try {
+        musicEp = await resolveEndpoint('music')
+        if (!musicEp.model?.trim()) throw new Error('model')
+      } catch {
+        throw new CreationError('missing_music', '请在 AI 配置启用音乐实例，或改用库内配乐 / 不配乐', 422)
+      }
+      execution.endpoints.music = await snapshot(musicEp, 'music', 'second')
+    }
+    for (const [key, qty] of [['audio', result.estimate.voiceChars], ['image', result.estimate.imageCount], ['video', result.estimate.videoSeconds], ['music', plan.duration]] as const) {
       const ep = execution.endpoints[key]
       if (!ep) continue
       if (ep.unitPrice === null) result.estimate.unpriced.push(`${ep.provider} / ${ep.model}（${key}）`)
@@ -191,5 +217,26 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
       watermark: !!b.watermark, intro: !!b.intro, outro: !!b.outro, subtitle: !!b.subtitle,
     }
   } catch { /* brandSummary 仅信息透出，失败不影响预检 */ }
+  // 配乐摘要：try 之外计算（仿 brandSummary），统计/解析失败降级为 null，不左摇预检结论。
+  if (plan.music) {
+    try {
+      const lib = await countBgmCandidates(projectId)
+      let generated: NonNullable<CreationPreflight['musicPreview']>['generated'] = null
+      // 生乐可用性 = 音乐端点真的可用：已钉住（本方案预检走到音乐闸门）用批准快照；
+      // 未钉住（别的闸门先失败、执行快照整体未产出）独立解析当前实例，否则确认卡会把别的缺口误报成「没配音乐」。
+      const pin = result.execution?.endpoints.music
+      if (pin) generated = { available: true, provider: pin.provider, model: pin.model, unitPrice: pin.unitPrice }
+      else {
+        try {
+          const ep = await resolveEndpoint('music')
+          const price = ep.model ? await resolveUnitPrice({ configId: ep.configId, provider: ep.providerKey, model: ep.model, kind: 'music', unit: 'second' }) : null
+          generated = { available: !!ep.model?.trim(), provider: ep.providerKey, model: ep.model ?? null, unitPrice: price !== null && price >= 0 ? price : null }
+        } catch {
+          generated = { available: false, provider: null, model: null, unitPrice: null }
+        }
+      }
+      result.musicPreview = { mode: plan.music, library: { count: lib.total, unlicensed: lib.unlicensed }, generated, choices: ['library', 'generated', 'off'] }
+    } catch { /* 配乐摘要仅信息透出，失败不影响预检结论 */ }
+  }
   return result
 }

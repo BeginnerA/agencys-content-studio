@@ -194,7 +194,10 @@ export function projectCreation(session: CreationSession, run: PipelineRun, step
   const failedStage = stages.find((s) => s.status === 'failed')
   // 续跑未计价按「剩余工作」计算：已成功任务与规划期已消费项不再阻断，与续跑闸门同源。
   const frozen = recipeSchema.safeParse(recipe)
-  const unpriced = frozen.success ? remainingUnpriced(frozen.data, eligibleTasks) : []
+  // 本 run 是否仍可能出乐：与 loadBgmAsset 同一判据（run 级 bgm 且未软删），从已加载的 media 同步派生，
+  // 不必把同步投影改成异步；同一张表、同一个谓词。
+  const musicPending = !media.some((a) => a.runId === run.id && a.purpose === 'bgm' && a.deletedAt === null)
+  const unpriced = frozen.success ? remainingUnpriced(frozen.data, eligibleTasks, musicPending) : []
   // 中途审阅：等待闸门时把挂起步与模板 gate 文案透出，前端据此渲染审阅面板（不改引擎语义，仅投影）
   const waitingStep = run.status === 'waiting_input' ? steps.find((s) => s.status === 'waiting_input') : undefined
   const gateMessage = (() => {

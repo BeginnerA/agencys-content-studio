@@ -99,6 +99,10 @@ export const creationPlanSchema = z.object({
     imageAnalysis: z.array(imageAnalysisEntrySchema).max(MAX_IMAGE_ANALYSIS).optional(),
   // 缺省字段不补值：历史批准 JSON 与哈希保持逐字一致。
   performance: z.enum(['narration', 'dialogue']).optional(),
+  // 配乐模式（服务端权威写，LLM 同名键在规划期先剥再写）：library = 库内自动选曲（免费）/
+  // generated = AI 生乐（供应商计费）/ off = 明确不配乐。
+  // 缺省不挂键 = 存量方案逐字节零漂移，执行期按「无配乐」现状处理。
+  music: z.enum(['library', 'generated', 'off']).optional(),
   cast: z.array(z.object({ id, name: text(40), appearance: text(400), voice: text(200) }).strict()).min(2).max(4).optional(),
 }).strict().superRefine((plan, ctx) => {
   const issue = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message })
@@ -257,6 +261,10 @@ export const refBindSchema = z.object({
   shotId: id.nullable().optional(),
 }).strict().refine((v) => v.role !== undefined || v.shotId !== undefined, { message: 'role 与 shotId 至少提供一项' })
 export type RefBind = z.infer<typeof refBindSchema>
+
+/** 确认卡改配乐档位的写入口请求体：只此一键，.strict() 拒夹带 */
+export const musicBindSchema = z.object({ music: z.enum(['library', 'generated', 'off']) }).strict()
+export type MusicBind = z.infer<typeof musicBindSchema>
 
 /**
  * 局部返修——第一步：自然语言指令解析（只花文本模型小额费用，零媒体计费）。

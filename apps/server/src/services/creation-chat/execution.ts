@@ -14,6 +14,7 @@ import { checkBudget } from '../budget'
 import { resolveUnitPrice } from '../usage'
 import { confirmationSchema, creationPlanSchema, CreationError, hashJson } from './contract'
 import { assertRecipeSources, recipeOf, recipeSchema, remainingUnpriced, succeededTaskOf, type CreationRecipe, type EndpointSnapshot } from './recipe'
+import { loadBgmAsset } from '../compose-config'
 import { preflightPlan } from './preflight'
 import { projectMetaFromRow, renderMetaNotes, sanitizeProjectMeta } from './project-meta'
 import { activeProject, creationWrite, parseJson, sessionRow } from './store'
@@ -140,18 +141,21 @@ interface RetryLink { from: number; to: number; key: string }
 
 /** 配置漂移就地续跑：按 configId 重解析当前实例并刷新端点快照（新 configHash/model/unitPrice）。
  *  实例已删除/不可解析 → 不能凭空换到别的实例，仍抛 configuration_changed（须重新规划）。 */
-async function rePinEndpoint(service: 'audio' | 'image' | 'video', pin: EndpointSnapshot): Promise<EndpointSnapshot> {
+async function rePinEndpoint(service: 'audio' | 'image' | 'video' | 'music', pin: EndpointSnapshot): Promise<EndpointSnapshot> {
   let ep
   try {
     ep = await resolveEndpoint(service, pin.provider, { configId: pin.configId })
   } catch {
     throw new CreationError('configuration_changed', `已批准的${service}实例已被删除或不可解析，无法就地续跑，请重新规划`, 409)
   }
-  const spec = service === 'audio'
-    ? ({ kind: 'tts', unit: 'char' } as const)
-    : service === 'video'
-      ? ({ kind: 'video', unit: 'second' } as const)
-      : ({ kind: 'image', unit: 'image' } as const)
+  // 生乐按秒计价，必须走在最前：否则会落进图像兜底，按「张」反查价格。
+  const spec = service === 'music'
+    ? ({ kind: 'music', unit: 'second' } as const)
+    : service === 'audio'
+      ? ({ kind: 'tts', unit: 'char' } as const)
+      : service === 'video'
+        ? ({ kind: 'video', unit: 'second' } as const)
+        : ({ kind: 'image', unit: 'image' } as const)
   const price = await resolveUnitPrice({ configId: ep.configId, provider: ep.providerKey, model: ep.model, ...spec })
   return { configId: ep.configId, configHash: ep.configHash, provider: ep.providerKey, model: ep.model!, unitPrice: price !== null && price >= 0 ? price : null }
 }
@@ -185,12 +189,12 @@ export async function retryCreation(
     for (const [service, pin] of Object.entries(recipe.endpoints)) {
       if (!pin) continue
       try {
-        await resolveEndpoint(service as 'audio' | 'image' | 'video', pin.provider, pin)
+        await resolveEndpoint(service as 'audio' | 'image' | 'video' | 'music', pin.provider, pin)
       } catch {
         if (!request.acceptConfigDrift) {
           throw new CreationError('configuration_changed', '已批准实例不可用或配置已变化；确认接受改用当前配置（模型/价格可能不同）后可就地续跑', 409)
         }
-        const next = await rePinEndpoint(service as 'audio' | 'image' | 'video', pin)
+        const next = await rePinEndpoint(service as 'audio' | 'image' | 'video' | 'music', pin)
         if (next.model !== pin.model || next.unitPrice !== pin.unitPrice) {
           drift.push({ service, from: pin.model ?? pin.provider, to: next.model ?? next.provider })
         }
@@ -236,11 +240,13 @@ export async function retryCreation(
     ) {
       throw new CreationError('needs_verification', '存在受理状态不明的请求，请先在供应商侧核验，不能自动重复提交', 409)
     }
-    const unpriced = remainingUnpriced(recipe, tasks)
+    // 本 run 尚未绑定乐曲 → 仍可能出乐，未计价与预算都要按「这笔钱可能还会花」计；已有绑定则复用不再计费。
+    const musicPending = (await loadBgmAsset(src.id)) === null
+    const unpriced = remainingUnpriced(recipe, tasks, musicPending)
     if (unpriced.length && !request.acceptUnpriced) {
       throw new CreationError('unpriced', `恢复仍有未计价项：${unpriced.join('、')}；请确认接受后重试`, 409)
     }
-    const budget = await checkBudget({ projectId: s.projectId, estimatedCost: remainingCost(recipe, tasks) })
+    const budget = await checkBudget({ projectId: s.projectId, estimatedCost: remainingCost(recipe, tasks, musicPending) })
     if (budget) throw new CreationError(budget.code, budget.message, 409)
     const outcome = await db.transaction(async (tx) => {
       const [project] = await tx.select().from(projects).where(and(eq(projects.id, s.projectId), isNull(projects.deletedAt)))
@@ -298,7 +304,8 @@ function recipeHashOf(run: { input: string }): string {
   return createHash('sha256').update(text).digest('hex')
 }
 
-function remainingCost(recipe: CreationRecipe, tasks: Array<{ kind: string; status: string; params: string | null }>): number {
+/** 续跑剩余估算：musicPending 与 remainingUnpriced 同参同源（缺省 true = 保守计入可能还会出乐的钱）。 */
+function remainingCost(recipe: CreationRecipe, tasks: Array<{ kind: string; status: string; params: string | null }>, musicPending = true): number {
   const done = succeededTaskOf(tasks)
   let cost = recipe.plan.lines.filter((l) => !done('audio', 'lineId', l.id)).reduce((n, l) => n + l.text.length * (recipe.endpoints.audio?.unitPrice ?? 0), 0)
   for (const s of recipe.plan.shots) {
@@ -306,5 +313,7 @@ function remainingCost(recipe: CreationRecipe, tasks: Array<{ kind: string; stat
     if (!done('video', 'shotId', s.id)) cost += (recipe.endpoints.video?.unitPrice ?? 0) * (recipe.requestDurations[s.id] ?? 0)
     if (recipe.asr && !done('asr', 'shotId', s.id)) cost += (recipe.asr.unitPrice ?? 0) * (recipe.requestDurations[s.id] ?? 0)
   }
+  // 生乐用量 = 片长 × 已批准单价（与预检的计价口径一致）；无音乐快照的存量方案自然计 0。
+  if (musicPending) cost += (recipe.endpoints.music?.unitPrice ?? 0) * recipe.plan.duration
   return cost
 }

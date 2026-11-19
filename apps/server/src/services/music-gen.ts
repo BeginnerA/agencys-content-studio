@@ -17,24 +17,28 @@ import { probeMediaDuration } from './ffmpeg'
 import { recordUsage } from './usage'
 import type { Asset } from '../db/schema'
 import type { StepContext } from '../pipeline/context'
+import type { EndpointSnapshot } from './creation-chat/recipe'
 
 /** 生乐请求超时（同步长请求；超时按失败降级库内，绝不重试二次付费） */
 export const MUSIC_GEN_TIMEOUT_MS = 300_000
 
 /**
  * 生成一首纯音乐 BGM 并登记为项目音频资产（未绑定态 purpose='source'）。
- * 任何异常（未配置/HTTP 失败/契约不符/写盘失败）→ log + null（调用方降级库内）。
+ * 严格链传入已批准端点快照（pin）：确认时问过的那台实例与单价就是实际出乐用的，
+ * 否则续跑重钉后的实例会与用户批准的不是同一台。非严格链不传 pin → 沿用当前默认实例。
+ * 任何异常（未配置/HTTP 失败/契约不符/写盘失败）→ log + null（调用方降级库内，不硬断链）。
  */
-export async function generateMusicAsset(ctx: StepContext, prompt: string): Promise<Asset | null> {
+export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?: EndpointSnapshot | null): Promise<Asset | null> {
   let ep: Awaited<ReturnType<typeof resolveEndpoint>>
   try {
-    ep = await resolveEndpoint('music')
+    // 严格链按已批准快照钉实例（确认时问过的就是出乐用的）；非严格链不传 pin → 沿用当前默认实例
+    ep = pin ? await resolveEndpoint('music', pin.provider, pin) : await resolveEndpoint('music')
   } catch (err) {
     ctx.log(`AI 生乐端点不可用：${(err as Error).message}`)
     return null
   }
   // 模型缺省传空：各适配器自带官方默认（minimax music-3.0 / 百炼 fun-music-v1 / 火山 v5.0）
-  const model = ep.model || (typeof ep.extra['model'] === 'string' ? ep.extra['model'] : '')
+  const model = pin ? pin.model : (ep.model || (typeof ep.extra['model'] === 'string' ? ep.extra['model'] : ''))
   ctx.log(`AI 生成 BGM：${ep.providerKey}/${model || '默认'}（prompt ${prompt.length} 字，纯音乐）…`)
   try {
     const adapter = getMusicAdapter(ep.providerKey)
@@ -75,6 +79,8 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string): Prom
       model,
       quantity: duration ?? 0,
       unit: 'second',
+      // 批准单价优先（未计价则如实记 null），不走写入时的当前定价反查
+      ...(pin ? { unitPrice: pin.unitPrice } : {}),
       meta: { source: 'music_gen', bgm_asset: asset.id },
     })
     return asset

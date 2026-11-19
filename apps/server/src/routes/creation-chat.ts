@@ -5,6 +5,7 @@ import { ContinuityError } from '../services/continuity/contract'
 import { createSession, refreshPreflight, sendCreationMessage } from '../services/creation-chat/planning'
 import { addAttachment, addAttachmentFromAsset } from '../services/creation-chat/attachments'
 import { bindCreationRef } from '../services/creation-chat/ref-bind'
+import { bindCreationMusic } from '../services/creation-chat/music-bind'
 import { cancelCreation, confirmCreation, retryCreation } from '../services/creation-chat/execution'
 import { advanceChainSegment } from '../services/creation-chat/chain-advance'
 import { graduateCreation } from '../services/creation-chat/graduate'
@@ -74,6 +75,8 @@ creationChatRoutes.patch(`${path}/:id/attachments/:assetId/ref`, route(async (c)
   if (!Number.isInteger(assetId) || assetId <= 0) throw new CreationError('bad_asset', '素材编号非法', 400)
   return c.json(await bindCreationRef(sessionId, assetId, await body(c)))
 }))
+// 配乐档位：确认卡三档单选的唯一写入口（重写 plan.music + 重跑预检，哈希变则需重新确认）；零 LLM、零计费。
+creationChatRoutes.patch(`${path}/:id/music`, route(async (c) => c.json(await bindCreationMusic(id(c), await body(c)))))
 creationChatRoutes.post(`${path}/:id/messages`, route(async (c) => c.json(await sendCreationMessage(id(c), await body(c)))))
 creationChatRoutes.post(`${path}/:id/preflight`, route(async (c) => c.json(await refreshPreflight(id(c)))))
 creationChatRoutes.post(`${path}/:id/confirm`, route(async (c) => c.json(await confirmCreation(id(c), await body(c)), 202)))

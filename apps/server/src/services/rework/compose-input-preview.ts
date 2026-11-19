@@ -12,10 +12,11 @@
  */
 import { eq, inArray } from 'drizzle-orm'
 import { db } from '../../db'
-import { assets, pipelineSteps, type Asset } from '../../db/schema'
+import { assets, pipelineRuns, pipelineSteps, type Asset } from '../../db/schema'
 import { hashJson } from '../creation-chat/contract'
+import { isEasyChainRun } from '../creation-chat/recipe'
 import { outputIdsOf, selectedMapOf, shotIdOfAsset } from '../shot/helpers'
-import type { ComposeConfig } from '../compose-config'
+import { EASY_CHAIN_BGM_MESSAGE, EASY_CHAIN_SFX_MESSAGE, type ComposeConfig } from '../compose-config'
 import { assessComposeInputCapability, type ComposeInputBaseline } from './capability'
 import {
   parseComposeInputChanges,
@@ -107,6 +108,8 @@ export interface ComposeInputSelection {
 /**
  * 需查库的资产校验：bgm/sfx 目标 kind=audio·未删·属本项目；
  * shot-select 目标须属某生成步骤 output、与在用资产同 kind·同 shotId（不越步骤、不跨 kind）。
+ * 轻松创作 run 的绑定型音频目标（bgm/sfx 且 assetId 非 null）在此拒绝：返修换绑与工作台绑定是同一
+ * 假承诺面，文案复用 compose-config 的冻结常量；移除（assetId=null）/时长/候选改选/配置键不受影响。
  * 任一不满足收集为 ComposeInputError；同时把 shot-select 的「在用旧值」填进 current.selectedByShot 供 diff，
  * 并产出 selections（含产出步 stepId/stepKey + 新旧 assetId），供 apply 事务外重建生成步 output。
  * 纯读取：不改任何资产/步骤/映射。export 供 apply 复用同一校验口径（避免两套判定漂移）。
@@ -125,6 +128,20 @@ export async function validateAssetBindings(p: {
     if (c.kind === 'bgm') audioTargets.push({ kind: 'bgm', assetId: c.assetId })
     else if (c.kind === 'sfx') audioTargets.push({ kind: 'sfx', assetId: c.assetId })
     else if (c.kind === 'shot-select') selectTargets.push({ shotId: c.shotId, assetId: c.assetId })
+  }
+
+  // 轻松创作链绑定守卫：仅当存在绑定型音频目标（assetId 非 null）时查一次 run 行判定链种；
+  // 移除/时长/候选改选/配置键不触发。run 行查不到不新增拒因（run 存在性属上游 capability 职责，保持既有行为）；
+  // 命中则按 BGM/SFX 各自冻结文案拒绝，与工作台绑定守卫同一口径（preview 拒后 apply 重验同口径，走不到 Phase-1 绑定）。
+  const audioBinds = audioTargets.filter((t) => t.assetId !== null)
+  if (audioBinds.length > 0) {
+    const runRows = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, p.runId)).limit(1)
+    const run = runRows[0]
+    if (run && isEasyChainRun(run)) {
+      for (const t of audioBinds) {
+        errors.push({ code: 'easy_chain_locked', message: t.kind === 'bgm' ? EASY_CHAIN_BGM_MESSAGE : EASY_CHAIN_SFX_MESSAGE })
+      }
+    }
   }
 
   // 音频换绑（bgm/sfx）：null=移除无需校验；否则须 kind=audio·未删·属本项目·有文件

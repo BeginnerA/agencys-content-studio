@@ -20,6 +20,7 @@ import { projectMetaPrompt, renderMetaNotes, resolveDefaultTemplateKey, sanitize
 import { deriveRouteHint, wantsReverseIntent, wantsPhotoMontage } from './route-hint'
 import { normalizeRefsAnalysis, normalizeImageAnalysis, parseStoryboardDraft, renderStoryboardDraft, renderImageReverseBrief, renderReverseFacts, renderReverseFactsLine, type StoryboardDraftShot } from './refs-analysis'
 import { loadReverseSeed, seedContext, selectUnseededRefs } from './reverse-pack'
+import { countBgmCandidates } from '../smart-bgm'
 import { applyCreationPresets, resolveCreationPresetHint } from './presets'
 import { activeProject, creationDetail, creationWrite, sessionRow } from './store'
 import { beginPlanningProgress, endPlanningProgress, setPlanningPhase } from './planning-progress'
@@ -341,12 +342,27 @@ export async function sendCreationMessage(id: number, raw: unknown) {
         const { source: _llmSource, ...rest } = s
         return draftUsed ? { ...rest, source: 'reverse' as const } : rest
       })
+      // 配乐模式服务端权威写：先剥 LLM 自报同名键（方案契约是 .strict()，加键后不剥就会被静默采信），
+      // 再统一写库内默认档——新方案给用户「成片有配乐」的起点，而不是又一个要自己发现的开关。
+      const { music: _llmMusic, ...planRest } = reply.plan
+      void _llmMusic
+      // 经契约重解析归一：planHash 键序敏感，展开追键会把 music 排到 cast 之后，
+      // 确认期按 schema 序重解析即哈希不等（首次确认被误判配置漂移）。解析输出即契约序。
+      reply.plan = creationPlanSchema.parse({ ...planRest, music: 'library' })
     }
     // 立项信息归一：不入库 plan（不入 planHash），只写 draft 项目行；回落必可见
     const projectMeta = reply.kind === 'plan' ? sanitizeProjectMeta(reply.project, reply.plan) : null
     if (reply.kind === 'plan' && projectMeta) reply.message = `${reply.message}${renderMetaNotes(projectMeta.notes)}`
     // 参考视频实测摘要：服务端权威追加（数字与 plan.refsAnalysis 同源），正文不再与解析卡自相矛盾。
     if (reply.kind === 'plan' && analyses.length) reply.message = `${reply.message}\n\n${renderReverseFactsLine(analyses, draftShots)}`
+    if (reply.kind === 'plan') {
+      // 配乐说明与候选统计同源（只读，不复制入库）：曲库为空时如实说「需在确认卡选择」，不假承诺已有配乐。
+      // 统计失败只省这一行提示，不能连累整份方案：方案本身已按默认档落库，确认卡仍会按预检结果给出选择。
+      try {
+        const lib = await countBgmCandidates(claimed.projectId)
+        reply.message = `${reply.message}\n\n背景音乐：${lib.total > 0 ? `库内自动选曲（候选 ${lib.total} 段）` : '当前无可用曲库候选，需在确认卡选择配乐方式'}`
+      } catch { /* 说明行仅提示，统计失败不影响方案采纳 */ }
+    }
     const pf = reply.kind === 'plan' ? await preflightPlan(claimed.projectId, reply.plan) : null
     // 载体路由：方案产出时由服务端**确定性派生**一条专业链方向建议（零计费、不调模型、绝不改本次执行载体）。
     // 存进方案消息 payload → 天然不进 planHash=hashJson({plan,execution})（改建议不作废已确认方案）；前端在方案卡渲染非阻断提示条。

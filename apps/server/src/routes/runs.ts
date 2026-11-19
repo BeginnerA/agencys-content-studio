@@ -9,6 +9,7 @@ import { ContinuityError, type Approval } from '../services/continuity/contract'
 import { prepareContinuityResume, previewContinuityResume,
   type ResumeContinuityRequest, type ResumePreflight } from '../services/continuity/resume'
 import { checkBudget } from '../services/budget'
+import { loadBgmAsset } from '../services/compose-config'
 import { randomUUID } from 'node:crypto'
 import { describeRunConfigDrift, isAmbiguousSubmitted, isCreationTemplate, recipeOf, remainingUnpriced } from '../services/creation-chat/recipe'
 import { activatePausedWorkflow, adoptDerivedRun, findAdoptableOrphan, findCreationSessionForRun,
@@ -145,7 +146,13 @@ runsRoutes.get('/runs/:id', h(async (c) => {
   if (resumableStatus) {
     try {
       const recipe = recipeOf(run)
-      if (recipe) resumeUnpriced = remainingUnpriced(recipe, tRows)
+      if (recipe) {
+        // 本 run 是否仍可能出乐同样按 loadBgmAsset(runId) === null 判定，与执行侧同源。
+        // 读不到绑定事实时按「仍可能出乐」保守处理：展示面宁可多提示一次，不可少报一笔可能的费用。
+        let musicPending = true
+        try { musicPending = (await loadBgmAsset(run.id)) === null } catch { /* 保持保守缺省 */ }
+        resumeUnpriced = remainingUnpriced(recipe, tRows, musicPending)
+      }
     } catch { /* 历史 recipe 无法解析时不臆造未计价项 */ }
   }
   // 续跑目标预检：与 POST /runs/:id/resume 同一决策函数（只读）；前端不再自行推断 off/inherit/rerun。

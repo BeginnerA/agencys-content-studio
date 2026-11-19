@@ -17,6 +17,7 @@ import { db } from '../db'
 import { assets, pipelineRuns, type Asset, type PipelineRun } from '../db/schema'
 import { WorkbenchError } from './shot'
 import { mergeBrand, normalizeBrandPatch, type BrandConfig } from './brand-config'
+import { isEasyChainRun } from './creation-chat/recipe'
 import {
   absPathOf,
   ensureProjectDirs,
@@ -129,6 +130,20 @@ async function requireEditableRun(runId: number): Promise<PipelineRun> {
   return run
 }
 
+/**
+ * 轻松创作 run 的配乐/音效执行输入随批准方案冻结：工作台「选哪支乐 / 加哪条音效」的写入
+ * 在合成期不被读取，必须显式拒绝，否则界面报「已绑定（重新合成后生效）」是假承诺。
+ * 判定复用 isEasyChainRun 单一真源（不在此复制「什么算轻松创作 run」）；
+ * 音量/淡入淡出等严格合成确实读取的键不在拒绝面内，仍走 updateComposeConfig。
+ * 两条文案常量 export 供返修合成输入校验（compose-input-preview）复用：工作台绑定与返修换绑
+ * 是同一假承诺面，拒绝文案必须逐字同源，不在返修侧另抄一份字符串。
+ */
+export const EASY_CHAIN_BGM_MESSAGE = '轻松创作的背景音乐随批准方案冻结：请在对话里把音频挂为参考（批准后生效），或在确认卡改配乐方式；如需逐次调整请用专业链模板'
+export const EASY_CHAIN_SFX_MESSAGE = '轻松创作不做逐镜音效；需要逐镜音效请用专业链模板制作'
+function assertEasyChainMusicWritable(run: PipelineRun, message: string): void {
+  if (isEasyChainRun(run)) throw new WorkbenchError('easy_chain_locked', message, 409)
+}
+
 /** run.input._compose 解析（损坏/缺省 → {}；ffmpeg-merge 亦复用） */
 export function readComposeConfig(inputJson: string | null): ComposeConfig {
   if (!inputJson) return {}
@@ -163,11 +178,11 @@ export async function loadAssetById(assetId: number): Promise<Asset | null> {
   return rows[0] ?? null
 }
 
-/** 配置 + BGM 聚合读（GET 两端点共用） */
-export async function getComposeConfig(runId: number): Promise<{ config: ComposeConfig; bgm: Asset | null }> {
+/** 配置 + BGM 聚合读（GET 两端点共用）；easyChain 透出供前端隐藏轻松创作 run 上不被合成读取的绑定入口 */
+export async function getComposeConfig(runId: number): Promise<{ config: ComposeConfig; bgm: Asset | null; easyChain: boolean }> {
   const run = await requireEditableRun(runId)
   const bgm = await loadBgmAsset(runId)
-  return { config: readComposeConfig(run.input), bgm }
+  return { config: readComposeConfig(run.input), bgm, easyChain: isEasyChainRun(run) }
 }
 
 /**
@@ -301,6 +316,7 @@ export async function bindBgmFromUpload(
   file: { name: string; data: Uint8Array },
 ): Promise<Asset> {
   const run = await requireEditableRun(runId)
+  assertEasyChainMusicWritable(run, EASY_CHAIN_BGM_MESSAGE)
   const ext = extname(file.name)
   if (kindByExt(ext) !== 'audio') {
     throw new WorkbenchError('bad_kind', `文件类型不符（需音频，得到${ext ? ` ${ext}` : '未知类型'}）`)
@@ -341,6 +357,7 @@ export async function bindBgmFromUpload(
 /** 项目音频复制行绑定（relPath 复用；不污染源资产行） */
 export async function bindBgmFromAsset(runId: number, assetId: number): Promise<Asset> {
   const run = await requireEditableRun(runId)
+  assertEasyChainMusicWritable(run, EASY_CHAIN_BGM_MESSAGE)
   const rows = await db.select().from(assets).where(eq(assets.id, assetId)).limit(1)
   const a = rows[0]
   if (!a) throw new WorkbenchError('bad_asset', `资产 #${assetId} 不存在`)
@@ -435,6 +452,7 @@ export async function bindSfxFromUpload(
   file: { name: string; data: Uint8Array },
 ): Promise<Asset> {
   const run = await requireEditableRun(runId)
+  assertEasyChainMusicWritable(run, EASY_CHAIN_SFX_MESSAGE)
   const sid = requireShotId(shotId)
   const ext = extname(file.name)
   if (kindByExt(ext) !== 'audio') {
@@ -476,6 +494,7 @@ export async function bindSfxFromUpload(
 /** 项目音频复制行绑定（relPath 复用；不污染源资产行） */
 export async function bindSfxFromAsset(runId: number, shotId: string, assetId: number): Promise<Asset> {
   const run = await requireEditableRun(runId)
+  assertEasyChainMusicWritable(run, EASY_CHAIN_SFX_MESSAGE)
   const sid = requireShotId(shotId)
   const rows = await db.select().from(assets).where(eq(assets.id, assetId)).limit(1)
   const a = rows[0]

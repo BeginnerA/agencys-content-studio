@@ -24,6 +24,7 @@ import { generateMusicAsset } from './music-gen'
 import { embed, embeddingStatus, resolveModelName } from './embedding'
 import { buildTrackMoodText, hasLicense, readBgmMeta, type BgmMeta } from './bgm-library'
 import { aggregateRunMood, type RunMood } from './bgm-mood'
+import type { EndpointSnapshot } from './creation-chat/recipe'
 
 export interface SmartBgmResult { asset: Asset; autoSelected: true; source: 'library' | 'project' | 'generated' }
 
@@ -127,6 +128,27 @@ function moodVecOfAsset(a: Asset): number[] | null {
   return Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'number') ? (v as number[]) : null
 }
 
+/**
+ * 曲库候选只读统计（预检用）：口径与 resolveAutoBgm 候选同源——项目内未删且文件在盘的音频资产
+ * （未绑 run 或绑本 run）+ MONTAGE_BGM_DIR 目录文件数。与选曲不同的是绝不落盘、不复制入库、不计费：
+ * 预检是只读面，不能为了「统计」把曲库搬进项目。unlicensed 按 has_license 判据统计，仅用于确认卡
+ * 授权透明度提示，不阻断（入库授权本就不是系统能代用户保证的事）。
+ */
+export async function countBgmCandidates(projectId: number, runId?: number): Promise<{ total: number; unlicensed: number }> {
+  const rows = await db
+    .select()
+    .from(assets)
+    .where(and(eq(assets.projectId, projectId), eq(assets.kind, 'audio'), isNull(assets.deletedAt)))
+  const usable = rows.filter((a) => (a.runId === null || a.runId === runId) && a.relPath && existsSync(absPathOf(a.relPath)))
+  let unlicensed = usable.filter((a) => safeParseParams(a.params)['has_license'] === false).length
+  const libFiles = scanBgmLibrary(process.env.MONTAGE_BGM_DIR)
+  for (const f of libFiles) {
+    const { meta } = readBgmMeta(f.abs, f.name)
+    if (!hasLicense(meta)) unlicensed += 1
+  }
+  return { total: usable.length + libFiles.length, unlicensed }
+}
+
 /** 库内自动选曲（G4a）：0 候选/均未命中 → null（调用方 log 后按无 BGM 继续，不抛错）。
  *  mood 预聚合情绪（缺则内部计算）：情绪向量参与 pickBgm 档内排序，无情绪/无模型时退化纯时长（零 diff）。 */
 export async function resolveAutoBgm(ctx: StepContext, totalSec: number, mood?: RunMood | null): Promise<SmartBgmResult | null> {
@@ -166,10 +188,11 @@ export async function resolveAutoBgm(ctx: StepContext, totalSec: number, mood?: 
   return { asset: bound, autoSelected: true, source: inLibrary ? 'library' : 'project' }
 }
 
-/** 智能 BGM 总入口：music_gen 先试生成（付费可见），失败/未配置 → 降级库内 auto */
-export async function resolveSmartBgm(ctx: StepContext, mode: 'auto' | 'music_gen', totalSec: number, prompt: string, mood?: RunMood | null): Promise<SmartBgmResult | null> {
+/** 智能 BGM 总入口：music_gen 先试生成（付费可见），失败/未配置 → 降级库内 auto。
+ *  pin = 严格链已批准的生乐端点快照（确认卡问过的实例与单价）；非严格链不传，沿用当前默认实例。 */
+export async function resolveSmartBgm(ctx: StepContext, mode: 'auto' | 'music_gen', totalSec: number, prompt: string, mood?: RunMood | null, pin?: EndpointSnapshot | null): Promise<SmartBgmResult | null> {
   if (mode === 'music_gen') {
-    const asset = await generateMusicAsset(ctx, prompt)
+    const asset = await generateMusicAsset(ctx, prompt, pin)
     if (asset) {
       const bound = await bindAsRunBgm(ctx.run.projectId, ctx.run.id, asset)
       ctx.log(`AI 生成 BGM 完成：asset#${bound.id}（${bound.duration ?? '?'}s）已绑定本 run`)
@@ -182,9 +205,11 @@ export async function resolveSmartBgm(ctx: StepContext, mode: 'auto' | 'music_ge
 
 /**
  * 合成期 BGM 总解析（自 ffmpeg-merge/index.ts 拆出：≤800 行红线，行为零变更）：
- * 严格 = 方案批准 role:'bgm' 窄口径 opt-in（默认无 ref → 无 BGM 逐字节不变，智能补乐亦不进严格链）；
+ * 严格（轻松创作批准链）= 按冻结的配乐档四步解析：批准 bgm 参考 > 本 run 已绑定（重合成/续跑复用，
+ *   不重复选曲/付费）> 按档补乐（库内自动选曲 / 按已批准端点生乐，生乐失败降级库内）> 都不成立则无 BGM；
+ *   档位为 off 或存量方案（music 键缺失）不补乐，BGM 路径逐字节 = 现行为。
  * 非严格 = run 级直查手绑；未手绑且 bgm_mode ∈ {auto, music_gen}（模板显式映射）→ 智能补乐，
- * 选中绑定后回落既有 bgmPath 链。混剪（photo-montage v2）与短剧（mengbao-episode v13）同源能力。
+ *   选中绑定后回落既有 bgmPath 链。混剪（photo-montage v2）与短剧（mengbao-episode v13）同源能力。
  * 存量模板不映射 bgm_mode → 智能块不执行，BGM 路径逐字节 = 现行为。
  */
 export async function resolveMergeBgm(opts: {
@@ -193,11 +218,32 @@ export async function resolveMergeBgm(opts: {
   params: Record<string, unknown>
   total: number
   strictBgmAssetId: number | null
+  /** 冻结的配乐档（严格链来自 recipe.plan.music）；null = 存量方案，逐字现状 */
+  musicMode: 'library' | 'generated' | 'off' | null
+  /** 生乐已批准端点快照（严格链来自 recipe.endpoints.music）；库内档与存量方案为 null */
+  musicPin: EndpointSnapshot | null
+  /** 方案风格（生乐提示词用；库内档与存量方案为空串） */
+  musicStyle: string
 }): Promise<{ asset: Asset | null; path: string | null; autoSelected: boolean }> {
   const { ctx, params } = opts
   let asset: Asset | null
+  let autoSelected = false
   if (opts.strict) {
-    asset = opts.strictBgmAssetId !== null ? await loadAssetById(opts.strictBgmAssetId) : null
+    // 优先级：批准 bgm 参考 > 本 run 已绑定（重合成/续跑不重复选曲、不重复付费）> 按冻结档补乐。
+    asset = opts.strictBgmAssetId !== null ? await loadAssetById(opts.strictBgmAssetId) : await loadBgmAsset(ctx.run.id)
+    if (!asset && opts.musicMode && opts.musicMode !== 'off') {
+      const runMood = await aggregateRunMood(ctx)
+      if (opts.musicMode === 'library') {
+        const smart = await resolveAutoBgm(ctx, opts.total, runMood)
+        if (smart) { asset = smart.asset; autoSelected = true }
+      } else {
+        // 生乐失败沿用既有降级（resolveSmartBgm 内部 log「已降级库内自动选曲」），绝不硬断链
+        const moodPart = runMood.text ? `适合「${runMood.text}」` : '温暖抒情'
+        const promptText = `${opts.musicStyle ? `${opts.musicStyle}，` : ''}${moodPart}的器乐背景音乐，无人声为主，约 ${Math.round(opts.total)} 秒`
+        const smart = await resolveSmartBgm(ctx, 'music_gen', opts.total, promptText, runMood, opts.musicPin)
+        if (smart) { asset = smart.asset; autoSelected = true }
+      }
+    }
   } else {
     asset = await loadBgmAsset(ctx.run.id)
   }
@@ -207,7 +253,6 @@ export async function resolveMergeBgm(opts: {
     else ctx.log(`BGM 资产 #${asset.id} 文件缺失，已跳过混音`)
   }
   // 智能 BGM：非严格、未手绑且模板显式映射 bgm_mode 时自动补乐（auto 库内选曲 / music_gen 先 AI 生成再降级）
-  let autoSelected = false
   const bgmModeRaw = typeof params['bgm_mode'] === 'string' ? String(params['bgm_mode']).trim() : ''
   if (!opts.strict && !asset && (bgmModeRaw === 'auto' || bgmModeRaw === 'music_gen')) {
     // 情绪聚合一次性计算，既供 auto 档内选曲，也作为 music_gen 缺省描述来源（避免重复编码）

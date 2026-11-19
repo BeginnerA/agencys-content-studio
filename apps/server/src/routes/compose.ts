@@ -27,8 +27,8 @@ export const composeRoutes = new Hono()
 // GET /runs/:id/compose/config —— 合成配置回显（config 空对象 = 未设置，前端用默认值展示）
 composeRoutes.get('/runs/:id/compose/config', h(async (c) => {
   const runId = idParam(c)
-  const { config } = await wb(() => getComposeConfig(runId))
-  return c.json({ config })
+  const { config, easyChain } = await wb(() => getComposeConfig(runId))
+  return c.json({ config, easyChain })
 }))
 
 // PUT /runs/:id/compose/config —— 更新（transition/duration/bgm_volume/bgm_fade；白名单+枚举+clamp）
