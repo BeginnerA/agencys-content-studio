@@ -436,7 +436,9 @@ watch(
           >
             <div
               :style="{
-                width: Math.round((score[dim.key] ?? 0) * 100) + '%',
+                width:
+                  Math.round(((score[dim.key] as number | null) ?? 0) * 100) +
+                  '%',
                 height: '100%',
                 background: dim.color,
                 borderRadius: '3px',
@@ -457,14 +459,17 @@ watch(
             <template v-if="score[dim.key] !== null">
               {{ Math.round((score[dim.key] as number) * 100) }}
             </template>
-            <span v-else class="muted" :title="`该维度数据不足，未参与评估`">—</span>
+            <span v-else class="muted" :title="`该维度数据不足，未参与评估`"
+              >—</span
+            >
           </span>
           <span
             v-if="!score.evaluability[dim.weightKey]"
             class="muted"
             style="font-size: 10px; width: 48px; text-align: right"
             title="数据不足，未纳入加权"
-          >数据不足</span>
+            >数据不足</span
+          >
         </div>
       </div>
 
