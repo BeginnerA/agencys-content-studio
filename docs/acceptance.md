@@ -497,3 +497,23 @@ M62「把『混剪/拼照片/纪念相册』和『小说/改编』纳入 route-h
 自动门禁（本机实测）：`apps/server` `tsc --noEmit` 绿；新建 `probe-run-recovery.ts` **13 断言全绿**（覆盖重启打断、历史脏数据自愈、批次直置取消、waiting_input/completed 合法态不被误改、幂等、全库不变式查询、画布面节点无「执行中/等待」）；串行全量 `run-probes --jobs=1` **76 探针 / 6403 断言 / 6395 通过**，余 8 项均为存量红（m21 5 项标签搜索、m26 1 项 >800 行红线、m44 2 项前端恢复确认器）——已用 `git stash` 剥离本项改动复跑验证，同一断言同样失败，与本项无涉。
 
 待人工门（未声称）：浏览器实际打开运行画布确认 Run #141 显示已由「执行中」转为「失败」的观感（本项以库实态 + 探针断言验收，未做浏览器实弹）。
+
+## 轻松创作配乐：三档配乐、空曲库闸门与假承诺收口（2026-11-10，探针门禁 + 界面走查）
+
+背景：轻松创作（含视频反推二次创作）成片恒为「纯视频 + 旁白」。根因不是模型能力，而是配乐从模板到执行链的三层接线缺口（模板未映射配乐参数且严格交付排除智能补乐；严格合成只认批准方案里的 bgm 参考；工作台 BGM/音效绑定对轻松创作 run 是假承诺）。唯一实现真源存档：设计 `docs/records/轻松创作配乐-design.md` + 计划 `docs/superpowers/plans/2026-11-10-easy-creation-bgm.md`。四条用户裁定：配乐模式随批准方案冻结（`plan.music` 进 `planHash`，改档作废旧确认）；库内自动选曲为默认档、AI 生乐可选；空曲库时确认卡显式给三条出路（挂音频参考 / AI 生成（未计价须显式接受）/ 不配乐），绝不静默无 BGM 继续；本轮只做 BGM，音效写面改诚实。
+
+- 契约与规划：`plan.music ∈ {library, generated, off}`（可选键，缺省零漂移）+ `musicBindSchema`；规划期剥 LLM 自报键、服务端统一写默认档 `library`，回复正文追加同源说明（候选 N 段 / 无候选须在确认卡选择）。
+- 预检：`countBgmCandidates` 只读统计（不入库不落盘不计费）；`library` 空库 → `bgm_library_empty` 422；`generated` 无实例 → `missing_music` 422；未计价进 `estimate.unpriced`（复用 `acceptUnpriced`）；生乐端点快照进 `execution.endpoints.music`（随 `planHash`）；`musicPreview` 顶层透出（不进 execution、不改 planHash）。
+- 执行：recipe 增 `endpoints.music` + 互斥守卫（generated 必备 / 非 generated 禁带）；严格合成 BGM 解析顺序 = 批准 bgm 参考 > 本 run 已绑定 > 按冻结档补乐（library → 库内选曲；generated → 生乐，失败降级库内）> 缺省 null（逐字节现状）；重合成与续跑复用已绑定乐曲，不重复生成。
+- 改档：`PATCH /creation-sessions/:id/music`（`creationWrite` 单写、运行中 409 冻结、重跑预检 + 重算哈希、哈希变则 `planRevision + 1`；零 LLM、零计费）；改档后旧 `planHash` 确认自然 409，按钮回到未确认态。
+- 成本与恢复同源：`remainingUnpriced` / `remainingCost` 增 `musicPending`（`loadBgmAsset === null`）；执行续跑、运行详情、会话投影三处同判据；漂移检查补 music（前端标签「AI 生乐」）；就地续跑重钉补 music 计价口径（按秒）。
+- 诚实性收口：四个工作台 BGM/音效绑定写入口对轻松创作 run 返 409 `easy_chain_locked`（含可行动文案）；返修「合成输入」预览与应用同一守卫；前端 BGM/音效绑定面在轻松创作 run 上不渲染并指向对话参考托盘；`_compose.bgm_volume/bgm_fade` 仍开放（严格合成确实读它）。
+- 确认卡：`CreationMusic.vue` 三档单选（库内候选数与无授权标注数、生乐供应商与单价、未计价徽标、不配乐语义）；空库档禁用并显示服务端拒绝文案；失败换档把单选回滚到已持久化档（本轮走查发现并修复：原生 radio 点击即改 DOM，服务端拒绝时 Vue 不重写 `checked`）。
+
+自动门禁（本机实测）：`apps/server` `tsc --noEmit` 绿；`apps/web` `vue-tsc --noEmit` 绿；`vite build` 成功；注释门禁 879 文件无外部编号指针；`validate:templates` 19 份 / 131 步 0 错 0 警；`probe-easy-bgm` 七节 **119 断言全绿**（honesty 19 / contract 16 / preflight 19 / plan 10 / bind 15 / compose 21 / resume 19；隔离库 + 打桩 fetch，零网络零计费）；prettier 仅 5 个本轮未触碰的品牌文件存量红，本轮触碰文件全部通过。变异证明（撤掉实现 → 恰一条断言转红 → 还原）：诚实守卫移除过滤 → honesty 2 红；守卫顺序后置 → honesty 1 红；路由 / 投影 / `remainingCost` / `remainingUnpriced` 四处续跑接线各撤一处 → resume 各 1 红。全量串行套件（`run-probes --jobs=1`）：**7016 断言 / 7015 通过 / 1 失败**，唯一失败为 m26 行数存量（见下行）；m32 当轮以非零退出码标记但 21 断言全 PASS（Windows libsql 句柄清理导致的进程退出噪声，单独复跑 exit 0），非断言失败。
+
+浏览器走查（外部 Edge，127.0.0.1:5273，会话 35 未确认草稿）：① 存量方案（无 `plan.music`）不渲染配乐区块（不打扰），`task10-ui-legacy-no-music.png`；② 改档 `library` + 空曲库 → 库内档禁用并给出三条出路，生成档带「未计价」徽标，确认卡 blockers 含 `bgm_library_empty`，`task10-ui-empty-library-gate.png`；③ 点选「AI 生成配乐」→ 选中、blockers 清零、需勾选接受未计价项，`task10-ui-generated-unpriced.png`；④ 点选「不配乐」后断开服务端再点「AI 生成配乐」→ 暴露 `HTTP 502` 且单选回滚到「不配乐」，`task10-ui-failed-bind-rollback.png`（截图均在 `.superpowers/tmp-audit/`）。走查副作用披露：会话 35 的 `plan.music` 被真实改档写入（最终 `off`，`planRevision` 2 → 5），未确认草稿、未起 run、零计费；本机曲库为空，「库内选曲实际选出一支并混入成片」未在真实曲库下走查。
+
+行数门禁：m26 split-audit 仍报 1 项失败，系 `CreationPlanCard.vue`（按 m26 口径 829；HEAD 819，本轮挂载配乐区块 +10）与 `CreationReview.vue`（819；HEAD 同）两个先于本轮即超 800 的存量文件；`use-creation-chat.ts` 799、`CreationMusic.vue` 211。按既有约定登记为技术债，未在本轮强行拆分。
+
+待人工门（未声称）：真链路（AI 生乐实际出音）⏳ 未验收（需单独授权，会产生供应商费用）。

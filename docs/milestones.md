@@ -887,6 +887,19 @@ M44 严格对白执行链落地后一直冻结在「未接真实 whisper-1 即 `
 
 ---
 
+## 轻松创作配乐（智能创作 BGM 三档 + 工作台假承诺收口）（2026-11-10）
+
+> 痛点：轻松创作（含视频反推二次创作）成片恒为「纯视频 + 旁白」——配乐能力（库内自动选曲 / AI 生乐）本来就在专业链，但轻松创作模板未映射配乐参数、严格合成只认批准方案里的 bgm 参考，且工作台 BGM/音效绑定向轻松创作 run 返回成功却从不被合成读取。详规：`docs/records/轻松创作配乐-design.md`（已批准）+ 计划 `docs/superpowers/plans/2026-11-10-easy-creation-bgm.md`。用户四条裁定：配乐模式随批准方案冻结（`plan.music` 进 `planHash`，改档作废旧确认）；库内自动选曲为默认档、AI 生乐可选；空曲库时确认卡显式给三条出路（挂音频参考 / AI 生成（未计价须显式接受）/ 不配乐），绝不静默无 BGM 继续；本轮只做 BGM，音效写面改诚实。
+
+- **契约与预检**：`plan.music ∈ {library, generated, off}`（可选键，缺省零漂移）+ `musicBindSchema`；规划期剥 LLM 自报键、服务端写默认档 `library` 并追加同源说明；`countBgmCandidates` 只读统计；空库 `bgm_library_empty` / 无音乐实例 `missing_music` 两闸；生乐快照进 `execution.endpoints.music`（随 `planHash`），未计价复用 `acceptUnpriced`；`musicPreview` 顶层透出。
+- **执行与成本恢复**：recipe 增 `endpoints.music` + 互斥守卫；严格合成解析顺序 = 批准 bgm 参考 > 本 run 已绑定 > 按冻结档补乐（library 选曲 / generated 生乐失败降级库内）> 缺省 null；`remainingUnpriced` / `remainingCost` 增 `musicPending`，执行续跑、运行详情、会话投影三面同判据；配置漂移与就地重钉补 music。
+- **改档与确认卡**：`PATCH /creation-sessions/:id/music` 重写方案 + 重跑预检 + 重算哈希（哈希变则 `planRevision + 1`，零 LLM 零计费）；`CreationMusic.vue` 三档单选、空库禁用并给三条出路、生乐未计价徽标、失败换档回滚到已持久化档。
+- **诚实性收口**：四个工作台 BGM/音效绑定写入口 + 返修合成输入面对轻松创作 run 返 409 `easy_chain_locked`；前端绑定面不渲染并指向对话参考托盘；`_compose.bgm_volume/bgm_fade` 仍开放。**红线**：0 新表 0 新列、模板 `easy-*.yaml` 未改、存量方案 `planHash` 逐字节不变。
+
+验证：`probe-easy-bgm` 七节 **119 断言全绿**（隔离库 + 打桩 fetch，零网络零计费；变异证明逐项可红）；双端 `tsc`/`vue-tsc`、`vite build`、注释门禁（879 文件）、`validate:templates`（19 份 / 131 步）全绿；全量探针套件仅 m26 split-audit 报既有 >800 存量（`CreationPlanCard.vue` 829 / `CreationReview.vue` 819，均先于本轮超限）。浏览器走查四态见 `docs/acceptance.md` 本轮条目与 `docs/records/轻松创作配乐-验收报告.md`。待人工门：真链路（AI 生乐实际出音）⏳ 未验收（需单独授权，会产生供应商费用）。
+
+---
+
 ## 路线图（M32–M39 · **全部交付 · 收官**）
 
 > 平台智能化改造（决策权移交）路线图已收官：M32（能力/默认单一真源表 + Tier A 智能默认引擎）、M33（AI 配置智能化）、M34（模板与运行入参自动化）、M35（创作流程自动化）、M36（运营配置自动化）、M37（自动值来源统一可追溯 + 探针全覆盖）、M38（扩展参数结构化与默认自动化，补齐收官后残留的裸 JSON 债）、M39（扩展参数逐模型能力下沉，voice/size 由 provider 级进化为模型级）**全部交付**，见上方各「能力速览」。详规（L0.5 立项纲领）：`docs/records/纲领-M32-M39平台智能化-charter.md`。
