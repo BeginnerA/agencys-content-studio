@@ -63,6 +63,7 @@ export function configDriftText(d: ResumeConfigDrift): string {
         audio: '语音',
         image: '图像',
         video: '视频',
+        music: 'AI 生乐',
         asr: '原声转写 ASR',
       } as Record<string, string>
     )[d.service] ?? d.service

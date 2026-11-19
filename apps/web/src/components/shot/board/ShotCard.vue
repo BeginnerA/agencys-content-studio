@@ -231,6 +231,7 @@ function reuseSelected(shot: ShotBoardShot): boolean {
         }}</span>
       </button>
       <button
+        v-if="!sb.easyChain"
         class="wb-ib wb-ib-sfx"
         :class="{ on: !!sb.sfxMap[shot.shotId] }"
         :disabled="!sb.canOperate"

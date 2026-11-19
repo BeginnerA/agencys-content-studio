@@ -68,16 +68,14 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
   const uploadInput = ref<HTMLInputElement | null>(null)
 
   const composeCfg = ref<ComposeConfig | null>(null)
+  const easyChain = ref(false) // 轻松创作 run：音效绑定冻结，看板隐藏逐镜音效入口（服务端同口径拒绝）
   const cfgTransition = ref<ComposeTransition>('none')
   const cfgDur = ref(0.5)
   const cfgBusy = ref(false)
   const bgm = ref<Asset | null>(null)
   const composeSettingsOpen = ref(false)
   // 合成返修可用性（成片已产出→候选改选走本地返修闸；仅换版本可表达，结构性启用/剔除仍走原草稿+重合成）
-  const composeRework = ref<{ supported: boolean; message: string }>({
-    supported: false,
-    message: '',
-  })
+  const composeRework = ref({ supported: false, message: '' })
   // per-shot 音效（shotId → 绑定资产；镜头卡片「音效」按钮用）
   const sfxMap = ref<Record<string, Asset>>({})
   const sfxShotId = ref<string | null>(null)
@@ -169,6 +167,7 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     uploadInput,
     editorOpen,
     composeCfg,
+    easyChain,
     cfgTransition,
     cfgDur,
     cfgBusy,
@@ -693,6 +692,7 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     uploadBusy,
     uploadInput,
     composeCfg,
+    easyChain,
     cfgTransition,
     cfgDur,
     cfgBusy,
@@ -741,6 +741,7 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     previewIndex,
     editorOpen,
     composeSettingsOpen,
+    easyChain,
     sfxShotId,
     sfxMap,
     uploadInput,

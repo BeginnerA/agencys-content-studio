@@ -43,6 +43,7 @@ export function useShotBoardOps(ctx: {
   uploadInput: Ref<HTMLInputElement | null>
   editorOpen: Ref<boolean>
   composeCfg: Ref<ComposeConfig | null>
+  easyChain: Ref<boolean>
   cfgTransition: Ref<ComposeTransition>
   cfgDur: Ref<number>
   cfgBusy: Ref<boolean>
@@ -72,6 +73,7 @@ export function useShotBoardOps(ctx: {
     uploadInput,
     editorOpen,
     composeCfg,
+    easyChain,
     cfgTransition,
     cfgDur,
     cfgBusy,
@@ -284,16 +286,19 @@ export function useShotBoardOps(ctx: {
     return cfgTransition.value !== curT || cfgDur.value !== curD
   })
 
-  /** 配置回显（活跃期服务端拒绝 → 静默降级 null；run 收敛后 watch 补拉） */
+  /** 配置回显（活跃期服务端拒绝 → 静默降级 null；run 收敛后 watch 补拉）；
+   * easyChain 与配置同源透出，失败/清空回落 false（按非轻松链渲染，写面仍由服务端守卫） */
   async function loadComposeCfg() {
     if (!compose.value) {
       composeCfg.value = null
+      easyChain.value = false
       sfxMap.value = {}
       return
     }
     try {
       const r = await composeApi.getConfig(props.runId)
       composeCfg.value = r.config
+      easyChain.value = r.easyChain === true
       cfgTransition.value = asTransition(r.config.transition)
       cfgDur.value =
         typeof r.config.transition_duration === 'number'
@@ -307,6 +312,7 @@ export function useShotBoardOps(ctx: {
       sfxMap.value = m
     } catch {
       composeCfg.value = null
+      easyChain.value = false
     }
   }
 

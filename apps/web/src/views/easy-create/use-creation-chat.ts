@@ -284,19 +284,28 @@ async function send(content: string, replan = false): Promise<boolean> {
   }
 }
 
-async function refreshPreflight(): Promise<void> {
+/** 单发动作：同一时刻只允许一个；失败把错误落回发起它的会话（切走后不污染新会话）。 */
+async function solo(
+  run: (id: number) => Promise<CreationDetail>,
+): Promise<void> {
   const id = state.currentId
   if (!id || state.busyAction) return
   state.busyAction = true
   state.error = ''
   try {
-    commit(id, await creationChatApi.preflight(id))
+    commit(id, await run(id))
   } catch (e) {
     if (id === state.currentId) state.error = errText(e)
   } finally {
     state.busyAction = false
   }
 }
+
+const refreshPreflight = () => solo((id) => creationChatApi.preflight(id))
+
+/** 改配乐档位：立即写服务端（重跑预检 + 重算哈希），因此确认按钮回到未确认态，须重新点「开始制作」。 */
+const setMusic = (mode: 'library' | 'generated' | 'off') =>
+  solo((id) => creationChatApi.bindMusic(id, mode))
 
 async function confirm(
   acceptUnpriced: boolean,
@@ -758,6 +767,7 @@ export function useEasyCreate() {
     startIdea,
     send,
     refreshPreflight,
+    setMusic,
     refreshStatus,
     confirm,
     confirmRoute,

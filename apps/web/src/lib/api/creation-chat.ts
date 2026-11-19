@@ -12,6 +12,7 @@ import type {
   CreationGraduateResult,
   CreationRefBindBody,
   CreationRefRole,
+  CreationMusic,
   CreationRetryBody,
   CreationReworkApplyBody,
   CreationReworkPlanResult,
@@ -169,6 +170,9 @@ export const creationChatApi = {
   /** 参考绑定（用途 + 逐镜）：双写 payload + plan.refs，hash 变则需重新确认；零 LLM、零计费 */
   bindRef: (id: number, assetId: number, body: CreationRefBindBody) =>
     api.patch<CreationDetail>(`${BASE}/${id}/attachments/${assetId}/ref`, body),
+  /** 配乐档位（确认卡三档）：重写 plan.music + 重跑预检，哈希变则需重新确认；零 LLM、零计费 */
+  bindMusic: (id: number, music: CreationMusic) =>
+    api.patch<CreationDetail>(`${BASE}/${id}/music`, { music }),
   /** 反推结果存为项目内参考包资产（同内容按 SHA 去重；零计费） */
   saveReversePack: (id: number) =>
     api.post<CreationReversePackSaved>(`${BASE}/${id}/reverse-pack`),

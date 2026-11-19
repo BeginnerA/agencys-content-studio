@@ -11,7 +11,7 @@
  * - 多画幅原生渲染（B 路径）：勾选启用 + 画幅多选（≤3）+ 策略；关闭 = 清除配置（合成链逐字节不变）
  * - 全部操作不触发执行：提示「重新合成后生效」；操作成功 emit changed
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import {
   isKnownAspect,
   ASPECT_OPTIONS,
@@ -35,6 +35,8 @@ const props = defineProps<{ runId: number; projectId: number }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 
 const bgm = ref<Asset | null>(null)
+/** 轻松创作 run：配乐随批准方案冻结，工作台不渲染绑定/上传/移除（服务端同口径 409 拒绝） */
+const easyChain = ref(false)
 const candidates = ref<Asset[]>([])
 const loading = ref(true)
 const busy = ref(false)
@@ -65,6 +67,7 @@ onMounted(async () => {
     const b = await composeApi.getBgm(props.runId)
     bgm.value = b.bgm
     const c = await composeApi.getConfig(props.runId)
+    easyChain.value = c.easyChain === true
     const v = c.config.bgm_volume
     volume.value = Math.round((typeof v === 'number' ? v : 0.25) * 100)
     const sv = c.config.sfx_volume
@@ -116,11 +119,16 @@ function isBound(a: Asset): boolean {
   return (p as Record<string, unknown>)['source_asset_id'] === a.id
 }
 
+/** BGM 写操作成功文案后缀：轻松创作下绑定/上传/移除入口已隐藏（此值不可达）；非轻松链保留原文案 */
+const bgmEffectNote = computed(() =>
+  easyChain.value ? '' : '（重新合成后生效）',
+)
+
 function bind(a: Asset) {
   void wrap(async () => {
     const r = await composeApi.bindBgm(props.runId, a.id)
     bgm.value = r.bgm
-  }, 'BGM 已绑定（重新合成后生效）')
+  }, `BGM 已绑定${bgmEffectNote.value}`)
 }
 
 function remove() {
@@ -128,7 +136,7 @@ function remove() {
     await composeApi.removeBgm(props.runId)
     bgm.value = null
     previewId.value = null
-  }, 'BGM 已移除（重新合成后生效）')
+  }, `BGM 已移除${bgmEffectNote.value}`)
 }
 
 function pickUpload() {
@@ -143,7 +151,7 @@ async function onUploadPicked(e: Event) {
   await wrap(async () => {
     const r = await composeApi.uploadBgm(props.runId, file)
     bgm.value = r.bgm
-  }, 'BGM 已上传并绑定（重新合成后生效）')
+  }, `BGM 已上传并绑定${bgmEffectNote.value}`)
 }
 
 function saveVolume() {
@@ -244,13 +252,23 @@ function fmtDur(sec: number | null): string {
           <div class="bg-lb">
             <Icon name="speaker-wave" :size="12" /> 配乐（BGM）
           </div>
+          <p v-if="easyChain" class="ec-locked-note">
+            轻松创作的背景音乐随批准方案冻结：请在对话里把音频挂为参考（批准后生效），或在确认卡改配乐方式；
+            如需逐次调整请用专业链模板。下面的混音音量仍可调，BGM
+            淡入时长在上方「合成返修」里改（合成确实读取这两项）。
+          </p>
           <div v-if="bgm" class="bg-cur">
             <div class="bg-row">
               <Icon name="speaker-wave" :size="13" />
               <span class="bg-nm" :title="bgm.name">{{ bgm.name }}</span>
               <span class="muted mono">{{ fmtDur(bgm.duration) }}</span>
               <span class="grow" />
-              <button class="btn sm danger" :disabled="busy" @click="remove">
+              <button
+                v-if="!easyChain"
+                class="btn sm danger"
+                :disabled="busy"
+                @click="remove"
+              >
                 <Icon name="trash" :size="12" /> 移除
               </button>
             </div>
@@ -261,7 +279,7 @@ function fmtDur(sec: number | null): string {
               :src="bgm.urls.file"
             />
           </div>
-          <div v-else class="muted bg-none">
+          <div v-else-if="!easyChain" class="muted bg-none">
             未绑定 BGM——从下方候选选择或上传新文件
           </div>
 
@@ -284,68 +302,71 @@ function fmtDur(sec: number | null): string {
             </button>
           </div>
 
-          <div class="bg-lb bg-lb-sub">
-            项目音频素材<span class="muted bg-lb-tip"
-              >点击「绑定」使用（复制行，不动源资产）</span
-            >
-          </div>
-          <div v-if="candidates.length" class="bg-list">
-            <div v-for="a in candidates" :key="a.id" class="bg-item">
-              <div class="bg-row">
-                <Icon name="speaker-wave" :size="13" />
-                <span class="bg-nm" :title="a.name">{{ a.name }}</span>
-                <span class="muted mono">{{ fmtDur(a.duration) }}</span>
-                <span class="grow" />
-                <button
-                  class="bg-mini"
-                  :disabled="busy"
-                  @click="togglePreview(a)"
-                >
-                  {{ previewId === a.id ? '收起' : '试听' }}
-                </button>
-                <button
-                  class="btn sm"
-                  :class="{ primary: !isBound(a) }"
-                  :disabled="busy || isBound(a)"
-                  @click="bind(a)"
-                >
-                  {{ isBound(a) ? '已绑定' : '绑定' }}
-                </button>
-              </div>
-              <audio
-                v-if="previewId === a.id"
-                class="bg-audio"
-                controls
-                preload="none"
-                :src="a.urls.file"
-              />
+          <!-- 绑定/上传面：轻松创作下整体不渲染（服务端同口径拒绝，避免假承诺入口） -->
+          <template v-if="!easyChain">
+            <div class="bg-lb bg-lb-sub">
+              项目音频素材<span class="muted bg-lb-tip"
+                >点击「绑定」使用（复制行，不动源资产）</span
+              >
             </div>
-          </div>
-          <div v-else class="muted bg-none">
-            项目内暂无音频素材——可在「素材」页导入后回来绑定
-          </div>
+            <div v-if="candidates.length" class="bg-list">
+              <div v-for="a in candidates" :key="a.id" class="bg-item">
+                <div class="bg-row">
+                  <Icon name="speaker-wave" :size="13" />
+                  <span class="bg-nm" :title="a.name">{{ a.name }}</span>
+                  <span class="muted mono">{{ fmtDur(a.duration) }}</span>
+                  <span class="grow" />
+                  <button
+                    class="bg-mini"
+                    :disabled="busy"
+                    @click="togglePreview(a)"
+                  >
+                    {{ previewId === a.id ? '收起' : '试听' }}
+                  </button>
+                  <button
+                    class="btn sm"
+                    :class="{ primary: !isBound(a) }"
+                    :disabled="busy || isBound(a)"
+                    @click="bind(a)"
+                  >
+                    {{ isBound(a) ? '已绑定' : '绑定' }}
+                  </button>
+                </div>
+                <audio
+                  v-if="previewId === a.id"
+                  class="bg-audio"
+                  controls
+                  preload="none"
+                  :src="a.urls.file"
+                />
+              </div>
+            </div>
+            <div v-else class="muted bg-none">
+              项目内暂无音频素材——可在「素材」页导入后回来绑定
+            </div>
 
-          <div class="bg-row">
-            <button class="btn sm" :disabled="busy" @click="pickUpload">
-              <Icon name="upload" :size="12" /> 上传音频并绑定
-            </button>
-            <span class="muted bg-lb-tip"
-              >mp3 / wav / aac / m4a / flac，≤200MB</span
-            >
-          </div>
-          <input
-            ref="uploadInput"
-            type="file"
-            class="bg-file"
-            accept="audio/*,.mp3,.wav,.aac,.m4a,.flac"
-            @change="onUploadPicked"
-          />
+            <div class="bg-row">
+              <button class="btn sm" :disabled="busy" @click="pickUpload">
+                <Icon name="upload" :size="12" /> 上传音频并绑定
+              </button>
+              <span class="muted bg-lb-tip"
+                >mp3 / wav / aac / m4a / flac，≤200MB</span
+              >
+            </div>
+            <input
+              ref="uploadInput"
+              type="file"
+              class="bg-file"
+              accept="audio/*,.mp3,.wav,.aac,.m4a,.flac"
+              @change="onUploadPicked"
+            />
+          </template>
         </div>
 
         <div class="bg-sep" />
 
-        <!-- ===== 镜头音效（SFX） ===== -->
-        <div class="bg-sec">
+        <!-- ===== 镜头音效（SFX）：轻松创作不做逐镜音效，整节隐藏并说明去向 ===== -->
+        <div v-if="!easyChain" class="bg-sec">
           <div class="bg-lb">
             <Icon name="bolt" :size="12" /> 镜头音效（SFX）
           </div>
@@ -375,6 +396,9 @@ function fmtDur(sec: number | null): string {
             </button>
           </div>
         </div>
+        <p v-if="easyChain" class="ec-locked-note">
+          轻松创作不做逐镜音效；需要逐镜音效请用专业链模板制作。
+        </p>
 
         <div class="bg-sep" />
 
@@ -696,5 +720,13 @@ function fmtDur(sec: number | null): string {
 .ma-chip:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* 轻松创作冻结说明：与既有 .muted 同族（同一弱化文字令牌），仅补间距 */
+.ec-locked-note {
+  margin: 0 0 12px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.6;
 }
 </style>

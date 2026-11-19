@@ -42,6 +42,7 @@ const {
   previewIndex,
   editorOpen,
   composeSettingsOpen,
+  easyChain,
   sfxShotId,
   sfxMap,
   uploadInput,
@@ -294,7 +295,7 @@ const {
     />
 
     <ShotSfxModal
-      v-if="sfxShotId"
+      v-if="sfxShotId && !easyChain"
       :run-id="props.runId"
       :project-id="props.projectId"
       :shot-id="sfxShotId"

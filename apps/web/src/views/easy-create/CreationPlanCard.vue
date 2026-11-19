@@ -7,6 +7,7 @@ import type { useEasyCreate } from './use-creation-chat'
 import PlanRefs from './PlanRefs.vue'
 import PlanRefsAnalysis from './PlanRefsAnalysis.vue'
 import CreationStartupOptions from './CreationStartupOptions.vue'
+import CreationMusic from './CreationMusic.vue'
 import CreationDialogueCast from './CreationDialogueCast.vue'
 import CreationRouteHint from './CreationRouteHint.vue'
 import ReverseReuseActions from './ReverseReuseActions.vue'
@@ -336,6 +337,15 @@ async function onConfirm(): Promise<void> {
         </li>
       </ol>
     </div>
+
+    <!-- 配乐三档：仅服务端透出 musicPreview 时展示（存量方案为 null → 不打扰）；确认后不可再改 -->
+    <CreationMusic
+      v-if="pf?.musicPreview && !confirmed"
+      :preview="pf.musicPreview"
+      :mode="plan?.music"
+      :busy="s.state.busyAction"
+      @pick="s.setMusic"
+    />
 
     <div v-if="!ready && blockers.length" class="blockers" role="alert">
       <div class="bt">暂不可开始制作——需先解决：</div>

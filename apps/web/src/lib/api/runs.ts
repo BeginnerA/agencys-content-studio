@@ -123,9 +123,11 @@ export const stepApi = {
 }
 
 export const composeApi = {
-  /** 合成配置回显（config 空对象 = 未设置，前端用默认值展示） */
+  /** 合成配置回显（config 空对象 = 未设置，前端用默认值展示）；easyChain=true 时配乐/音效随批准方案冻结，工作台不提供绑定入口 */
   getConfig: (runId: number) =>
-    api.get<{ config: ComposeConfig }>(`/api/v1/runs/${runId}/compose/config`),
+    api.get<{ config: ComposeConfig; easyChain: boolean }>(
+      `/api/v1/runs/${runId}/compose/config`,
+    ),
   /** 更新（transition/duration/bgm_volume/bgm_fade；白名单+枚举+clamp） */
   updateConfig: (runId: number, patch: ComposeConfig) =>
     api.put<{ ok: boolean; config: ComposeConfig; note: string }>(

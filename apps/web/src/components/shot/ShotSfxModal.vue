@@ -4,6 +4,8 @@
  * - 当前绑定：名称/时长/试听/移除（每镜 ≤1 条；重绑即替换）
  * - 候选：项目音频素材（点击绑定，复制行不动源资产）+ 上传音频绑定
  * - 全部操作不触发执行：提示「重新合成后生效」；操作成功 emit changed
+ * - 轻松创作 run 自守：链种由合成配置回显判定，冻结时只说明「不做逐镜音效」，
+ *   不渲染绑定/上传/移除（正常入口已隐藏，此自守防其他入口打开时说假话）
  */
 import { onMounted, ref } from 'vue'
 import { composeApi, projectApi } from '../../lib/api'
@@ -20,6 +22,8 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; changed: [] }>()
 
 const candidates = ref<Asset[]>([])
+/** 轻松创作 run：不做逐镜音效（服务端同口径拒绝绑定），本弹层只渲染冻结说明 */
+const easyChain = ref(false)
 const loading = ref(true)
 const busy = ref(false)
 const err = ref('')
@@ -30,7 +34,14 @@ const current = ref<Asset | null>(props.bound)
 
 onMounted(async () => {
   try {
-    if (props.projectId > 0) {
+    const c = await composeApi.getConfig(props.runId)
+    easyChain.value = c.easyChain === true
+  } catch {
+    // 探测失败保持 false：候选加载与渲染回到未引入链种探测前的行为，绑定仍由服务端守卫兜底拒绝
+  }
+  try {
+    // 冻结时不渲染候选列表，无需拉取项目音频
+    if (!easyChain.value && props.projectId > 0) {
       const r = await projectApi.assets(props.projectId, '?kind=audio&limit=50')
       candidates.value = r.items
     }
@@ -112,8 +123,12 @@ function fmtDur(sec: number | null): string {
     <div class="bg">
       <div v-if="loading" class="muted">加载中…</div>
       <template v-else>
+        <!-- 轻松创作自守：该 run 不做逐镜音效，只说明去向，不渲染绑定/上传/移除 -->
+        <p v-if="easyChain" class="ec-locked-note">
+          轻松创作不做逐镜音效；需要逐镜音效请用专业链模板制作。
+        </p>
         <!-- ===== 当前绑定 ===== -->
-        <div class="bg-sec">
+        <div v-if="!easyChain" class="bg-sec">
           <div class="bg-lb">
             <Icon name="speaker-wave" :size="12" /> 当前绑定
           </div>
@@ -141,10 +156,10 @@ function fmtDur(sec: number | null): string {
           </div>
         </div>
 
-        <div class="bg-sep" />
+        <div v-if="!easyChain" class="bg-sep" />
 
         <!-- ===== 候选与上传 ===== -->
-        <div class="bg-sec">
+        <div v-if="!easyChain" class="bg-sec">
           <div class="bg-lb">
             项目音频素材<span class="muted bg-lb-tip"
               >点击「绑定」使用（复制行，不动源资产）</span
@@ -211,7 +226,7 @@ function fmtDur(sec: number | null): string {
     </div>
 
     <template #footer>
-      <span class="muted bg-tip"
+      <span v-if="!easyChain" class="muted bg-tip"
         >音效从该镜起点播放，叠加在配音 /
         配乐之上；需「重新合成」后进入成片</span
       >
@@ -343,5 +358,13 @@ function fmtDur(sec: number | null): string {
 .bg-tip {
   margin-right: auto;
   font-size: 11.5px;
+}
+
+/* 轻松创作冻结说明：与既有 .muted 同族（同一弱化文字令牌），仅补间距 */
+.ec-locked-note {
+  margin: 0 0 12px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.6;
 }
 </style>

@@ -131,6 +131,9 @@ export interface CreationImageAnalysisEntry {
   palette: string[]
 }
 
+/** 配乐档位（与服务端 musicBindSchema 同源）：library = 库内自动选曲（免费）/ generated = AI 生乐（计费）/ off = 不配乐 */
+export type CreationMusic = 'library' | 'generated' | 'off'
+
 /** 已确认的结构化方案（服务端 creationPlanSchema 输出投影） */
 export interface CreationPlan {
   title: string
@@ -154,6 +157,9 @@ export interface CreationPlan {
   refsAnalysis?: CreationRefsAnalysisEntry[]
   /** 参考图片反推产物（服务端多模态反推写入才存在；进 planHash——反推变了旧确认作废） */
   imageAnalysis?: CreationImageAnalysisEntry[]
+  /** 配乐模式（服务端权威写）：library = 库内自动选曲（免费）/ generated = AI 生乐（供应商计费）/ off = 不配乐。
+   *  缺省 = 存量方案（按无配乐现状处理，逐字零漂移） */
+  music?: CreationMusic
 }
 
 /** 冻结的不含密钥供应商实例快照 */
@@ -173,6 +179,8 @@ export interface CreationPreparedRecipe {
     audio?: CreationEndpointSnapshot
     image?: CreationEndpointSnapshot
     video?: CreationEndpointSnapshot
+    /** 生乐端点快照（仅 generated 档钉住；随 hashJson({plan,execution}) 进 planHash） */
+    music?: CreationEndpointSnapshot
   }
   /** 严格逐镜原声转写端点快照（仅对白）；与 TTS 不串价 */
   asr?: CreationEndpointSnapshot
@@ -215,6 +223,19 @@ export interface CreationPreflight {
   } | null
   /** 对白执行路线（pf 顶层信息透出，不入 planHash）：strict = 严格 ASR（执行链仍冻结）；estimated = 免核验原生出声 + 估算字幕；null = 非对白 */
   dialogueMode: 'strict' | 'estimated' | null
+  /** 配乐摘要（仅确认卡透出，不入 planHash）：plan.music 缺省（存量方案）时为 null，不打扰 */
+  musicPreview: {
+    mode: CreationMusic
+    library: { count: number; unlicensed: number }
+    generated: {
+      available: boolean
+      provider: string | null
+      model: string | null
+      unitPrice: number | null
+    } | null
+    /** 可选档位恒为三档全集（改档是用户权利） */
+    choices: CreationMusic[]
+  } | null
 }
 
 /** 毕业通道：把已确认方案升级到专业链。episode=专业单集成片；series=连载立项（系列设定包） */
