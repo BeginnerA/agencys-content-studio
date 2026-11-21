@@ -235,21 +235,24 @@ export function useBrandActions(ctx: {
 
   /** project 合规角标保存 */
   function saveProjectCompliance() {
-    void wrap(async () => {
-      const pid = props.projectId ?? 0
-      const next = JSON.parse(
-        JSON.stringify(projectBrand.value),
-      ) as BrandConfig
-      if (complianceEnabled.value) {
-        delete next.compliance // 缺省 = 开
-      } else {
-        next.compliance = { enabled: false }
-      }
-      const settings = { ...projectSettings.value, brand: next }
-      await projectApi.update(pid, { settings })
-      projectSettings.value = settings
-      projectBrand.value = next
-    }, `项目合规角标已${complianceEnabled.value ? '启用' : '关闭'}（重新合成后生效）`)
+    void wrap(
+      async () => {
+        const pid = props.projectId ?? 0
+        const next = JSON.parse(
+          JSON.stringify(projectBrand.value),
+        ) as BrandConfig
+        if (complianceEnabled.value) {
+          delete next.compliance // 缺省 = 开
+        } else {
+          next.compliance = { enabled: false }
+        }
+        const settings = { ...projectSettings.value, brand: next }
+        await projectApi.update(pid, { settings })
+        projectSettings.value = settings
+        projectBrand.value = next
+      },
+      `项目合规角标已${complianceEnabled.value ? '启用' : '关闭'}（重新合成后生效）`,
+    )
   }
 
   // ---------- 派生 ----------

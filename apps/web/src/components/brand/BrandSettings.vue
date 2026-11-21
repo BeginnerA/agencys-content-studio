@@ -703,12 +703,17 @@ const {
               scope === 'platform'
                 ? '平台默认（项目与 run 可覆盖）'
                 : '项目覆盖（run 可覆盖）'
-            }}；视频右下角「AI生成」白字角标（GB 45438-2025 合规要求）；元数据隐式标识恒写不可关</span
+            }}；视频右下角「AI生成」白字角标（GB 45438-2025
+            合规要求）；元数据隐式标识恒写不可关</span
           >
         </div>
         <div class="bs-row">
           <label class="bs-ck">
-            <input v-model="complianceEnabled" type="checkbox" :disabled="busy" />
+            <input
+              v-model="complianceEnabled"
+              type="checkbox"
+              :disabled="busy"
+            />
             <span class="muted">启用合规角标（AI生成）</span>
           </label>
           <span class="grow" />

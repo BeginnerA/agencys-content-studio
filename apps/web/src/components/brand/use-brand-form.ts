@@ -89,7 +89,9 @@ export function useBrandForm() {
     introEnabled.value = b.intro ? b.intro.enabled !== false : true
     outroEnabled.value = b.outro ? b.outro.enabled !== false : true
     // 合规角标：缺省 true（仅显式 false 关闭）
-    complianceEnabled.value = b.compliance ? b.compliance.enabled !== false : true
+    complianceEnabled.value = b.compliance
+      ? b.compliance.enabled !== false
+      : true
     fillSubForm(
       b.subtitle && typeof b.subtitle === 'object' ? b.subtitle : undefined,
     )

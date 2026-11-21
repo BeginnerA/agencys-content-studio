@@ -131,18 +131,21 @@ export function useBrandPlatform(deps: {
 
   /** platform 合规角标保存 */
   function savePlatformCompliance() {
-    void wrap(async () => {
-      const next = JSON.parse(
-        JSON.stringify(platformBrand.value),
-      ) as BrandConfig
-      if (complianceEnabled.value) {
-        delete next.compliance // 缺省 = 开，不写该键
-      } else {
-        next.compliance = { enabled: false }
-      }
-      await settingsApi.put('brand', next)
-      platformBrand.value = next
-    }, `合规角标已${complianceEnabled.value ? '启用' : '关闭'}（重新合成后生效）`)
+    void wrap(
+      async () => {
+        const next = JSON.parse(
+          JSON.stringify(platformBrand.value),
+        ) as BrandConfig
+        if (complianceEnabled.value) {
+          delete next.compliance // 缺省 = 开，不写该键
+        } else {
+          next.compliance = { enabled: false }
+        }
+        await settingsApi.put('brand', next)
+        platformBrand.value = next
+      },
+      `合规角标已${complianceEnabled.value ? '启用' : '关闭'}（重新合成后生效）`,
+    )
   }
 
   return {
