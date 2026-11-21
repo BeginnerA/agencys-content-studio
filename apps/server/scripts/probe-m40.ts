@@ -125,7 +125,8 @@ async function main(): Promise<void> {
 
     // ================= contract：回复/确认契约向后兼容 + 立项不入哈希 =================
     contract: async () => {
-      const { confirmationSchema, creationPlanSchema, hashJson, parsePlanningReply, projectMetaSchema } = await import('../src/services/creation-chat/contract')
+      const { confirmationSchema, creationPlanSchema, parsePlanningReply, projectMetaSchema } = await import('../src/services/creation-chat/contract')
+      const { hashJson } = await import('../src/hash')
       const plan = makePlan('dynamic')
       const withMeta = parsePlanningReply(JSON.stringify({ kind: 'plan', message: '方案来了', project: suggestion(), plan }))
       check(withMeta.kind === 'plan' && (withMeta as { project?: { name?: string } }).project?.name === '咖啡冲煮风味指南', '回复带 project → 解析成功并透出建议值')
@@ -265,7 +266,8 @@ async function main(): Promise<void> {
       const { apiConfigs, creationMessages, creationSessions, projects } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
       const { app } = await import('../src/app')
-      const { creationPlanSchema, hashJson } = await import('../src/services/creation-chat/contract')
+      const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+      const { hashJson } = await import('../src/hash')
       const { preflightPlan } = await import('../src/services/creation-chat/preflight')
       const { confirmCreation } = await import('../src/services/creation-chat/execution')
       const { sanitizeProjectMeta } = await import('../src/services/creation-chat/project-meta')

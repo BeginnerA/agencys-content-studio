@@ -201,7 +201,7 @@ async function main(): Promise<void> {
       const drifted = JSON.parse(seed.decision) as { templateRun: { catalogSnapshot: { version: number } } }
       drifted.templateRun.catalogSnapshot.version += 999
       const driftedJson = JSON.stringify(drifted)
-      const { hashJson } = await import('../src/services/creation-chat/contract')
+      const { hashJson } = await import('../src/hash')
       await db.update(creationSessions).set({ decision: driftedJson, decisionHash: hashJson(drifted) }).where(eq(creationSessions.id, seed.sessionId))
       const driftHash = hashJson(drifted)
       check(await codeOf(() => confirmRoute(seed.sessionId, confirmReq(seed.sessionId, driftHash, 'm64guarddrift'))) === 'template_drift', '模板版本漂移 → 结构闸 template_drift 拒绝（决策后资产变更作废旧确认）')

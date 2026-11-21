@@ -103,7 +103,8 @@ async function buildEstimatedHarness(name: string, opts: { audioSource?: string;
   const { resolveFfmpeg } = await import('../src/services/ffmpeg')
   const { recipeSchema } = await import('../src/services/creation-chat/recipe')
   const { compileDialogueShot } = await import('../src/services/creation-chat/dialogue')
-  const { creationPlanSchema, hashJson } = await import('../src/services/creation-chat/contract')
+  const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+  const { hashJson } = await import('../src/hash')
   const { loadTemplate } = await import('../src/pipeline/loader')
   const now = Date.now()
   const plan = creationPlanSchema.parse(dialogueFixture())
@@ -156,7 +157,8 @@ async function buildMotionHarness(name: string, opts: { stripAudio?: boolean; st
   const { resolveFfmpeg } = await import('../src/services/ffmpeg')
   const { recipeSchema } = await import('../src/services/creation-chat/recipe')
   const { compileDialogueShot } = await import('../src/services/creation-chat/dialogue')
-  const { creationPlanSchema, hashJson } = await import('../src/services/creation-chat/contract')
+  const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+  const { hashJson } = await import('../src/hash')
   const { loadTemplate } = await import('../src/pipeline/loader')
   const now = Date.now()
   const plan = creationPlanSchema.parse(dialogueFixture())
@@ -206,7 +208,8 @@ async function buildMotionHarness(name: string, opts: { stripAudio?: boolean; st
 await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, runners: {
   // ============ recipe：estimatedDialogue 三分支 + 存量哈希逐字不变 ============
   recipe: async () => {
-    const { creationPlanSchema, hashJson } = await import('../src/services/creation-chat/contract')
+    const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+    const { hashJson } = await import('../src/hash')
     const { recipeSchema, frozenSettings } = await import('../src/services/creation-chat/recipe')
     const { loadTemplate } = await import('../src/pipeline/loader')
     const { db, initDb } = await import('../src/db')
@@ -328,7 +331,8 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     const { db, initDb } = await import('../src/db')
     const { apiConfigs, creationSessions, pipelineRuns, projects, settings } = await import('../src/db/schema')
     const { eq } = await import('drizzle-orm')
-    const { creationPlanSchema, hashJson } = await import('../src/services/creation-chat/contract')
+    const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+    const { hashJson } = await import('../src/hash')
     const { recipeSchema } = await import('../src/services/creation-chat/recipe')
     const { preflightPlan } = await import('../src/services/creation-chat/preflight')
     const { confirmCreation } = await import('../src/services/creation-chat/execution')
@@ -387,7 +391,8 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
 
   // ============ srt：估算字幕纯函数（分配/单调/越界/空台词拒绝） ============
   srt: async () => {
-    const { creationPlanSchema, hashJson } = await import('../src/services/creation-chat/contract')
+    const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+    const { hashJson } = await import('../src/hash')
     const { estimatedDialogueSrt, estimatedValidationHash, ESTIMATED_DIALOGUE_POLICY } = await import('../src/services/creation-chat/dialogue-media')
     const plan = creationPlanSchema.parse(dialogueFixture())
     const clips = plan.shots.map((s: { id: string; duration: number }) => ({ shotId: s.id, duration: s.duration, videoDuration: 8 }))
@@ -430,7 +435,7 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     const { assets, genTasks, usageRecords, pipelineRuns, apiConfigs } = await import('../src/db/schema')
     const { eq, and } = await import('drizzle-orm')
     const { readTextAsset } = await import('../src/services/storage')
-    const { dialogueSubtitle } = await import('../src/pipeline/actions/dialogue-subtitle')
+    const { dialogueSubtitle } = await import('../src/services/creation-chat/actions/dialogue-subtitle')
     const { recipeSchema } = await import('../src/services/creation-chat/recipe')
     await db.delete(apiConfigs)
     await noNetwork(async () => {
@@ -488,7 +493,7 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     const { eq } = await import('drizzle-orm')
     const { absPathOf } = await import('../src/services/storage')
     const { ffmpegMerge } = await import('../src/pipeline/actions/ffmpeg-merge')
-    const { dialogueSubtitle } = await import('../src/pipeline/actions/dialogue-subtitle')
+    const { dialogueSubtitle } = await import('../src/services/creation-chat/actions/dialogue-subtitle')
     const { inspectDialogueMedia } = await import('../src/services/creation-chat/dialogue-media')
     await noNetwork(async () => {
       const subtitle = (await dialogueSubtitle(harness.ctx)).assetIds[0]!
@@ -522,7 +527,7 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     // 缺原声轨 → 字幕步来源实测守卫拒绝（合成步共用同族守卫）
     const noAudio = await buildEstimatedHarness('M47 缺原声', { stripAudio: true })
     check(String(await errOf(async () => {
-      const ds = (await import('../src/pipeline/actions/dialogue-subtitle')).dialogueSubtitle
+      const ds = (await import('../src/services/creation-chat/actions/dialogue-subtitle')).dialogueSubtitle
       await ds(noAudio.ctx)
     })).includes('音轨'), '缺原声音轨的视频在字幕步即拒绝（禁止替换为 TTS 红线不动）')
   },

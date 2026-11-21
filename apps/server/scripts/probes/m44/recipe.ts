@@ -3,7 +3,7 @@ import type { CreationPlan } from '../../../src/services/creation-chat/contract'
 
 export async function probeRecipe({ check }: Checker, plan: CreationPlan): Promise<void> {
   const { recipeSchema, isCreationTemplate } = await import('../../../src/services/creation-chat/recipe')
-  const { hashJson } = await import('../../../src/services/creation-chat/contract')
+  const { hashJson } = await import('../../../src/hash')
   const endpoint = { configId: 1, configHash: 'a'.repeat(64), provider: 'openai_audio', model: 'tts-1', unitPrice: 0.01 }
   const legacyPlan = { ...plan } as Record<string, unknown>
   delete legacyPlan.performance
@@ -37,6 +37,9 @@ export async function probeRecipe({ check }: Checker, plan: CreationPlan): Promi
     { ...dialogue, plan: { ...plan, cast: plan.cast!.map((c) => ({ ...c, voice: c.voice + '略紧张' })) } },
   ]) check(hashJson(changed) !== hashJson(dialogue), 'ASR 价格、配置和角色声线变化均改变批准摘要')
   const { loadTemplate } = await import('../../../src/pipeline/loader')
+  // 对白模板含产品专属 action（dialogue_subtitle），取实现前先经组合根装配注册表
+  const { bootstrapActions } = await import('../../../src/bootstrap-actions')
+  bootstrapActions()
   const { getAction } = await import('../../../src/pipeline/actions')
   for (const key of ['easy-dialogue']) {
     check(isCreationTemplate(key), '对白模板纳入统一批准链与专业端阻断集合')

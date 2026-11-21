@@ -13,17 +13,17 @@ import { shotDurationSec, reviewNoteOf } from '../../services/shot'
 import { recordUsage } from '../../services/usage'
 import { assetInput, entityInput, safeRecordExecSnapshot, type ExecInputSpec } from '../../services/provenance'
 import type { StepContext } from '../context'
-import type { StepResult } from '../types'
-import { RunCancelledError } from '../types'
+import { RunCancelledError, type StepResult } from '../types'
 import { runCancelled } from '../cancel'
-import { pinOf, recipeOf, mediaFailure, recipeRefImageIds } from '../../services/creation-chat/recipe'
+import { recipeOf, recipeRefImageIds } from '../../services/creation-chat/recipe'
+import { mediaFailure } from '../../services/provider-error'
+import { pinOf } from '../../services/endpoint-pin'
 import { compileDialogueShot } from '../../services/creation-chat/dialogue'
 import { buildIdentityRefMap, pickExistingRefs } from './reference-reuse'
 import { matchStateEntry } from '../../services/state-match'
 import { collectRefAssetIds, collectRefSelection, mergeRefIds, MAX_REFS_PER_SHOT, type SelectedRef } from '../../services/ref-selection'
 import { loadRefIndex } from '../../services/entity-references'
 import { resolveImageCaps, capsResolutionFailure } from '../../services/image-caps'
-
 interface ShotSpec {
   id: string
   image_prompt: string

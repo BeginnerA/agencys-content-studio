@@ -249,7 +249,7 @@ async function main(): Promise<void> {
     // ============ split-audit：≤800 红线扫描 ============
     'split-audit': async () => {
       // 新基建脚本自身纪律：入口与库文件必须 ≤800
-      for (const f of ['probe-lib.ts', 'run-probes.ts', 'validate-templates.ts', 'probe-m26.ts']) {
+      for (const f of ['probe-lib.ts', 'run-probes.ts', 'validate-templates.ts', 'probe-m26.ts', 'probe-arch.ts']) {
         const p = join(SCRIPTS_DIR, f)
         check(lineCount(p) <= LINE_LIMIT, `M26 基建脚本 ≤${LINE_LIMIT}: ${f}（${lineCount(p)} 行）`)
       }
@@ -264,8 +264,11 @@ async function main(): Promise<void> {
       // 本门禁是常红约束：任何文件撞线即红。最近一次回归（CreationArtifacts.vue 998 / probe-m7.ts 944 / use-project-detail.ts 803）已再次归零：
       // CreationArtifacts.vue 拆 view + use-creation-artifacts.ts；probe-m7.ts 拆主探针 + m7-seed.ts（种子夹具注入）；use-project-detail.ts 拆 use-project-detail + use-resume-chains.ts（均属拆分，行为零变更）。
       check(over.length === 0, `split-audit 红线存量归零（当前 ${over.length} 个 >${LINE_LIMIT}：${over.map((o) => basename(o.f)).join(' ') || '无'}）`)
-      // [L1 防漂移] action 真源双份：引擎执行经 actions/index.ts registry 派发、模板加载期校验用 loader.KNOWN_ACTIONS 放行；
+      // [L1 防漂移] action 真源双份：引擎执行经 action-registry 注册表派发（通用实现随 pipeline/actions 注册、
+      //   产品专属实现由组合根 bootstrap-actions 注入）、模板加载期校验用 loader.KNOWN_ACTIONS 静态放行；
       //   两处靠注释人工同步，任一侧漏加 → 模板能过校验但运行期 getAction 抛「未注册」（或反之）。断言二者集合相等。
+      const { bootstrapActions } = await import('../src/bootstrap-actions')
+      bootstrapActions()
       const { listActionKeys } = await import('../src/pipeline/actions')
       const { KNOWN_ACTIONS } = await import('../src/pipeline/loader')
       const regSet = new Set(listActionKeys())

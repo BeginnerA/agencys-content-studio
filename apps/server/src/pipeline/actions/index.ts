@@ -1,5 +1,4 @@
-import type { StepContext } from '../context'
-import type { StepResult } from '../types'
+import { registerAction } from '../action-registry'
 import { aiImage } from './ai-image'
 import { aiText } from './ai-text'
 import { aiVideo } from './ai-video'
@@ -20,45 +19,35 @@ import { memorySummary } from './memory-summary'
 import { memoryWrite } from './memory-write'
 import { tts } from './tts'
 import { subtitle } from './subtitle'
-import { dialogueSubtitle } from './dialogue-subtitle'
 import { textSplit } from './text-split'
 import { videoAnalyze } from './video-analyze'
 
-export type { StepContext }
-export type { StepResult }
+// 对外可导入名保持不变：引擎与探针仍从这里取 getAction/listActionKeys 及类型，
+// 实际注册机制住在 ../action-registry（中立 Map，产品实现由组合根注入）。
+export type { StepContext } from '../context'
+export type { StepResult } from '../types'
+export type { ActionFn } from '../action-registry'
+export { getAction, listActionKeys } from '../action-registry'
 
-export type ActionFn = (ctx: StepContext) => Promise<StepResult>
-
-/** action 注册表（与 loader.KNOWN_ACTIONS 同步；新增 action 两处都加） */
-const registry: Record<string, ActionFn> = {
-  manual_ingest: manualIngest,
-  publication_ingest: publicationIngest,
-  literal,
-  ai_text: aiText,
-  ai_image: aiImage,
-  ffmpeg_merge: ffmpegMerge,
-  ai_video: aiVideo,
-  tts,
-  subtitle,
-  dialogue_subtitle: dialogueSubtitle,
-  memory_write: memoryWrite,
-  memory_recall: memoryRecall,
-  memory_summary: memorySummary,
-  compliance_check: complianceCheck,
-  character_sync: characterSync,
-  entity_sync: entitySync,
-  text_split: textSplit,
-  adapt_audit: adaptAudit,
-  video_analyze: videoAnalyze,
-  image_analyze: imageAnalyze,
-}
-
-export function getAction(key: string): ActionFn {
-  const fn = registry[key]
-  if (!fn) throw new Error(`action「${key}」未注册`)
-  return fn
-}
-
-export function listActionKeys(): string[] {
-  return Object.keys(registry)
-}
+// 基座通用 action：import 本模块即完成注册（与 loader.KNOWN_ACTIONS 声明清单同步维护）。
+// 产品专属 action（如 dialogue_subtitle）不在此注册——由组合根 bootstrap-actions 注入，
+// 基座因此不 import 任何产品目录。
+registerAction('manual_ingest', manualIngest)
+registerAction('publication_ingest', publicationIngest)
+registerAction('literal', literal)
+registerAction('ai_text', aiText)
+registerAction('ai_image', aiImage)
+registerAction('ffmpeg_merge', ffmpegMerge)
+registerAction('ai_video', aiVideo)
+registerAction('tts', tts)
+registerAction('subtitle', subtitle)
+registerAction('memory_write', memoryWrite)
+registerAction('memory_recall', memoryRecall)
+registerAction('memory_summary', memorySummary)
+registerAction('compliance_check', complianceCheck)
+registerAction('character_sync', characterSync)
+registerAction('entity_sync', entitySync)
+registerAction('text_split', textSplit)
+registerAction('adapt_audit', adaptAudit)
+registerAction('video_analyze', videoAnalyze)
+registerAction('image_analyze', imageAnalyze)

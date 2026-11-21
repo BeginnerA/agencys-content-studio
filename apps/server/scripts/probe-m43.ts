@@ -101,7 +101,8 @@ async function main(): Promise<void> {
   const makeReadySession = async (mode: 'dynamic' | 'slideshow') => {
     const { db } = await import('../src/db')
     const { creationSessions } = await import('../src/db/schema')
-    const { creationPlanSchema, hashJson } = await import('../src/services/creation-chat/contract')
+    const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+    const { hashJson } = await import('../src/hash')
     const { preflightPlan } = await import('../src/services/creation-chat/preflight')
     const projectId = await mkProject(`probe-m43-${mode}-${Date.now()}`)
     const plan = creationPlanSchema.parse(makePlan(mode))

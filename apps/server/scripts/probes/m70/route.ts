@@ -70,7 +70,7 @@ async function runRouteBody(checker: Checker) {
   const { creationChatRoutes } = await import('../../../src/routes/creation-chat')
   const { createSession } = await import('../../../src/services/creation-chat/planning')
   const { agentDecisionSchema, agentRouteReplySchema } = await import('../../../src/services/creation-chat/agent/decision-schema')
-  const { hashJson } = await import('../../../src/services/creation-chat/contract')
+  const { hashJson } = await import('../../../src/hash')
 
   mkdirSync(RUN_LOGS_DIR, { recursive: true })
   type Story = Awaited<ReturnType<typeof seedStory>>

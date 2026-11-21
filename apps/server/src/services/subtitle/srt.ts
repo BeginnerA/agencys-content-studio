@@ -1,5 +1,5 @@
 // 字幕纯函数：段级 SRT 生成 / 轻量解析 / 已有字幕按段重钉（时间戳复用 ffmpeg-merge align.ts）。
-import { secToSrtTs, srtTsToSec } from '../../../pipeline/actions/ffmpeg-merge/align'
+import { secToSrtTs, srtTsToSec } from '../../pipeline/actions/ffmpeg-merge/align'
 
 /** SRT 时间戳行（对齐 align.ts 的 SRT_TIME_RE 语义；兼容 . 分隔） */
 const SRT_TIME_RE = /^(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})/

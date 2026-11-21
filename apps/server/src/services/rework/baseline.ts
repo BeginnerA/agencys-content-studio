@@ -25,7 +25,7 @@ import {
 import { readComposeConfig } from '../compose-config'
 import { resolveBrandConfig } from '../brand-config'
 import { readVersionContent } from '../provenance'
-import { hashJson } from '../creation-chat/contract'
+import { hashJson } from '../../hash'
 import { isAmbiguousSubmitted } from '../creation-chat/recipe'
 import { outputIdsOf } from '../shot/helpers'
 import { attachCueIds, parseSubtitleSrt, subtitleBaseTag, type SubtitleCue } from './subtitle-text'

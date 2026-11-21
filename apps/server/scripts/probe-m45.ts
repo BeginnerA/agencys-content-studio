@@ -92,7 +92,8 @@ async function main(): Promise<void> {
   const makeReadySession = async (mode: 'dynamic' | 'slideshow', opts?: { branded?: boolean }) => {
     const { db } = await import('../src/db')
     const { creationSessions } = await import('../src/db/schema')
-    const { creationPlanSchema, hashJson } = await import('../src/services/creation-chat/contract')
+    const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+    const { hashJson } = await import('../src/hash')
     const { preflightPlan } = await import('../src/services/creation-chat/preflight')
     const projectId = await mkProject(`probe-m45-${mode}-${Date.now()}`, opts?.branded ? BRAND_SUBTITLE : '{}')
     const plan = creationPlanSchema.parse(makePlan(mode))
@@ -167,7 +168,8 @@ async function main(): Promise<void> {
     // ============ preflight：brandSummary 槽位透出 / 仅顶层不改 planHash ============
     preflight: async () => {
       const { preflightPlan } = await import('../src/services/creation-chat/preflight')
-      const { creationPlanSchema, hashJson } = await import('../src/services/creation-chat/contract')
+      const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+      const { hashJson } = await import('../src/hash')
       await seedEndpoints()
       const plan = creationPlanSchema.parse(makePlan('dynamic'))
       const pA = await mkProject('m45-pf-brandless')

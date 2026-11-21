@@ -61,7 +61,7 @@ async function main(): Promise<void> {
   await initDb()
   const { apiConfigs, assets, creationMessages, creationSessions, pipelineRuns, projects, settings, usageRecords } = await import('../src/db/schema')
   const { eq } = await import('drizzle-orm')
-  const { hashJson } = await import('../src/services/creation-chat/contract')
+  const { hashJson } = await import('../src/hash')
   const { preflightPlan } = await import('../src/services/creation-chat/preflight')
   const { confirmCreation } = await import('../src/services/creation-chat/execution')
   const { createRunRow } = await import('../src/services/run-create')

@@ -93,7 +93,8 @@ async function main(): Promise<void> {
   const makeReadySession = async (mode: 'dynamic' | 'slideshow') => {
     const { db } = await import('../src/db')
     const { creationSessions } = await import('../src/db/schema')
-    const { creationPlanSchema, hashJson } = await import('../src/services/creation-chat/contract')
+    const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+    const { hashJson } = await import('../src/hash')
     const { preflightPlan } = await import('../src/services/creation-chat/preflight')
     const projectId = await mkProject(`probe-m30-${mode}-${Date.now()}`)
     const plan = creationPlanSchema.parse(makePlan(mode))
@@ -161,7 +162,8 @@ async function main(): Promise<void> {
     // ================= preflight：缺模型/能力未核实/画幅/首帧/无音色/未计价/超预算/时长档 =================
     preflight: async () => {
       const { preflightPlan } = await import('../src/services/creation-chat/preflight')
-      const { creationPlanSchema, hashJson } = await import('../src/services/creation-chat/contract')
+      const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+      const { hashJson } = await import('../src/hash')
       const { db, settings } = { db: (await import('../src/db')).db, settings: (await import('../src/db/schema')).settings }
       const { eq } = await import('drizzle-orm')
       const issue = async (pid: number, mode: 'dynamic' | 'slideshow'): Promise<string> => { const pf = await preflightPlan(pid, creationPlanSchema.parse(makePlan(mode))); return pf.issues[0]?.code ?? '' }
@@ -207,7 +209,7 @@ async function main(): Promise<void> {
       const { assets, creationSessions, genTasks, pipelineRuns } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
       const { confirmCreation } = await import('../src/services/creation-chat/execution')
-      const { hashJson } = await import('../src/services/creation-chat/contract')
+      const { hashJson } = await import('../src/hash')
       const engine = await import('../src/pipeline/engine')
       const origStart = engine.engine.startRun.bind(engine.engine)
       let started = 0

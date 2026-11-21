@@ -13,7 +13,7 @@
 import { eq, inArray } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, pipelineRuns, pipelineSteps, type Asset } from '../../db/schema'
-import { hashJson } from '../creation-chat/contract'
+import { hashJson } from '../../hash'
 import { isEasyChainRun } from '../creation-chat/recipe'
 import { outputIdsOf, selectedMapOf, shotIdOfAsset } from '../shot/helpers'
 import { EASY_CHAIN_BGM_MESSAGE, EASY_CHAIN_SFX_MESSAGE, type ComposeConfig } from '../compose-config'

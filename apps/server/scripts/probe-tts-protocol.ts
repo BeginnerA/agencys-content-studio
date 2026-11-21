@@ -131,7 +131,7 @@ async function main(): Promise<void> {
   }
 
   const error = async (): Promise<void> => {
-    const { mediaFailure } = await import('../src/services/creation-chat/recipe')
+    const { mediaFailure } = await import('../src/services/provider-error')
 
     const detail = mediaFailure(new Error('语音合成失败 HTTP 400: [cosyvoice:]Engine error [411] (request_id: abc-123)'), true)
     check(detail.includes('HTTP 400') && detail.includes('[cosyvoice:]Engine error [411]') && detail.includes('可能已计费'), '失败文案：保留供应商 code/message 与计费提示')

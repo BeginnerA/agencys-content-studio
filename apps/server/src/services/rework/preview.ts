@@ -9,7 +9,7 @@
  * - 验收红线：本模块不重置任务、不改 step/run 状态、不创建资产。
  */
 import { createHash } from 'node:crypto'
-import { hashJson } from '../creation-chat/contract'
+import { hashJson } from '../../hash'
 import { applySubtitleChanges, normalizeSubtitleChanges, parseSubtitleChanges, type SubtitleDiffEntry } from './contract'
 import { serializeSubtitleSrt, type ReworkError, type SubtitleCue } from './subtitle-text'
 import { getReworkRequest, upsertReworkRequest } from './ledger'

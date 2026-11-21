@@ -24,7 +24,7 @@ import {
 } from '../../db/schema'
 import { readComposeConfig, loadBgmAsset, loadSfxAssets, type ComposeConfig } from '../compose-config'
 import { resolveBrandConfig } from '../brand-config'
-import { hashJson } from '../creation-chat/contract'
+import { hashJson } from '../../hash'
 import { isAmbiguousSubmitted } from '../creation-chat/recipe'
 import { outputIdsOf } from '../shot/helpers'
 

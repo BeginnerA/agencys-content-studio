@@ -1,7 +1,8 @@
 import { eq } from 'drizzle-orm'
 import { db } from '../../db'
 import { creationSessions } from '../../db/schema'
-import { CreationError, creationPlanSchema, hashJson, musicBindSchema, type CreationPlan } from './contract'
+import { CreationError, creationPlanSchema, musicBindSchema, type CreationPlan } from './contract'
+import { hashJson } from '../../hash'
 import { preflightPlan } from './preflight'
 import { activeProject, creationDetail, creationWrite, sessionRow } from './store'
 

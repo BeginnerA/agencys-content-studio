@@ -157,7 +157,7 @@ async function main(): Promise<void> {
 
     // ================= drift：脱落零漂移 + 进 planHash + 权威标记 =================
     drift: async () => {
-      const { hashJson } = await import('../src/services/creation-chat/contract')
+      const { hashJson } = await import('../src/hash')
       const baseline = JSON.stringify(makePlan())
       check(JSON.stringify({ ...makePlan(), refsAnalysis: undefined }) === baseline, '无视频参考 → refsAnalysis=undefined 落库时键自动脱落（老路径 JSON 逐字零漂移）')
       const entry = normalizeRefsAnalysis({ assetId: 7, name: '参考.mp4', outcome: makeOutcome(3, 50) as never })
@@ -172,7 +172,8 @@ async function main(): Promise<void> {
 
     // ================= images：补口·图片反推（normalize 有界 + schema 收口 + 进 planHash + 路由信号） =================
     images: async () => {
-      const { creationPlanSchema, imageAnalysisEntrySchema, MAX_IMAGE_ANALYSIS, hashJson } = await import('../src/services/creation-chat/contract')
+      const { creationPlanSchema, imageAnalysisEntrySchema, MAX_IMAGE_ANALYSIS } = await import('../src/services/creation-chat/contract')
+      const { hashJson } = await import('../src/hash')
       // normalize：有界截断 + 可选键省略 + palette 收口
       const full = normalizeImageAnalysis({ assetId: 11, name: '参考图.jpg', item: makeImageItem({
         subject: '主'.repeat(500), style: '风'.repeat(500), image_prompt: 'p'.repeat(3000), negative_prompt: 'n'.repeat(3000),

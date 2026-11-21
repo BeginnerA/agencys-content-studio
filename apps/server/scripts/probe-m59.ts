@@ -93,6 +93,7 @@ async function main(): Promise<void> {
     // ================= drift：五处写死点同真源 + 截断闸显式未放宽 + hash 零漂移 =================
     drift: async () => {
       const contract = await import('../src/services/creation-chat/contract')
+      const { hashJson } = await import('../src/hash')
       const { buildCapsConstraintMessage } = await import('../src/services/creation-chat/planning')
       const { deriveRouteHint } = await import('../src/services/creation-chat/route-hint')
       const { assertDialogueCapacity } = await import('../src/services/creation-chat/dialogue')
@@ -135,7 +136,7 @@ async function main(): Promise<void> {
       check(truncated.includes('长度上限'), '超 65000 仍被拒（截断闸显式保持未放宽，防止无声漏改）')
       // ⑥ 向后兼容：旧 plan（≤60s）序列化逐字不变 → planHash 零漂移 → 历史确认不作废
       const oldPlan = makePlan(4, 15)
-      check(contract.hashJson({ plan: oldPlan, execution: null }) === contract.hashJson({ plan: JSON.parse(JSON.stringify(oldPlan)), execution: null }), '旧 plan 序列化往返逐字不变（放宽是纯加法：schema 不补默认值，planHash 零漂移）')
+      check(hashJson({ plan: oldPlan, execution: null }) === hashJson({ plan: JSON.parse(JSON.stringify(oldPlan)), execution: null }), '旧 plan 序列化往返逐字不变（放宽是纯加法：schema 不补默认值，planHash 零漂移）')
     },
   }
 

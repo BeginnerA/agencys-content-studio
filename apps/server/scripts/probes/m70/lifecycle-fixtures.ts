@@ -19,7 +19,7 @@ export async function createLifecycleFixtures(empty: Parameters<typeof fakeIO>[0
   const { previewContext, freezeContext } = await import('../../../src/services/continuity/context')
   const { createSession } = await import('../../../src/services/creation-chat/planning')
   const { agentDecisionSchema } = await import('../../../src/services/creation-chat/agent/decision-schema')
-  const { hashJson } = await import('../../../src/services/creation-chat/contract')
+  const { hashJson } = await import('../../../src/hash')
   const { loadTemplate } = await import('../../../src/pipeline/loader')
   const { prepareRunInput } = await import('../../../src/services/run-create')
 

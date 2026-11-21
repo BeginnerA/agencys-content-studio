@@ -22,7 +22,7 @@ import { resolveAudioEndpoint, resolveEmotionPayload, synthSpeech } from '../../
 import { cloneEndpoint, loadCloneIndex } from '../../tts-clone'
 import { recordLlmUsage, recordUsage } from '../../usage'
 import { buildComposeArgs, planAlignedSegments } from './compose-args'
-import { buildSegmentSrt, parseSrtCues, retimeSrtCues } from './subtitle'
+import { buildSegmentSrt, parseSrtCues, retimeSrtCues } from '../../subtitle/srt'
 import { appendStyleSnippet, buildEditParams, parseResolution, type ComposeSize } from './params'
 import { emitCanvasChanged, nowMs, pollCanvasVideoTask, taskCancelled } from './video'
 

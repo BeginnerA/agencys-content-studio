@@ -3,7 +3,8 @@ import { normalizeDialogueText, parseTimestampedTranscript, type TimestampedTran
 import { probeMediaDuration, resolveFfmpeg, resolveFfprobe } from '../ffmpeg'
 import { absPathOf } from '../storage'
 import { compileDialogueShot } from './dialogue'
-import { hashJson, type CreationPlan } from './contract'
+import { type CreationPlan } from './contract'
+import { hashJson } from '../../hash'
 
 export interface DialogueTiming {
   videoStart: number

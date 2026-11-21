@@ -8,9 +8,10 @@ import { checkBudget } from '../budget'
 import { writeTextAsset } from '../storage'
 import { resetShotsForRework, type ReworkStepReset } from '../shot/reset'
 import {
-  CreationError, creationPlanSchema, hashJson, reworkApplySchema, reworkReplySchema, reworkRequestSchema,
+  CreationError, creationPlanSchema, reworkApplySchema, reworkReplySchema, reworkRequestSchema,
   type CreationPlan, type ReworkOp,
 } from './contract'
+import { hashJson } from '../../hash'
 import { assertRecipeSources, recipeOf, recipeSchema, type CreationRecipe } from './recipe'
 import { requiredEndpoint, type CreationPreflight } from './preflight'
 import { activeProject, creationWrite, parseJson, sessionRow } from './store'

@@ -1,0 +1,393 @@
+/**
+ * 架构结构闸——手动执行：
+ *   cd apps/server && npx tsx scripts/probe-arch.ts
+ *
+ * 钉住七条结构规则（不是代码卫生，是依赖方向与职责归属），每条对应一个同名 runner：
+ *   规则一 dependency-direction 通用基座不得反向依赖画布产品链：src/pipeline/** 不得 import services/creation/。
+ *          基座是被全部产品链复用的执行substrate，一旦它 import 某个产品的目录，
+ *          「模板 + 可插拔 action」的扩展点就名存实亡——新增体裁必须改核心文件。
+ *          扫描覆盖全部 import 形态：静态 import/export…from（单引号、双引号、跨行）、
+ *          副作用 import '…'、动态 import('…')（含模板字符串）、裸 services/creation 目录。
+ *          匹配前先做词法扫描剔除注释与正则字面量，注释/数据字符串里的路径文本不构成违规。
+ *          注意：services/creation-chat/ 不在本规则扫描范围内，基座对它的反向依赖是已知未解决项。
+ *   规则二 product-action-ownership 只服务单一产品链的 action 不得住在基座里：若某 action 的全部消费者模板
+ *          都是 conversationOnly（产品专属可见性），它的实现必须归产品所有，
+ *          由组合根注册进基座注册表，而不是被基座直接 import。
+ *          判定以注册点为准：词法扫描 pipeline/** 的 registerAction('key', …) 调用，
+ *          产品专属 key 的注册点出现在基座即 FAIL——改名、藏进子目录都绕不过；文件名映射仅作补充。
+ *          带三道非空转哨兵：templates 桥接必须生效、action 消费者映射必须非空、注册点扫描必须非空，
+ *          任一失效都显式 FAIL，不允许「空集合恒绿」。
+ *   规则三 utility-ownership 通用指纹 hashJson 的定义点必须中立（src/hash.ts），不得住在产品契约模块里；
+ *          并以黄金向量钉死 sha256(JSON.stringify 原文) 的序列化方式，防止改写悄悄作废存量冻结指纹。
+ *   规则四 provider-error-ownership 供应商错误格式化（mediaFailure，含凭证脱敏与余额分支路由）与端点钉（pinOf）
+ *          必须住在中立模块 services/provider-error.ts、services/endpoint-pin.ts，不得住在产品 recipe 里。
+ *   规则五 srt-ownership SRT 工具族（段级/双语生成、轻量解析、按段重钉）必须住在中立模块
+ *          services/subtitle/srt.ts，不得住在画布产品目录 services/creation/gen/。
+ *   规则六 frame-ownership ffmpeg 抽帧原语簇必须住在中立模块 services/video-frame.ts，不得住在画布产品目录；
+ *          本机有 ffmpeg 时实跑钉住「请求时刻无帧可取 → 寻址降级取最近可用帧」而非抛错。
+ *   规则七 registry-inversion 基座只持有注册机制（pipeline/action-registry.ts）与通用实现，
+ *          产品专属实现由组合根 bootstrapActions 注册；bootstrap 后注册实现与静态声明清单
+ *          loader.KNOWN_ACTIONS 必须集合相等（一侧声明、一侧实现，防漂移闸不得退化为自证），
+ *          重复 bootstrap 不得替换已注册实现。
+ *
+ * 全部规则都不维护手工豁免清单：违规集合由扫描/实跑断言算出，期望值是空集。
+ * 退出码：0 = 全部通过；1 = 有 FAIL。
+ */
+import { readFileSync, readdirSync } from 'node:fs'
+import { basename, join, relative } from 'node:path'
+import { REPO_ROOT, isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
+
+// 桥接真实 templates（只读）：templateFlags 经 env 的 WORKSPACE_DIR 解析模板路径，
+// 隔离环境若不桥接，出厂 YAML 全部「不存在」→ conversationOnly 恒 false，归属规则会 vacuously 绿。
+const { cleanup } = isolatedEnv('arch', { bridge: ['templates'] })
+
+const SERVER_SRC = join(REPO_ROOT, 'apps', 'server', 'src')
+const PIPELINE_DIR = join(SERVER_SRC, 'pipeline')
+const TEMPLATES_DIR = join(REPO_ROOT, 'workspace', 'templates')
+
+export interface Violation { file: string; line: number; specifier: string }
+
+function walkTs(dir: string, out: string[] = []): string[] {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name)
+    if (e.isDirectory()) walkTs(p, out)
+    else if (e.name.endsWith('.ts')) out.push(p)
+  }
+  return out
+}
+
+/** 字符串字面量 token：start = 开引号在源文件中的偏移（用于换算真实行号），content = 引号内原文 */
+interface StringToken { start: number; content: string }
+
+/** 出现在这些关键字之后的 `/` 是正则字面量开头，而不是除号 */
+const REGEX_PREFIX_KEYWORDS = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'case', 'do', 'else', 'yield', 'await', 'void', 'delete', 'throw', 'new'])
+
+/**
+ * 轻量词法扫描（非完整 parser，只区分代码 / 注释 / 字符串 / 模板字符串 / 正则字面量）：
+ * - 注释在返回的 code 视图里原位替换为空格（保留换行），注释文本不参与匹配、行号不漂移；
+ * - 字符串与模板字符串整体提取为 token，字符串内部嵌套的引号不会被误当作新的字符串边界；
+ * - 正则字面量整体跳过（按前一显著字符区分正则与除号），正则里的引号不会破坏字符串边界；
+ * - 模板字符串的 ${} 插值按花括号深度回到代码态处理，支持嵌套模板。
+ * code 视图与源文件等长、换行位置一致，token.start 可直接换算源文件行号。
+ */
+function lexSource(src: string): { code: string; strings: StringToken[] } {
+  const out = src.split('')
+  const strings: StringToken[] = []
+  type Mode = 'code' | 'line-comment' | 'block-comment' | 'sq' | 'dq' | 'tpl' | 'regex'
+  let mode: Mode = 'code'
+  let tokenStart = 0
+  let prev = '' // 代码态最后一个显著字符；'x' 代表「刚结束一个字面量」（其后只能是除号）
+  const tplBraces: number[] = [] // 模板字符串 ${} 插值的花括号深度栈
+  let inClass = false // 正则 [...] 字符类内部（类内的 / 不结束正则）
+  const blank = (i: number): void => {
+    if (src[i] !== '\n' && src[i] !== '\r') out[i] = ' '
+  }
+  // 前一显著字符是表达式前缀（或行首/关键字）时，`/` 开启正则；否则视为除号
+  const regexAllowed = (i: number): boolean => {
+    if (prev === '') return true
+    if (/[=(,:[!&|?{};+\-*%<>~^]/.test(prev)) return true
+    let j = i - 1
+    while (j >= 0 && /\s/.test(out[j]!)) j--
+    const end = j + 1
+    while (j >= 0 && /[A-Za-z0-9_$]/.test(out[j]!)) j--
+    return REGEX_PREFIX_KEYWORDS.has(out.slice(j + 1, end).join(''))
+  }
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i]!
+    const next = src[i + 1]
+    switch (mode) {
+      case 'line-comment':
+        blank(i)
+        if (c === '\n') mode = 'code'
+        break
+      case 'block-comment':
+        blank(i)
+        if (c === '*' && next === '/') { blank(i + 1); i++; mode = 'code' }
+        break
+      case 'sq':
+      case 'dq': {
+        const q = mode === 'sq' ? "'" : '"'
+        if (c === '\\') { i++; break } // 转义：下一字符原样保留
+        if (c === q || c === '\n') {
+          // 闭引号正常结束；遇换行视为未终结字符串，就地结算（换行保留在代码视图）
+          strings.push({ start: tokenStart, content: src.slice(tokenStart + 1, i) })
+          mode = 'code'
+          prev = 'x'
+        }
+        break
+      }
+      case 'tpl':
+        if (c === '\\') { i++; break }
+        if (c === '`') {
+          strings.push({ start: tokenStart, content: src.slice(tokenStart + 1, i) })
+          mode = 'code'
+          prev = 'x'
+        } else if (c === '$' && next === '{') {
+          tplBraces.push(0)
+          i++
+          mode = 'code'
+          prev = '{'
+        }
+        break
+      case 'regex':
+        if (c === '\\') { i++; break }
+        if (c === '[') inClass = true
+        else if (c === ']') inClass = false
+        else if (c === '/' && !inClass) {
+          while (i + 1 < src.length && /[a-z]/.test(src[i + 1]!)) i++ // 跳过 g/i/m 等标志位
+          mode = 'code'
+          prev = 'x'
+        } else if (c === '\n') mode = 'code' // 未终结正则（合法代码不会出现）：按除号退场
+        break
+      case 'code':
+        if (c === '/' && next === '/') { blank(i); blank(i + 1); i++; mode = 'line-comment'; break }
+        if (c === '/' && next === '*') { blank(i); blank(i + 1); i++; mode = 'block-comment'; break }
+        if (c === '/' && regexAllowed(i)) { mode = 'regex'; inClass = false; break }
+        if (c === "'" || c === '"') { tokenStart = i; mode = c === "'" ? 'sq' : 'dq'; break }
+        if (c === '`') { tokenStart = i; mode = 'tpl'; break }
+        if (tplBraces.length > 0) {
+          const top = tplBraces.length - 1
+          if (c === '{') tplBraces[top] = tplBraces[top]! + 1
+          else if (c === '}') {
+            if (tplBraces[top] === 0) { tplBraces.pop(); mode = 'tpl'; break } // 插值结束，回到模板态
+            tplBraces[top] = tplBraces[top]! - 1
+          }
+        }
+        if (!/\s/.test(c)) prev = c
+        break
+    }
+  }
+  return { code: out.join(''), strings }
+}
+
+/** 命中产品链目录的 specifier：services/creation 本身或其子路径；services/creation-chat 不命中 */
+const CREATION_SPEC = /(^|\/)services\/creation(\/|$)/
+/** specifier 之前的代码必须以 from / import / import( 收尾，才认定这是一条 import 依赖 */
+const IMPORT_CONTEXT = /(?:\bfrom|\bimport\s*\(|\bimport)$/
+
+/** 规则一：基座 → 画布产品链的 import（含 type-only import，类型依赖同样是方向依赖） */
+export function collectSubstrateViolations(serverSrcDir: string): Violation[] {
+  const out: Violation[] = []
+  const dir = join(serverSrcDir, 'pipeline')
+  for (const abs of walkTs(dir)) {
+    const rel = relative(serverSrcDir, abs).replace(/\\/g, '/')
+    const { code, strings } = lexSource(readFileSync(abs, 'utf8'))
+    for (const t of strings) {
+      if (!CREATION_SPEC.test(t.content)) continue
+      const before = code.slice(0, t.start).replace(/\s+$/, '')
+      if (!IMPORT_CONTEXT.test(before)) continue
+      // 行号 = specifier 开引号所在行（跨行 import 报 specifier 行，仍是真实源码行）
+      const line = code.slice(0, t.start).split('\n').length
+      out.push({ file: rel, line, specifier: t.content })
+    }
+  }
+  return out
+}
+
+async function main(): Promise<void> {
+  const { createLogger } = await import('../src/logger')
+  const log = createLogger('probe-arch')
+  const checker: Checker = makeChecker(log)
+  const { check } = checker
+
+  const runners: Record<string, () => Promise<void>> = {
+    'dependency-direction': async () => {
+      const v = collectSubstrateViolations(SERVER_SRC)
+      for (const x of v) log.error(`基座反向依赖画布产品链：${x.file}:${x.line} → ${x.specifier}`)
+      check(v.length === 0, `src/pipeline 不得 import services/creation/（当前 ${v.length} 处）`)
+    },
+
+    'product-action-ownership': async () => {
+      const { templateFlags } = await import('../src/pipeline/loader')
+      const yamlFiles = readdirSync(TEMPLATES_DIR).filter((x) => /\.ya?ml$/.test(x))
+      // 非空转哨兵一：桥接必须实际生效——隔离 workspace 的 templates 可读且覆盖全部出厂 YAML。
+      // probe-lib 在真实目录缺失时会静默跳过桥接；没有这条断言，templateFlags 恒 false、规则永久绿。
+      const isolatedTemplates = join(process.env.CSTUDIO_WORKSPACE ?? '', 'templates')
+      let bridgedYamls: string[] = []
+      try {
+        bridgedYamls = readdirSync(isolatedTemplates).filter((x) => /\.ya?ml$/.test(x))
+      } catch { /* 目录不可读 → bridgedYamls 保持空，下面的断言显式 FAIL */ }
+      check(
+        yamlFiles.length > 0 && yamlFiles.every((f) => bridgedYamls.includes(f)),
+        `templates 桥接生效：隔离 workspace 可读且含全部出厂 YAML（出厂 ${yamlFiles.length} / 桥接 ${bridgedYamls.length}）`,
+      )
+      // action → 消费者模板集合（从出厂 YAML 的 action 字段算出，不维护第二份清单）
+      const consumers = new Map<string, string[]>()
+      for (const f of yamlFiles) {
+        const key = f.replace(/\.ya?ml$/, '')
+        const text = readFileSync(join(TEMPLATES_DIR, f), 'utf8')
+        for (const m of text.matchAll(/^\s*-?\s*action:\s*([a-z_]+)\s*$/gm)) {
+          const list = consumers.get(m[1]!) ?? []
+          list.push(key)
+          consumers.set(m[1]!, list)
+        }
+      }
+      // 非空转哨兵二：消费者映射必须非空——action: 语法变化导致正则拒收全部取值时在此 FAIL，而非空集恒绿。
+      check(consumers.size > 0, `action 消费者映射非空转：出厂 YAML 的 action: 字段可解析（当前 ${consumers.size} 个 action）`)
+      // 产品专属 key 集合：全部消费者模板都是 conversationOnly 的 action。
+      // 无出厂消费者的 key 无法从模板侧判定归属，不参与本规则（注册清单对账由 registry-inversion 负责）。
+      const productOnly = new Set<string>()
+      for (const [action, keys] of consumers) {
+        if (keys.length > 0 && keys.every((k) => templateFlags(k).conversationOnly)) productOnly.add(action)
+      }
+      // 主判据（与文件名无关）：词法扫描 pipeline/** 的 registerAction('key', …) 调用点。
+      // 复用规则一的 lexer：注释里的调用文本被剔除、字符串里的嵌套引号不产生假调用；
+      // 第一参数字符串 token 之前的代码必须以 registerAction( 收尾才认定为注册点。
+      // 产品专属实现无论改名还是藏进子目录，只要注册点落在基座就命中——文件名映射挡不住的形态这里挡住。
+      const regSites: { key: string; file: string; line: number }[] = []
+      for (const abs of walkTs(PIPELINE_DIR)) {
+        const rel = relative(SERVER_SRC, abs).replace(/\\/g, '/')
+        const { code, strings } = lexSource(readFileSync(abs, 'utf8'))
+        for (const t of strings) {
+          const before = code.slice(0, t.start).replace(/\s+$/, '')
+          if (!/\bregisterAction\s*\($/.test(before)) continue
+          regSites.push({ key: t.content, file: rel, line: code.slice(0, t.start).split('\n').length })
+        }
+      }
+      // 非空转哨兵三：注册点扫描必须非空——registerAction 改名或调用形态变化导致扫描拒收全部调用时在此 FAIL，而非空集恒绿。
+      check(regSites.length > 0, `基座注册点扫描非空转：pipeline/** 可解析出 registerAction('key', …) 调用（当前 ${regSites.length} 处）`)
+      const misplaced: string[] = []
+      for (const s of regSites) {
+        if (productOnly.has(s.key)) misplaced.push(`${s.key} 注册点在基座：${s.file}:${s.line}（消费者：${consumers.get(s.key)!.join('/')}）`)
+      }
+      // 补充判据：文件名精确映射（basename 去 .ts、连字符转下划线后等于 action key），
+      // 钉住「产品专属实现文件本体住在基座 actions/ 目录」的形态；不做全文 includes（注释/字符串会误报）。
+      const substrateKeys = new Set(
+        walkTs(join(PIPELINE_DIR, 'actions')).map((abs) => basename(abs).replace(/\.ts$/, '').replace(/-/g, '_')),
+      )
+      for (const action of productOnly) {
+        if (substrateKeys.has(action)) misplaced.push(`${action}（消费者：${consumers.get(action)!.join('/')}）`)
+      }
+      for (const x of misplaced) log.error(`产品专属 action 住在基座里：${x}`)
+      check(misplaced.length === 0, `产品专属 action 必须归产品所有（当前 ${misplaced.length} 个）`)
+    },
+
+    // 规则三 通用工具的定义点必须中立：hashJson 是 sha256(JSON.stringify) 的通用指纹，
+    // 与任何产品领域无关，必须住在 src/hash.ts，而不是产品契约模块里（否则基座为哈希而 import 产品目录）。
+    'utility-ownership': async () => {
+      const { hashJson } = await import('../src/hash')
+      check(hashJson({ a: 1 }) === hashJson({ a: 1 }), 'hashJson 同值同哈希')
+      check(hashJson({ a: 1 }) !== hashJson({ a: 2 }), 'hashJson 异值异哈希')
+      check(/^[0-9a-f]{64}$/.test(hashJson(null)), 'hashJson 输出 64 位十六进制')
+      // 黄金向量：sha256('{"a":1}')。planHash 随批准冻结落库，若改用稳定排序序列化，
+      // 键序不同的对象会算出新指纹、存量冻结全部失效——同值同哈希断言测不出这种改写，必须钉死字节级输入。
+      check(hashJson({ a: 1 }) === '015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862', 'hashJson 黄金向量：sha256(JSON.stringify 原文)，序列化方式不得改写')
+      const contract = readFileSync(join(SERVER_SRC, 'services/creation-chat/contract.ts'), 'utf8')
+      check(!/export function hashJson/.test(contract), 'hashJson 定义点已迁出产品契约模块')
+    },
+
+    // 规则四 供应商错误格式化与端点钉是通用能力：mediaFailure（含凭证脱敏）与 pinOf
+    // 必须住在中立模块 services/provider-error.ts、services/endpoint-pin.ts，
+    // 而不是轻松创作产品的 recipe.ts（否则基座 action 为格式化错误而 import 产品目录）。
+    'provider-error-ownership': async () => {
+      const { mediaFailure } = await import('../src/services/provider-error')
+      const { pinOf } = await import('../src/services/endpoint-pin')
+      check(mediaFailure(new Error('boom'), false) === 'boom', '未钉配置时原样返回错误文本')
+      // 「402」在余额分支与通用分支都会出现，单断状态码钉不住路由；「请充值」只在余额分支文案里。
+      const billing = mediaFailure(new Error('HTTP 402: insufficient balance'), true)
+      check(billing.includes('402') && billing.includes('请充值'), '钉配置时余额类失败保留状态码且路由到充值文案')
+      check(!mediaFailure(new Error('HTTP 401: Authorization: Bearer sk-secret123456'), true).includes('sk-secret123456'), '钉配置失败文案不回显 Bearer 凭证')
+      check(pinOf(undefined) === undefined, '无 settings → 无端点钉')
+      check(pinOf({ configId: 7, configHash: 'abc' })?.configId === 7, '端点钉取 configId')
+      check(pinOf({ configId: 7 })?.configHash === '', '缺 configHash 回落空串')
+      check(pinOf({ configId: 'x' }) === undefined, 'configId 非 number → 无端点钉')
+      const recipe = readFileSync(join(SERVER_SRC, 'services/creation-chat/recipe.ts'), 'utf8')
+      check(!/export function mediaFailure/.test(recipe), 'mediaFailure 定义点已迁出产品 recipe')
+      check(!/export function pinOf/.test(recipe), 'pinOf 定义点已迁出产品 recipe')
+    },
+
+    // 规则五 SRT 工具族（段级/双语生成、轻量解析、按段重钉）是通用字幕能力，
+    // 必须住在中立模块 services/subtitle/srt.ts，而不是画布产品目录 services/creation/gen/
+    // （否则基座 action 为构造字幕而 import 产品目录）。
+    'srt-ownership': async () => {
+      const { buildBilingualSrt, parseSrtCues, buildSegmentSrt } = await import('../src/services/subtitle/srt')
+      const segs = [{ id: 'a', text: '你好', startMs: 0, endMs: 1000 }]
+      const both = buildBilingualSrt(segs, new Map([['a', 'Hello']]), 'both')
+      check(both.bilingual?.includes('你好') === true && both.bilingual?.includes('Hello') === true, '双语 cue 含原文与译文')
+      check(both.target?.includes('Hello') === true && both.target?.includes('你好') === false, '纯目标语轨不含原文')
+      check(buildBilingualSrt(segs, new Map(), 'merged').target === null, 'merged 档不产出纯目标语轨')
+      const empty = buildBilingualSrt([], new Map(), 'both')
+      check(empty.bilingual === null && empty.target === null, '空段列表 → 双 null')
+      check(buildBilingualSrt(segs, new Map(), 'both').bilingual === buildSegmentSrt([{ startSec: 0, voiceDur: 1, segDur: 1, text: '你好' }]), '无译文时双语轨回落原文')
+      const cues = parseSrtCues('1\n00:00:00,000 --> 00:00:01,000\n你好\n')
+      check(cues.length === 1 && cues[0]!.text === '你好', 'SRT 解析出单 cue')
+      // 旧定义点允许两种收口：整文件随迁移删除（目录清单中不存在按空文本处理），或保留画布专属部分但不再定义工具族
+      const oldGenDir = join(SERVER_SRC, 'services/creation/gen')
+      const old = readdirSync(oldGenDir).includes('subtitle.ts') ? readFileSync(join(oldGenDir, 'subtitle.ts'), 'utf8') : ''
+      check(!/export function buildBilingualSrt/.test(old), 'buildBilingualSrt 定义点已迁出画布目录')
+    },
+
+    // 规则六 ffmpeg 抽帧原语簇（argv 构造、寻址降级梯度、可重试错误、单次执行、降级重试入口）
+    // 是通用视频能力，必须住在中立模块 services/video-frame.ts，而不是画布产品目录
+    // services/creation/gen/（否则基座 action 为抽帧而 import 产品目录）。
+    // 降级语义由 FRAME_SEEK_BACKOFFS + FrameExtractError.retryable + runFrameExtractOnce 共同构成，
+    // 实跑断言钉住「请求时刻无帧可取 → 回退取最近可用帧」而不是抛错。
+    'frame-ownership': async () => {
+      const mod = await import('../src/services/video-frame')
+      check(JSON.stringify(mod.FRAME_SEEK_BACKOFFS) === JSON.stringify([0, 0.1, 0.3, 0.7, 1.5]), '寻址降级档位逐字不变')
+      check(typeof mod.extractVideoFrame === 'function', '抽帧原语可从中立模块取得')
+      check(typeof mod.buildFrameExtractArgs === 'function', '抽帧 argv 构造可从中立模块取得')
+      const { resolveFfmpeg } = await import('../src/services/ffmpeg')
+      const ffmpeg = resolveFfmpeg()
+      if (!ffmpeg) {
+        log.warn('本机无可用 ffmpeg：抽帧实跑断言跳过（不计入通过）')
+      } else {
+        const { mkdirSync, existsSync, rmSync } = await import('node:fs')
+        const dir = join(REPO_ROOT, '.superpowers', 'tmp-audit', 'frame-probe')
+        mkdirSync(dir, { recursive: true })
+        const src = join(dir, 'src.mp4')
+        const out = join(dir, 'out.jpg')
+        try {
+          const { spawnSync } = await import('node:child_process')
+          // 2s / 10fps 测试视频：末帧 PTS≈1.9。请求 1.95s 无帧可取，回退 0.1s → 1.85s 命中末帧，
+          // 必然触发寻址降级（请求 99s 则全部回退档仍越界，只会抛错，测不到降级）。
+          const gen = spawnSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=2:size=64x64:rate=10', '-y', src], { encoding: 'utf8' })
+          check(gen.status === 0 && existsSync(src), `测试视频生成成功（exit=${gen.status}）`)
+          await mod.extractVideoFrame(src, out, 1.0)
+          check(existsSync(out), '抽帧产出目标文件')
+          rmSync(out, { force: true })
+          // 超出末帧 PTS → 必须走寻址降级而不是抛错（抛错会终止 runner 计 FAIL）
+          await mod.extractVideoFrame(src, out, 1.95)
+          check(existsSync(out), '请求时刻无帧可取时降级成功而非抛错')
+        } finally {
+          rmSync(dir, { recursive: true, force: true })
+        }
+      }
+      const old = readFileSync(join(SERVER_SRC, 'services/creation/gen/frame.ts'), 'utf8')
+      check(!/export async function extractVideoFrame/.test(old), '抽帧原语定义点已迁出画布目录')
+      check(!/export function buildFrameExtractArgs/.test(old), '抽帧 argv 构造定义点已迁出画布目录')
+      check(!/export const FRAME_SEEK_BACKOFFS/.test(old), '寻址降级梯度定义点已迁出画布目录')
+    },
+
+    // 规则七 注册表反转：基座只持有注册机制（pipeline/action-registry.ts）与通用实现，
+    // 产品专属实现由组合根 bootstrap-actions 注册，基座注册表不得 import 任何产品目录。
+    // bootstrap 后「已注册实现」与「静态声明清单 loader.KNOWN_ACTIONS」必须集合相等——
+    // 一侧是声明、一侧是实现，防漂移闸不得退化为自证；重复 bootstrap 不得重复注册。
+    'registry-inversion': async () => {
+      const { bootstrapActions } = await import('../src/bootstrap-actions')
+      bootstrapActions()
+      const { listActionKeys, getAction } = await import('../src/pipeline/action-registry')
+      const { KNOWN_ACTIONS } = await import('../src/pipeline/loader')
+      const reg = new Set(listActionKeys())
+      const known = new Set<string>(KNOWN_ACTIONS)
+      check([...reg].every((k) => known.has(k)) && [...known].every((k) => reg.has(k)),
+        `bootstrap 后注册实现与声明清单集合相等（registry ${reg.size} / KNOWN ${known.size}）`)
+      check(typeof getAction('dialogue_subtitle') === 'function', '产品专属 action 经组合根注册后可取得')
+      check(typeof getAction('ai_video') === 'function', '基座通用 action 仍可取得')
+      let threw = false
+      try { getAction('definitely_not_an_action') } catch { threw = true }
+      check(threw, '未注册 key 仍抛错')
+      const before = listActionKeys().length
+      // Map.set 语义下 key 数恒不膨胀，单比数量是同义反复；抽样比函数身份才能钉住「实现未被替换」。
+      const sampled = getAction('dialogue_subtitle')
+      bootstrapActions()
+      check(listActionKeys().length === before && getAction('dialogue_subtitle') === sampled, 'bootstrap 幂等：key 数不膨胀且已注册实现不被替换')
+      const registrySrc = readFileSync(join(SERVER_SRC, 'pipeline/actions/index.ts'), 'utf8')
+      check(!/services\/creation/.test(registrySrc), '基座注册表不再 import 任何产品目录')
+    },
+  }
+
+  await runSections({ log, title: 'ARCH', checker, sections: ['dependency-direction', 'product-action-ownership', 'utility-ownership', 'provider-error-ownership', 'srt-ownership', 'frame-ownership', 'registry-inversion'] as const, runners, cleanup })
+}
+
+void main()

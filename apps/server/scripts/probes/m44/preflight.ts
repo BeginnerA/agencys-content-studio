@@ -7,7 +7,7 @@ export async function probeDialoguePreflight({ check }: Checker, plan: CreationP
   const { apiConfigs, projects } = await import('../../../src/db/schema')
   const { preflightPlan } = await import('../../../src/services/creation-chat/preflight')
   const { loadTemplate } = await import('../../../src/pipeline/loader')
-  const { hashJson } = await import('../../../src/services/creation-chat/contract')
+  const { hashJson } = await import('../../../src/hash')
   await initDb()
   await db.delete(apiConfigs)
   process.env.PROBE_M44_KEY = 'offline-m44'

@@ -530,8 +530,8 @@ async function main(): Promise<void> {
     const reportNo = renderAnalysisReportMd({ duration: 3, scenes: [], transcript: null }, { sourceName: 'x.mp4', frames: 2, transcribed: false })
     check(reportNo.includes('无（降级或无人声）') && reportNo.includes('未产出场景') && !reportNo.includes('## 音轨转写'), '无转写/无场景报告降级文案且不出转写节')
 
-    // —— frame.ts 缩宽注入 + 缺省回归锚（不动画布现行为）——
-    const { buildFrameExtractArgs } = await import('../src/services/creation/gen/frame')
+    // —— 抽帧 argv 缩宽注入 + 缺省回归锚（不动画布现行为）——
+    const { buildFrameExtractArgs } = await import('../src/services/video-frame')
     check(!buildFrameExtractArgs('a.mp4', 'b.jpg', 3).includes('-vf'), '缺省不注入 -vf（画布抽帧现行为逐字不变回归锚）')
     const scaled = buildFrameExtractArgs('a.mp4', 'b.jpg', 3, ANALYSIS_FRAME_WIDTH)
     check(scaled.includes('-vf') && scaled[scaled.indexOf('-vf') + 1] === 'scale=768:-2' && scaled[scaled.length - 1] === 'b.jpg', `缩宽注入 -vf scale=${ANALYSIS_FRAME_WIDTH}:-2（-2 保持宽高比）`)

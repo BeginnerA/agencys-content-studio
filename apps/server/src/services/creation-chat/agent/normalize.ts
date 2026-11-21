@@ -4,7 +4,8 @@
  * synth 全文过校验器，全部「可见不静默」（capabilityNotes 随决策落库、面板可检视）。
  */
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
-import { CreationError, hashJson } from '../contract'
+import { CreationError } from '../contract'
+import { hashJson } from '../../../hash'
 import type { AgentReply } from './reply-schema'
 import { SYNTH_FORBIDDEN_ACTIONS, SYNTH_STEPS_MAX, agentDecisionSchema, inputSpecItemSchema, type AgentDecision, type AgentMode, type InputSpecItem } from './decision-schema'
 import { FALLBACK_ROLE, getRole, resolveRole, roleCan, type RoleCard } from './roles'

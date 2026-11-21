@@ -32,9 +32,9 @@ export interface M22Ctx {
   buildComposeArgs: typeof import('../../../src/services/creation/gen/compose-args').buildComposeArgs
   escapeSubtitlePath: typeof import('../../../src/services/creation/gen/compose-args').escapeSubtitlePath
   planAlignedSegments: typeof import('../../../src/services/creation/gen/compose-args').planAlignedSegments
-  buildSegmentSrt: typeof import('../../../src/services/creation/gen/subtitle').buildSegmentSrt
-  parseSrtCues: typeof import('../../../src/services/creation/gen/subtitle').parseSrtCues
-  retimeSrtCues: typeof import('../../../src/services/creation/gen/subtitle').retimeSrtCues
+  buildSegmentSrt: typeof import('../../../src/services/subtitle/srt').buildSegmentSrt
+  parseSrtCues: typeof import('../../../src/services/subtitle/srt').parseSrtCues
+  retimeSrtCues: typeof import('../../../src/services/subtitle/srt').retimeSrtCues
   // ---- refs / draft ----
   normalizePositiveIds: typeof import('../../../src/pipeline/refs').normalizePositiveIds
   collectSetRefAssetIds: typeof import('../../../src/pipeline/actions/ai-video').collectSetRefAssetIds

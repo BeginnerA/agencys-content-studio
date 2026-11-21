@@ -8,6 +8,7 @@ import { pipelineRuns } from './db/schema'
 import { env } from './env'
 import { createLogger } from './logger'
 import { engine, onRunSettled, recoverInterruptedState, refreshGlobalConcurrency } from './pipeline/engine'
+import { bootstrapActions } from './bootstrap-actions'
 import { notifyRunSettled, reconcileBatches, pumpStalledBatches } from './services/batch'
 import { advanceWorkflow } from './services/workflow'
 import { registerAutoSummaryHook } from './services/memory-autosummary'
@@ -38,6 +39,8 @@ async function projectIdOf(runId: number): Promise<number> {
 }
 
 async function main(): Promise<void> {
+  // 组合根装配：产品专属 action 先注册进基座注册表，引擎恢复/派发前必须就位
+  bootstrapActions()
   await initDb()
 
   // 剧情连续性恢复：遗留 extracting/dispatching → unknown（零模型调用；失败仅告警，不阻塞启动）

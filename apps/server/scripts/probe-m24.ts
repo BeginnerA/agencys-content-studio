@@ -347,7 +347,7 @@ async function main(): Promise<void> {
 
   // ================= bilingual：buildBilingualSrt / 翻译契约解析 / voice_map 七级（12 断言） =================
   const sectionBilingual = async (): Promise<void> => {
-    const { buildBilingualSrt, parseSrtCues } = await import('../src/services/creation/gen/subtitle')
+    const { buildBilingualSrt, parseSrtCues } = await import('../src/services/subtitle/srt')
     const { parseLineTranslations } = await import('../src/pipeline/actions/subtitle')
     const { resolveVoiceChain } = await import('../src/pipeline/actions/tts')
     const segs = [

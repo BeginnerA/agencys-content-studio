@@ -15,7 +15,7 @@ export async function probeAsrTasks(checker: Checker, plan: CreationPlan): Promi
   const { snapshotStrictAsr } = await import('../../../src/services/strict-asr')
   const { recipeSchema } = await import('../../../src/services/creation-chat/recipe')
   const { compileDialogueShot } = await import('../../../src/services/creation-chat/dialogue')
-  const { dialogueSubtitle } = await import('../../../src/pipeline/actions/dialogue-subtitle')
+  const { dialogueSubtitle } = await import('../../../src/services/creation-chat/actions/dialogue-subtitle')
   await initDb()
   await db.delete(apiConfigs)
   process.env.PROBE_M44_KEY = 'offline-m44'

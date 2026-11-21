@@ -1,5 +1,6 @@
 import { normalizeDialogueText, resolveNativeDialogueCaps } from '@agencys/ai-provider-kit'
-import { CreationError, hashJson, PLAN_DURATION_MIN, PLAN_DURATION_MAX, type CreationPlan } from './contract'
+import { CreationError, PLAN_DURATION_MIN, PLAN_DURATION_MAX, type CreationPlan } from './contract'
+import { hashJson } from '../../hash'
 
 /** 策划容量预检只排除明显超载；是否真实说完仍由音轨与逐字 ASR 核验。 */
 export function assertDialogueCapacity(plan: CreationPlan): void {

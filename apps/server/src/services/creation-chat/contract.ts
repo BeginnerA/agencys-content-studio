@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { hashJson } from '../../hash'
 
 const id = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/)
 const text = (max: number) => z.string().trim().min(1).max(max)
@@ -300,10 +300,6 @@ export type ReworkApply = z.infer<typeof reworkApplySchema>
  */
 export const reworkReplySchema = z.object({ targets: z.unknown().optional(), unclear: z.unknown().optional() }).catchall(z.unknown())
 export type ReworkReplyInput = z.infer<typeof reworkReplySchema>
-
-export function hashJson(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
-}
 
 export function parsePlanningReply(content: string, finishReason?: string | null): PlanningReply {
   if (finishReason === 'length') throw new CreationError('invalid_plan', '方案输出被截断，请缩短要求后重新发送', 422)
