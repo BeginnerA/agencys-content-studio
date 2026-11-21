@@ -3,9 +3,10 @@ import { computed, ref, watch } from 'vue'
 import { confirmDialog } from '../../lib/confirm'
 import Icon from '../../components/common/Icon.vue'
 import AssetPreviewer from '../../components/asset/previewer/index.vue'
-import { assetApi, shotApi } from '../../lib/api'
+import { assetApi } from '../../lib/api'
 import type { Asset, CreationArtifact } from '../../lib/types'
 import type { useEasyCreate } from './use-creation-chat'
+import { useReviewShotPicker } from './use-review-shot-picker'
 
 /**
  * 中途审阅面板：run 挂在闸门上时（progress.review）置顶展示待审产物与两个决策出口。
@@ -53,57 +54,15 @@ const verificationIssues = computed(() =>
   ),
 )
 
-/** 可驳回镜头（有成功/失败任务），勾选范围即实际重跑范围；对白终审与 stop 闸不重做，不给选择器 */
-const gateShots = ref<{ id: string; thumb: string | null }[]>([])
-const selectedShots = ref<string[]>([])
-const hasShotPicker = computed(
-  () => gateShots.value.length > 0 && !dialogue.value && !stopsOnReject.value,
-)
-const allShotsSelected = computed(
-  () =>
-    gateShots.value.length > 0 &&
-    selectedShots.value.length === gateShots.value.length,
-)
-
-function toggleShot(id: string): void {
-  selectedShots.value = selectedShots.value.includes(id)
-    ? selectedShots.value.filter((x) => x !== id)
-    : [...selectedShots.value, id]
-}
-
-function toggleAllShots(): void {
-  selectedShots.value = allShotsSelected.value
-    ? []
-    : gateShots.value.map((s) => s.id)
-}
-
-let shotRequest = 0
-async function loadGateShots(
-  stepKey: string,
-  runId: number | undefined,
-): Promise<void> {
-  const token = ++shotRequest
-  gateShots.value = []
-  selectedShots.value = []
-  if (!stepKey || !runId || dialogue.value || stopsOnReject.value) return
-  try {
-    const board = await shotApi.board(runId, stepKey)
-    if (token !== shotRequest) return
-    gateShots.value = board.shots
-      .filter(
-        (s) => s.task?.status === 'succeeded' || s.task?.status === 'failed',
-      )
-      .map((s) => ({
-        id: s.shotId,
-        thumb:
-          (s.versions.find((v) => v.id === s.selectedAssetId) ?? s.versions[0])
-            ?.urls.thumb ?? null,
-      }))
-  } catch {
-    // 清单加载失败退回整阶段驳回（既有语义），不阻断审阅
-    if (token === shotRequest) gateShots.value = []
-  }
-}
+const {
+  gateShots,
+  selectedShots,
+  hasShotPicker,
+  allShotsSelected,
+  toggleShot,
+  toggleAllShots,
+  loadGateShots,
+} = useReviewShotPicker({ dialogue, stopsOnReject })
 
 // 切会话/换闸门步即收起驳回态并重拉镜头清单，避免把上一阶段的意见/范围误提交到新的等待步
 watch(
