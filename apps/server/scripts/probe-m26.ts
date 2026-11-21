@@ -1,17 +1,20 @@
 /**
  * 工程基建与平台化探针（工程基建与平台化）——手动执行：
- *   cd apps/server && npx tsx scripts/probe-m26.ts [--section=runner|probe-lib|split-audit|ollama-seed|stress]
+ *   cd apps/server && npx tsx scripts/probe-m26.ts [--section=runner|probe-lib|existence-gates|split-audit|ollama-seed|stress]
  *
  * 零网络零计费，隔离临时库（acs-probe-m26-*）。验证交付的机械正确性：
  *   runner       —— run-probes 的纯函数 parseProbeOutput（PASS/FAIL 逐行计数）+ formatSummary（对齐表）
  *   probe-lib     —— makeChecker 计数语义 + isolatedEnv 目录前缀隔离与清理
+ *   existence-gates —— 模板校验器的两道存在性闸：清空模板目录必须判红（旧实现 0 份 0 错误判绿）、
+ *                      review_variant 与 next 指向缺失模板必须判红、非出厂工作区必须打印跳过
  *   split-audit   —— ≤800 行红线扫描器在位（scripts + server/src + web/src）；基建脚本自身合规；红线存量归零门禁；registry 与 KNOWN_ACTIONS 集合相等防漂移
  *   ollama-seed   —— initDb 后 api_providers 查得 ollama_llm（vendor=ollama/service_type=llm/11434）+ 幂等重放不重复插
  *   stress        —— percentile 数学对拍 + 小样本 projects/assets 落隔离库（bench-stress 种子原语背书）
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元（保 parseProbeOutput 精确）。
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, cpSync, mkdirSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { basename, join } from 'node:path'
 import { REPO_ROOT, formatSummary, isolatedEnv, makeChecker, parseProbeOutput, runSections, type Checker, type ProbeResult } from './probe-lib'
 import { percentile, seedDataset } from './bench-stress'
@@ -20,7 +23,7 @@ import type { Logger } from '../src/logger'
 // ---- 隔离环境：必须先于任何 src/env 加载（logger 首次 import 会固化 env 单例） ----
 const { cleanup } = isolatedEnv('m26')
 
-const SECTIONS = ['runner', 'probe-lib', 'split-audit', 'ollama-seed', 'stress'] as const
+const SECTIONS = ['runner', 'probe-lib', 'existence-gates', 'split-audit', 'ollama-seed', 'stress'] as const
 
 const SERVER_DIR = join(REPO_ROOT, 'apps', 'server')
 const SCRIPTS_DIR = join(SERVER_DIR, 'scripts')
@@ -34,6 +37,19 @@ function lineCount(file: string): number {
   } catch {
     return 0
   }
+}
+
+/**
+ * 以当前进程 env 指向的独立工作区跑一遍模板校验器。
+ * 判据只取退出码与输出文本（存在性闸的语义就是「该在的资产在不在」，在本探针里重算等于自证）。
+ */
+function runValidator(): { code: number; out: string } {
+  const r = spawnSync(process.execPath, ['--import', 'tsx', join(SCRIPTS_DIR, 'validate-templates.ts')], {
+    cwd: SERVER_DIR,
+    encoding: 'utf8',
+    timeout: 240000,
+  })
+  return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` }
 }
 
 /** 递归收集 .ts/.vue 文件（跳过 node_modules 与点目录） */
@@ -128,6 +144,106 @@ async function main(): Promise<void> {
         env2.cleanup()
       }
       check(!existsSync(env2.tmp), 'isolatedEnv cleanup 移除临时目录')
+    },
+
+    // ============ existence-gates：模板存在性双闸（整批缺失不得判绿） ============
+    'existence-gates': async () => {
+      const factoryTplDir = join(REPO_ROOT, 'workspace', 'templates')
+      const factoryPromptDir = join(REPO_ROOT, 'workspace', 'prompts')
+      const factoryYamls = readdirSync(factoryTplDir).filter((f) => f.endsWith('.yaml'))
+      check(factoryYamls.length > 0, `出厂模板目录可读（${factoryYamls.length} 份）`)
+
+      const before = {
+        R: process.env.CSTUDIO_ROOT,
+        D: process.env.CSTUDIO_DATA,
+        W: process.env.CSTUDIO_WORKSPACE,
+      }
+      const env3 = isolatedEnv('m26gate')
+      try {
+        const ws = join(env3.tmp, 'workspace')
+        const tplDir = join(ws, 'templates')
+        // 独立工作区里按需铺设出厂资产：keep 为 undefined 铺全部，传数组则只铺列出的文件名
+        const fill = (keep?: string[]): void => {
+          rmSync(tplDir, { recursive: true, force: true })
+          mkdirSync(tplDir, { recursive: true })
+          mkdirSync(join(ws, 'prompts'), { recursive: true })
+          cpSync(factoryPromptDir, join(ws, 'prompts'), { recursive: true })
+          for (const f of keep ?? factoryYamls) cpSync(join(factoryTplDir, f), join(tplDir, f))
+        }
+
+        // 基线：同一套出厂资产在独立工作区必须判绿，否则下面的红灯无法归因到「缺失」
+        fill()
+        const base = runValidator()
+        check(base.code === 0, `出厂资产整批拷入独立工作区判绿（退出码 ${base.code}）`)
+        check(base.out.includes('本闸跳过'), '非出厂 workspace 副本时出厂对账闸显式打印跳过，不静默计入通过')
+
+        // 缺陷本体：目录在而内容空——逐份校验无文件可校，旧实现据此判绿
+        fill([])
+        const empty = runValidator()
+        const m = empty.out.match(/代码引用 (\d+) 个模板 key，悬空 (\d+) 个/)
+        check(empty.code !== 0, '模板目录被清空 → 退出码非零（旧实现在这里返回 0）')
+        check(
+          !!m && Number(m[1]) > 0 && Number(m[2]) === Number(m[1]),
+          `引用闭包闸把被代码引用的模板逐一点名缺失（悬空 ${m?.[2] ?? '?'}/${m?.[1] ?? '?'}）`,
+        )
+
+        // 审阅变体目标：代码从不直接命名它，只有模板间的 review_variant 指针看得见
+        fill(factoryYamls.filter((f) => f !== 'easy-video-review.yaml'))
+        const noVariant = runValidator()
+        check(noVariant.code !== 0 && /review_variant/.test(noVariant.out), 'review_variant 指向缺失模板被判红')
+
+        // next 指针目标：编辑期放行是给用户草稿的，出厂资产引用断裂必须按致命定级
+        fill(factoryYamls.filter((f) => f !== 'note-clip.yaml'))
+        const noNext = runValidator()
+        check(
+          noNext.code !== 0 && /next 引用的模板不存在/.test(noNext.out),
+          'next 指针指向缺失模板被判红（不再只记 warning）',
+        )
+
+        // 出厂对账闸的红灯只能在真 git 工作树里演，且不能碰本仓库：临时目录自建仓、提交出厂资产、删一份不 git rm
+        const gitProbe = spawnSync('git', ['--version'], { encoding: 'utf8' })
+        if (gitProbe.status === 0) {
+          const repoDir = join(env3.tmp, 'gitrepo')
+          // data 目录必须预先存在：src/env 之外的导入链会打开 studio.db，目录缺失时校验器子进程直接被打挂
+          mkdirSync(join(repoDir, 'data'), { recursive: true })
+          mkdirSync(join(repoDir, 'workspace', 'templates'), { recursive: true })
+          mkdirSync(join(repoDir, 'workspace', 'prompts'), { recursive: true })
+          for (const f of factoryYamls) cpSync(join(factoryTplDir, f), join(repoDir, 'workspace/templates', f))
+          cpSync(factoryPromptDir, join(repoDir, 'workspace/prompts'), { recursive: true })
+          const g = (args: string[]) =>
+            spawnSync('git', ['-c', 'user.email=probe@local', '-c', 'user.name=probe', '-C', repoDir, ...args], { encoding: 'utf8' })
+          g(['init', '-q'])
+          g(['add', '.'])
+          g(['commit', '-q', '-m', 'factory assets'])
+          const tracked = g(['ls-files', '--', 'workspace/templates']).stdout.split(/\r?\n/).filter(Boolean).length
+          check(tracked === factoryYamls.length, `临时仓已把出厂模板纳入索引（期望 ${factoryYamls.length}，实得 ${tracked}）`)
+          const saved = { R: process.env.CSTUDIO_ROOT, W: process.env.CSTUDIO_WORKSPACE, D: process.env.CSTUDIO_DATA }
+          try {
+            process.env.CSTUDIO_ROOT = repoDir
+            process.env.CSTUDIO_WORKSPACE = join(repoDir, 'workspace')
+            process.env.CSTUDIO_DATA = join(repoDir, 'data')
+            const intact = runValidator()
+            check(intact.code === 0 && !intact.out.includes('本闸跳过'), `真 git 工作树且资产齐备时对账闸生效并判绿（退出码 ${intact.code}）`)
+            rmSync(join(repoDir, 'workspace/templates', 'quick-video.yaml'))
+            const deleted = runValidator()
+            check(
+              deleted.code !== 0 && /git 索引里有登记/.test(deleted.out),
+              `工作区删了出厂模板但未 git rm → 出厂对账闸判红（退出码 ${deleted.code}）`,
+            )
+          } finally {
+            process.env.CSTUDIO_ROOT = saved.R
+            process.env.CSTUDIO_WORKSPACE = saved.W
+            process.env.CSTUDIO_DATA = saved.D
+          }
+        } else {
+          check(true, '本机无 git：出厂对账闸的红灯场景跳过（该闸在无版本库环境下本就打印跳过）')
+        }
+      } finally {
+        process.env.CSTUDIO_ROOT = before.R
+        process.env.CSTUDIO_DATA = before.D
+        process.env.CSTUDIO_WORKSPACE = before.W
+        env3.cleanup()
+      }
     },
 
     // ============ split-audit：≤800 红线扫描 ============
