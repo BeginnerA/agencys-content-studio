@@ -19,6 +19,7 @@ import { recoverEntityRefTasks } from './services/entity-refgen'
 import { recoverContinuityOperations } from './services/continuity/recovery'
 import { onStudioEvent } from './services/events'
 import { notifyCreationSettled, reconcileCreationSessions } from './services/creation-chat/store'
+import { backfillLegacyRunChains } from './services/creation-chat/chain-backfill'
 import { refreshTemplateVectors } from './services/template-recommend'
 
 const log = createLogger('main')
@@ -42,6 +43,7 @@ async function main(): Promise<void> {
   // 组合根装配：产品专属 action 先注册进基座注册表，引擎恢复/派发前必须就位
   bootstrapActions()
   await initDb()
+  await backfillLegacyRunChains()
 
   // 剧情连续性恢复：遗留 extracting/dispatching → unknown（零模型调用；失败仅告警，不阻塞启动）
   try {

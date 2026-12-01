@@ -58,7 +58,7 @@ export async function run(ctx: M19Ctx): Promise<void> {
     const runRow = (
       await db
         .insert(pipelineRuns)
-        .values({ projectId: pid, templateKey: 'mengbao-episode', status: 'completed', input: '{}', createdAt: T0, updatedAt: T0 })
+        .values({ projectId: pid, templateKey: 'mengbao-episode', chainKind: 'route', status: 'completed', input: '{}', createdAt: T0, updatedAt: T0 })
         .returning()
     )[0]!
     const cfg1 = await updateComposeConfig(runRow.id, { brand: { subtitle: { size_pct: 0.9, color: '#123456' } } })

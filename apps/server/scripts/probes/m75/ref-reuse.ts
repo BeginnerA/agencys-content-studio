@@ -52,7 +52,7 @@ export async function runRefReuse(checker: Checker): Promise<void> {
     .returning()
   const endpoint = await resolveEndpoint('image', provider, { configId: cfg!.id })
 
-  const [run] = await db.insert(pipelineRuns).values({ projectId, templateKey: 'series-setup', input: '{}', createdAt: now, updatedAt: now }).returning()
+  const [run] = await db.insert(pipelineRuns).values({ projectId, templateKey: 'series-setup', chainKind: 'route', input: '{}', createdAt: now, updatedAt: now }).returning()
   const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 0, stepKey: 'gen_refs', actionKey: 'ai_image', createdAt: now, updatedAt: now }).returning()
   // 上一轮「驳回重跑」留下的基准镜头待执行行：复用命中后本轮不会再提交它，必须被标记取消而不是长期停在待执行
   const [staleTask] = await db

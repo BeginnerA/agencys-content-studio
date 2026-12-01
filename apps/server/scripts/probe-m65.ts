@@ -27,6 +27,7 @@ async function probeVideoRetryReusesSubmission(): Promise<void> {
     .values({
       projectId: project!.id,
       templateKey: 'm65-video-retry',
+      chainKind: 'route',
       status: 'running',
       input: '{}',
       createdAt: now,
@@ -150,6 +151,7 @@ async function probeGateRejectRedoesAndReReviews(): Promise<void> {
     .values({
       projectId: project!.id,
       templateKey: template.key,
+      chainKind: 'route',
       templateSnapshot: JSON.stringify(template),
       status: 'waiting_input',
       currentStepKey: 'frames',
@@ -243,6 +245,7 @@ async function probeApproveDuringParallelKeepsWakeup(): Promise<void> {
     .values({
       projectId: project!.id,
       templateKey: template.key,
+      chainKind: 'route',
       templateSnapshot: JSON.stringify(template),
       status: 'queued',
       input: '{}',

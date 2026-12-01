@@ -324,6 +324,7 @@ async function main(): Promise<void> {
           .values({
             projectId: pid,
             templateKey: 'm21-probe-empty',
+            chainKind: 'route',
             templateSnapshot: JSON.stringify({ key: 'm21-probe-empty', version: 1, name: '探针空模板', steps: [] }),
             status,
             input: '{}',

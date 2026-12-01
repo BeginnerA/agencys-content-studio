@@ -112,7 +112,7 @@ async function buildEstimatedHarness(name: string, opts: { audioSource?: string;
   const recipe = recipeSchema.parse({ sessionId: 1, plan, endpoints: { video: pin(1, 'volcengine_video', 'doubao-seedance-2-0-260128') },
     videoMode: 't2v', requestDurations: reqDurations(plan), imageSize: '1024x1024', resolution: '720p',
     templateHash: hashJson(loadTemplate('easy-dialogue')), sources: [1, 2, 3].map((id) => ({ id, hash: 'c'.repeat(64) })), refs: [], estimatedDialogue: true })
-  const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'easy-dialogue',
+  const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'easy-dialogue', chainKind: 'easy',
     input: JSON.stringify({ recipe: JSON.stringify(recipe), motion: true, i2v: false }), createdAt: now, updatedAt: now }).returning()
   const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'captions', actionKey: 'dialogue_subtitle', createdAt: now, updatedAt: now }).returning()
   ensureProjectDirs(project!.id)
@@ -167,7 +167,7 @@ async function buildMotionHarness(name: string, opts: { stripAudio?: boolean; st
     videoMode: 't2v', requestDurations: reqDurations(plan), imageSize: '1024x1024', resolution: '720p',
     templateHash: hashJson(loadTemplate('easy-dialogue')), sources: [1, 2, 3].map((id) => ({ id, hash: 'c'.repeat(64) })), refs: [],
     ...(opts.strict ? { asr: asrPin } : { estimatedDialogue: true }) })
-  const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'easy-dialogue',
+  const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'easy-dialogue', chainKind: 'easy',
     input: JSON.stringify({ recipe: JSON.stringify(recipe), motion: true, i2v: false }), createdAt: now, updatedAt: now }).returning()
   const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'motion', actionKey: 'ai_video', status: 'running', createdAt: now, updatedAt: now }).returning()
   ensureProjectDirs(project!.id)
@@ -252,7 +252,7 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
         sources.push({ id: a.id, hash: hashJson(contents[i]!) })
       }
       const frozen = recipeSchema.parse({ ...estimated, sessionId: 1, sources })
-      const [row] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'easy-dialogue',
+      const [row] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'easy-dialogue', chainKind: 'easy',
         input: JSON.stringify({ recipe: JSON.stringify(frozen), motion: true, i2v: false, script: [sources[0]!.id], lines: [sources[1]!.id], shots: [sources[2]!.id] }),
         templateSnapshot: JSON.stringify(loadTemplate('easy-dialogue')), createdAt: now, updatedAt: now }).returning()
       await db.insert(pipelineSteps).values({ runId: row!.id, seq: 1, stepKey: 'captions', actionKey: 'dialogue_subtitle', createdAt: now, updatedAt: now })

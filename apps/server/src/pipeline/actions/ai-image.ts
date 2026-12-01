@@ -4,49 +4,41 @@ import { genTasks, type CharacterRow, type GenTask } from '../../db/schema'
 import { buildImageRequest, getImageAdapter, resolveEndpoint } from '../../adapters/provider'
 import { assetToDataUri } from '../../services/asset-ref'
 import { loadEntityIndex } from '../../services/character'
-import { lookupEntity } from '../../services/entity-name'
 import { combineStyleSnippets, resolveProjectStyleSnippets } from '../../services/style-preset'
 import { saveGeneratedMedia } from '../../services/net'
 import { scheduleImageCheck } from '../../services/image-check'
 import { emitStudioEvent } from '../../services/events'
-import { shotDurationSec, reviewNoteOf } from '../../services/shot'
+import { shotDurationSec, reviewNoteOf } from '../../services/shot/helpers'
 import { recordUsage } from '../../services/usage'
 import { assetInput, entityInput, safeRecordExecSnapshot, type ExecInputSpec } from '../../services/provenance'
 import type { StepContext } from '../context'
 import { RunCancelledError, type StepResult } from '../types'
 import { runCancelled } from '../cancel'
-import { recipeOf, recipeRefImageIds } from '../../services/creation-chat/recipe'
 import { mediaFailure } from '../../services/provider-error'
 import { pinOf } from '../../services/endpoint-pin'
-import { compileDialogueShot } from '../../services/creation-chat/dialogue'
 import { buildIdentityRefMap, pickExistingRefs } from './reference-reuse'
-import { matchStateEntry } from '../../services/state-match'
 import { collectRefAssetIds, collectRefSelection, mergeRefIds, MAX_REFS_PER_SHOT, type SelectedRef } from '../../services/ref-selection'
 import { loadRefIndex } from '../../services/entity-references'
 import { resolveImageCaps, capsResolutionFailure } from '../../services/image-caps'
-interface ShotSpec {
-  id: string
-  image_prompt: string
-  duration?: number
-  /** 角色名（含别名）列表：命中角色库 → 自动注入 appearance/negative 锚定 */
-  characters?: string[]
-  /** 场景名（与场景库对齐）：命中 → 注入场景锚定 + 参考图 */
-  location?: string
-  /** 道具名列表（与道具库对齐）：命中 → 注入道具锚定 + 参考图 */
-  props?: string[]
-  /** 素材参考图链分类（scene|prop；output_purpose_by_category 按此分派 purpose） */
-  category?: string
-  /** 场次号（storyboard-ep v7 的 scene）：states「第N场」定位词命中依据；缺失 → 场次档不命中 */
-  scene?: number
-  /** 画布直通参考图资产 id（前插注入，保序去重；与实体锚定参考共存） */
-  ref_asset_ids?: number[]
-}
+import {
+  injectCharacterAnchors,
+  injectSetAnchors,
+  injectStateAnchors,
+  injectStyleAnchor,
+  matchedEntityIds,
+} from './ai-image/anchors'
+import type { AiImageApprovedPolicy, AiImagePolicy, ShotSpec } from './ai-image/types'
+
+export {
+  injectCharacterAnchors,
+  injectStateAnchors,
+  injectSetAnchors,
+  injectStyleAnchor,
+} from './ai-image/anchors'
+export type { AiImageApprovedPolicy, AiImagePolicy, ShotSpec } from './ai-image/types'
 
 const nowMs = (): number => Date.now()
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
-
-/** 并入 ai_image 参考图通道的批准参考角色（风格/主体/首帧） */
-const IMAGE_REF_ROLES = ['style', 'subject', 'first_frame'] as const
 
 /**
  * ai_image：批量镜头出图。
@@ -60,6 +52,13 @@ const IMAGE_REF_ROLES = ['style', 'subject', 'first_frame'] as const
  * failed 且有变化的任务归零重排队。
  */
 export async function aiImage(ctx: StepContext): Promise<StepResult> {
+  return runAiImage(ctx)
+}
+
+export async function runAiImage(
+  ctx: StepContext,
+  policy: AiImagePolicy = {},
+): Promise<StepResult> {
   const batch = ctx.def.batch ?? { field: 'shots', maxConcurrent: 2, retry: 1 }
   const field = batch.field ?? 'shots'
   const concurrency = Math.max(1, batch.maxConcurrent ?? 2)
@@ -84,10 +83,9 @@ export async function aiImage(ctx: StepContext): Promise<StepResult> {
     }
   }
   // 锚定注入（快照即一致性硬证据）：角色→ 场景/道具→ 风格，逐段叠加
-  const recipe = recipeOf(ctx.run)
-  const review = reviewNoteOf(ctx.input, !!recipe, ctx.log)
-  const dialogue = recipe?.plan.performance === 'dialogue'
-  if (dialogue && JSON.stringify(shots) !== JSON.stringify(recipe.plan.shots)) throw new Error('对白首帧输入必须与批准分镜一致')
+  const review = reviewNoteOf(ctx.input, policy.approved !== undefined, ctx.log)
+  const dialogue = policy.approved?.dialogue ?? false
+  policy.approved?.assertShots(shots)
   // 对白只消费批准角色与参考，不从同名项目实体补入未批准外貌。
   const charIndex = dialogue ? new Map<string, CharacterRow>() : await loadEntityIndex(ctx.run.projectId, 'character')
   const sceneIndex = dialogue ? new Map<string, CharacterRow>() : await loadEntityIndex(ctx.run.projectId, 'scene')
@@ -145,10 +143,7 @@ export async function aiImage(ctx: StepContext): Promise<StepResult> {
   // 参考图能力判定：入队前 resolve 一次（失败视为 none，不阻断主线）；data URI 缓存 step 级（同图多镜只算一次）
   // 批准的参考图片（风格/主体/首帧）并入本镜参考图通道（确定性、可幂等：recipe 固定 → params 稳定）
   const refCap = pinOf(imgCfg) ? getImageAdapter(provider!).referenceImages ?? 'none' : await imageRefCapability(provider)
-  if (dialogue && shots.some((s) => {
-    const count = recipeRefImageIds(recipe, s.id, IMAGE_REF_ROLES).length
-    return count > MAX_REFS_PER_SHOT || (count > 0 && refCap !== 'base64')
-  })) throw new Error('对白批准参考图无法完整传递，请调整参考数量或图像实例')
+  policy.approved?.assertRefCapability(shots, refCap)
   // 宿主侧模型能力并入：参考图上限在总量内按登记的 caps 收紧（能力判定容错，解析失败即缺省保守值，绝不抛穿）
   const caps = await resolveImageCaps(provider, model)
   // 能力解析失败的留痕：端点未配置/适配器未注册 与 该模型确实不支持参考图 都会落到 supportsRefs:false，
@@ -162,7 +157,7 @@ export async function aiImage(ctx: StepContext): Promise<StepResult> {
   const uriCache = new Map<number, string>()
   ctx.log(`批量出图：${refReadyShots.length} 镜头 × ${provider ?? '默认供应商'}（并发 ${concurrency}，失败重试 ${maxRetry} 次）`)
   // 降级警告（一次/step）：能力不支持但确有参考图可用（用户主动关闭时静默）
-  if (useRefs && refCap !== 'base64' && refReadyShots.some((s) => collectRefAssetIds(selectionView(s), indexes, refIndex, { episode }, effectiveRefLimit).length > 0 || recipeRefImageIds(recipe, s.id, IMAGE_REF_ROLES).length > 0)) {
+  if (useRefs && refCap !== 'base64' && refReadyShots.some((s) => collectRefAssetIds(selectionView(s), indexes, refIndex, { episode }, effectiveRefLimit).length > 0 || (policy.approved?.approvedRefIds(s.id) ?? []).length > 0)) {
     ctx.log('当前图片供应商不支持参考图，已降级纯文本锚定（锚定注入仍生效）')
   }
   // 定妆照身份锚定（identity-lock）：步级 inputs.ref_images 指向用户按「文件名=角色名」上传的参考图资产，
@@ -219,14 +214,14 @@ export async function aiImage(ctx: StepContext): Promise<StepResult> {
       existingTask != null && existingTask.status !== 'succeeded' && existingTask.status !== 'cancelled' && !paramsHasCaps(existingTask.params)
     const shotRefLimit = legacyRow ? MAX_REFS_PER_SHOT : effectiveRefLimit
     const identityId = identityRefByShot.get(shot.id)
-    let promptText = dialogue ? compileDialogueShot(recipe.plan, shot.id).imagePrompt : shot.image_prompt.trim()
+    let promptText = policy.approved?.promptForShot(shot.id, shot.image_prompt.trim()) ?? shot.image_prompt.trim()
     if (identityId !== undefined) promptText = `严格保持参考图中人物的五官、发型、脸型与所有识别特征完全一致，仅改变视角与姿态。${promptText}`
     promptText = review.apply(promptText, shot.id)
     // 分层参考选择：以登记索引 + 集上下文逐实体取用，产出入列 id 与逐镜语义快照。
     // shotRefLimit 必须进选择层（而不是只在合并处切片）：模型能力比宿主总量紧时，被能力砍掉的候选
     // 既不进实发列表也不进裁剪记录，params 快照会按「六张口径」谎报本镜取用了哪些参考。
     const sel = collectRefSelection(selectionView(shot), indexes, refIndex, { episode }, shotRefLimit)
-    const approvedRefs = recipeRefImageIds(recipe, shot.id, IMAGE_REF_ROLES)
+    const approvedRefs = policy.approved?.approvedRefIds(shot.id) ?? []
     const refAssetIds = mergeRefIds(
       identityId !== undefined ? [identityId] : [],
       mergeRefIds(approvedRefs, sel.ids, shotRefLimit),
@@ -309,7 +304,7 @@ export async function aiImage(ctx: StepContext): Promise<StepResult> {
       // 参数漂移判定按「旧行已有的键」逐项比对：仅新增可选快照字段不算漂移（详见参数漂移守卫）
       const changed = existingTask.prompt !== promptText || paramsDrifted(existingTask.params, paramsJson)
       if (changed) {
-        if (recipeOf(ctx.run)) throw new Error('已批准图像任务参数发生变化，请重新规划')
+        if (policy.approved) policy.approved.rejectParamDrift()
         const requeue = existingTask.status === 'failed'
         await db
           .update(genTasks)
@@ -346,13 +341,15 @@ export async function aiImage(ctx: StepContext): Promise<StepResult> {
   if (doneCount > 0) ctx.log(`跳过已有成功产物的 ${doneCount} 个镜头`)
   if (queue.length === 0) ctx.log(reuseByShot.size > 0 ? '无待生成镜头（库内已有 / 已成功覆盖全部）' : '全部镜头已有成功产物，无新生成')
 
-  const failures: Array<{ shotId: string; error: string }> = []
+  const failures: Array<{ shotId: string; error: string; refReadFailure?: string }> = []
   await runPool(queue, concurrency, async (task) => {
-    const fail = await runOneTask(ctx, task, { provider, model, maxRetry, refCap, useRefs, uriCache, sbAssetId: sbIds[0]! })
+    const fail = await runOneTask(ctx, task, { provider, model, maxRetry, refCap, useRefs, uriCache, sbAssetId: sbIds[0]!, approved: policy.approved })
     if (fail) failures.push(fail)
   })
 
   if (failures.length > 0) {
+    const refReadFailure = failures.find((failure) => failure.refReadFailure)?.refReadFailure
+    if (failures.length === 1 && refReadFailure) throw new Error(refReadFailure)
     const sample = failures
       .slice(0, 3)
       .map((f) => `shot ${f.shotId}: ${f.error}`)
@@ -384,8 +381,9 @@ async function runOneTask(
     uriCache: Map<number, string>
     /** 分镜 JSON 文本资产 id（本步所有镜共用的文本来料，携版本指针） */
     sbAssetId?: number
+    approved?: AiImageApprovedPolicy
   },
-): Promise<{ shotId: string; error: string } | null> {
+): Promise<{ shotId: string; error: string; refReadFailure?: string } | null> {
   const parsed = JSON.parse(task.params) as {
     size?: string
     shotId?: string
@@ -399,9 +397,8 @@ async function runOneTask(
   // 发送切片口径与入队一致：登记了能力快照的按 min(总量, 快照上限) 收紧；
   // 未写能力快照的存量旧行按总量上限发送，保持本能力上线前的发送口径不变
   const taskRefLimit = Math.min(MAX_REFS_PER_SHOT, parsed.caps?.maxRefs ?? MAX_REFS_PER_SHOT)
-  const recipe = recipeOf(ctx.run)
-  const maxAttempts = recipe ? 1 : cfg.maxRetry + 1
-  if (recipe && task.attempts > 0 && task.status !== 'succeeded') throw new Error('此前媒体提交状态需核验，不能自动重发')
+  const maxAttempts = cfg.approved?.maxAttempts ?? cfg.maxRetry + 1
+  cfg.approved?.assertCanSubmit(task)
   let attempts = task.attempts
   for (;;) {
     if (await runCancelled(ctx.run.id)) {
@@ -430,7 +427,7 @@ async function runOneTask(
             uris.push(await assetToDataUri(id, ctx.run.projectId, cfg.uriCache))
             refInputs.push(await assetInput('reference', id, { shotId, port: 'reference', ordinal: ordinal++ }))
           } catch (err) {
-            if (recipe?.plan.performance === 'dialogue') throw new Error('对白批准参考图读取失败，禁止静默跳过')
+            if (cfg.approved?.refReadFailureMessage) throw new Error(cfg.approved.refReadFailureMessage)
             ctx.log(`参考图 asset#${id} 跳过（${(err as Error).message}）`)
             refInputs.push(await assetInput('reference', id, { used: false, skipReason: (err as Error).message, shotId, port: 'reference', ordinal: ordinal++ }))
           }
@@ -489,7 +486,7 @@ async function runOneTask(
         quantity: 1,
         provider: adapter.provider,
         model: request.model ?? cfg.model ?? null,
-        ...(recipe ? { unitPrice: recipe.endpoints.image!.unitPrice } : {}),
+        ...(cfg.approved ? { unitPrice: cfg.approved.unitPrice } : {}),
       })
       ctx.log(`shot ${shotId} 出图完成 → asset#${asset.id}`)
       // 冻结本镜真实输入：分镜文本资产 + 参考图 used/skipped + 命中实体（版本指针），按 shotId 定位
@@ -510,7 +507,7 @@ async function runOneTask(
       }
       return null
     } catch (err) {
-      const msg = mediaFailure(err, !!recipe)
+      const msg = mediaFailure(err, cfg.approved !== undefined)
       if (attempts >= maxAttempts) {
         await db
           .update(genTasks)
@@ -518,7 +515,13 @@ async function runOneTask(
           .where(eq(genTasks.id, task.id))
         emitStudioEvent({ type: 'task.updated', runId: ctx.run.id, taskId: task.id, status: 'failed', error: msg })
         ctx.log(`shot ${shotId} 出图失败（已尝试 ${maxAttempts} 次）：${msg}`)
-        return { shotId, error: msg }
+        // 任务行保留 pinned 错误快照；批准参考图读取失败另向分派调用方原样暴露策略消息。
+        const refReadFailure = cfg.approved?.refReadFailureMessage
+          && err instanceof Error
+          && err.message === cfg.approved.refReadFailureMessage
+          ? cfg.approved.refReadFailureMessage
+          : undefined
+        return { shotId, error: msg, ...(refReadFailure ? { refReadFailure } : {}) }
       }
       ctx.log(`shot ${shotId} 第 ${attempts}/${maxAttempts} 次失败，1.5s 后重试：${msg}`)
       await sleep(1500)
@@ -548,171 +551,6 @@ async function runPool<T>(items: T[], concurrency: number, fn: (item: T) => Prom
   await Promise.all(workers)
 }
 
-/** 实体索引查询：精确优先，未命中按「限定名 ↔ 裸名」归一兜底（见 services/entity-name） */
-function lookupCharacter(index: Map<string, CharacterRow>, name: string): CharacterRow | undefined {
-  return lookupEntity(index, name)
-}
-
-/**
- * 角色锚定注入（纯函数，供探针直接 import 断言）：
- * 逐镜按 shot.characters 命中角色库 → prompt 追加「角色锚定（{name}）：{appearance}」
- * 与（有 negative 时）「必须剔除：{negative}」；未命中角色名 → missing；
- * 返回新数组（不修改入参）；injected = 实际被注入的镜数。
- */
-export function injectCharacterAnchors(
-  shots: ShotSpec[],
-  index: Map<string, CharacterRow>,
-): { shots: ShotSpec[]; injected: number; missing: string[] } {
-  const missing: string[] = []
-  let injected = 0
-  const out = shots.map((shot) => {
-    const names = Array.isArray(shot.characters)
-      ? shot.characters.filter((n) => typeof n === 'string' && !!n.trim())
-      : []
-    if (names.length === 0) return shot
-    const bits: string[] = []
-    for (const raw of names) {
-      const row = lookupCharacter(index, raw.trim())
-      if (!row) {
-        missing.push(raw.trim())
-        continue
-      }
-      if (row.appearance) bits.push(`角色锚定（${row.name}）：${row.appearance}`)
-      if (row.negative) bits.push(`必须剔除：${row.negative}`)
-    }
-    if (bits.length === 0) return shot
-    injected += 1
-    return { ...shot, image_prompt: `${shot.image_prompt.trim()}\n${bits.join('\n')}` }
-  })
-  return { shots: out, injected, missing }
-}
-
-/**
- * 角色状态锚定注入（纯函数，供探针直接 import 断言）：
- * 逐镜按 shot.characters 命中角色库 → 取该行 states 中命中条目（**多条命中取数组最后一条**：数组序即时间序，后覆盖前）
- * → 追加「状态锚定（{角色名}·{节点}）：{状态短语}」到 image_prompt；details = 逐条注入明细（供日志）。
- * 无 characters / 实体无 states / 无命中 / 短语为空 → 该镜原样返回；全零注入 → 返回入参数组引用（零 diff）。
- */
-export function injectStateAnchors(
-  shots: ShotSpec[],
-  index: Map<string, CharacterRow>,
-  episode?: number,
-): { shots: ShotSpec[]; injected: number; details: string[] } {
-  const details: string[] = []
-  let injected = 0
-  const out = shots.map((shot) => {
-    const names = Array.isArray(shot.characters)
-      ? shot.characters.filter((n) => typeof n === 'string' && !!n.trim())
-      : []
-    if (names.length === 0) return shot
-    const scene = typeof shot.scene === 'number' && Number.isFinite(shot.scene) ? shot.scene : undefined
-    const text = [shot.id, shot.location ?? '', shot.image_prompt].join(' ')
-    const bits: string[] = []
-    for (const raw of names) {
-      const row = lookupCharacter(index, raw.trim())
-      if (!row) continue // 未命中角色由角色锚定段报告，此处静默
-      let best: { node: string; phrase: string } | null = null
-      for (const entry of parseStrArr(row.states)) {
-        const m = matchStateEntry(entry, { scene, episode, text })
-        if (m.hit && m.phrase) best = { node: m.node, phrase: m.phrase } // 后覆盖前
-      }
-      if (!best) continue
-      bits.push(`状态锚定（${row.name}·${best.node}）：${best.phrase}`)
-      details.push(`${shot.id} ${row.name}「${best.node}」→ ${best.phrase}`)
-    }
-    if (bits.length === 0) return shot
-    injected += 1
-    return { ...shot, image_prompt: `${shot.image_prompt.trim()}\n${bits.join('\n')}` }
-  })
-  if (injected === 0) return { shots, injected: 0, details: [] }
-  return { shots: out, injected, details }
-}
-
-/**
- * 场景/道具锚定注入（纯函数，供探针直接 import 断言）：
- * shot.location 命中场景库 → 追加「场景锚定（{name}）：{appearance}」（+「必须剔除：{negative}」）；
- * shot.props[] 逐项命中道具库 → 追加「道具锚定（{name}）：{appearance}」（+ 必须剔除）；
- * 未命中名进 missing；返回新数组（不修改入参）。
- */
-export function injectSetAnchors(
-  shots: ShotSpec[],
-  sceneIndex: Map<string, CharacterRow>,
-  propIndex: Map<string, CharacterRow>,
-): { shots: ShotSpec[]; sceneInjected: number; propInjected: number; missing: string[] } {
-  const missing: string[] = []
-  let sceneInjected = 0
-  let propInjected = 0
-  const out = shots.map((shot) => {
-    const bits: string[] = []
-    let sceneHit = false
-    const loc = typeof shot.location === 'string' ? shot.location.trim() : ''
-    if (loc) {
-      const row = lookupCharacter(sceneIndex, loc)
-      if (row) {
-        const before = bits.length
-        if (row.appearance) bits.push(`场景锚定（${row.name}）：${row.appearance}`)
-        if (row.negative) bits.push(`必须剔除：${row.negative}`)
-        sceneHit = bits.length > before
-      } else {
-        missing.push(loc)
-      }
-    }
-    let propHit = false
-    for (const raw of shot.props ?? []) {
-      if (typeof raw !== 'string' || !raw.trim()) continue
-      const row = lookupCharacter(propIndex, raw.trim())
-      if (!row) {
-        missing.push(raw.trim())
-        continue
-      }
-      const before = bits.length
-      if (row.appearance) bits.push(`道具锚定（${row.name}）：${row.appearance}`)
-      if (row.negative) bits.push(`必须剔除：${row.negative}`)
-      if (bits.length > before) propHit = true
-    }
-    if (bits.length === 0) return shot
-    if (sceneHit) sceneInjected += 1
-    if (propHit) propInjected += 1
-    return { ...shot, image_prompt: `${shot.image_prompt.trim()}\n${bits.join('\n')}` }
-  })
-  return { shots: out, sceneInjected, propInjected, missing }
-}
-
-/**
- * 本镜命中实体 id（不改纯函数派生）：characters 命中 + location 命中 + props 命中 → characters.id 集（去重）。
- * 供快照记录实体版本指针（编辑角色/场景/道具外观 → 下游命中的镜可报）。
- */
-function matchedEntityIds(
-  shot: ShotSpec,
-  indexes: { characters: Map<string, CharacterRow>; scenes: Map<string, CharacterRow>; props: Map<string, CharacterRow> },
-): number[] {
-  const ids: number[] = []
-  const add = (row: CharacterRow | undefined): void => {
-    if (row && !ids.includes(row.id)) ids.push(row.id)
-  }
-  for (const raw of shot.characters ?? []) {
-    if (typeof raw !== 'string' || !raw.trim()) continue
-    add(lookupCharacter(indexes.characters, raw.trim()))
-  }
-  const loc = typeof shot.location === 'string' ? shot.location.trim() : ''
-  if (loc) add(lookupCharacter(indexes.scenes, loc))
-  for (const raw of shot.props ?? []) {
-    if (typeof raw !== 'string' || !raw.trim()) continue
-    add(lookupCharacter(indexes.props, raw.trim()))
-  }
-  return ids
-}
-
-/**
- * 风格锚定注入（纯函数）：snippet 非空 → 逐镜 image_prompt 尾追「视觉风格：{snippet}」；
- * 空/未绑定 → 原样返回（同一引用，零注入）。
- */
-export function injectStyleAnchor(shots: ShotSpec[], snippet: string | null): ShotSpec[] {
-  const s = typeof snippet === 'string' ? snippet.trim() : ''
-  if (!s) return shots
-  return shots.map((shot) => ({ ...shot, image_prompt: `${shot.image_prompt.trim()}\n视觉风格：${s}` }))
-}
-
 /** 出图 purpose 分派：output_purpose_by_category[shot.category] → 步骤 output_purpose（默认 shot_image） */
 function purposeOf(shot: ShotSpec, params: Record<string, unknown>, fallback: string): string {
   const map = params['output_purpose_by_category']
@@ -721,16 +559,6 @@ function purposeOf(shot: ShotSpec, params: Record<string, unknown>, fallback: st
     if (typeof v === 'string' && v) return v
   }
   return fallback
-}
-
-/** 字符串数组列（states/aliases 等 JSON 文本）宽容解析：非数组/坏 JSON → []；剔空白项 */
-function parseStrArr(s: string): string[] {
-  try {
-    const v = JSON.parse(s) as unknown
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x.trim()) : []
-  } catch {
-    return []
-  }
 }
 
 /** run.input 的 episode_number（整数且 ≥1 才算；缺失/非法 → undefined：「第N集」档降级不命中） */

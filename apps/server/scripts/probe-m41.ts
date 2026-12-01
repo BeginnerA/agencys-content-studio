@@ -28,7 +28,7 @@ async function main() {
       })
       const [project] = await db.insert(projects).values({ name: 'M41', genre: 'other', status: 'draft', createdAt: now, updatedAt: now }).returning()
       const projectId = project!.id
-      const [run] = await db.insert(pipelineRuns).values({ projectId, templateKey: 'easy-video', status: 'failed', error: '相同错误', input: JSON.stringify({ recipe: JSON.stringify({ plan, videoMode: 'i2v' }) }), createdAt: now, updatedAt: now }).returning()
+      const [run] = await db.insert(pipelineRuns).values({ projectId, templateKey: 'easy-video', chainKind: 'easy', status: 'failed', error: '相同错误', input: JSON.stringify({ recipe: JSON.stringify({ plan, videoMode: 'i2v' }) }), createdAt: now, updatedAt: now }).returning()
       const [session] = await db.insert(creationSessions).values({ projectId, requestKey: 'projection-m41', status: 'started', plan: JSON.stringify(plan), approvedPlan: JSON.stringify(plan), runId: run!.id, createdAt: now, updatedAt: now }).returning()
       const steps = await db.insert(pipelineSteps).values(['voice', 'captions', 'images', 'frames', 'motion', 'compose'].map((key, i) => ({ runId: run!.id, seq: i, stepKey: key, actionKey: key, title: key, status: ['voice', 'captions', 'frames'].includes(key) ? 'succeeded' : key === 'images' ? 'skipped' : key === 'motion' ? 'failed' : 'pending', error: key === 'motion' ? '相同错误' : null, createdAt: now, updatedAt: now }))).returning()
       ensureProjectDirs(projectId)

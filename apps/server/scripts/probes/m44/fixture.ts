@@ -38,7 +38,7 @@ export async function seedDialogueRun(plan: CreationPlan, templateKey = 'easy-di
   }
   const template = loadTemplate(templateKey)
   const recipe = recipeSchema.parse({ ...pf.execution, sessionId: session!.id, sources, templateHash: hashJson(template) })
-  const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey, templateSnapshot: JSON.stringify(template), status: 'failed',
+  const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey, chainKind: 'easy', templateSnapshot: JSON.stringify(template), status: 'failed',
     input: JSON.stringify({ recipe: JSON.stringify(recipe), script: [sources[0]!.id], lines: [sources[1]!.id], shots: [sources[2]!.id], motion: true, i2v }), createdAt: now, updatedAt: now }).returning()
   const [linked] = await db.update(creationSessions).set({ approvedPlan: JSON.stringify(recipe), runId: run!.id }).where(eq(creationSessions.id, session!.id)).returning()
   return { project: project!, session: linked!, run: run!, recipe, video, audio, pf, template }

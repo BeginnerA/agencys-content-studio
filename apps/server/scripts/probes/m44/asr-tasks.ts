@@ -28,7 +28,7 @@ export async function probeAsrTasks(checker: Checker, plan: CreationPlan): Promi
     videoMode: 't2v', requestDurations: Object.fromEntries(plan.shots.map((s) => [s.id, s.duration])), imageSize: '1024x1024', resolution: '720p',
     templateHash: 'b'.repeat(64), sources: [1, 2, 3].map((id) => ({ id, hash: 'c'.repeat(64) })), refs: [], asr })
   const [project] = await db.insert(projects).values({ name: 'M44 ASR 任务', createdAt: now, updatedAt: now }).returning()
-  const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'easy-dialogue', input: JSON.stringify({ recipe: JSON.stringify(recipe) }), createdAt: now, updatedAt: now }).returning()
+  const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'easy-dialogue', chainKind: 'easy', input: JSON.stringify({ recipe: JSON.stringify(recipe) }), createdAt: now, updatedAt: now }).returning()
   const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'captions', actionKey: 'dialogue_subtitle', createdAt: now, updatedAt: now }).returning()
   ensureProjectDirs(project!.id)
   const clips: Asset[] = []
@@ -85,7 +85,7 @@ export async function probeAsrTasks(checker: Checker, plan: CreationPlan): Promi
     writeFileSync(absPathOf(rawAsset!.relPath!), originalBytes)
     const fork = async (): Promise<StepContext> => {
       const [p] = await db.insert(projects).values({ name: 'M44 失败隔离', createdAt: now, updatedAt: now }).returning()
-      const [r] = await db.insert(pipelineRuns).values({ projectId: p!.id, templateKey: 'easy-dialogue', input: ctx.run.input, createdAt: now, updatedAt: now }).returning()
+      const [r] = await db.insert(pipelineRuns).values({ projectId: p!.id, templateKey: 'easy-dialogue', chainKind: 'easy', input: ctx.run.input, createdAt: now, updatedAt: now }).returning()
       const [s] = await db.insert(pipelineSteps).values({ runId: r!.id, seq: 1, stepKey: 'captions', actionKey: 'dialogue_subtitle', createdAt: now, updatedAt: now }).returning()
       ensureProjectDirs(p!.id)
       const forkIds: number[] = []

@@ -24,7 +24,7 @@ export async function probeDialogueVideo({ check }: Checker, ctx: StepContext, s
     const endpoint = await resolveEndpoint('video', provider, { configId: cfg!.id })
     const recipe = recipeOf(ctx.run)!
     recipe.endpoints.video = { configId: endpoint.configId, configHash: endpoint.configHash, provider, model, unitPrice: 0.1 }
-    const [run] = await db.insert(pipelineRuns).values({ projectId: ctx.run.projectId, templateKey: 'easy-dialogue', input: JSON.stringify({ recipe: JSON.stringify(recipe) }), createdAt: now, updatedAt: now }).returning()
+    const [run] = await db.insert(pipelineRuns).values({ projectId: ctx.run.projectId, templateKey: 'easy-dialogue', chainKind: 'easy', input: JSON.stringify({ recipe: JSON.stringify(recipe) }), createdAt: now, updatedAt: now }).returning()
     const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'motion', actionKey: 'ai_video', createdAt: now, updatedAt: now }).returning()
     const videoCtx: StepContext = { ...ctx, run: run!, step: step!, def: { key: 'motion', action: 'ai_video', title: '原生对白', inputs: {}, params: { prompt_field: 'motion_prompt' }, batch: { field: 'shots', maxConcurrent: 1, retry: 0 } },
       settings: { video: { ...recipe.endpoints.video, resolution: '720p', aspect_ratio: '9:16' } },
@@ -59,7 +59,7 @@ export async function probeDialogueVideo({ check }: Checker, ctx: StepContext, s
       const path = absPathOf(relPathOf(ctx.run.projectId, 'shot_video', 'missing-audio.mp4'))
       const silent = spawnSync(resolveFfmpeg()!, ['-n', '-v', 'error', '-i', absPathOf(sample.relPath!), '-an', '-c:v', 'copy', path], { encoding: 'utf8', windowsHide: true })
       if (silent.status !== 0) throw new Error(silent.stderr)
-      const [badRun] = await db.insert(pipelineRuns).values({ projectId: ctx.run.projectId, templateKey: 'easy-dialogue', input: run!.input, createdAt: now, updatedAt: now }).returning()
+      const [badRun] = await db.insert(pipelineRuns).values({ projectId: ctx.run.projectId, templateKey: 'easy-dialogue', chainKind: 'easy', input: run!.input, createdAt: now, updatedAt: now }).returning()
       const [badStep] = await db.insert(pipelineSteps).values({ runId: badRun!.id, seq: 1, stepKey: 'motion', actionKey: 'ai_video', createdAt: now, updatedAt: now }).returning()
       const broken = { ...videoCtx, run: badRun!, step: badStep! }
       let submits = 0

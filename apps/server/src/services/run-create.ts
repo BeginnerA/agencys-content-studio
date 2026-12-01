@@ -71,7 +71,7 @@ export interface CreateRunParams {
   resumedFromRunId?: number | null
   /** 仅会话确认服务传入；普通 run/batch/workflow 不得启动批准模板。 */
   creationSessionId?: number
-  /** 运行链种类显式标记：'easy'=轻松创作批准链，'route'=对话调度执行；缺省 NULL（非对话来源，执行层回退旧的可见性判定）。 */
+  /** 运行链种类显式标记：'easy'=轻松创作批准链，'route'=通用执行链；缺省按模板可见性冻结。 */
   chainKind?: 'easy' | 'route' | null
   /** 已冻结承接包批准：启用跨集剧情连续性时必传，且与 input 槽位严格一致。 */
   continuityApproval?: Approval
@@ -171,8 +171,8 @@ async function insertRun(ex: Executor, p: CreateRunParams, template: Template, n
       workflowSeq: p.workflowSeq ?? null,
       // 续跑来源（NULL = 非续跑派生）：与 /runs/:id/resume 路由同口径，供运行列表折叠续跑链
       resumedFromRunId: p.resumedFromRunId ?? null,
-      // 运行链种类显式标记（执行/投影层据此判模式，不靠模板名反推）
-      chainKind: p.chainKind ?? null,
+      // 运行链身份在创建时冻结；NULL 只用于迁移前存量行，执行层不再按实时模板猜链。
+      chainKind: p.chainKind ?? (isCreationTemplate(p.templateKey) ? 'easy' : 'route'),
       createdAt: t,
       updatedAt: t,
     })

@@ -203,6 +203,7 @@ async function main(): Promise<void> {
           .values({
             projectId: proj.id,
             templateKey: 'probe-m2a',
+            chainKind: 'route',
             status: 'queued',
             input: JSON.stringify(input),
             templateSnapshot: JSON.stringify(tpl),

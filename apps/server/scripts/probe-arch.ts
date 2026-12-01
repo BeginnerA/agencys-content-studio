@@ -13,8 +13,10 @@
  *   规则二 product-action-ownership 只服务单一产品链的 action 不得住在基座里：若某 action 的全部消费者模板
  *          都是 conversationOnly（产品专属可见性），它的实现必须归产品所有，
  *          由组合根注册进基座注册表，而不是被基座直接 import。
- *          判定以注册点为准：词法扫描 pipeline/** 的 registerAction('key', …) 调用，
- *          产品专属 key 的注册点出现在基座即 FAIL——改名、藏进子目录都绕不过；文件名映射仅作补充。
+ *          共享 key 按链槽判归属：default 可留基座，但由轻松创作模板消费的 easy 槽必须归产品。
+ *          判定以注册点为准：词法扫描 pipeline/** 的 registerAction('key', …) 与
+ *          registerChainAction('key', chain, …) 调用，产品专属 key 或共享 key 的 easy 槽出现在基座即 FAIL——
+ *          改名、藏进子目录都绕不过；文件名映射仅作补充。
  *          带三道非空转哨兵：templates 桥接必须生效、action 消费者映射必须非空、注册点扫描必须非空，
  *          任一失效都显式 FAIL，不允许「空集合恒绿」。
  *   规则三 utility-ownership 通用指纹 hashJson 的定义点必须中立（src/hash.ts），不得住在产品契约模块里；
@@ -33,7 +35,7 @@
  * 全部规则都不维护手工豁免清单：违规集合由扫描/实跑断言算出，期望值是空集。
  * 退出码：0 = 全部通过；1 = 有 FAIL。
  */
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { basename, join, relative } from 'node:path'
 import { REPO_ROOT, isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 
@@ -46,6 +48,43 @@ const PIPELINE_DIR = join(SERVER_SRC, 'pipeline')
 const TEMPLATES_DIR = join(REPO_ROOT, 'workspace', 'templates')
 
 export interface Violation { file: string; line: number; specifier: string }
+export interface RegistrationSite {
+  key: string
+  slot: 'default' | 'easy' | 'pro' | 'unknown'
+  file: string
+  line: number
+}
+
+export function collectRegistrationSites(src: string, file = 'fixture.ts'): RegistrationSite[] {
+  const { code, strings } = lexSource(src)
+  const sites: RegistrationSite[] = []
+  for (let i = 0; i < strings.length; i++) {
+    const token = strings[i]!
+    const before = code.slice(0, token.start).replace(/\s+$/, '')
+    const call = /\b(registerAction|registerChainAction)\s*\($/.exec(before)
+    if (!call) continue
+    let slot: RegistrationSite['slot'] = 'default'
+    if (call[1] === 'registerChainAction') {
+      const keyEnd = token.start + token.content.length + 2
+      const chainToken = strings[i + 1]
+      const between = code.slice(keyEnd, chainToken?.start ?? code.length)
+      slot = chainToken && /^\s*,\s*$/.test(between)
+        ? chainToken.content === 'easy' || chainToken.content === 'pro' ? chainToken.content : 'unknown'
+        : 'unknown'
+    }
+    sites.push({ key: token.content, slot, file, line: code.slice(0, token.start).split('\n').length })
+  }
+  return sites
+}
+
+export function collectSubstrateRegistrations(serverSrcDir: string): RegistrationSite[] {
+  const out: RegistrationSite[] = []
+  for (const abs of walkTs(join(serverSrcDir, 'pipeline'))) {
+    const rel = relative(serverSrcDir, abs).replace(/\\/g, '/')
+    out.push(...collectRegistrationSites(readFileSync(abs, 'utf8'), rel))
+  }
+  return out
+}
 
 function walkTs(dir: string, out: string[] = []): string[] {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -211,44 +250,55 @@ async function main(): Promise<void> {
         yamlFiles.length > 0 && yamlFiles.every((f) => bridgedYamls.includes(f)),
         `templates 桥接生效：隔离 workspace 可读且含全部出厂 YAML（出厂 ${yamlFiles.length} / 桥接 ${bridgedYamls.length}）`,
       )
-      // action → 消费者模板集合（从出厂 YAML 的 action 字段算出，不维护第二份清单）
+      // action → 各链消费者模板集合（从出厂 YAML 的 action 与 visibility 字段算出，不维护第二份清单）
       const consumers = new Map<string, string[]>()
+      const easyConsumers = new Set<string>()
+      const proConsumers = new Set<string>()
       for (const f of yamlFiles) {
         const key = f.replace(/\.ya?ml$/, '')
+        const chain = templateFlags(key).conversationOnly ? 'easy' : 'pro'
         const text = readFileSync(join(TEMPLATES_DIR, f), 'utf8')
         for (const m of text.matchAll(/^\s*-?\s*action:\s*([a-z_]+)\s*$/gm)) {
           const list = consumers.get(m[1]!) ?? []
           list.push(key)
           consumers.set(m[1]!, list)
+          const chainConsumers = chain === 'easy' ? easyConsumers : proConsumers
+          chainConsumers.add(m[1]!)
         }
       }
       // 非空转哨兵二：消费者映射必须非空——action: 语法变化导致正则拒收全部取值时在此 FAIL，而非空集恒绿。
       check(consumers.size > 0, `action 消费者映射非空转：出厂 YAML 的 action: 字段可解析（当前 ${consumers.size} 个 action）`)
-      // 产品专属 key 集合：全部消费者模板都是 conversationOnly 的 action。
-      // 无出厂消费者的 key 无法从模板侧判定归属，不参与本规则（注册清单对账由 registry-inversion 负责）。
+      const scanFixture = collectRegistrationSites(`
+        registerAction('tts', tts)
+        registerChainAction('tts', 'easy', easyTts)
+        registerChainAction("tts", "pro", proTts)
+        registerChainAction('tts', 'other', otherTts)
+        registerChainAction('tts', chain, dynamicTts)
+        // registerAction('commented', tts)
+        const text = "registerAction('nested', tts)"
+      `)
+      check(
+        JSON.stringify(scanFixture.map(({ key, slot }) => [key, slot])) === JSON.stringify([
+          ['tts', 'default'], ['tts', 'easy'], ['tts', 'pro'], ['tts', 'unknown'], ['tts', 'unknown'],
+        ]),
+        '注册点扫描器识别 default/easy/pro/unknown 槽，并剔除注释与字符串中的伪调用',
+      )
+      // 产品专属 key：全部消费者都在轻松创作链；无出厂消费者的 key 无法从模板侧判定归属。
       const productOnly = new Set<string>()
       for (const [action, keys] of consumers) {
-        if (keys.length > 0 && keys.every((k) => templateFlags(k).conversationOnly)) productOnly.add(action)
+        if (keys.every((k) => templateFlags(k).conversationOnly)) productOnly.add(action)
       }
-      // 主判据（与文件名无关）：词法扫描 pipeline/** 的 registerAction('key', …) 调用点。
-      // 复用规则一的 lexer：注释里的调用文本被剔除、字符串里的嵌套引号不产生假调用；
-      // 第一参数字符串 token 之前的代码必须以 registerAction( 收尾才认定为注册点。
-      // 产品专属实现无论改名还是藏进子目录，只要注册点落在基座就命中——文件名映射挡不住的形态这里挡住。
-      const regSites: { key: string; file: string; line: number }[] = []
-      for (const abs of walkTs(PIPELINE_DIR)) {
-        const rel = relative(SERVER_SRC, abs).replace(/\\/g, '/')
-        const { code, strings } = lexSource(readFileSync(abs, 'utf8'))
-        for (const t of strings) {
-          const before = code.slice(0, t.start).replace(/\s+$/, '')
-          if (!/\bregisterAction\s*\($/.test(before)) continue
-          regSites.push({ key: t.content, file: rel, line: code.slice(0, t.start).split('\n').length })
-        }
-      }
+      // 主判据：产品专属 key 的任何槽、共享 key 的 easy/unknown 槽都不得注册在基座。
+      const regSites = collectSubstrateRegistrations(SERVER_SRC)
       // 非空转哨兵三：注册点扫描必须非空——registerAction 改名或调用形态变化导致扫描拒收全部调用时在此 FAIL，而非空集恒绿。
-      check(regSites.length > 0, `基座注册点扫描非空转：pipeline/** 可解析出 registerAction('key', …) 调用（当前 ${regSites.length} 处）`)
+      check(regSites.length > 0, `基座注册点扫描非空转：pipeline/** 可解析出 registerAction / registerChainAction 调用（当前 ${regSites.length} 处）`)
       const misplaced: string[] = []
       for (const s of regSites) {
-        if (productOnly.has(s.key)) misplaced.push(`${s.key} 注册点在基座：${s.file}:${s.line}（消费者：${consumers.get(s.key)!.join('/')}）`)
+        const productScoped = productOnly.has(s.key)
+        const easyScoped = easyConsumers.has(s.key) && (s.slot === 'easy' || s.slot === 'unknown')
+        if (productScoped || easyScoped) {
+          misplaced.push(`${s.key}/${s.slot} 注册点在基座：${s.file}:${s.line}（消费者：${consumers.get(s.key)!.join('/')}）`)
+        }
       }
       // 补充判据：文件名精确映射（basename 去 .ts、连字符转下划线后等于 action key），
       // 钉住「产品专属实现文件本体住在基座 actions/ 目录」的形态；不做全文 includes（注释/字符串会误报）。
@@ -384,6 +434,34 @@ async function main(): Promise<void> {
       check(listActionKeys().length === before && getAction('dialogue_subtitle') === sampled, 'bootstrap 幂等：key 数不膨胀且已注册实现不被替换')
       const registrySrc = readFileSync(join(SERVER_SRC, 'pipeline/actions/index.ts'), 'utf8')
       check(!/services\/creation/.test(registrySrc), '基座注册表不再 import 任何产品目录')
+      const invertedFiles = [
+        'pipeline/context.ts',
+        'pipeline/actions/tts.ts',
+        'pipeline/actions/subtitle.ts',
+        'pipeline/actions/ai-image.ts',
+        'pipeline/action-registry.ts',
+        'pipeline/chain.ts',
+        'pipeline/run-settings.ts',
+      ]
+      const productImports = invertedFiles.filter((file) =>
+        readFileSync(join(SERVER_SRC, file), 'utf8').includes('services/creation-chat'))
+      check(productImports.length === 0, `已反转基座文件不得 import 轻松创作产品（当前 ${productImports.join('、') || '无'}）`)
+      check(!existsSync(join(SERVER_SRC, 'pipeline/actions/strict-tts.ts')), '严格配音实现已迁出基座 actions 目录')
+      check(existsSync(join(SERVER_SRC, 'services/creation-chat/actions/strict-subtitle.ts')), '严格字幕实现已迁到轻松创作产品侧')
+      check(
+        existsSync(join(SERVER_SRC, 'services/creation-chat/actions/creation-image.ts')),
+        '轻松创作批准图像实现已迁到产品侧',
+      )
+      const aiImageSource = readFileSync(join(SERVER_SRC, 'pipeline/actions/ai-image.ts'), 'utf8')
+      const aiImageLex = lexSource(aiImageSource)
+      const shotBarrelImports = aiImageLex.strings.filter((token) =>
+        token.content === '../../services/shot'
+        && IMPORT_CONTEXT.test(aiImageLex.code.slice(0, token.start).replace(/\s+$/, '')),
+      )
+      check(
+        shotBarrelImports.length === 0,
+        `ai_image 不得经 services/shot barrel 传递依赖创作产品（当前 ${shotBarrelImports.length} 处）`,
+      )
     },
   }
 

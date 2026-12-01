@@ -8,16 +8,19 @@ import { estimateMaxCharsPerLine } from './ffmpeg-merge/subtitle-wrap'
 import { numParam, clamp } from './ffmpeg-merge/util'
 import { sanitizeSubtitleStyle } from '../../services/brand-config'
 import type { SubtitleStyleConfig } from '../../services/brand-config'
+import type { Asset } from '../../db/schema'
 import type { StepContext } from '../context'
 import type { StepResult } from '../types'
-import { recipeOf } from '../../services/creation-chat/recipe'
-import { strictVoicePlan } from './ffmpeg-merge/strict'
 
 export interface TimingLine {
   id: string
   text: string
   start_ms: number
   end_ms: number
+}
+
+export interface SubtitleStrictPolicy {
+  alignVoices(voices: Asset[]): Promise<Map<string, number>>
 }
 
 /**
@@ -42,12 +45,15 @@ export interface TimingLine {
  * 模板作者可在此步挂 gate 人工核对字幕。
  */
 export async function subtitle(ctx: StepContext): Promise<StepResult> {
+  return runSubtitle(ctx)
+}
+
+export async function runSubtitle(ctx: StepContext, strictPolicy?: SubtitleStrictPolicy): Promise<StepResult> {
   const params = (ctx.def.params ?? {}) as Record<string, unknown>
   const tplFile = typeof params['prompt_tpl'] === 'string' && params['prompt_tpl'] ? params['prompt_tpl'] : 'lines-timing.md'
   const source = await collectSource(ctx)
   const strict = params['strict_delivery'] === true
-  const recipe = strict ? recipeOf(ctx.run) : null
-  if (strict && !recipe) throw new Error('严格字幕缺少批准方案')
+  if (strict && !strictPolicy) throw new Error('严格字幕需要链级对齐策略')
   ctx.log(`字幕切句输入：${source.lines.length} 句台词（${source.text.length} 字符）`)
 
   // mode 判定：params.mode=fixed → 定长零 LLM；提供 voices → measured 实测对齐；params.mode 可强制 estimated
@@ -110,7 +116,7 @@ export async function subtitle(ctx: StepContext): Promise<StepResult> {
       throw new Error(`measured 字幕：voices 数量(${voiceIds.length}) 与台词句数(${source.lines.length}) 不一致（防错位）`)
     }
     const voices = await ctx.assetsOf(voiceIds)
-    const aligned = recipe ? strictVoicePlan(recipe.plan, voices, ctx.run.projectId) : null
+    const shifts = strictPolicy ? await strictPolicy.alignVoices(voices) : null
     const durationsMs: number[] = []
     let fallbackCount = 0
     for (let i = 0; i < voices.length; i++) {
@@ -126,12 +132,11 @@ export async function subtitle(ctx: StepContext): Promise<StepResult> {
       durationsMs.push(dMs)
     }
     timed = planMeasuredSrt(source.lines, durationsMs)
-    if (aligned) {
+    if (shifts) {
       timed = timed.map((cue) => {
         const lineId = cue.id.slice(0, cue.id.lastIndexOf('.'))
-        const line = aligned.lines.find((l) => l.lineId === lineId)
-        if (!line) throw new Error('字幕台词 ID 不在批准方案中')
-        const shift = Math.round((line.timelineStart - line.speechStart) * 1000)
+        const shift = shifts.get(lineId)
+        if (shift === undefined) throw new Error('字幕台词 ID 不在批准方案中')
         return { ...cue, start_ms: cue.start_ms + shift, end_ms: cue.end_ms + shift }
       })
     }

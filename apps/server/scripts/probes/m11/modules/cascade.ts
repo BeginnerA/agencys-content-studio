@@ -120,6 +120,7 @@ export async function sectionCascade(ctx: M11Ctx): Promise<void> {
         .values({
           projectId: pid,
           templateKey,
+          chainKind: templateKey === 'easy-video' ? 'easy' : 'route',
           templateSnapshot: snapOf(templateKey),
           status,
           input: JSON.stringify({ episode_number: 1 }),

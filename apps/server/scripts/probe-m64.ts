@@ -338,7 +338,7 @@ async function main(): Promise<void> {
       await db.insert(creationSessions).values({ projectId: proj, requestKey: key, status: 'started', planRevision: 0, runHistory: '[]', agentMode: 1, createdAt: t, updatedAt: t })
       const [sess] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key))
       const snapshot = loadTemplate('photo-montage')
-      const [run] = await db.insert(pipelineRuns).values({ projectId: proj, templateKey: 'photo-montage', templateSnapshot: JSON.stringify(snapshot), status: 'waiting_input', currentStepKey: 'compose', input: '{}', createdAt: t, updatedAt: t }).returning()
+      const [run] = await db.insert(pipelineRuns).values({ projectId: proj, templateKey: 'photo-montage', chainKind: 'route', templateSnapshot: JSON.stringify(snapshot), status: 'waiting_input', currentStepKey: 'compose', input: '{}', createdAt: t, updatedAt: t }).returning()
       // 种一张本步骤产出图（假 relPath，readable=false 仅影响 available 标记，不影响资产解析）：验证 review.artifacts 就地透出挂起步的输出资产
       const [gateAsset] = await db.insert(assets).values({ projectId: proj, runId: run!.id, kind: 'image', purpose: 'shot_image', name: '定妆照·小小杨', relPath: `probe/m64-gate-${t}.png`, createdAt: t, updatedAt: t }).returning()
       await db.insert(pipelineSteps).values({ runId: run!.id, seq: 0, stepKey: 'compose', actionKey: 'ffmpeg_merge', title: '素材混剪合成成片', status: 'waiting_input', output: JSON.stringify({ asset_ids: [gateAsset!.id] }), createdAt: t, updatedAt: t })

@@ -262,6 +262,7 @@ async function main(): Promise<void> {
         id: 990001,
         projectId: 990001,
         templateKey: 'probe-m14-ctx',
+        chainKind: 'route',
         status: 'queued',
         currentStepKey: null,
         input: JSON.stringify(input),

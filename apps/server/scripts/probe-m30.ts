@@ -260,7 +260,11 @@ async function main(): Promise<void> {
       const { eq } = await import('drizzle-orm')
       const { loadTemplate } = await import('../src/pipeline/loader')
       const { createStepContext } = await import('../src/pipeline/context')
-      const { subtitle } = await import('../src/pipeline/actions/subtitle')
+      const { bootstrapActions } = await import('../src/bootstrap-actions')
+      bootstrapActions()
+      const { getAction } = await import('../src/pipeline/action-registry')
+      const { actionChainOf } = await import('../src/pipeline/chain')
+      check(getAction('subtitle', 'easy') !== getAction('subtitle'), '严格媒体探针按 easy 链取得产品字幕实现')
       const { ffmpegMerge, buildComposeArgs } = await import('../src/pipeline/actions/ffmpeg-merge')
       const { recipeOf } = await import('../src/services/creation-chat/recipe')
       const { assertStrictOutput } = await import('../src/pipeline/actions/ffmpeg-merge/strict')
@@ -299,7 +303,7 @@ async function main(): Promise<void> {
         const stepId = await makeStep(run.id, 'captions', 'subtitle', 900)
         const step = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, stepId)))[0]!
         const ctx = await createStepContext({ run, step, template: tmpl, def: defCap, input: { lines: [linesSrcId], voices }, projectSettings: {} })
-        const res = await subtitle(ctx)
+        const res = await getAction('subtitle', actionChainOf(run))(ctx)
         return res.assetIds[0]!
       }
       const runMerge = async (run: typeof pipelineRuns.$inferSelect, mode: 'dynamic' | 'slideshow', voices: number[], shots: number[], srtId: number, shotsSrcId: number): Promise<number> => {

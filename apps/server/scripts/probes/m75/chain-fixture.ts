@@ -109,7 +109,7 @@ export async function insertOrphanDerivedRun(src: { id: number; projectId: numbe
   const now = Date.now()
   const [run] = await db
     .insert(pipelineRuns)
-    .values({ projectId: src.projectId, templateKey: src.templateKey, status: 'waiting_input', input: '{}', resumedFromRunId: src.id, createdAt: now, updatedAt: now })
+    .values({ projectId: src.projectId, templateKey: src.templateKey, chainKind: 'route', status: 'waiting_input', input: '{}', resumedFromRunId: src.id, createdAt: now, updatedAt: now })
     .returning()
   return run!.id
 }

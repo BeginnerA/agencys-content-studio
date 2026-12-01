@@ -305,7 +305,7 @@ export async function seedResumeRun(story: Awaited<ReturnType<typeof seedStory>>
   const { pipelineRuns } = await import('../../../src/db/schema')
   const { loadTemplate } = await import('../../../src/pipeline/loader')
   const templateKey = opts.template ?? 'm70-fixture-episode'
-  const [run] = await db.insert(pipelineRuns).values({ projectId: story.projectId, templateKey,
+  const [run] = await db.insert(pipelineRuns).values({ projectId: story.projectId, templateKey, chainKind: 'route',
     templateSnapshot: opts.snapshot === false ? null : JSON.stringify(loadTemplate(templateKey)),
     input: JSON.stringify(input), status: 'failed', createdAt: 1, updatedAt: 1 }).returning()
   return run!.id

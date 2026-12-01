@@ -1,20 +1,12 @@
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, genTasks, pipelineSteps, type Asset, type GenTask, type PipelineRun, type PipelineStep } from '../../db/schema'
-import { WORKBENCH_ACTIONS, getRunOrThrow, getStepOrThrow, outputIdsOf, reuseByShotOf, sameIds, selectedMapOf, shotIdOfAsset, type ShotSpec } from './helpers'
+import { WORKBENCH_ACTIONS, getRunOrThrow, getStepOrThrow, outputIdsOf, reuseByShotOf, sameIds, selectedMapOf, shotIdOfAsset, shotDurationSec, type ShotSpec } from './helpers'
 import { isCreationTemplate } from '../creation-chat/recipe'
 import { checkRepairable, isGateReviewStep, resolveStoryboardSource } from './inspect'
 import { derivedReuseByShot } from './reuse-candidates'
 
-/** 分镜时长双口径读取：duration 优先，回退 duration_sec（LLM 原始分镜字段）；非法值 → null */
-export function shotDurationSec(shot: object): number | null {
-  const o = shot as { duration?: unknown; duration_sec?: unknown }
-  for (const key of ['duration', 'duration_sec'] as const) {
-    const v = o[key]
-    if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v
-  }
-  return null
-}
+export { shotDurationSec } from './helpers'
 
 export interface BoardVersion {
   id: number

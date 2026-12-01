@@ -197,3 +197,13 @@ export function reviewNoteOf(
       note && (shots.size === 0 || shots.has(shotId)) ? `${prompt}\n审阅修改意见：${note}` : prompt,
   }
 }
+
+/** 分镜时长双口径读取：duration 优先，回退 duration_sec（LLM 原始分镜字段）；非法值 → null */
+export function shotDurationSec(shot: object): number | null {
+  const o = shot as { duration?: unknown; duration_sec?: unknown }
+  for (const key of ['duration', 'duration_sec'] as const) {
+    const v = o[key]
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v
+  }
+  return null
+}

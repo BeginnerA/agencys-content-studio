@@ -209,7 +209,7 @@ async function main(): Promise<void> {
         return (
           await db
             .insert(pipelineRuns)
-            .values({ projectId: pid, templateKey: 'probe-m27-ingest', status: 'completed', input: '{}', workflowId, workflowSeq: seq, createdAt: t, updatedAt: t })
+            .values({ projectId: pid, templateKey: 'probe-m27-ingest', chainKind: 'route', status: 'completed', input: '{}', workflowId, workflowSeq: seq, createdAt: t, updatedAt: t })
             .returning()
         )[0]!
       }
@@ -330,7 +330,7 @@ async function main(): Promise<void> {
         return (
           await db
             .insert(pipelineRuns)
-            .values({ projectId: pid, templateKey: 'probe-m27-ingest', status: 'completed', input: '{}', workflowId, workflowSeq: seq, createdAt: t, updatedAt: t })
+            .values({ projectId: pid, templateKey: 'probe-m27-ingest', chainKind: 'route', status: 'completed', input: '{}', workflowId, workflowSeq: seq, createdAt: t, updatedAt: t })
             .returning()
         )[0]!
       }

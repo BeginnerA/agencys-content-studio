@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../db'
 import { genTasks, pipelineRuns, pipelineSteps, projects, assets, creationSessions, qualityScores, type PipelineRun } from '../db/schema'
 import { engine, recoverInterruptedState, refreshGlobalConcurrency } from '../pipeline/engine'
+import { isEasyChainRun } from '../pipeline/chain'
 import { templateForRun } from '../pipeline/loader'
 import { createRunRow, InvalidRunInputError } from '../services/run-create'
 import { ContinuityError, type Approval } from '../services/continuity/contract'
@@ -11,7 +12,7 @@ import { prepareContinuityResume, previewContinuityResume,
 import { checkBudget } from '../services/budget'
 import { loadBgmAsset } from '../services/compose-config'
 import { randomUUID } from 'node:crypto'
-import { describeRunConfigDrift, isAmbiguousSubmitted, isCreationTemplate, recipeOf, remainingUnpriced } from '../services/creation-chat/recipe'
+import { describeRunConfigDrift, isAmbiguousSubmitted, recipeOf, remainingUnpriced } from '../services/creation-chat/recipe'
 import { activatePausedWorkflow, adoptDerivedRun, findAdoptableOrphan, findCreationSessionForRun,
   isCreationChatRun, rebindCreationSession } from '../services/creation-chat/run-link'
 import { retryCreation } from '../services/creation-chat/execution'
@@ -283,10 +284,11 @@ runsRoutes.post('/runs/:id/resume', h(async (c) => {
   const rawBody = await c.req.text()
   // confirm_ambiguous / accept_config_drift / accept_unpriced 对 easy 委派与通用链续跑同义：解析一次，避免 Body 二次读取
   const { confirmAmbiguous, acceptConfigDrift, acceptUnpriced } = parseResumeFlags(rawBody)
-  // 轻松创作批准链（easy-* 内部模板）：不在专业端走朴素 generic resume（其迁移会把已拿到外部 taskId 的在途任务
-  // 归零重投=重复计费风险），而委派会话恢复真源 retryCreation（有 taskId 者仅恢复查询、有产物者复用缓存、
-  // 仅拦「受理状态不明」）。存在受理状态不明任务时 retryCreation 抛 needs_verification(409) → 引导回会话核验。
-  if (isCreationTemplate(src.templateKey)) {
+  // 按显式链标记判定；存量 NULL 必须先由启动回填冻结身份。轻松创作批准链不在专业端走朴素 generic resume：
+  // 迁移会把已拿到外部 taskId 的在途任务归零重投，造成重复计费风险，故委派会话恢复真源 retryCreation
+  //（有 taskId 者仅恢复查询、有产物者复用缓存、仅拦「受理状态不明」）。
+  // 存在受理状态不明任务时 retryCreation 抛 needs_verification(409) → 引导回会话核验。
+  if (isEasyChainRun(src)) {
     const sess = await db
       .select()
       .from(creationSessions)

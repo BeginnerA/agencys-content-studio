@@ -360,7 +360,7 @@ export async function run(ctx: M19Ctx): Promise<void> {
       const runC = (
         await db
           .insert(pipelineRuns)
-          .values({ projectId: pidC, templateKey: 'mengbao-episode', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 })
+          .values({ projectId: pidC, templateKey: 'mengbao-episode', chainKind: 'route', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 })
           .returning()
       )[0]!
       const stepC = (

@@ -47,7 +47,7 @@ export async function runGateReject(checker: Checker): Promise<void> {
   ]
   const [shotsAsset] = await importFiles(projectId, [{ name: `gate-shots-${now}.json`, data: new TextEncoder().encode(JSON.stringify(shots)) }], { purpose: 'storyboard' })
 
-  const [run] = await db.insert(pipelineRuns).values({ projectId, templateKey: 'series-setup', input: '{}', createdAt: now, updatedAt: now }).returning()
+  const [run] = await db.insert(pipelineRuns).values({ projectId, templateKey: 'series-setup', chainKind: 'route', input: '{}', createdAt: now, updatedAt: now }).returning()
   const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 0, stepKey: 'gen_refs', actionKey: 'ai_image', title: '定妆照生成', createdAt: now, updatedAt: now }).returning()
 
   // 上一轮已生成的三张定妆照（执行历史）：任务 succeeded + 产物归任务
@@ -226,7 +226,7 @@ export async function runGateReject(checker: Checker): Promise<void> {
     { id: '夜啼怪', image_prompt: '夜啼怪正面定妆照' },
   ]
   const [cShotsAsset] = await importFiles(sessionProjectId, [{ name: `cgate-shots-${now}.json`, data: new TextEncoder().encode(JSON.stringify(cShots)) }], { purpose: 'storyboard' })
-  const [cRun] = await db.insert(pipelineRuns).values({ projectId: sessionProjectId, templateKey: 'series-setup', input: '{}', createdAt: now, updatedAt: now }).returning()
+  const [cRun] = await db.insert(pipelineRuns).values({ projectId: sessionProjectId, templateKey: 'series-setup', chainKind: 'route', input: '{}', createdAt: now, updatedAt: now }).returning()
   const [cStep] = await db.insert(pipelineSteps).values({ runId: cRun!.id, seq: 0, stepKey: 'gen_refs', actionKey: 'ai_image', title: '定妆照生成', createdAt: now, updatedAt: now }).returning()
   const cDoneIds: number[] = []
   for (const shot of cShots) {

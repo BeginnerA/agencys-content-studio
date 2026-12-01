@@ -86,6 +86,7 @@ export function createSeedKit(deps: SeedDeps) {
         .values({
           projectId: pid,
           templateKey: 'mengbao-episode',
+          chainKind: 'route',
           status: 'completed',
           input: '{}',
           startedAt: T0,

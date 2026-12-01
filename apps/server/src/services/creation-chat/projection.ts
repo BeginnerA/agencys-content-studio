@@ -5,7 +5,8 @@ import { assets, type CreationSession, type PipelineRun, type pipelineSteps, typ
 import { absPathOf } from '../storage'
 import { readComposeConfig } from '../compose-config'
 import { creationPlanSchema } from './contract'
-import { describeRunConfigDrift, isEasyChainRun, recipeSchema, remainingUnpriced, type ResumeConfigDrift } from './recipe'
+import { isEasyChainRun } from '../../pipeline/chain'
+import { describeRunConfigDrift, recipeSchema, remainingUnpriced, type ResumeConfigDrift } from './recipe'
 
 type Asset = typeof assets.$inferSelect
 type Step = typeof pipelineSteps.$inferSelect

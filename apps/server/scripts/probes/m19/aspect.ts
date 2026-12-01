@@ -19,6 +19,7 @@ export async function run(ctx: M19Ctx): Promise<void> {
         .values({
           projectId: pid,
           templateKey: 'mengbao-episode',
+          chainKind: 'route',
           status: 'completed',
           input: JSON.stringify({ episode_number: 7 }),
           createdAt: T0,

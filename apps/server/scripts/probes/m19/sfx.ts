@@ -22,7 +22,7 @@ export async function run(ctx: M19Ctx): Promise<void> {
     const runSfx = (
       await db
         .insert(pipelineRuns)
-        .values({ projectId: pid, templateKey: 'mengbao-episode', status: 'completed', input: '{}', createdAt: T0, updatedAt: T0 })
+        .values({ projectId: pid, templateKey: 'mengbao-episode', chainKind: 'route', status: 'completed', input: '{}', createdAt: T0, updatedAt: T0 })
         .returning()
     )[0]!
 

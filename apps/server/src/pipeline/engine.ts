@@ -14,6 +14,7 @@ import { createLogger } from '../logger'
 import { emitStudioEvent } from '../services/events'
 import { writeTextAsset } from '../services/storage'
 import { currentGlobalMax, refreshGlobalConcurrency } from './concurrency'
+import { actionChainOf } from './chain'
 import { getAction } from './actions'
 import { createStepContext } from './context'
 import { stepDeps } from './dag'
@@ -542,7 +543,7 @@ class PipelineEngine {
       })
 
       const ctx = await createStepContext({ run, step, template, def, input, projectSettings })
-      const action = getAction(def.action)
+      const action = getAction(def.action, actionChainOf(run))
       const result: StepResult = await action(ctx)
 
       // 动作执行期间可能收到取消（cancelRun 已置 run/steps 为 cancelled）：动作不可中断，

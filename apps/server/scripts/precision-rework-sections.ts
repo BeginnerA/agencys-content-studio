@@ -81,7 +81,7 @@ export async function createFixtureTools(projectId = 92) {
   const srcSha = api.sha256Text(sourceText)
   const now = Date.now()
   const mkRun = async (status: string): Promise<number> => {
-    const rows = await db.insert(pipelineRuns).values({ projectId, templateKey: 'probe-rework', status, input: '{}', createdAt: now, updatedAt: now }).returning()
+    const rows = await db.insert(pipelineRuns).values({ projectId, templateKey: 'probe-rework', chainKind: 'route', status, input: '{}', createdAt: now, updatedAt: now }).returning()
     return rows[0]!.id
   }
   /** 健康夹具：captions(succeeded)+compose(succeeded,output=[成片])+成片带有效字幕快照+源字幕行 */

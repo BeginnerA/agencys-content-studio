@@ -29,7 +29,7 @@ export async function probeDialogueEngine({ check }: Checker): Promise<void> {
         const template = structuredClone(loadTemplate(key))
         template.key = 'm44-offline-engine'
         template.steps = template.steps.map((s) => ({ ...s, action: 'literal', batch: undefined, inputs: {}, params: { payload: s.key } }))
-        const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: template.key,
+        const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: template.key, chainKind: 'route',
           templateSnapshot: JSON.stringify(template), input: JSON.stringify({ i2v, motion: true }), status: 'queued', createdAt: now, updatedAt: now }).returning()
         const id = run!.id
         engine.startRun(id)

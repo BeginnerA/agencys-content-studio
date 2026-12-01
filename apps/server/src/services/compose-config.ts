@@ -17,7 +17,7 @@ import { db } from '../db'
 import { assets, pipelineRuns, type Asset, type PipelineRun } from '../db/schema'
 import { WorkbenchError } from './shot'
 import { mergeBrand, normalizeBrandPatch, type BrandConfig } from './brand-config'
-import { isEasyChainRun } from './creation-chat/recipe'
+import { isEasyChainRun } from '../pipeline/chain'
 import {
   absPathOf,
   ensureProjectDirs,

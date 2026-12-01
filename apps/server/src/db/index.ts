@@ -504,7 +504,7 @@ async function ensureSchemaColumns(): Promise<void> {
     }
   }
 
-  // pipeline_runs +1 可空列（chain_kind：运行链种类显式标记；存量行 NULL = 回退旧的可见性判定）
+  // pipeline_runs +1 可空列（chain_kind：运行链种类显式标记；存量 NULL 在启动时按持久创作证据回填）
   if (!has.has('chain_kind')) {
     try {
       await sqlite.execute('ALTER TABLE pipeline_runs ADD COLUMN chain_kind text')

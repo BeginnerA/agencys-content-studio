@@ -58,7 +58,7 @@ async function buildRunScene(name: string, runStatus: string) {
   const now = Date.now()
   const [project] = await db.insert(projects).values({ name, createdAt: now, updatedAt: now }).returning()
   const [run] = await db.insert(pipelineRuns).values({
-    projectId: project!.id, templateKey: 'quick-video', input: JSON.stringify({ idea: '探针创意' }),
+    projectId: project!.id, templateKey: 'quick-video', chainKind: 'route', input: JSON.stringify({ idea: '探针创意' }),
     status: runStatus, templateSnapshot: JSON.stringify(loadTemplate('quick-video')), createdAt: now, updatedAt: now,
   } as never).returning()
   const stepA = (await db.insert(pipelineSteps).values({

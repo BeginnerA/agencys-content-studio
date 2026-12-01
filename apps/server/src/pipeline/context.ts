@@ -6,17 +6,10 @@ import { eq, inArray } from 'drizzle-orm'
 import { RUN_LOGS_DIR } from '../env'
 import { emitStudioEvent } from '../services/events'
 import { readRunParams } from '../services/run-params'
-import { frozenSettings } from '../services/creation-chat/recipe'
 import { absPathOf, readTextAsset } from '../services/storage'
+import { actionChainOf } from './chain'
+import { resolveRunSettings, type RunSettings } from './run-settings'
 import type { Template, TemplateStepDef } from './types'
-
-export interface RunSettings {
-  /** 模板 defaults 与 project.settings 合并后的参数（action 参数解析用） */
-  llm?: Record<string, unknown>
-  image?: Record<string, unknown>
-  video?: Record<string, unknown>
-  audio?: Record<string, unknown>
-}
 
 export interface StepContext {
   run: PipelineRun
@@ -53,12 +46,13 @@ export async function createStepContext(opts: {
   const { run, step, template, def, input } = opts
   // 集级参数覆盖（run.input._params，启动时快照）：无键时合并结果与旧行为逐字等价
   const runParams = readRunParams(run.input)
-  const settings: RunSettings = await frozenSettings(run, def.action) ?? {
+  const defaults: RunSettings = {
     llm: { ...((template.defaults?.llm as Record<string, unknown>) ?? {}), ...((opts.projectSettings?.llm as Record<string, unknown>) ?? {}), ...(runParams.llm ?? {}) },
     image: { ...((template.defaults?.image as Record<string, unknown>) ?? {}), ...((opts.projectSettings?.image as Record<string, unknown>) ?? {}), ...(runParams.image ?? {}) },
     video: { ...((template.defaults?.video as Record<string, unknown>) ?? {}), ...((opts.projectSettings?.video as Record<string, unknown>) ?? {}), ...(runParams.video ?? {}) },
     audio: { ...((template.defaults?.audio as Record<string, unknown>) ?? {}), ...((opts.projectSettings?.audio as Record<string, unknown>) ?? {}), ...(runParams.audio ?? {}) },
   }
+  const settings = await resolveRunSettings(actionChainOf(run), run, def.action, defaults) ?? defaults
 
   const log = (chunk: string): void => {
     const seq = ++seqCounter

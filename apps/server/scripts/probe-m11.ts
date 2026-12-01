@@ -132,6 +132,7 @@ async function main(): Promise<void> {
         .values({
           projectId: pid,
           templateKey: 'mengbao-episode',
+          chainKind: 'route',
           status: 'completed',
           input: JSON.stringify({ episode_number: 7, with_voice: true }),
           currentStepKey: 'compose_video',

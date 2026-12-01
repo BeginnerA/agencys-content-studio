@@ -18,7 +18,7 @@ import { assertWorkflowApprovalTarget, workflowContinuityEnabled } from './conti
 import { ContinuityError, type Approval } from './continuity/contract'
 import { excludeReservedPurpose } from './continuity/reserved'
 import { emitStudioEvent } from './events'
-import { createRunRow } from './run-create'
+import { createRunRow, type CreateRunParams } from './run-create'
 import { readTextAsset } from './storage'
 import { assetInput, safeRecordExecSnapshot, type ExecInputSpec } from './provenance'
 
@@ -578,6 +578,8 @@ async function advanceToNextSegment(run: PipelineRun, wf: Workflow, workflowId: 
     input: runInputs,
     workflowId,
     workflowSeq: seq + 1,
+    // DB 列为 text，写入侧契约收窄为 easy/route/NULL；此处原值透传，保留显式链身份。
+    chainKind: run.chainKind as CreateRunParams['chainKind'],
     continuityApproval: approval,
   })
   engine.startRun(newRun.id)

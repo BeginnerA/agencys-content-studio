@@ -224,7 +224,7 @@ async function runScenarioBody(checker: Checker) {
   await t('13.1 未开启控制组：with_continuity=false 走普通路径，零连续性登记', async () => {
     const f = await seedStory()
     const template = loadTemplate('m70-fixture-episode')
-    const [run] = await db.insert(pipelineRuns).values({ projectId: f.projectId, templateKey: template.key,
+    const [run] = await db.insert(pipelineRuns).values({ projectId: f.projectId, templateKey: template.key, chainKind: 'route',
       templateSnapshot: JSON.stringify(template), input: JSON.stringify({ brief: '无连续性控制组', episode_number: 3, with_continuity: false }),
       status: 'running', createdAt: 1, updatedAt: 1 }).returning()
     const def = template.steps[0]!

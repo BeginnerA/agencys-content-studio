@@ -62,7 +62,7 @@ export async function runRefCaps(checker: Checker): Promise<void> {
     { id: 's2', characters: ['乙'], image_prompt: '乙特写', motion_prompt: '缓推' },
   ]
 
-  const [run] = await db.insert(pipelineRuns).values({ projectId, templateKey: 'mengbao-episode', input: '{}', createdAt: now, updatedAt: now }).returning()
+  const [run] = await db.insert(pipelineRuns).values({ projectId, templateKey: 'mengbao-episode', chainKind: 'route', input: '{}', createdAt: now, updatedAt: now }).returning()
   const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 0, stepKey: 'frames', actionKey: 'ai_image', createdAt: now, updatedAt: now }).returning()
 
   // 分镜以真实文本资产落盘：动作按 inputs.shots 取资产 id 再读文，执行快照也复用同一资产

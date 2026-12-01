@@ -140,7 +140,8 @@ async function main(): Promise<void> {
       const { eq } = await import('drizzle-orm')
       const { loadTemplate, listTemplates } = await import('../src/pipeline/loader')
       const { hashJson } = await import('../src/hash')
-      const { isCreationTemplate, isEasyChainRun, recipeOf, assertRecipeSources } = await import('../src/services/creation-chat/recipe')
+      const { isCreationTemplate, recipeOf, assertRecipeSources } = await import('../src/services/creation-chat/recipe')
+      const { isEasyChainRun } = await import('../src/pipeline/chain')
       const { confirmCreation, retryCreation } = await import('../src/services/creation-chat/execution')
       const engine = await import('../src/pipeline/engine')
       const origStart = engine.engine.startRun.bind(engine.engine)
@@ -179,12 +180,19 @@ async function main(): Promise<void> {
         const sB = (await db.select().from(creationSessions).where(eq(creationSessions.id, b.sessionId)))[0]!
         const runB = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, (await confirmCreation(b.sessionId, { planRevision: sB.planRevision, planHash: sB.planHash, idempotencyKey: 'm42revB0001', acceptUnpriced: false })).runId)))[0]!
         check(runB.templateKey === 'easy-video' && recipeOf(runB)!.templateHash === hashJson(loadTemplate('easy-video')), '未勾选审阅 → 仍用原模板与原哈希（默认行为零回归）')
-        // 运行链模式判别已改为读 run 显式标记 chainKind（不再靠模板名反推）：标记优先，无标记（存量 run）才回退可见性判定
+        // 运行链模式只认显式标记；存量 NULL 由启动回填冻结，未回填不得按实时模板猜链。
         check(isEasyChainRun({ templateKey: 'easy-video', chainKind: 'easy' }) === true, 'chainKind=easy → 判为批准链（标记优先）')
         check(isEasyChainRun({ templateKey: 'easy-video', chainKind: 'route' }) === false, 'chainKind=route → 即使模板名是 easy-* 也判为非批准链（标记压过模板名）')
-        check(isEasyChainRun({ templateKey: 'easy-video', chainKind: null }) === true, 'chainKind=NULL（存量 run）→ 回退可见性判定为批准链（零回归）')
-        check(isEasyChainRun({ templateKey: 'quick-video', chainKind: null }) === false, 'chainKind=NULL + 专业模板 → 回退判定为非批准链')
-        check(recipeOf({ ...runB, chainKind: 'route' }) === null && recipeOf({ ...runB, chainKind: null, templateKey: 'quick-video' }) === null, '非批准链 run（route 标记 / 无标记且专业模板）不解析 recipe（不越界接管专业 run）')
+        let nullEasy = false
+        try { isEasyChainRun({ templateKey: 'easy-video', chainKind: null }) } catch { nullEasy = true }
+        check(nullEasy, 'chainKind=NULL 的未回填 run 必须抛错，不得按实时可见性判为批准链')
+        let nullPro = false
+        try { isEasyChainRun({ templateKey: 'quick-video', chainKind: null }) } catch { nullPro = true }
+        check(nullPro, 'chainKind=NULL 的专业模板 run 同样不得静默降级为通用链')
+        check(recipeOf({ ...runB, chainKind: 'route' }) === null, 'route run 不解析 recipe（不越界接管专业 run）')
+        let nullRecipe = false
+        try { recipeOf({ ...runB, chainKind: null, templateKey: 'quick-video' }) } catch { nullRecipe = true }
+        check(nullRecipe, '未回填 NULL run 连 recipe 投影也不得按实时模板猜链')
         check(recipeOf({ ...runB, chainKind: 'easy', templateKey: 'ghost' }) !== null, '批准链标记优先：chainKind=easy 即解析 recipe、即便模板名被改成非 easy-*（证明运行模式不再依赖模板名）')
 
         // —— 恢复路径：变体按自身键通过；哈希与原模板互换必须被拦 ——
@@ -437,7 +445,7 @@ async function main(): Promise<void> {
         const projectId = await mkProject('m42-cand')
         ensureProjectDirs(projectId)
         const sb = await writeTextAsset(projectId, { name: '已批准分镜.json', purpose: 'storyboard', format: 'storyboard-json', content: JSON.stringify(plan.shots), params: {} })
-        const [run] = await db.insert(pipelineRuns).values({ projectId, templateKey: 'easy-video', status: 'completed', input: JSON.stringify({ shots: [sb.id] }), createdAt: Date.now(), updatedAt: Date.now() }).returning()
+        const [run] = await db.insert(pipelineRuns).values({ projectId, templateKey: 'easy-video', chainKind: 'easy', status: 'completed', input: JSON.stringify({ shots: [sb.id] }), createdAt: Date.now(), updatedAt: Date.now() }).returning()
         const runId = run!.id
         const defs: Array<[string, string]> = [['voice', 'tts'], ['captions', 'subtitle'], ['images', 'ai_image'], ['frames', 'ai_image'], ['motion', 'ai_video'], ['compose', 'ffmpeg_merge']]
         const stepRows = await db.insert(pipelineSteps).values(defs.map(([key, action], i) => ({

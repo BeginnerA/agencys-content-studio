@@ -261,6 +261,7 @@ async function main(): Promise<void> {
           .values({
             projectId: proj.id,
             templateKey: 'probe-m3-memory',
+            chainKind: 'route',
             status: 'queued',
             input: JSON.stringify({ topic: '写作风格偏好', brief }),
             templateSnapshot: JSON.stringify(loadTemplate('probe-m3-memory')),
@@ -431,6 +432,7 @@ async function main(): Promise<void> {
           .values({
             projectId: proj.id,
             templateKey: 'probe-m3-character',
+            chainKind: 'route',
             status: 'queued',
             input: JSON.stringify({ brief: '萌宝镖客第 1 集：角色档案同步' }),
             templateSnapshot: JSON.stringify(loadTemplate('probe-m3-character')),

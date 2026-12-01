@@ -55,7 +55,7 @@ export const pipelineRuns = sqliteTable(
     workflowId: integer('workflow_id'), // 归属编排链
     workflowSeq: integer('workflow_seq'), // 链内段序
     resumedFromRunId: integer('resumed_from_run_id'), // 断点续跑派生自哪个源 run
-    chainKind: text('chain_kind'), // 运行链种类：'easy'=轻松创作链 | 'route'=对话调度链 | NULL=非对话来源或存量 run
+    chainKind: text('chain_kind'), // 运行链种类：'easy'=轻松创作链 | 'route'=通用链 | NULL=仅迁移前存量，启动时回填
   },
   (t) => [
     index('idx_runs_project').on(t.projectId),

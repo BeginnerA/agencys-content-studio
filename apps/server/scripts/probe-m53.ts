@@ -241,7 +241,7 @@ await runSections({
       const startRun = async (input: Record<string, unknown>): Promise<number> => {
         const now = Date.now()
         const [run] = await db.insert(pipelineRuns).values({
-          projectId: pid, templateKey: 'photo-montage', templateSnapshot: JSON.stringify(loadTemplate('photo-montage')),
+          projectId: pid, templateKey: 'photo-montage', chainKind: 'route', templateSnapshot: JSON.stringify(loadTemplate('photo-montage')),
           status: 'queued', input: JSON.stringify(input), createdAt: now, updatedAt: now,
         } as never).returning()
         engine.startRun(run!.id)

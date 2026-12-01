@@ -151,7 +151,7 @@ async function main(): Promise<void> {
         chain: [{ templateKey: MONTAGE }, { templateKey: NOTE, inputSpec: { topic: { kind: 'text', value: '认领复核' } } }],
       })
       const [wf] = await db.insert(workflows).values({ projectId: proj, name: '崩溃残留链', status: 'active', autoAdvance: 0, segments: JSON.stringify([{ templateKey: MONTAGE }, { templateKey: NOTE }]), createdAt: t, updatedAt: t }).returning()
-      const [run] = await db.insert(pipelineRuns).values({ projectId: proj, templateKey: MONTAGE, status: 'queued', input: '{}', workflowId: wf!.id, workflowSeq: 0, createdAt: t, updatedAt: t }).returning()
+      const [run] = await db.insert(pipelineRuns).values({ projectId: proj, templateKey: MONTAGE, chainKind: 'route', status: 'queued', input: '{}', workflowId: wf!.id, workflowSeq: 0, createdAt: t, updatedAt: t }).returning()
       await db.update(creationSessions).set({ status: 'starting', workflowId: wf!.id, startKey: 'm65reconcileadopt' }).where(eq(creationSessions.id, sid))
       const before = startedIds.length
       await reconcileCreationSessions()
