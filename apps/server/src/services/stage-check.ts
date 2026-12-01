@@ -18,7 +18,6 @@ import { and, count, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { db } from '../db/index.js'
 import {
   assets,
-  characterConsistencyResults,
   characters,
   contentContinuityRecords,
   execSnapshots,
@@ -358,19 +357,34 @@ async function checkCharacterConsistency(
   runId: number,
   episodeIdx: number,
 ): Promise<QualityIssueInput[]> {
-  const rows = await db
-    .select({
-      entityId: characterConsistencyResults.entityId,
-      entityName: characters.name,
-      score: characterConsistencyResults.score,
-      assetTotal: characterConsistencyResults.assetTotal,
-      assetSampled: characterConsistencyResults.assetSampled,
-      note: characterConsistencyResults.note,
+  const conclusionRows = await db
+    .select({ targetId: qualityIssues.targetId, evidence: qualityIssues.evidence })
+    .from(qualityIssues)
+    .where(and(
+      eq(qualityIssues.runId, runId),
+      eq(qualityIssues.lifecycle, 'conclusion'),
+      eq(qualityIssues.checker, 'character.consistency'),
+    ))
+  const rows = conclusionRows
+    .map((row) => {
+      const evidence = JSON.parse(row.evidence) as {
+        entityId?: number
+        entityName?: string
+        score?: number | null
+        assetTotal?: number
+        assetSampled?: number
+        note?: string | null
+      }
+      return {
+        entityId: Number(row.targetId ?? evidence.entityId),
+        entityName: evidence.entityName ?? null,
+        score: evidence.score ?? null,
+        assetTotal: evidence.assetTotal ?? 0,
+        assetSampled: evidence.assetSampled ?? 0,
+        note: evidence.note ?? null,
+      }
     })
-    .from(characterConsistencyResults)
-    .leftJoin(characters, eq(characterConsistencyResults.entityId, characters.id))
-    .where(eq(characterConsistencyResults.runId, runId))
-    .orderBy(characterConsistencyResults.entityId)
+    .sort((a, b) => a.entityId - b.entityId)
 
   if (rows.length === 0) {
     return [{
@@ -681,6 +695,7 @@ export async function runStage(
         eq(qualityIssues.runId, runId),
         eq(qualityIssues.episodeIdx, episodeIdx),
         eq(qualityIssues.stage, stage),
+        eq(qualityIssues.lifecycle, 'measurement'),
       ),
     )
 

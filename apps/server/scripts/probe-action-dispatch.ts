@@ -350,9 +350,19 @@ async function main(): Promise<void> {
         const { subtitle } = await import(${JSON.stringify(moduleUrl('../src/pipeline/actions/subtitle.ts'))})
         const { strictSubtitle } = await import(${JSON.stringify(moduleUrl('../src/services/creation-chat/actions/strict-subtitle.ts'))})
         const { aiImage } = await import(${JSON.stringify(moduleUrl('../src/pipeline/actions/ai-image.ts'))})
+        const { aiVideo } = await import(${JSON.stringify(moduleUrl('../src/pipeline/actions/ai-video.ts'))})
+        const { ffmpegMerge } = await import(${JSON.stringify(moduleUrl('../src/pipeline/actions/ffmpeg-merge/index.ts'))})
         let creationImage
         try {
           creationImage = (await import(${JSON.stringify(moduleUrl('../src/services/creation-chat/actions/creation-image.ts'))})).creationImage
+        } catch { /* 产品实现尚未创建时保留其余身份断言，easy 身份单独失败 */ }
+        let creationVideo
+        try {
+          creationVideo = (await import(${JSON.stringify(moduleUrl('../src/services/creation-chat/actions/creation-video.ts'))})).creationVideo
+        } catch { /* 产品实现尚未创建时保留其余身份断言，easy 身份单独失败 */ }
+        let creationMerge
+        try {
+          creationMerge = (await import(${JSON.stringify(moduleUrl('../src/services/creation-chat/actions/creation-merge.ts'))})).creationMerge
         } catch { /* 产品实现尚未创建时保留其余身份断言，easy 身份单独失败 */ }
         console.log(JSON.stringify({
           defaultTts: getAction('tts') === tts,
@@ -361,6 +371,10 @@ async function main(): Promise<void> {
           easySubtitle: getAction('subtitle', 'easy') === strictSubtitle,
           defaultAiImage: getAction('ai_image') === aiImage,
           easyAiImage: getAction('ai_image', 'easy') === creationImage,
+          defaultAiVideo: getAction('ai_video') === aiVideo,
+          easyAiVideo: getAction('ai_video', 'easy') === creationVideo,
+          defaultFfmpegMerge: getAction('ffmpeg_merge') === ffmpegMerge,
+          easyFfmpegMerge: getAction('ffmpeg_merge', 'easy') === creationMerge,
         }))
       `,
     ], {
@@ -369,7 +383,7 @@ async function main(): Promise<void> {
       encoding: 'utf8',
       timeout: 30000,
     })
-    let bootstrapIdentities = { defaultTts: false, easyTts: false, defaultSubtitle: false, easySubtitle: false, defaultAiImage: false, easyAiImage: false }
+    let bootstrapIdentities = { defaultTts: false, easyTts: false, defaultSubtitle: false, easySubtitle: false, defaultAiImage: false, easyAiImage: false, defaultAiVideo: false, easyAiVideo: false, defaultFfmpegMerge: false, easyFfmpegMerge: false }
     try {
       bootstrapIdentities = JSON.parse(bootstrapCheck.stdout.trim().split(/\r?\n/).at(-1) ?? '{}') as typeof bootstrapIdentities
     } catch { /* 子进程无有效结果时身份断言均失败 */ }
@@ -399,6 +413,22 @@ async function main(): Promise<void> {
     check(
       bootstrapCheck.status === 0 && bootstrapIdentities.easyAiImage,
       '真实 bootstrapActions 注册 ai_image/easy 批准实现',
+    )
+    check(
+      bootstrapCheck.status === 0 && bootstrapIdentities.defaultAiVideo,
+      '真实 bootstrapActions 注册 ai_video 默认实现',
+    )
+    check(
+      bootstrapCheck.status === 0 && bootstrapIdentities.easyAiVideo,
+      '真实 bootstrapActions 注册 ai_video/easy 批准实现',
+    )
+    check(
+      bootstrapCheck.status === 0 && bootstrapIdentities.defaultFfmpegMerge,
+      '真实 bootstrapActions 注册 ffmpeg_merge 默认实现',
+    )
+    check(
+      bootstrapCheck.status === 0 && bootstrapIdentities.easyFfmpegMerge,
+      '真实 bootstrapActions 注册 ffmpeg_merge/easy 批准实现',
     )
 
     const { db, initDb } = await import('../src/db')

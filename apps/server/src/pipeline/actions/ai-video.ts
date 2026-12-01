@@ -10,7 +10,7 @@ import { probeMediaDuration } from '../../services/ffmpeg'
 import { absPathOf } from '../../services/storage'
 import { saveGeneratedMedia } from '../../services/net'
 import { emitStudioEvent } from '../../services/events'
-import { shotDurationSec } from '../../services/shot'
+import { shotDurationSec } from '../../services/shot/helpers'
 import { parseShotLines, planAudioDrivenShotDurations } from './ffmpeg-merge/align'
 import { lineIdOfVoiceAsset } from './ffmpeg-merge/segments'
 import { recordUsage } from '../../services/usage'
@@ -19,26 +19,11 @@ import type { StepContext } from '../context'
 import type { StepResult } from '../types'
 import { RunCancelledError } from '../types'
 import { runCancelled } from '../cancel'
-import { recipeOf, recipeFirstFrameId, isCreationTemplate } from '../../services/creation-chat/recipe'
 import { mediaFailure } from '../../services/provider-error'
 import { pinOf } from '../../services/endpoint-pin'
-import { compileDialogueShot, dialogueAudioOptions } from '../../services/creation-chat/dialogue'
-import { dialogueSource } from '../../services/creation-chat/dialogue-cache'
-import { inspectDialogueMedia } from '../../services/creation-chat/dialogue-media'
+import type { AiVideoApprovedPolicy, AiVideoPolicy, NativeAudioOptions, VideoShotSpec as ShotSpec } from './ai-video/types'
 
-interface ShotSpec {
-  id: string
-  image_prompt: string
-  duration?: number
-  /** 场景名（与场景库对齐）：命中 → 注入场景参考图（无首帧时） */
-  location?: string
-  /** 道具名列表（与道具库对齐）：命中 → 注入道具参考图（无首帧时） */
-  props?: string[]
-  /** 画布/模板直通首帧资产（优先于 gen_frames 索引）；正整数 */
-  first_frame_asset_id?: number
-  /** 画布/模板直通参考资产（与场景/道具收集合并，保序去重）；正整数 */
-  ref_asset_ids?: number[]
-}
+export type { AiVideoApprovedPolicy, AiVideoPolicy, NativeAudioOptions, VideoShotSpec } from './ai-video/types'
 
 const nowMs = (): number => Date.now()
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -67,6 +52,14 @@ const POLL_TIMEOUT_MS = 10 * 60_000
  * 设置后续跑即生效），failed 且内容有变化的任务归零重排队。
  */
 export async function aiVideo(ctx: StepContext): Promise<StepResult> {
+  return runAiVideo(ctx)
+}
+
+export async function runAiVideo(
+  ctx: StepContext,
+  policy: AiVideoPolicy = {},
+): Promise<StepResult> {
+  const approved = policy.approved
   const batch = ctx.def.batch ?? { field: 'shots', maxConcurrent: 2, retry: 1 }
   const field = batch.field ?? 'shots'
   const concurrency = Math.max(1, batch.maxConcurrent ?? 2)
@@ -135,13 +128,12 @@ export async function aiVideo(ctx: StepContext): Promise<StepResult> {
   // 首帧注入：gen_frames 产物按 params.shotId 建索引；能力判定入队前 resolve 一次
   const frameIds = ctx.assetIdsOf('first_frame')
   const frameIndex = await buildFirstFrameIndex(frameIds)
-  const recipe = recipeOf(ctx.run)
-  const audioOptions = recipe?.plan.performance === 'dialogue' ? dialogueAudioOptions(provider!, model!) : null
-  if (audioOptions && (voiceIds.length || JSON.stringify(shots) !== JSON.stringify(recipe!.plan.shots))) throw new Error('对白视频输入必须与批准分镜一致且不能混入 TTS')
-  const frameCap = recipe ? getVideoAdapter(provider!).firstFrame ?? 'none' : await videoFirstFrameCapability(provider)
+  const audioOptions = approved?.audioOptions(provider, model) ?? null
+  approved?.assertInputs(shots, voiceIds)
+  const frameCap = approved ? getVideoAdapter(provider!).firstFrame ?? 'none' : await videoFirstFrameCapability(provider)
   // 首帧参考覆盖：用户上传 first_frame ref 优先于 gen_frames 产物；本镜“有首帧”= 分镜直传/ref/gen_frames 任一
-  const shotHasFirstFrame = (s: ShotSpec): boolean => shotFirstFrameOf(s) !== null || recipeFirstFrameId(recipe, s.id) !== null || frameIndex.has(s.id)
-  if (recipe?.videoMode === 'i2v' && (frameCap === 'none' || shots.some((s) => !shotHasFirstFrame(s)))) {
+  const shotHasFirstFrame = (s: ShotSpec): boolean => shotFirstFrameOf(s) !== null || (approved?.firstFrameAssetId(s.id) ?? null) !== null || frameIndex.has(s.id)
+  if (approved?.i2v && (frameCap === 'none' || shots.some((s) => !shotHasFirstFrame(s)))) {
     throw new Error('已批准图生视频方案首帧不可用，禁止降级文生视频')
   }
   const uriCache = new Map<number, string>()
@@ -157,7 +149,7 @@ export async function aiVideo(ctx: StepContext): Promise<StepResult> {
   // 场景/道具参考图：实体索引 + 能力判定（入队前 resolve 一次；首帧优先决策在执行期）
   const sceneIndex = await loadEntityIndex(ctx.run.projectId, 'scene')
   const propIndex = await loadEntityIndex(ctx.run.projectId, 'prop')
-  const refCap = recipe ? getVideoAdapter(provider!).referenceImages ?? 'none' : await videoReferenceCapability(provider)
+  const refCap = approved ? getVideoAdapter(provider!).referenceImages ?? 'none' : await videoReferenceCapability(provider)
   if (refCap === 'none' && shots.some((s) => collectSetRefAssetIds(s, sceneIndex, propIndex).length > 0)) {
     ctx.log('当前视频供应商不支持参考图注入（场景/道具参考图降级跳过）')
   }
@@ -178,15 +170,18 @@ export async function aiVideo(ctx: StepContext): Promise<StepResult> {
   }
 
   for (const shot of shots) {
-    const compiled = audioOptions ? compileDialogueShot(recipe!.plan, shot.id) : null
-    const promptText = compiled?.prompt ?? pickPromptText(shot as unknown as Record<string, unknown>, promptFields)
+    const promptFallback = pickPromptText(shot as unknown as Record<string, unknown>, promptFields)
+    const compiled = approved?.promptForShot(shot.id, promptFallback) ?? null
+    const promptText = compiled?.prompt ?? promptFallback
+    const approvedFrame = approved?.firstFrameAssetId(shot.id) ?? null
+    const durationFallback = audioDurByShot?.get(shot.id) ?? shotDurationSec(shot) ?? fallbackDuration ?? null
     const paramsJson = JSON.stringify({
       shotId: shot.id,
-      duration: recipe?.requestDurations[shot.id] ?? audioDurByShot?.get(shot.id) ?? shotDurationSec(shot) ?? fallbackDuration ?? null,
+      duration: approved ? approved.requestDuration(shot.id, durationFallback) : durationFallback,
       resolution: resolution ?? null,
       aspectRatio: aspectRatio ?? null,
       episode: episode ?? null,
-      firstFrameAssetId: shotFirstFrameOf(shot) ?? recipeFirstFrameId(recipe, shot.id) ?? frameIndex.get(shot.id) ?? null,
+      firstFrameAssetId: shotFirstFrameOf(shot) ?? approvedFrame ?? frameIndex.get(shot.id) ?? null,
       setRefAssetIds: audioOptions ? [] : normalizePositiveIds([...(shot.ref_asset_ids ?? []), ...collectSetRefAssetIds(shot, sceneIndex, propIndex)]),
       ...(compiled ? { dialogueHash: compiled.dialogueHash, audioOptions } : {}),
     })
@@ -217,7 +212,7 @@ export async function aiVideo(ctx: StepContext): Promise<StepResult> {
       // （与 resume 迁移语义一致）；succeeded 保持产物溯源不动
       const changed = existingTask.prompt !== promptText || existingTask.params !== paramsJson
       if (changed) {
-        if (recipe) throw new Error('已批准视频任务参数发生变化，请重新规划')
+        approved?.rejectParamDrift()
         const requeue = existingTask.status === 'failed'
         await db
           .update(genTasks)
@@ -256,7 +251,7 @@ export async function aiVideo(ctx: StepContext): Promise<StepResult> {
 
   const failures: Array<{ shotId: string; error: string }> = []
   await runPool(queue, concurrency, async (task) => {
-    const fail = await runOneTask(ctx, task, { provider, model, maxRetry, frameCap, uriCache, refCap })
+    const fail = await runOneTask(ctx, task, { provider, model, maxRetry, frameCap, uriCache, refCap, approved })
     if (fail) failures.push(fail)
   })
 
@@ -275,15 +270,9 @@ export async function aiVideo(ctx: StepContext): Promise<StepResult> {
   if (assetIds.length !== shots.length) {
     throw new Error(`产物与镜头数不符（${assetIds.length}/${shots.length}），请重试`)
   }
-  if (audioOptions && recipe) {
+  if (audioOptions && approved) {
     if (shots.some((s) => taskByShotId.get(s.id)?.status !== 'succeeded')) throw new Error('原声视频核验未通过，已有产物保留，请返修对应镜头')
-    const outputs = await ctx.assetsOf(assetIds)
-    for (const [i, asset] of outputs.entries()) {
-      // 逐字 ASR 原声核验身份（dialogueSource）仅严格路线需要——它按 recipe.asr 配置算缓存指纹；
-      // 免核验（estimated）路线本就无 ASR 快照，诚实由估算字幕 + 合成步强制人工审阅把关，不得在此误调 strict 专用校验。
-      if (!recipe.estimatedDialogue) dialogueSource(recipe, shots[i]!.id, asset, ctx.run.projectId)
-      inspectDialogueMedia(absPathOf(asset.relPath!))
-    }
+    await approved.verifyAssets(await ctx.assetsOf(assetIds), shots.map((s) => s.id))
   }
   ctx.log(`视频生成完成：${assetIds.length} 段 → ${assetIds.join(', ')}`)
   return { assetIds }
@@ -348,9 +337,10 @@ async function acquireVideoSource(
     frameCap: 'none' | 'base64' | 'as-reference'
     refCap: 'none' | 'base64'
     uriCache: Map<number, string>
+    approved?: AiVideoApprovedPolicy
   },
   shotId: string,
-  native: ReturnType<typeof dialogueAudioOptions> | null,
+  native: NativeAudioOptions | null,
 ): Promise<VideoSourceResult> {
   // 首帧注入：能力支持且有图 → data URI（单图失败跳过 + 记日志，不使任务失败）
   let ffUri: string | undefined
@@ -359,7 +349,7 @@ async function acquireVideoSource(
       ffUri = await assetToDataUri(parsed.firstFrameAssetId, ctx.run.projectId, cfg.uriCache)
       ctx.log(`shot ${shotId} 首帧注入完成`)
     } catch (err) {
-      if (recipeOf(ctx.run)) throw new Error('首帧读取失败，禁止降级文生视频')
+      if (cfg.approved?.firstFrameReadFailureMessage) throw new Error(cfg.approved.firstFrameReadFailureMessage)
       ctx.log(`shot ${shotId} 首帧图跳过（${(err as Error).message}）`)
     }
   }
@@ -402,7 +392,7 @@ async function acquireVideoSource(
       .set({ taskId: gen.taskId, updatedAt: nowMs() })
       .where(eq(genTasks.id, task.id))
     ctx.log(`shot ${shotId} 已提交第三方（task_id=${gen.taskId}），开始轮询`)
-    videoUrl = await pollVideoTask(ctx, task, adapter, request, gen.taskId)
+    videoUrl = await pollVideoTask(ctx, task, adapter, request, gen.taskId, cfg.approved !== undefined)
   }
   const source =
     gen.kind === 'base64'
@@ -425,14 +415,14 @@ async function runOneTask(
     frameCap: 'none' | 'base64' | 'as-reference'
     refCap: 'none' | 'base64'
     uriCache: Map<number, string>
+    approved?: AiVideoApprovedPolicy
   },
 ): Promise<{ shotId: string; error: string } | null> {
   const parsed = JSON.parse(task.params) as VideoTaskParams
   const shotId = parsed.shotId ?? '?'
-  const recipe = recipeOf(ctx.run)
-  const maxAttempts = recipe ? 1 : cfg.maxRetry + 1
-  if (recipe && task.attempts > 0 && !task.taskId && task.status !== 'succeeded') throw new Error('此前视频提交状态需核验，不能自动重发')
-  const native = recipe?.plan.performance === 'dialogue' ? dialogueAudioOptions(cfg.provider!, cfg.model!) : null
+  const maxAttempts = cfg.approved?.maxAttempts ?? cfg.maxRetry + 1
+  cfg.approved?.assertCanSubmit(task)
+  const native = cfg.approved?.audioOptions(cfg.provider, cfg.model) ?? null
   // 本轮已成功取得、但尚未落盘的产物：下载/校验失败重试时复用，不重新提交供应商。
   let acquired: VideoSourceResult | null = null
   let attempts = task.attempts
@@ -471,7 +461,7 @@ async function runOneTask(
           taskId: result.thirdPartyTaskId,
           duration: parsed.duration ?? null,
           resolution: parsed.resolution ?? null,
-          ...(native ? { dialogueHash: compileDialogueShot(recipe!.plan, shotId).dialogueHash, audioOptions: native } : {}),
+          ...(native ? { dialogueHash: cfg.approved!.dialogueHashForShot(shotId), audioOptions: native } : {}),
         },
         source,
         duration: parsed.duration ?? undefined,
@@ -496,11 +486,11 @@ async function runOneTask(
           quantity: secs,
           provider: result.provider,
           model: result.model,
-          ...(recipe ? { unitPrice: recipe.endpoints.video!.unitPrice } : {}),
+          ...(cfg.approved ? { unitPrice: cfg.approved.unitPrice } : {}),
         })
       // 原视频与费用先留存，原声缺失/损坏不能用成功状态掩盖。
       if (native) {
-        try { inspectDialogueMedia(absPathOf(asset.relPath!)) }
+        try { cfg.approved!.inspectDialogue(absPathOf(asset.relPath!)) }
         catch (error) {
           localValidationError = error instanceof Error ? error.message : '原声音轨核验失败'
           throw error
@@ -512,7 +502,12 @@ async function runOneTask(
       ctx.log(`shot ${shotId} 视频生成完成 → asset#${asset.id}`)
       return null
     } catch (err) {
-      const msg = localValidationError ?? mediaFailure(err, !!recipe)
+      if (cfg.approved?.firstFrameReadFailureMessage
+        && err instanceof Error
+        && err.message === cfg.approved.firstFrameReadFailureMessage) {
+        localValidationError = cfg.approved.firstFrameReadFailureMessage
+      }
+      const msg = localValidationError ?? mediaFailure(err, cfg.approved !== undefined)
       if (attempts >= maxAttempts) {
         await db
           .update(genTasks)
@@ -535,6 +530,7 @@ async function pollVideoTask(
   adapter: VideoAdapter,
   request: VideoGenRequest,
   taskId: string,
+  pinned: boolean,
 ): Promise<string | null> {
   const deadline = Date.now() + POLL_TIMEOUT_MS
   for (;;) {
@@ -550,7 +546,7 @@ async function pollVideoTask(
       res = await adapter.query(taskId, { baseUrl: request.baseUrl, apiKey: request.apiKey })
     } catch (err) {
       // 单次查询网络抖动：记日志继续轮询，累计超时兜底
-      ctx.log(`shot 轮询查询异常（继续等待）: ${mediaFailure(err, isCreationTemplate(ctx.run.templateKey))}`)
+      ctx.log(`shot 轮询查询异常（继续等待）: ${mediaFailure(err, pinned)}`)
       res = { status: 'processing' }
     }
     if (res.status === 'completed') return res.url ?? null

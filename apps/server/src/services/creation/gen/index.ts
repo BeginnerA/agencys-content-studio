@@ -17,7 +17,7 @@
 
 export { appendStyleSnippet, buildEditParams, buildNodeTaskParams, extendTaskParams, parseResolution } from './params'
 export type { ComposeSize } from './params'
-export { buildComposeArgs } from './compose-args'
+export { buildCanvasComposeArgs } from './compose-args'
 export { extractNodeFrame, frameTimeOf } from './frame'
 export { FRAME_SEEK_BACKOFFS, buildFrameExtractArgs, extractVideoFrame } from '../../video-frame'
 export type { FrameMode } from './frame'

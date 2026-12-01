@@ -39,7 +39,7 @@ export function planAlignedSegments(videoDurs: Array<number | null>, audioDurs: 
 export function escapeSubtitlePath(p: string): string {
   return p.replace(/\\/g, '/').replace(/'/g, "'\\''").replace(/:/g, '\\:')
 }
-export function buildComposeArgs(opts: {
+export function buildCanvasComposeArgs(opts: {
   videoPaths: string[]
   audioPaths: string[]
   outPath: string

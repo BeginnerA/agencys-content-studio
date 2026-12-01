@@ -1,9 +1,9 @@
 /**
  * 逐角色一致性评价编排（consistency-eval）。
  *
- * 一 run × 一实体一行落 character_consistency_results（重评覆盖，幂等 upsert）；
- * 评价与 quality_issues 分离——门禁重跑会清空重建该阶段问题，直接写问题表会被吞，
- * 故 final 阶段 checker 只消费本结果表重建问题，本服务只在被显式调用时触达评分链。
+ * 一 run × 一实体一行落 quality_issues(lifecycle=conclusion)（重评覆盖，按 issueKey upsert）；
+ * 门禁只清 lifecycle=measurement 的本轮测量行，持久结论不受重跑影响；
+ * final 阶段 checker 消费结论行重建本轮问题，本服务只在被显式调用时触达评分链。
  *
  * 流程：出镜实体（执行快照输入）→ 本 run 出图集（按镜头参数命中实体、最新 ≤24 张）→
  * 基准参考图（已分层实体取 enabled base 行；未分层回落扁平列前 4 张；两路径均先剔除脏数据）→
@@ -15,7 +15,7 @@
  */
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm'
 import { db } from '../db'
-import { assets, characterConsistencyResults, characters, execInputs, execSnapshots, genTasks, pipelineRuns } from '../db/schema'
+import { assets, characters, execInputs, execSnapshots, genTasks, pipelineRuns, qualityIssues } from '../db/schema'
 import { GLOBAL_POOL_ID } from './global-pool'
 import { listEntityRefs } from './entity-references'
 import { sanitizeErrorNote } from './error-note'
@@ -219,23 +219,43 @@ export async function runConsistencyEval(runId: number): Promise<{ runId: number
 
     const evaluatedAt = Date.now()
     results.push({ entityId: row.id, name: row.name, score, assetTotal: imgs.length, assetSampled: sampled.length, refCount: refs.length, note })
+    const ratio = score === null ? null : score / 10
+    const severity = ratio === null ? 'info' : ratio < 0.5 ? 'blocking' : ratio < 0.7 ? 'warning' : 'info'
+    const evidence = JSON.stringify({
+      entityId: row.id,
+      entityName: row.name,
+      episodeIdx: 0,
+      score,
+      assetTotal: imgs.length,
+      assetSampled: sampled.length,
+      refCount: refs.length,
+      model,
+      provider,
+      note,
+      evaluatedAt,
+    })
+    const issueKey = `character.consistency:${row.id}`
     await db
-      .insert(characterConsistencyResults)
+      .insert(qualityIssues)
       .values({
         runId: run.id,
-        entityId: row.id,
-        score,
-        assetTotal: imgs.length,
-        assetSampled: sampled.length,
-        refCount: refs.length,
-        model,
-        provider,
-        note,
-        evaluatedAt,
+        episodeIdx: 0,
+        stage: 'conclusion',
+        checker: 'character.consistency',
+        dimension: 'consistency',
+        severity,
+        checkType: 'subjective',
+        targetType: 'entity',
+        targetId: String(row.id),
+        evidence,
+        suggestion: null,
+        lifecycle: 'conclusion',
+        issueKey,
+        createdAt: evaluatedAt,
       })
       .onConflictDoUpdate({
-        target: [characterConsistencyResults.runId, characterConsistencyResults.entityId],
-        set: { score, assetTotal: imgs.length, assetSampled: sampled.length, refCount: refs.length, model, provider, note, evaluatedAt },
+        target: [qualityIssues.runId, qualityIssues.issueKey],
+        set: { severity, evidence, createdAt: evaluatedAt },
       })
   }
 

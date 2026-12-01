@@ -9,7 +9,6 @@ import { and, desc, eq, inArray, ne } from 'drizzle-orm'
 import { db } from '../db'
 import {
   batches,
-  characterConsistencyResults,
   creationSessions,
   genTasks,
   pipelineRuns,
@@ -286,7 +285,6 @@ export async function resetRunForResume(
   await ex.delete(qualityGates).where(eq(qualityGates.runId, run.id))
   await ex.delete(qualityIssues).where(eq(qualityIssues.runId, run.id))
   await ex.delete(qualityScores).where(eq(qualityScores.runId, run.id))
-  await ex.delete(characterConsistencyResults).where(eq(characterConsistencyResults.runId, run.id))
   await ex
     .update(repairRuns)
     .set({ status: 'cancelled', stopReason: 'source_run_resumed', updatedAt: t })

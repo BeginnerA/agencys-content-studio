@@ -9,6 +9,8 @@
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
     "db:push": "drizzle-kit push",
+    "db:adopt": "tsx scripts/adopt-legacy-migrations.ts",
+    "check:schema": "tsx scripts/check-schema-parity.ts",
     "probe:all": "tsx scripts/run-probes.ts",
     "probe:ci": "tsx scripts/run-probes.ts --fail-fast",
     "validate:templates": "tsx scripts/validate-templates.ts",

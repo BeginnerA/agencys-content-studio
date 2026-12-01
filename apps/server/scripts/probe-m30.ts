@@ -265,9 +265,9 @@ async function main(): Promise<void> {
       const { getAction } = await import('../src/pipeline/action-registry')
       const { actionChainOf } = await import('../src/pipeline/chain')
       check(getAction('subtitle', 'easy') !== getAction('subtitle'), '严格媒体探针按 easy 链取得产品字幕实现')
-      const { ffmpegMerge, buildComposeArgs } = await import('../src/pipeline/actions/ffmpeg-merge')
+      const { buildComposeArgs } = await import('../src/pipeline/actions/ffmpeg-merge')
       const { recipeOf } = await import('../src/services/creation-chat/recipe')
-      const { assertStrictOutput } = await import('../src/pipeline/actions/ffmpeg-merge/strict')
+      const { assertStrictOutput } = await import('../src/services/creation-chat/strict-merge')
       const { probeMediaDuration, resolveFfmpeg } = await import('../src/services/ffmpeg')
       const { confirmCreation } = await import('../src/services/creation-chat/execution')
       const engine = await import('../src/pipeline/engine')
@@ -311,7 +311,7 @@ async function main(): Promise<void> {
         const step = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, stepId)))[0]!
         const mediaKey = mode === 'dynamic' ? 'motion_clips' : 'images'
         const ctx = await createStepContext({ run, step, template: tmpl, def: defCompose, input: { shots: [shotsSrcId], [mediaKey]: shots, voices, subtitle: [srtId] }, projectSettings: {} })
-        const res = await ffmpegMerge(ctx)
+        const res = await getAction('ffmpeg_merge', actionChainOf(run))(ctx)
         return res.assetIds[0]!
       }
 

@@ -6,17 +6,21 @@ import type { StepContext } from '../../../src/pipeline/context'
 export async function probeDialogueCompose({ check }: Checker, ctx: StepContext, subtitleId: number): Promise<void> {
   const { db } = await import('../../../src/db')
   const { assets, usageRecords } = await import('../../../src/db/schema')
-  const { ffmpegMerge } = await import('../../../src/pipeline/actions/ffmpeg-merge')
+  const { bootstrapActions } = await import('../../../src/bootstrap-actions')
+  bootstrapActions()
+  const { getAction } = await import('../../../src/pipeline/action-registry')
+  const { actionChainOf } = await import('../../../src/pipeline/chain')
   const { absPathOf } = await import('../../../src/services/storage')
   const { inspectDialogueMedia } = await import('../../../src/services/creation-chat/dialogue-media')
   const countsBefore = await db.select().from(usageRecords).where(eq(usageRecords.runId, ctx.run.id))
   const input: StepContext = { ...ctx, def: { key: 'compose', action: 'ffmpeg_merge', title: '对白合成', inputs: {}, params: { strict_delivery: true, fps: 25 } },
     assetIdsOf: (key) => key === 'subtitle' ? [subtitleId] : ctx.assetIdsOf(key) }
+  const dispatch = getAction('ffmpeg_merge', actionChainOf(input.run))
   const originalFetch = globalThis.fetch
   let networkCalls = 0
   globalThis.fetch = async () => { networkCalls++; throw new Error('本地合成禁止网络调用') }
   try {
-    const result = await ffmpegMerge(input)
+    const result = await dispatch(input)
     const [out] = await db.select().from(assets).where(eq(assets.id, result.assetIds[0]!))
     const timing = inspectDialogueMedia(absPathOf(out!.relPath!))
     const params = JSON.parse(out!.params!)
@@ -28,7 +32,7 @@ export async function probeDialogueCompose({ check }: Checker, ctx: StepContext,
     const bytes = readFileSync(absPathOf(subtitle!.relPath!))
     writeFileSync(absPathOf(subtitle!.relPath!), bytes.toString('utf8').replace('00:00:00,500', '00:00:00,100'))
     let rejected = false
-    try { await ffmpegMerge(input) } catch { rejected = true }
+    try { await dispatch(input) } catch { rejected = true }
     writeFileSync(absPathOf(subtitle!.relPath!), bytes)
     check(rejected && networkCalls === 0, '篡改实测字幕时停止合成，不付费重建字幕')
   } finally { globalThis.fetch = originalFetch }

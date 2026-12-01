@@ -17,7 +17,7 @@
 import { Hono } from 'hono'
 import { and, eq, notInArray } from 'drizzle-orm'
 import { db } from '../db/index.js'
-import { characterConsistencyResults, characters, pipelineRuns, qualityGates, qualityIssues } from '../db/schema.js'
+import { pipelineRuns, qualityGates, qualityIssues } from '../db/schema.js'
 import { runAllStages, applicableStagesOf, type GateStatus, type Stage } from '../services/stage-check.js'
 import { exemptIssue, unexemptIssue } from '../services/gate-eval.js'
 import { runConsistencyEval } from '../services/consistency-eval.js'
@@ -215,24 +215,44 @@ qualityGatesRoutes.post('/runs/:id/consistency-eval', h(async (c) => {
 qualityGatesRoutes.get('/runs/:id/character-consistency', h(async (c) => {
   const runId = idParam(c)
 
-  const rows = await db
-    .select({
-      entityId: characterConsistencyResults.entityId,
-      episodeIdx: characterConsistencyResults.episodeIdx,
-      name: characters.name,
-      score: characterConsistencyResults.score,
-      assetTotal: characterConsistencyResults.assetTotal,
-      assetSampled: characterConsistencyResults.assetSampled,
-      refCount: characterConsistencyResults.refCount,
-      model: characterConsistencyResults.model,
-      provider: characterConsistencyResults.provider,
-      note: characterConsistencyResults.note,
-      evaluatedAt: characterConsistencyResults.evaluatedAt,
+  const conclusionRows = await db
+    .select({ targetId: qualityIssues.targetId, evidence: qualityIssues.evidence })
+    .from(qualityIssues)
+    .where(and(
+      eq(qualityIssues.runId, runId),
+      eq(qualityIssues.lifecycle, 'conclusion'),
+      eq(qualityIssues.checker, 'character.consistency'),
+    ))
+  const rows = conclusionRows
+    .map((row) => {
+      const evidence = JSON.parse(row.evidence) as {
+        entityId?: number
+        entityName?: string
+        episodeIdx?: number
+        score?: number | null
+        assetTotal?: number
+        assetSampled?: number
+        refCount?: number
+        model?: string | null
+        provider?: string | null
+        note?: string | null
+        evaluatedAt?: number
+      }
+      return {
+        entityId: Number(row.targetId ?? evidence.entityId),
+        episodeIdx: evidence.episodeIdx ?? 0,
+        name: evidence.entityName ?? null,
+        score: evidence.score ?? null,
+        assetTotal: evidence.assetTotal ?? 0,
+        assetSampled: evidence.assetSampled ?? 0,
+        refCount: evidence.refCount ?? 0,
+        model: evidence.model ?? null,
+        provider: evidence.provider ?? null,
+        note: evidence.note ?? null,
+        evaluatedAt: evidence.evaluatedAt ?? 0,
+      }
     })
-    .from(characterConsistencyResults)
-    .leftJoin(characters, eq(characterConsistencyResults.entityId, characters.id))
-    .where(eq(characterConsistencyResults.runId, runId))
-    .orderBy(characterConsistencyResults.entityId)
+    .sort((a, b) => a.entityId - b.entityId)
 
   // Issues produced by the consistency checker, grouped per target entity
   const issueRows = await db
@@ -243,6 +263,7 @@ qualityGatesRoutes.get('/runs/:id/character-consistency', h(async (c) => {
         eq(qualityIssues.runId, runId),
         eq(qualityIssues.checker, 'character.consistency'),
         eq(qualityIssues.targetType, 'entity'),
+        eq(qualityIssues.lifecycle, 'measurement'),
       ),
     )
   const severitiesByEntity = new Map<string, string[]>()

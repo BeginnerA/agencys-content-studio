@@ -21,7 +21,7 @@ import { assetInput, entityInput, safeRecordExecSnapshot, type ExecInputSpec } f
 import { resolveAudioEndpoint, resolveEmotionPayload, synthSpeech } from '../../tts'
 import { cloneEndpoint, loadCloneIndex } from '../../tts-clone'
 import { recordLlmUsage, recordUsage } from '../../usage'
-import { buildComposeArgs, planAlignedSegments } from './compose-args'
+import { buildCanvasComposeArgs, planAlignedSegments } from './compose-args'
 import { buildSegmentSrt, parseSrtCues, retimeSrtCues } from '../../subtitle/srt'
 import { appendStyleSnippet, buildEditParams, parseResolution, type ComposeSize } from './params'
 import { emitCanvasChanged, nowMs, pollCanvasVideoTask, taskCancelled } from './video'
@@ -614,7 +614,7 @@ async function executeComposeOnce(taskId: number, canvas: Canvas, node: CanvasNo
   const relPath = relPathOf(canvas.projectId, 'creation_compose', fileName)
   const outAbs = absPathOf(relPath)
   ensureProjectDirs(canvas.projectId)
-  const args = buildComposeArgs({
+  const args = buildCanvasComposeArgs({
     videoPaths,
     audioPaths,
     outPath: outAbs,

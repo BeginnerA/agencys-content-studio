@@ -6,7 +6,7 @@
  */
 import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { db } from '../db'
-import { assets, characterConsistencyResults, characters, entityReferences, pipelineRuns } from '../db/schema'
+import { assets, characters, entityReferences, pipelineRuns, qualityIssues } from '../db/schema'
 import { recordEntityVersion, type VersionSource } from './provenance'
 import { GLOBAL_POOL_ID } from './global-pool'
 import { MAX_REFS_PER_SHOT, REF_ROLES, selectEntityRefs } from './ref-selection'
@@ -479,27 +479,27 @@ export async function previewEntitySelection(
 type CleanupExecutor = Pick<typeof db, 'delete' | 'select'>
 
 /**
- * 实体整删前清理其两张新表登记行（entity_references.entity_id、character_consistency_results.entity_id 均挂该实体）。
+ * 实体整删前清理其分层登记行与问题结论行（quality_issues.target_id 指向该实体）。
  * 实体随本次删除整批消失，扁平参考列失去宿主，无需回跑派生同步。
  */
 export async function clearLayeringRowsForEntity(executor: CleanupExecutor, entityId: number): Promise<void> {
   await executor.delete(entityReferences).where(eq(entityReferences.entityId, entityId))
-  await executor.delete(characterConsistencyResults).where(eq(characterConsistencyResults.entityId, entityId))
+  await executor.delete(qualityIssues).where(and(eq(qualityIssues.targetType, 'entity'), eq(qualityIssues.targetId, String(entityId))))
 }
 
 /**
- * 运行记录删除前清理其一致性评价结果行（character_consistency_results.run_id 挂该 run）。
- * 评价结果随 run 记录整批消失，无派生列需回跑。
+ * 运行记录删除前清理其问题行（quality_issues.run_id 挂该 run）。
+ * 测量与结论随 run 记录整批消失，无派生列需回跑。
  */
 export async function clearConsistencyRowsForRuns(executor: CleanupExecutor, runIds: number[]): Promise<void> {
   if (runIds.length === 0) return
-  await executor.delete(characterConsistencyResults).where(inArray(characterConsistencyResults.runId, runIds))
+  await executor.delete(qualityIssues).where(inArray(qualityIssues.runId, runIds))
 }
 
 /**
  * 项目 / 影子项目整批删除前，清理挂在其实体、资产、运行上的两张新表登记行。
  * 外键无级联：characters / assets / pipelineRuns 被删前必须先把引用它们的 entity_references /
- * character_consistency_results 行清掉，否则删除父行触发外键约束失败。整批父行同事务一并消失，
+ * quality_issues 行清掉，否则删除父行触发外键约束失败。整批父行同事务一并消失，
  * 扁平参考列失去宿主，无需回跑派生同步。子查询按归属项目动态取集合，空项目自然命中零行。
  * 必须在同一事务、且早于删除 characters / assets / pipelineRuns 之前调用（子查询要读到尚未消失的父行）。
  */
@@ -508,7 +508,7 @@ export async function clearLayeringRowsForProject(executor: CleanupExecutor, pro
   const assetIds = executor.select({ id: assets.id }).from(assets).where(eq(assets.projectId, projectId))
   const runIds = executor.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.projectId, projectId))
   await executor.delete(entityReferences).where(or(inArray(entityReferences.entityId, entityIds), inArray(entityReferences.assetId, assetIds)))
-  await executor.delete(characterConsistencyResults).where(or(inArray(characterConsistencyResults.runId, runIds), inArray(characterConsistencyResults.entityId, entityIds)))
+  await executor.delete(qualityIssues).where(inArray(qualityIssues.runId, runIds))
 }
 
 /**

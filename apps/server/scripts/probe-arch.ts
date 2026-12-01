@@ -439,6 +439,10 @@ async function main(): Promise<void> {
         'pipeline/actions/tts.ts',
         'pipeline/actions/subtitle.ts',
         'pipeline/actions/ai-image.ts',
+        'pipeline/actions/ai-video.ts',
+        'pipeline/actions/ffmpeg-merge/align.ts',
+        'pipeline/actions/ffmpeg-merge/segments.ts',
+        'pipeline/actions/ffmpeg-merge/index.ts',
         'pipeline/action-registry.ts',
         'pipeline/chain.ts',
         'pipeline/run-settings.ts',
@@ -452,20 +456,62 @@ async function main(): Promise<void> {
         existsSync(join(SERVER_SRC, 'services/creation-chat/actions/creation-image.ts')),
         '轻松创作批准图像实现已迁到产品侧',
       )
-      const aiImageSource = readFileSync(join(SERVER_SRC, 'pipeline/actions/ai-image.ts'), 'utf8')
-      const aiImageLex = lexSource(aiImageSource)
-      const shotBarrelImports = aiImageLex.strings.filter((token) =>
-        token.content === '../../services/shot'
-        && IMPORT_CONTEXT.test(aiImageLex.code.slice(0, token.start).replace(/\s+$/, '')),
+      check(
+        existsSync(join(SERVER_SRC, 'services/creation-chat/actions/creation-video.ts')),
+        '轻松创作批准视频实现已迁到产品侧',
       )
       check(
-        shotBarrelImports.length === 0,
-        `ai_image 不得经 services/shot barrel 传递依赖创作产品（当前 ${shotBarrelImports.length} 处）`,
+        existsSync(join(SERVER_SRC, 'services/creation-chat/actions/creation-merge.ts')),
+        '轻松创作批准合成实现已迁到产品侧',
       )
+      check(
+        !existsSync(join(SERVER_SRC, 'pipeline/actions/ffmpeg-merge/strict.ts')),
+        '严格合成校验已迁出基座',
+      )
+      for (const file of [
+        'pipeline/actions/ai-image.ts',
+        'pipeline/actions/ai-video.ts',
+        'pipeline/actions/ffmpeg-merge/align.ts',
+        'pipeline/actions/ffmpeg-merge/segments.ts',
+      ]) {
+        const lex = lexSource(readFileSync(join(SERVER_SRC, file), 'utf8'))
+        const shotBarrelImports = lex.strings.filter((token) =>
+          (token.content === '../../services/shot' || token.content === '../../../services/shot')
+          && IMPORT_CONTEXT.test(lex.code.slice(0, token.start).replace(/\s+$/, '')),
+        )
+        check(
+          shotBarrelImports.length === 0,
+          `${file} 不得经 services/shot barrel 传递依赖创作产品（当前 ${shotBarrelImports.length} 处）`,
+        )
+      }
+    },
+
+    // 规则八 画布链冻结子集：画布节点执行不创建 pipelineRun，不能静默冒充 run 链的续跑/门禁/阶段 QC 能力。
+    // 合成参数入口唯一命名：基座 buildComposeArgs 只服务 pipeline，画布只用 buildCanvasComposeArgs。
+    'canvas-chain-boundary': async () => {
+      const { CANVAS_CHAIN_CAPABILITIES } = await import('../src/services/creation/capabilities')
+      check(CANVAS_CHAIN_CAPABILITIES.frozenSubset, '画布链必须显式声明为冻结子集')
+      for (const omitted of ['pipeline_run_aggregation', 'run_resume_in_place', 'pipeline_gate', 'quality_gate_stage', 'workflow_chain']) {
+        check((CANVAS_CHAIN_CAPABILITIES.omitted as readonly string[]).includes(omitted), `能力矩阵必须登记画布未支持能力：${omitted}`)
+      }
+      const executeSrc = readFileSync(join(SERVER_SRC, 'services/creation/gen/execute.ts'), 'utf8')
+      const executeCode = lexSource(executeSrc).code
+      const forbidden = ['pipelineRuns', 'run-create', 'run-resume', 'pipeline/engine']
+      const hits = forbidden.filter((token) => executeCode.includes(token))
+      check(hits.length === 0, `画布执行器不得静默接入 run 基座能力（当前 ${hits.join('、') || '无'}）`)
+      const canvasArgsSrc = readFileSync(join(SERVER_SRC, 'services/creation/gen/compose-args.ts'), 'utf8')
+      check(
+        /export function buildCanvasComposeArgs\s*\(/.test(canvasArgsSrc) && !/export function buildComposeArgs\s*\(/.test(canvasArgsSrc),
+        '画布合成参数入口必须唯一命名为 buildCanvasComposeArgs',
+      )
+      const pipelineArgsSrc = readFileSync(join(SERVER_SRC, 'pipeline/actions/ffmpeg-merge/args.ts'), 'utf8')
+      check(/export function buildComposeArgs\s*\(/.test(pipelineArgsSrc), '基座合成参数入口 buildComposeArgs 必须保留')
+      const genIndexSrc = readFileSync(join(SERVER_SRC, 'services/creation/gen/index.ts'), 'utf8')
+      check(genIndexSrc.includes('buildCanvasComposeArgs') && !genIndexSrc.includes('export { buildComposeArgs }'), '画布公共面不得再导出同名 buildComposeArgs')
     },
   }
 
-  await runSections({ log, title: 'ARCH', checker, sections: ['dependency-direction', 'product-action-ownership', 'utility-ownership', 'provider-error-ownership', 'srt-ownership', 'frame-ownership', 'registry-inversion'] as const, runners, cleanup })
+  await runSections({ log, title: 'ARCH', checker, sections: ['dependency-direction', 'product-action-ownership', 'utility-ownership', 'provider-error-ownership', 'srt-ownership', 'frame-ownership', 'registry-inversion', 'canvas-chain-boundary'] as const, runners, cleanup })
 }
 
 void main()

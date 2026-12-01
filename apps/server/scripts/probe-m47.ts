@@ -465,24 +465,31 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
 
   // ============ motion：ai_video 步原声核验块按路线分流（免核验不误调 strict 专用 dialogueSource） ============
   motion: async () => {
-    const { aiVideo } = await import('../src/pipeline/actions/ai-video')
+    const { bootstrapActions } = await import('../src/bootstrap-actions')
+    bootstrapActions()
+    const { getAction } = await import('../src/pipeline/action-registry')
+    const { actionChainOf } = await import('../src/pipeline/chain')
     const { initDb } = await import('../src/db')
     await initDb()
     await noNetwork(async () => {
       const est = await buildMotionHarness('M47 对白视频步')
       check(est.recipe.estimatedDialogue === true && !est.recipe.asr, 'motion 基线：免核验 recipe 无 ASR 快照')
-      const res = await aiVideo(est.ctx)
+      const estAction = getAction('ai_video', actionChainOf(est.run))
+      const res = await estAction(est.ctx)
       check(res.assetIds.length === 4, '免核验对白 ai_video 全镜复用成功产物并通过原声核验（修复前此步误抛「缺少批准的严格 ASR 快照」）')
       // 免核验跳过 strict 专用身份校验 → 篡改 dialogueHash 不影响 motion 步（改由合成/审阅把关）
       const estTamper = await buildMotionHarness('M47 免核验-篡改哈希', { tamperHash: true })
-      check((await aiVideo(estTamper.ctx)).assetIds.length === 4, '免核验跳过 dialogueSource 身份校验：篡改 dialogueHash 不影响 motion 步')
+      const tamperAction = getAction('ai_video', actionChainOf(estTamper.run))
+      check((await tamperAction(estTamper.ctx)).assetIds.length === 4, '免核验跳过 dialogueSource 身份校验：篡改 dialogueHash 不影响 motion 步')
     })
     // 原声音轨实测守卫不因分流而放宽（guard 不能一刀切跳过 inspectDialogueMedia）
     const noAudio = await buildMotionHarness('M47 对白视频步-缺原声', { stripAudio: true })
-    check(String(await errOf(() => aiVideo(noAudio.ctx))).includes('音轨'), '缺原声轨视频仍被拒（媒体实测守卫不放宽）')
+    const noAudioAction = getAction('ai_video', actionChainOf(noAudio.run))
+    check(String(await errOf(() => noAudioAction(noAudio.ctx))).includes('音轨'), '缺原声轨视频仍被拒（媒体实测守卫不放宽）')
     // strict 路线仍调 dialogueSource：篡改哈希被身份校验拦下（证明 guard 仅放行 estimated、不空转 strict）
     const strict = await buildMotionHarness('M47 严格-篡改哈希', { strict: true, tamperHash: true })
-    check(String(await errOf(() => aiVideo(strict.ctx))).includes('不属于当前批准'), 'strict 路线仍执行 dialogueSource 身份校验：篡改对白哈希被拒')
+    const strictAction = getAction('ai_video', actionChainOf(strict.run))
+    check(String(await errOf(() => strictAction(strict.ctx))).includes('不属于当前批准'), 'strict 路线仍执行 dialogueSource 身份校验：篡改对白哈希被拒')
   },
 
   // ============ merge：estimated 合成同源重算 + 陈旧/缺原声拒绝 ============
@@ -492,7 +499,10 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     const { assets, usageRecords } = await import('../src/db/schema')
     const { eq } = await import('drizzle-orm')
     const { absPathOf } = await import('../src/services/storage')
-    const { ffmpegMerge } = await import('../src/pipeline/actions/ffmpeg-merge')
+    const { bootstrapActions } = await import('../src/bootstrap-actions')
+    bootstrapActions()
+    const { getAction } = await import('../src/pipeline/action-registry')
+    const { actionChainOf } = await import('../src/pipeline/chain')
     const { dialogueSubtitle } = await import('../src/services/creation-chat/actions/dialogue-subtitle')
     const { inspectDialogueMedia } = await import('../src/services/creation-chat/dialogue-media')
     await noNetwork(async () => {
@@ -500,7 +510,8 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
       const mergeCtx = { ...harness.ctx as object,
         def: { key: 'compose', action: 'ffmpeg_merge', title: '对白合成', inputs: {}, params: { strict_delivery: true, fps: 25 } },
         assetIdsOf: (key: string) => key === 'subtitle' ? [subtitle] : (harness.ctx as { assetIdsOf: (k: string) => number[] }).assetIdsOf(key) }
-      const result = await ffmpegMerge(mergeCtx as never)
+      const dispatch = getAction('ffmpeg_merge', actionChainOf(harness.run))
+      const result = await dispatch(mergeCtx as never)
       const [out] = await db.select().from(assets).where(eq(assets.id, result.assetIds[0]!))
       const timing = inspectDialogueMedia(absPathOf(out!.relPath!))
       const params = JSON.parse(out!.params!)
@@ -515,12 +526,12 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
       const [sub] = await db.select().from(assets).where(eq(assets.id, subtitle))
       const bytes = readFileSync(absPathOf(sub!.relPath!))
       writeFileSync(absPathOf(sub!.relPath!), bytes.toString('utf8').replace(harness.plan.lines[0]!.text, '不相干的台词文本'))
-      check(String(await errOf(() => ffmpegMerge(mergeCtx as never))).includes('陈旧'), '篡改估算字幕 → 合成拒绝，不消费陈旧产物')
+      check(String(await errOf(() => dispatch(mergeCtx as never))).includes('陈旧'), '篡改估算字幕 → 合成拒绝，不消费陈旧产物')
       writeFileSync(absPathOf(sub!.relPath!), bytes)
       check(!!await errOf(async () => {
         const originalParams = JSON.parse(sub!.params!)
         await db.update(assets).set({ params: JSON.stringify({ ...originalParams, validationHash: 'f'.repeat(64) }) }).where(eq(assets.id, subtitle))
-        await ffmpegMerge(mergeCtx as never)
+        await dispatch(mergeCtx as never)
       }), 'validationHash 不符（跨路线/陈旧字幕）同样拒绝')
       writeFileSync(absPathOf(sub!.relPath!), readFileSync(absPathOf(sub!.relPath!)))
     })

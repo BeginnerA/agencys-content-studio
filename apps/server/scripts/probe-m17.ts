@@ -65,7 +65,7 @@ async function main(): Promise<void> {
   const { env } = await import('../src/env')
   const { loadInputPlan, pickDisplayTask, planNodeInputs, specProblems } = await import('../src/services/creation')
   const { chainPortCandidates, computeArrange } = await import('../src/services/creation/ops')
-  const { buildComposeArgs, extendTaskParams, parseResolution } = await import('../src/services/creation/gen')
+  const { buildCanvasComposeArgs: buildComposeArgs, extendTaskParams, parseResolution } = await import('../src/services/creation/gen')
   const { absPathOf, ensureProjectDirs } = await import('../src/services/storage')
 
   const log = createLogger('probe-m17')

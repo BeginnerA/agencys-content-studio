@@ -1,4 +1,4 @@
-import { strictVoicePlan } from '../../../pipeline/actions/ffmpeg-merge/strict'
+import { strictVoicePlan } from '../strict-merge'
 import { runSubtitle, subtitle } from '../../../pipeline/actions/subtitle'
 import type { StepContext } from '../../../pipeline/context'
 import type { StepResult } from '../../../pipeline/types'

@@ -86,10 +86,14 @@ async function buildDatabase(): Promise<void> {
   const client = createClient({ url: `file:${join(env.tmp, 'data/studio.db')}` })
   try {
     await migrate(drizzle(client), { migrationsFolder: migrationsDir })
-    for (const name of ['entity_references', 'character_consistency_results']) {
+    for (const name of ['entity_references', 'quality_issues']) {
       const hit = await client.execute({ sql: "SELECT name FROM sqlite_master WHERE type='table' AND name=?", args: [name] })
       assert.equal(hit.rows.length, 1, `${name} 表必须在迁移后存在（建表面缺失）`)
     }
+    const issueCols = await client.execute({ sql: 'PRAGMA table_info(quality_issues)' })
+    assert.ok((issueCols.rows as unknown as Array<{ name: string }>).some((row) => row.name === 'lifecycle'), 'quality_issues 需有 lifecycle 列')
+    const legacy = await client.execute({ sql: "SELECT name FROM sqlite_master WHERE type='table' AND name='character_consistency_results'" })
+    assert.equal(legacy.rows.length, 0, '一致性结果旁路表必须已删除')
     // 风格预设的负向词列（免漂移负向约束的落库面）必须由同一条迁移补上
     const cols = await client.execute({ sql: 'PRAGMA table_info(style_presets)' })
     const colNames = (cols.rows as unknown as Array<{ name: string }>).map((r) => r.name)

@@ -20,26 +20,27 @@ export async function runStorage(checker: Checker) {
 
   // ─── quality_issues table schema ──────────────────────────────────────────
 
-  await t('quality_issues table has all 17 columns', async () => {
+  await t('quality_issues table has all 19 columns', async () => {
     const columns = (await sqlite.execute("PRAGMA table_info('quality_issues')")).rows.map((r: any) => r.name)
     const expected = [
       'id', 'run_id', 'episode_idx', 'stage', 'checker', 'dimension',
       'severity', 'check_type', 'target_type', 'target_id', 'evidence',
-      'suggestion', 'exempted', 'exempted_by', 'exempted_at', 'exempt_reason',
+      'suggestion', 'lifecycle', 'issue_key', 'exempted', 'exempted_by', 'exempted_at', 'exempt_reason',
       'created_at',
     ]
-    assert.equal(columns.length, 17, `must have 17 columns, got ${columns.length}: ${columns.join(', ')}`)
+    assert.equal(columns.length, 19, `must have 19 columns, got ${columns.length}: ${columns.join(', ')}`)
     for (const col of expected) {
       assert.ok(columns.includes(col), `missing column: ${col}`)
     }
   })
 
-  await t('quality_issues table has 3 named indexes', async () => {
+  await t('quality_issues table has named indexes', async () => {
     const indexes = await sqlite.execute("PRAGMA index_list('quality_issues')")
     const names = indexes.rows.map((r: any) => r.name)
     assert.ok(names.includes('idx_quality_issues_run'), 'missing idx_quality_issues_run')
     assert.ok(names.includes('idx_quality_issues_stage'), 'missing idx_quality_issues_stage')
     assert.ok(names.includes('idx_quality_issues_severity'), 'missing idx_quality_issues_severity')
+    assert.ok(names.includes('idx_quality_issues_key'), 'missing idx_quality_issues_key')
   })
 
   await t('quality_issues has pipeline_runs foreign key', async () => {

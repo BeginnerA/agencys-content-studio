@@ -64,6 +64,20 @@
       "when": 1794200000000,
       "tag": "0008_quality_evaluability",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796101105029,
+      "tag": "0009_schema_closure",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796108720269,
+      "tag": "0010_issue_lifecycle",
+      "breakpoints": true
     }
   ]
 }

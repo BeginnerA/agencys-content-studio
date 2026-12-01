@@ -1,7 +1,6 @@
 import { sqliteTable, integer, text, real, index, uniqueIndex } from 'drizzle-orm/sqlite-core'
 export { contentContinuityRecords, type ContentContinuityRecord } from './continuity-schema'
 export {
-  characterConsistencyResults,
   entityReferences,
   qualityGates,
   qualityIssues,

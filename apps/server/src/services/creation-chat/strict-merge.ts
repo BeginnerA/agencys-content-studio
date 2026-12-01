@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import type { Asset } from '../../../db/schema'
-import { probeMediaDuration, resolveFfmpeg, resolveFfprobe } from '../../../services/ffmpeg'
-import { absPathOf } from '../../../services/storage'
-import { planVoiceAlignedSegments, type AlignPlan } from './align'
-import { shotIdOfAsset, lineIdOfVoiceAsset, type Segment } from './segments'
-import type { CreationPlan } from '../../../services/creation-chat/contract'
+import type { Asset } from '../../db/schema'
+import { probeMediaDuration, resolveFfmpeg, resolveFfprobe } from '../ffmpeg'
+import { absPathOf } from '../storage'
+import { planVoiceAlignedSegments, type AlignPlan } from '../../pipeline/actions/ffmpeg-merge/align'
+import { shotIdOfAsset, lineIdOfVoiceAsset, type Segment } from '../../pipeline/actions/ffmpeg-merge/segments'
+import type { CreationPlan } from './contract'
 
 /** 严格路径不信任资产缓存的时长，读取真实流并验证可解码。 */
 export function assertDecodable(path: string, stream: 'audio' | 'video'): number {

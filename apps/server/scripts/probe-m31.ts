@@ -352,7 +352,7 @@ async function main(): Promise<void> {
         const srtId = (await getAction('subtitle', actionChainOf(run))(ctx1)).assetIds[0]!
         const s2 = (await db.insert(pipelineSteps).values({ runId, seq: 901, stepKey: 'compose', actionKey: 'ffmpeg_merge', title: 'compose', status: 'running', createdAt: Date.now(), updatedAt: Date.now() }).returning())[0]!
         const ctx2 = await createStepContext({ run, step: s2, template: tmpl, def: defCompose, input: { shots: [recipe.sources[2]!.id], images: shots, voices, subtitle: [srtId] }, projectSettings: {} })
-        return (await ffmpegMerge(ctx2)).assetIds[0]!
+        return (await getAction('ffmpeg_merge', actionChainOf(run))(ctx2)).assetIds[0]!
       }
 
       try {
@@ -394,9 +394,8 @@ async function main(): Promise<void> {
       bootstrapActions()
       const { getAction } = await import('../src/pipeline/action-registry')
       const { actionChainOf } = await import('../src/pipeline/chain')
-      const { ffmpegMerge } = await import('../src/pipeline/actions/ffmpeg-merge')
       const { recipeOf, recipeFirstFrameId, recipeRefImageIds, refContentHash } = await import('../src/services/creation-chat/recipe')
-      const { assertStrictOutput } = await import('../src/pipeline/actions/ffmpeg-merge/strict')
+      const { assertStrictOutput } = await import('../src/services/creation-chat/strict-merge')
       const { probeMediaDuration } = await import('../src/services/ffmpeg')
       const { absPathOf } = await import('../src/services/storage')
       const { confirmCreation } = await import('../src/services/creation-chat/execution')
@@ -439,7 +438,7 @@ async function main(): Promise<void> {
         const srtId = (await getAction('subtitle', actionChainOf(rr))(ctx1)).assetIds[0]!
         const s2 = (await db.insert(pipelineSteps).values({ runId: run.runId, seq: 901, stepKey: 'compose', actionKey: 'ffmpeg_merge', title: 'compose', status: 'running', createdAt: Date.now(), updatedAt: Date.now() }).returning())[0]!
         const ctx2 = await createStepContext({ run: rr, step: s2, template: tmpl, def: defCompose, input: { shots: [recipe.sources[2]!.id], motion_clips: clips, voices, subtitle: [srtId] }, projectSettings: {} })
-        const finalAsset = (await db.select().from(assets).where(eq(assets.id, (await ffmpegMerge(ctx2)).assetIds[0]!)))[0]!
+        const finalAsset = (await db.select().from(assets).where(eq(assets.id, (await getAction('ffmpeg_merge', actionChainOf(rr))(ctx2)).assetIds[0]!)))[0]!
         let decodable = true
         try { assertStrictOutput(absPathOf(finalAsset.relPath!), recipe.plan.duration) } catch { decodable = false }
         check(decodable && Math.abs((probeMediaDuration(absPathOf(finalAsset.relPath!)) ?? 0) - 30) <= 0.15, '首帧参考进入 i2v 严格合成链后仍产出可解码 MP4（≈30s，含音轨）')

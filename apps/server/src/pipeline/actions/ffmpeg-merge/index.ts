@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { probeMediaDuration, resolveFfmpeg } from '../../../services/ffmpeg'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf } from '../../../services/storage'
@@ -30,12 +30,9 @@ import type { AlignPlan } from './align'
 import type { StepContext } from '../../context'
 import type { StepResult } from '../../types'
 import type { Asset } from '../../../db/schema'
-import { recipeOf } from '../../../services/creation-chat/recipe'
-import { isEasyChainRun } from '../../chain'
-import { hashJson } from '../../../hash'
-import { validatedDialogueClip } from '../../../services/creation-chat/dialogue-cache'
-import { dialogueSrt, estimateDialogueClip, estimatedDialogueSrt, estimatedValidationHash, inspectDialogueMedia, type EstimatedDialogueClip } from '../../../services/creation-chat/dialogue-media'
-import { strictVoicePlan, strictSegments, assertStrictSrt, assertStrictOutput } from './strict'
+import type { FfmpegMergePolicy, MergeDialogueClip } from './types'
+
+export type { FfmpegMergePolicy, MergeApprovedPolicy, MergeDialogueClip, MergeMusicPin } from './types'
 import { montageEnabled, runMontagePhase1, type KenBurns } from './montage'
 import { applyCollageLayout } from './segments'
 import { resolveMergeBgm } from '../../../services/smart-bgm'
@@ -60,6 +57,13 @@ import { resolveMergeBgm } from '../../../services/smart-bgm'
  *      adelay 注入 + 终混 amix（主轨/BGM 存在时 duration=first）；无绑定 → 音频链逐字节不变。
  */
 export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
+  return runFfmpegMerge(ctx)
+}
+
+export async function runFfmpegMerge(
+  ctx: StepContext,
+  policy: FfmpegMergePolicy = {},
+): Promise<StepResult> {
   const ffmpeg = resolveFfmpeg()
   if (!ffmpeg) {
     throw new Error(
@@ -79,12 +83,12 @@ export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
     else if (typeof v === 'string' && v.trim()) params[k] = v.trim()
   }
   const strict = params['strict_delivery'] === true
-  const recipe = strict ? recipeOf(ctx.run) : null
-  const dialogue = recipe?.plan.performance === 'dialogue'
-  if (strict && !recipe) throw new Error('严格合成缺少批准方案')
+  const approved = strict ? policy.approved : undefined
+  if (strict && !approved) throw new Error('严格合成缺少批准方案')
+  const dialogue = approved?.dialogue === true
   const vidCfg = (ctx.settings.video ?? {}) as Record<string, unknown>
   const fps = numParam(params['fps'] ?? vidCfg['fps'], 25)
-  const resolution = recipe ? ({ '9:16': '720x1280', '16:9': '1280x720', '1:1': '720x720' }[recipe.plan.aspectRatio]) :
+  const resolution = approved ? approved.resolution :
     (typeof params['resolution'] === 'string' && params['resolution'])
     || (typeof vidCfg['resolution'] === 'string' && vidCfg['resolution'])
     || '1080x1920'
@@ -122,14 +126,19 @@ export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
       if (typeof sec === 'number' && Number.isFinite(sec) && sec > 0) perShotDur.set(sid, sec)
     }
   }
-  const { segments, skipped, warnings } = recipe
-    ? { segments: strictSegments(recipe.plan, rows, ctx.run.projectId), skipped: [] as number[], warnings: [] as string[] }
-    : computeShotSegments(rows, mode, perShotDur, durationPerShot)
-  // 对白 clips 双路线：strict = ASR 逐字核验缓存复用（validatedDialogueClip）；estimated = 本步实测视频 + 来源校验同源重算（零付费）
-  const dialogueClips: Array<Awaited<ReturnType<typeof validatedDialogueClip>> | EstimatedDialogueClip> | null = dialogue && recipe
-    ? recipe.estimatedDialogue
-      ? recipe.plan.shots.map((shot, i) => estimateDialogueClip(recipe.plan, shot.id, rows[i]!, ctx.run.projectId))
-      : await Promise.all(recipe.plan.shots.map((shot, i) => validatedDialogueClip(recipe, shot.id, rows[i]!, ctx.run.projectId)))
+  let segments: Segment[]
+  let skipped: number[]
+  let warnings: string[]
+  if (approved) {
+    segments = approved.segments(rows)
+    skipped = []
+    warnings = []
+  } else {
+    ;({ segments, skipped, warnings } = computeShotSegments(rows, mode, perShotDur, durationPerShot))
+  }
+  // 对白 clips 双路线由产品策略决定：严格 = ASR 逐字核验缓存复用；估算 = 本步实测视频 + 来源校验同源重算（零付费）
+  const dialogueClips: MergeDialogueClip[] | null = dialogue && approved
+    ? await approved.dialogueClips(rows)
     : null
   for (const w of warnings) ctx.log(w)
   if (skipped.length > 0) {
@@ -205,26 +214,22 @@ export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
   let alignPlan: AlignPlan | null = null
   // 回退原因：no_voices / no_lineid / 计划 reason(no_lines_field等) / mapping_incomplete（成功路径：aligned / partial_mapped / motion_aligned）
   let alignReason = 'not_applicable'
-  if (dialogueClips && recipe) {
-    if (voiceIds.length || !srtRelPath || subtitleIds.length !== 1) throw new Error('人物对白必须使用原声和配套字幕，禁止混入 TTS')
+  if (dialogueClips && approved) {
     const [subtitle] = await ctx.assetsOf(subtitleIds)
-    // expected 与 validationHash 均按路线同源重算：陈旧/跨路线字幕一律拒绝（语义与 strict 现状一致）
-    const estimated = recipe.estimatedDialogue === true
-    const expected = estimated
-      ? estimatedDialogueSrt(recipe.plan, dialogueClips as EstimatedDialogueClip[])
-      : dialogueSrt(dialogueClips as Awaited<ReturnType<typeof validatedDialogueClip>>[])
-    const validationHash = estimated
-      ? estimatedValidationHash(dialogueClips as EstimatedDialogueClip[])
-      : hashJson({ policy: recipe.asr!.policy, clips: dialogueClips })
-    if (!subtitle || subtitle.projectId !== ctx.run.projectId || subtitle.deletedAt !== null || subtitle.kind !== 'text'
-      || JSON.parse(subtitle.params ?? '{}').validationHash !== validationHash || readFileSync(absPathOf(srtRelPath), 'utf8') !== expected) {
-      throw new Error('对白字幕与当前原声不匹配，禁止使用陈旧字幕')
-    }
+    approved.verifyDialogueSubtitle({
+      subtitle,
+      srtRelPath,
+      voiceCount: voiceIds.length,
+      subtitleCount: subtitleIds.length,
+      clips: dialogueClips,
+      projectId: ctx.run.projectId,
+    })
     alignReason = 'native_dialogue'
-  } else if (recipe) {
-    alignPlan = strictVoicePlan(recipe.plan, await ctx.assetsOf(voiceIds), ctx.run.projectId)
+  } else if (approved) {
+    const voices = await ctx.assetsOf(voiceIds)
+    alignPlan = approved.voicePlan(voices)
     if (!srtRelPath || subtitleIds.length !== 1) throw new Error('严格交付缺少字幕')
-    assertStrictSrt(absPathOf(srtRelPath), recipe.plan, alignPlan, await ctx.assetsOf(voiceIds))
+    approved.assertSrt(absPathOf(srtRelPath), alignPlan, voices)
   } else if (voiceMetas.length === 0) {
     alignReason = 'no_voices'
   } else if (!voiceMetas.every((v) => v.lineId !== null && v.durSec !== null && v.durSec > 0)) {
@@ -375,8 +380,8 @@ export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
   const bgmFade = clamp(composeCfg.bgm_fade ?? numParam(params['bgm_fade'], 2), 0, Math.min(2, total / 2))
   const { asset: bgmAsset, path: bgmPath, autoSelected: bgmAutoSelected } = await resolveMergeBgm({
     ctx, strict, params, total,
-    strictBgmAssetId: recipe?.refs.find((r) => r.role === 'bgm')?.assetId ?? null, // 严格合成 BGM 窄口径 opt-in：仅方案批准 role:'bgm' 时放行用户上传/已存在 BGM；配乐档/生乐快照/风格随批准方案冻结
-    musicMode: recipe?.plan.music ?? null, musicPin: recipe?.endpoints.music ?? null, musicStyle: recipe?.plan.style ?? '',
+    strictBgmAssetId: approved?.strictBgmAssetId ?? null, // 严格合成 BGM 窄口径 opt-in：仅方案批准 role:'bgm' 时放行用户上传/已存在 BGM；配乐档/生乐快照/风格随批准方案冻结
+    musicMode: approved?.musicMode ?? null, musicPin: approved?.musicPin ?? null, musicStyle: approved?.musicStyle ?? '',
   })
   if (bgmPath) {
     ctx.log(`BGM 就绪：asset#${bgmAsset!.id}（音量 ${bgmVolume}${bgmFade > 0 ? `，淡入淡出 ${bgmFade}s` : ''}）`)
@@ -391,7 +396,7 @@ export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
   // 品牌三层解析（平台/项目/run；无任何配置 → {}，全链保持现行为）
   // 严格合成本向不叠加品牌（brand={}）；现仅对轻松创作模板放开“默认继承”，
   // 且确认卡可逐次关（_compose.brandApply=false）；非创建类严格 run 维持 brand={} 不变；未配品牌→{} 逐字节不变。
-  const brand = (!strict || (isEasyChainRun(ctx.run) && composeCfg.brandApply !== false))
+  const brand = (!strict || (approved && composeCfg.brandApply !== false))
     ? await resolveBrandConfig(ctx.run.projectId, ctx.run.input)
     : {}
   // 字幕样式采用链（标题编排扩展）：style_plan.style ⊕ brand.subtitle 字段级浅合并（手工恒胜）非空 → 接管；
@@ -500,7 +505,7 @@ export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
   // 滤镜（force_style 仍生效、args 结构不变）：字号回归真实像素、左右边距由 ASS Style 提供、超长行 \\N 预换行。
   // 多画幅各路 PlayRes 不同 → 主 + 每派生路各生成一份 ASS。
   // 严格交付同样溢出 → 一并启用：仅生成烧录用 ASS 副本喂滤镜，不改原 SRT 资产；
-  // assertStrictSrt 校验的是原始 SRT（本块之前已跑），\N 换行只拆行不减字，成片时长/音轨不变（assertStrictOutput 不受影响）。
+  // 严格字幕校验针对原始 SRT（本块之前已跑），\N 换行只拆行不减字，成片时长/音轨不变。
   const assTempAbs: string[] = []
   let subtitlePaths: string[] | undefined
   if (srtAbs && srtRelPath) {
@@ -603,12 +608,8 @@ export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
       }
     }
   }
-  if (recipe) assertStrictOutput(outAbs, recipe.plan.duration)
-  if (dialogueClips && recipe) {
-    const timing = inspectDialogueMedia(outAbs)
-    if (Math.abs(timing.videoDuration - recipe.plan.duration) > 0.15 || Math.abs(timing.audioDuration - recipe.plan.duration) > 0.15
-      || Math.abs(timing.audioStart - timing.videoStart) > 0.05) throw new Error('原声成片音画时长或时间基准检查失败')
-  }
+  approved?.assertOutput(outAbs)
+  if (dialogueClips && approved) approved.inspectOutput(outAbs)
   const size = statSync(outAbs).size
 
   // 有效字幕快照：记录实际生效文本/cue 与不可变文件（平移时源旁 display-<sha16>
@@ -622,7 +623,7 @@ export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
         sourceRelPath: srtRelPath,
         sourceAssetId: subtitleIds[0] ?? null,
         // 对白路线时间源：估算/实测已验；其余（含严格旁白）不冒充可信来源
-        timingSource: dialogueClips && recipe ? (recipe.estimatedDialogue === true ? 'estimated' : 'measured') : 'unknown',
+        timingSource: dialogueClips && approved ? (approved.estimatedDialogue ? 'estimated' : 'measured') : 'unknown',
         origin: manual ? 'manual' : 'source',
         versionId: manual?.versionId ?? null,
       })
@@ -657,7 +658,7 @@ export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
     duration: Math.round(totalAll),
     params: {
       ...(strict ? { strict_delivery: true, delivery_checked: true } : {}),
-      ...(dialogueClips ? { performance: 'dialogue', dialogue_review_required: true, ...(recipe?.estimatedDialogue ? { dialogue_subtitles_estimated: true } : {}), dialogue_clips: dialogueClips } : {}),
+      ...(dialogueClips ? { performance: 'dialogue', dialogue_review_required: true, ...(approved?.estimatedDialogue ? { dialogue_subtitles_estimated: true } : {}), dialogue_clips: dialogueClips } : {}),
       fps,
       resolution,
       images: segments.filter((s, i) => !s.card && (montageOn ? segKindOrig[i] : s.kind) === 'image').length,

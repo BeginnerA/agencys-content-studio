@@ -34,7 +34,7 @@ export interface M17Ctx {
   specProblems: typeof import('../../../src/services/creation').specProblems
   chainPortCandidates: typeof import('../../../src/services/creation/ops').chainPortCandidates
   computeArrange: typeof import('../../../src/services/creation/ops').computeArrange
-  buildComposeArgs: typeof import('../../../src/services/creation/gen').buildComposeArgs
+  buildComposeArgs: typeof import('../../../src/services/creation/gen').buildCanvasComposeArgs
   extendTaskParams: typeof import('../../../src/services/creation/gen').extendTaskParams
   parseResolution: typeof import('../../../src/services/creation/gen').parseResolution
   absPathOf: typeof import('../../../src/services/storage').absPathOf

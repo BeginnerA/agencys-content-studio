@@ -36,18 +36,29 @@ import {
   stubCallCount,
 } from './llm-stub'
 
-const RESULT_COLS =
-  'entity_id AS entityId, episode_idx AS episodeIdx, score, asset_total AS assetTotal, asset_sampled AS assetSampled, ref_count AS refCount, model, provider, note, evaluated_at AS evaluatedAt'
-
-/** 结果表按实体序读回（只读断言，不经被测查询构造器） */
+/** 一致性结论按实体序读回（只读断言，不经被测查询构造器） */
 async function results(runId: number): Promise<Array<Record<string, any>>> {
-  return await rowsOf<Record<string, any>>(`SELECT ${RESULT_COLS} FROM character_consistency_results WHERE run_id = ? ORDER BY entity_id`, [runId])
+  return await rowsOf<Record<string, any>>(
+    `SELECT CAST(target_id AS INTEGER) AS entityId, 0 AS episodeIdx,
+       json_extract(evidence, '$.score') AS score,
+       json_extract(evidence, '$.assetTotal') AS assetTotal,
+       json_extract(evidence, '$.assetSampled') AS assetSampled,
+       json_extract(evidence, '$.refCount') AS refCount,
+       json_extract(evidence, '$.model') AS model,
+       json_extract(evidence, '$.provider') AS provider,
+       json_extract(evidence, '$.note') AS note,
+       CAST(json_extract(evidence, '$.evaluatedAt') AS INTEGER) AS evaluatedAt
+     FROM quality_issues
+     WHERE run_id = ? AND lifecycle = 'conclusion' AND checker = 'character.consistency'
+     ORDER BY CAST(target_id AS INTEGER)`,
+    [runId],
+  )
 }
 
 /** 末段一致性检查项产出的问题（按检查器过滤，其它检查器的干扰不计入） */
 async function consistencyIssues(runId: number): Promise<Array<{ severity: string; targetType: string | null; targetId: string | null; evidence: string; suggestion: string | null }>> {
   return await rowsOf(
-    "SELECT severity, target_type AS targetType, target_id AS targetId, evidence, suggestion FROM quality_issues WHERE run_id = ? AND checker = 'character.consistency' ORDER BY id",
+    "SELECT severity, target_type AS targetType, target_id AS targetId, evidence, suggestion FROM quality_issues WHERE run_id = ? AND checker = 'character.consistency' AND lifecycle = 'measurement' ORDER BY id",
     [runId],
   )
 }
@@ -414,7 +425,7 @@ export async function runConsistency(checker: Checker): Promise<void> {
     // 这里按「历史遗留/边界态」直接改写落库分数来复现该值：被测的是门禁比较用了哪个数，不是评分落库精度。
     async function setPersistedScore(runId: number, entityId: number, score: number): Promise<void> {
       const { sqlite } = await import('../../../src/db')
-      await sqlite.execute({ sql: 'UPDATE character_consistency_results SET score = ? WHERE run_id = ? AND entity_id = ?', args: [score, runId, entityId] })
+      await sqlite.execute({ sql: "UPDATE quality_issues SET evidence = json_set(evidence, '$.score', ?) WHERE run_id = ? AND lifecycle = 'conclusion' AND checker = 'character.consistency' AND target_id = ?", args: [score, runId, String(entityId)] })
     }
     {
       const g = await gradeFixture('取整边界阻断')
@@ -612,7 +623,7 @@ export async function runConsistency(checker: Checker): Promise<void> {
 
     await t('问题粒度为「一条运行 × 一个实体」且集序恒零', async () => {
       const issueRows = await rowsOf<{ episodeIdx: number; targetId: string; stage: string }>(
-        "SELECT episode_idx AS episodeIdx, target_id AS targetId, stage FROM quality_issues WHERE run_id = ? AND checker = 'character.consistency'",
+        "SELECT episode_idx AS episodeIdx, target_id AS targetId, stage FROM quality_issues WHERE run_id = ? AND checker = 'character.consistency' AND lifecycle = 'measurement' AND stage = 'final'",
         [readOnly.runId],
       )
       assert.equal(issueRows.length, 1, `一条运行一个实体一条问题，实得 ${issueRows.length}`)
@@ -650,7 +661,7 @@ export async function runConsistency(checker: Checker): Promise<void> {
       const res = await runConsistencyEval(runId)
       assert.equal(res.results.length, 0, '无出镜实体不产结果')
       assert.equal(stubCallCount(), before, '零次评分调用')
-      assert.equal(await count('SELECT COUNT(*) AS n FROM character_consistency_results WHERE run_id = ?', [runId]), 0, '结果表无残留行')
+      assert.equal(await count("SELECT COUNT(*) AS n FROM quality_issues WHERE run_id = ? AND lifecycle = 'conclusion'", [runId]), 0, '一致性结论无残留行')
     })
 
     // ── 场景十：共享清洗本体 + 单一实现核查 ─────────────────────────────────

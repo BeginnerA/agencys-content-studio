@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs'
 import { absPathOf } from '../../../services/storage'
 import { probeMediaDuration } from '../../../services/ffmpeg'
-import { shotDurationSec } from '../../../services/shot'
+import { shotDurationSec } from '../../../services/shot/helpers'
 import { QUALITY_TEXT, type ImageQualityReason } from '../../../services/image-check'
 import type { Asset } from '../../../db/schema'
 import type { StepContext } from '../../context'

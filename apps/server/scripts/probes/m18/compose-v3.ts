@@ -4,7 +4,7 @@ import type { M18Ctx } from './ctx'
 
 export async function run(ctx: M18Ctx): Promise<void> {
   const { check, log, db, mkProject, mkAsset, jreq, ffmpegBin, relPathOf, absPathOf, genMedia, settleTasks, probeMediaDuration, assets, and, eq } = ctx
-  const { buildComposeArgs } = await import('../../../src/services/creation/gen')
+  const { buildCanvasComposeArgs: buildComposeArgs } = await import('../../../src/services/creation/gen')
   const SZ = { width: 100, height: 100 }
 
   // ---- 旧形态零变化（probe-m17 快照基线） ----

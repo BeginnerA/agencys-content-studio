@@ -64,7 +64,7 @@ export type RepairRun = typeof repairRuns.$inferSelect
 
 // ---------- 多阶段质量检查（统一问题记录 + 阶段门禁） ----------
 
-/** 质量检查问题记录：每条问题关联到具体的 run、集、阶段、检查器、目标对象；exempted 标记是否已人工豁免 */
+/** 质量检查问题记录：measurement=本轮门禁测量（重跑清空重建），conclusion=跨重跑持久结论（按 issueKey upsert）。 */
 export const qualityIssues = sqliteTable(
   'quality_issues',
   {
@@ -80,6 +80,8 @@ export const qualityIssues = sqliteTable(
     targetId: text('target_id'),
     evidence: text('evidence').notNull(),
     suggestion: text('suggestion'),
+    lifecycle: text('lifecycle').notNull().default('measurement'), // measurement|conclusion
+    issueKey: text('issue_key'), // conclusion 的跨重跑稳定键；measurement 为 NULL
     exempted: integer('exempted').notNull().default(0),
     exemptedBy: text('exempted_by'),
     exemptedAt: integer('exempted_at'),
@@ -90,6 +92,7 @@ export const qualityIssues = sqliteTable(
     index('idx_quality_issues_run').on(t.runId),
     index('idx_quality_issues_stage').on(t.runId, t.stage),
     index('idx_quality_issues_severity').on(t.runId, t.severity),
+    uniqueIndex('idx_quality_issues_key').on(t.runId, t.issueKey),
   ],
 )
 
@@ -139,25 +142,4 @@ export const entityReferences = sqliteTable(
   ],
 )
 
-/** 逐角色一致性评价结果（一 run×一实体一行，重评覆盖；score 为 0–10 均分，NULL=无法评价且 note 记原因） */
-export const characterConsistencyResults = sqliteTable(
-  'character_consistency_results',
-  {
-    id: integer('id').primaryKey({ autoIncrement: true }),
-    runId: integer('run_id').notNull().references(() => pipelineRuns.id),
-    entityId: integer('entity_id').notNull().references(() => characters.id),
-    episodeIdx: integer('episode_idx').notNull().default(0),
-    score: real('score'),
-    assetTotal: integer('asset_total').notNull().default(0),
-    assetSampled: integer('asset_sampled').notNull().default(0),
-    refCount: integer('ref_count').notNull().default(0),
-    model: text('model'),
-    provider: text('provider'),
-    note: text('note'),
-    evaluatedAt: integer('evaluated_at').notNull(),
-  },
-  (t) => [
-    uniqueIndex('idx_char_consistency_pair').on(t.runId, t.entityId),
-    index('idx_char_consistency_run').on(t.runId),
-  ],
-)
+/** 逐角色一致性结论已并入 quality_issues(lifecycle=conclusion)，不再单设结果表。 */

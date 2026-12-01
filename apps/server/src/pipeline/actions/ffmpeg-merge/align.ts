@@ -1,4 +1,4 @@
-import { shotDurationSec } from '../../../services/shot'
+import { shotDurationSec } from '../../../services/shot/helpers'
 import { round3 } from './util'
 import type { StepContext } from '../../context'
 

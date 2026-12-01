@@ -10,7 +10,7 @@ import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sha256Hex } fro
 import { labelGeneratedFile } from '../../compliance-label'
 import { recordUsage } from '../../usage'
 import { emitStudioEvent } from '../../events'
-import { strictVoicePlan } from '../../../pipeline/actions/ffmpeg-merge/strict'
+import { strictVoicePlan } from '../strict-merge'
 import { RunCancelledError, type StepResult } from '../../../pipeline/types'
 import type { StepContext } from '../../../pipeline/context'
 

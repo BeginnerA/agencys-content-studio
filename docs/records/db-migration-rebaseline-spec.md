@@ -1,5 +1,7 @@
 # DB 迁移体系 re-baseline 规格（M1 审计整改 · 已执行）
 
+> 后续状态（2026-12-01）：`ensureSchemaColumns` 已删除，0009 补齐真实缺口，schema 与迁移对齐门禁已入 CI。见 [schema-single-source-closeout.md](schema-single-source-closeout.md)。
+
 > **归档戳（2026-09-30）**：本稿被代码探针或验收文档引用为「实现真源存档」，请原地保留、勿删勿移。正文为落笔即冻结的历史快照，交付状态见 [索引](README.md)。
 
 > 状态：**已执行（方案 A）+ 验证通过**。本文件留存 M1「DB 迁移体系漂移」的取证 + 路线权衡 + 推荐方案作为决策依据；最终落地路线与实际验证见 §9。

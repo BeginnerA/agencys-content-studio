@@ -2,7 +2,7 @@
  * 删除面级联节（走真实删除端点，锁死「登记行随宿主消失、资产本体保留」）。
  *
  * 背景：两张新表的外键都无级联删除——entity_references 挂 characters 与 assets、
- * character_consistency_results 挂 pipeline_runs 与 characters。删父行前必须先把引用行清掉，
+ * 一致性结论现住 quality_issues，挂 pipeline_runs；删父行前必须先把引用行清掉，
  * 否则触发外键约束失败。本文件逐一验证实体面、运行面、项目面三处删除各自把引用行带走，
  * 再验资产面（单条彻底删除与清空回收站）把指向该资产的登记行带走、并把派生列回正为
  * 剩余启用行的重算值——资产是被引用的一侧，删它同样要走级联，且不得留下指向已删资产的孤儿。
@@ -59,8 +59,8 @@ async function layeredWithTwoBaseRefs(label: string): Promise<{ projectId: numbe
 }
 
 const refRows = (entityId: number): Promise<number> => count('SELECT COUNT(*) AS n FROM entity_references WHERE entity_id = ?', [entityId])
-const resultRowsForEntity = (entityId: number): Promise<number> => count('SELECT COUNT(*) AS n FROM character_consistency_results WHERE entity_id = ?', [entityId])
-const resultRowsForRun = (runId: number): Promise<number> => count('SELECT COUNT(*) AS n FROM character_consistency_results WHERE run_id = ?', [runId])
+const resultRowsForEntity = (entityId: number): Promise<number> => count("SELECT COUNT(*) AS n FROM quality_issues WHERE lifecycle = 'conclusion' AND target_id = ?", [String(entityId)])
+const resultRowsForRun = (runId: number): Promise<number> => count("SELECT COUNT(*) AS n FROM quality_issues WHERE lifecycle = 'conclusion' AND run_id = ?", [runId])
 
 export async function runDeleteCascades(checker: Checker): Promise<void> {
   await initDatabase()
