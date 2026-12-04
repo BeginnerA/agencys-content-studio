@@ -1,14 +1,14 @@
 /**
- * Multi-stage quality check probe entry point.
+ * 多阶段质量核验探针入口。
  *
- * Covers:
- *   1. Adapters — QC report / delivery cert / score → QualityIssueInput conversion
- *   2. Gate evaluation — exempt / unexempt / reevaluate lifecycle
- *   3. Stage check service — runStage / runAllStages orchestration
- *   4. Storage — table schemas, indexes, constraints, data integrity
- *   5. Endpoints — REST contract for all 5 quality-gates routes
+ * 覆盖面：
+ *   1. 适配器 — QC 报告 / 交付认证 / 评分到 QualityIssueInput 的转换
+ *   2. 门禁评估 — 豁免 / 撤销豁免 / 重新评估的生命周期
+ *   3. 阶段核验服务 — runStage / runAllStages 的编排
+ *   4. 存储 — 表结构、索引、约束与数据完整性
+ *   5. 端点 — 全部 5 条 quality-gates 路由的 REST 契约
  *
- * Constraint: no real model calls, no network, fully isolated SQLite + seed data.
+ * 约束：不调用真实模型、不联网、使用完全隔离的 SQLite + 种子数据。
  */
 import { cleanup } from './probes/m73/bootstrap'
 import { makeChecker, runSections } from './probe-lib'

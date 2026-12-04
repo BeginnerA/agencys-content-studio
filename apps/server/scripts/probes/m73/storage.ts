@@ -1,6 +1,6 @@
 /**
- * Storage tests — verify quality_issues and quality_gates table schemas,
- * indexes, constraints, and data integrity through insert/update/delete cycles.
+ * 存储测试 — 经 insert/update/delete 循环核验 quality_issues 与 quality_gates
+ * 的表结构、索引、约束与数据完整性。
  */
 import assert from 'node:assert/strict'
 import type { Checker } from '../../probe-lib'
@@ -18,7 +18,7 @@ export async function runStorage(checker: Checker) {
 
   const runId = await getSeededRunId()
 
-  // ─── quality_issues table schema ──────────────────────────────────────────
+  // ─── quality_issues 表结构 ────────────────────────────────────────────────
 
   await t('quality_issues table has all 19 columns', async () => {
     const columns = (await sqlite.execute("PRAGMA table_info('quality_issues')")).rows.map((r: any) => r.name)
@@ -63,7 +63,7 @@ export async function runStorage(checker: Checker) {
     assert.deepEqual(cols, ['run_id', 'stage'], 'index must cover run_id + stage')
   })
 
-  // ─── quality_gates table schema ───────────────────────────────────────────
+  // ─── quality_gates 表结构 ─────────────────────────────────────────────────
 
   await t('quality_gates table has all 9 columns', async () => {
     const columns = (await sqlite.execute("PRAGMA table_info('quality_gates')")).rows.map((r: any) => r.name)
@@ -95,7 +95,7 @@ export async function runStorage(checker: Checker) {
     assert.equal(fk.from, 'run_id', 'foreign key column must be run_id')
   })
 
-  // ─── Data integrity: insert / update / delete cycles ──────────────────────
+  // ─── 数据完整性：insert / update / delete 循环 ────────────────────────────
 
   await t('quality_issues: insert and read back with JSON evidence', async () => {
     const now = Date.now()
@@ -116,7 +116,7 @@ export async function runStorage(checker: Checker) {
     assert.ok(inserted, 'inserted row must be returned')
     assert.ok(inserted.id > 0, 'id must be auto-generated')
 
-    // Read back and verify JSON round-trip
+    // 读回并核验 JSON 往返一致
     const [row] = await db.select().from(qualityIssues).where(eq(qualityIssues.id, inserted.id))
     assert.ok(row, 'row must exist after insert')
     const parsed = JSON.parse(row!.evidence)
@@ -124,7 +124,7 @@ export async function runStorage(checker: Checker) {
     assert.equal(row!.exempted, 0, 'exempted default must be 0')
     assert.equal(row!.exemptedBy, null, 'exemptedBy default must be null')
 
-    // Clean up
+    // 清理
     await db.delete(qualityIssues).where(eq(qualityIssues.id, inserted.id))
   })
 
@@ -140,7 +140,7 @@ export async function runStorage(checker: Checker) {
     assert.ok(inserted, 'insert must return a row')
     const insertedId = inserted!.id
 
-    // Update exemption fields
+    // 更新豁免字段
     await db.update(qualityIssues).set({
       exempted: 1,
       exemptedBy: 'tester',
@@ -154,21 +154,21 @@ export async function runStorage(checker: Checker) {
     assert.equal(row!.exemptedBy, 'tester', 'exemptedBy must match')
     assert.equal(row!.exemptReason, 'acceptable risk', 'exemptReason must match')
 
-    // Clean up
+    // 清理
     await db.delete(qualityIssues).where(eq(qualityIssues.id, insertedId))
   })
 
   await t('quality_gates: upsert on conflict (unique constraint)', async () => {
     const now = Date.now()
 
-    // First insert
+    // 首次插入
     await db.insert(qualityGates).values({
       runId, episodeIdx: 0, stage: 'outline',
       status: 'pending', blockingCount: 0, warningCount: 0,
       exemptCount: 0, checkedAt: now,
     })
 
-    // Upsert with updated values
+    // 以更新后的值执行 upsert
     await db.insert(qualityGates).values({
       runId, episodeIdx: 0, stage: 'outline',
       status: 'pass', blockingCount: 0, warningCount: 2,
@@ -182,7 +182,7 @@ export async function runStorage(checker: Checker) {
       },
     })
 
-    // Verify only one row exists with updated values
+    // 核验只剩一行且值已更新
     const rows = await db.select().from(qualityGates).where(
       and(eq(qualityGates.runId, runId), eq(qualityGates.episodeIdx, 0), eq(qualityGates.stage, 'outline')),
     )
@@ -191,7 +191,7 @@ export async function runStorage(checker: Checker) {
     assert.equal(upserted.status, 'pass', 'status must be updated')
     assert.equal(upserted.warningCount, 2, 'warningCount must be updated')
 
-    // Clean up
+    // 清理
     await db.delete(qualityGates).where(
       and(eq(qualityGates.runId, runId), eq(qualityGates.episodeIdx, 0), eq(qualityGates.stage, 'outline')),
     )
@@ -209,14 +209,14 @@ export async function runStorage(checker: Checker) {
     assert.ok(inserted, 'insert must return a row')
     const insertedId = inserted!.id
 
-    // Verify exists
+    // 核验存在
     const [before] = await db.select().from(qualityIssues).where(eq(qualityIssues.id, insertedId))
     assert.ok(before, 'row must exist before delete')
 
-    // Delete
+    // 删除
     await db.delete(qualityIssues).where(eq(qualityIssues.id, insertedId))
 
-    // Verify gone
+    // 核验已删除
     const after = await db.select().from(qualityIssues).where(eq(qualityIssues.id, insertedId))
     assert.equal(after.length, 0, 'row must not exist after delete')
   })

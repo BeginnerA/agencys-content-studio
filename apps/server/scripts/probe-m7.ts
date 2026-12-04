@@ -97,7 +97,7 @@ async function main(): Promise<void> {
   const { getRun, getStep, getTask, getAsset, setRunStatus, setStepOutput, mkStepId, seedRun } =
     createSeedKit({ db, assets, genTasks, pipelineRuns, pipelineSteps, eq, relPathOf, absPathOf, pid, T0 })
 
-  // ================= sections =================
+  // ================= 分节 =====================
 
   const sectionBoard = async (): Promise<void> => {
     const s = await seedRun()

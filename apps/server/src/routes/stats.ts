@@ -122,7 +122,7 @@ statsRoutes.get('/stats/csv/publications', h(async (c) => {
   const header = 'id,project_id,platform,title,ab_group,url,published_at,views,likes,comments,favorites,shares,note'
   const lines = rows.map((r) => {
     let m: Record<string, unknown> = {}
-    try { m = JSON.parse(r.metrics) } catch { /* skip */ }
+    try { m = JSON.parse(r.metrics) } catch { /* 忽略 */ }
     const n = (k: string) => typeof m[k] === 'number' ? m[k] : 0
     return [
       r.id, r.projectId, r.platform, csvEscape(r.title), csvEscape(r.abGroup),

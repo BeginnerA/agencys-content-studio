@@ -14,11 +14,11 @@ const purposes = { entry: 'continuity_entry', context: 'continuity_context', con
 const schemas = { entry: EntryDocSchema, context: ContextDocSchema, consumption: UseDocSchema }
 const pending = new WeakMap<Executor, Set<string>>()
 
-/** Own the transaction boundary so rollback (including a failed commit) reclaims ONLY its files.
- * Callers publishing document pointers use this instead of a bare db.transaction.
- * A bare Executor cannot notify a file writer of an outer rollback; reject that unsafe usage.
- * A concurrent writer makes the driver fail with SQLITE_BUSY before any statement of ours runs;
- * bounded retries let this transaction observe the committed winner and reject via its own CAS.
+/** 由本函数持有事务边界，让回滚（包括提交失败）只回收它自己登记的文件。
+ * 发布文档指针的调用方应改用本函数，而不是裸 db.transaction。
+ * 裸 Executor 无法在外层回滚时通知文件写入方；这种不安全用法直接拒绝。
+ * 并发写入者会在本事务任何语句执行前让驱动报 SQLITE_BUSY；
+ * 有界重试让本事务观察到已提交的胜者，并经由自身的 CAS 拒绝冲突。
  */
 const isBusy = (e: unknown): boolean => e instanceof Error
   && ((e as { code?: string }).code === 'SQLITE_BUSY' || e.message.includes('SQLITE_BUSY'))
@@ -32,7 +32,7 @@ export async function documentTransaction<T>(fn: (ex: Executor) => Promise<T>): 
       })
     } catch (e) {
       for (const file of files) {
-        try { unlinkSync(absPathOf(file)) } catch { /* Unpublished orphan is never valid; do not touch any older file. */ }
+        try { unlinkSync(absPathOf(file)) } catch { /* 未发布的孤儿文件永远无效；不要碰任何更旧的文件。 */ }
       }
       if (attempt < 4 && isBusy(e)) {
         await new Promise(resolve => setTimeout(resolve, 25 * 2 ** attempt))
@@ -43,7 +43,7 @@ export async function documentTransaction<T>(fn: (ex: Executor) => Promise<T>): 
   }
 }
 
-/** New random working file + immutable version, using only the caller's executor. */
+/** 新建随机工作文件 + 不可变版本，只使用调用方传入的 executor。 */
 export async function writeDocument(ex: Executor, unit: Unit, rowType: keyof typeof purposes, doc: unknown, assetId?: number): Promise<DocRef> {
   const journal = pending.get(ex)
   if (!journal) throw new ContinuityError('continuity_unsupported', 400)
@@ -75,8 +75,8 @@ export async function writeDocument(ex: Executor, unit: Unit, rowType: keyof typ
     if (updated.length !== 1) throw new ContinuityError('continuity_conflict', 409)
     asset = updated[0]!
   } else {
-    // writeTextAsset chooses its timestamp prefix internally. Capture the path before its DB insert,
-    // including insert failures. The UUID ensures this is not another writer's file.
+    // writeTextAsset 在内部自选时间戳前缀。要在它落库之前先把路径登记进文件账本，
+    // 插入失败也不例外。UUID 保证这不会是其他写入者的文件。
     const insert: typeof ex.insert = ((table: Parameters<typeof ex.insert>[0]) => {
       const builder = ex.insert(table)
       return new Proxy(builder, { get(target, prop, receiver) {
@@ -89,8 +89,8 @@ export async function writeDocument(ex: Executor, unit: Unit, rowType: keyof typ
     }) as typeof ex.insert
     asset = await writeTextAsset(unit.projectId, { name: `${randomUUID()}.json`, content, purpose, format: 'continuity-json', runId: null }, { insert })
   }
-  // Existing provenance filenames are deterministic. Compute the exact next path with the same ex
-  // before writing and refuse any collision, rather than overwriting a pre-existing orphan/version.
+  // 既有溯源文件名是确定性的。写入之前先用同一个 ex 算出确切的下一个路径，
+  // 并拒绝任何碰撞，而不是覆盖已存在的孤儿/版本。
   const revision = await currentRevision('asset', asset.id, ex) + 1
   const versionPath = join(String(unit.projectId), 'versions', `v-asset-${asset.id}-${revision}-${hash.slice(0, 8)}.${asset.ext ?? 'txt'}`)
   if (existsSync(absPathOf(versionPath))) throw new ContinuityError('continuity_conflict', 409)

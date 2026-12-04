@@ -30,8 +30,8 @@ async function material(projectId: number, episodeId: number, pick: SourcePick, 
   const unit = await resolveUnit(projectId, episodeId, ex)
   const selected = await readSource(projectId, episodeId, pick, ex)
   const basis = await currentBasis(unit, ex)
-  // A source may have been generated using recorded continuity. Preserve that full dependency set,
-  // not merely the subset an extraction response mentions. No historical dependency is invented.
+  // 来源可能是用已登记的连续性生成的。保留完整的依赖集合，
+  // 而不只是提取响应里提到的那部分；也绝不虚构任何历史依赖。
   const uses = await ex.select().from(records).where(and(eq(records.projectId, projectId), eq(records.rowType, 'consumption'),
     eq(records.runId, selected.source.runId), eq(records.stepId, selected.source.stepId), eq(records.status, 'completed'))).orderBy(records.id)
   for (const row of uses) {
@@ -87,7 +87,7 @@ function parseResponse(content: string, m: Material): EntryDoc {
   if (content.length > EXTRACTION_LIMITS.document) return tooLarge()
   let data: z.infer<typeof ModelDoc>
   try { data = ModelDoc.parse(JSON.parse(content)) } catch { return invalid() }
-  // AI cannot declare its output human-authored to evade citation requirements.
+  // AI 不能把自己的产出声明成人工撰写来逃避引用要求。
   if (data.items.some(i => i.origin !== 'extracted' || !i.evidence.length)) return invalid()
   const doc: EntryDoc = { schemaVersion: 1, unit: m.unit, source: m.source, history: m.source.history,
     basis: m.basis.map(b => b.ref), releasedBasis: [], ...data, warnings: [...new Set([...m.warnings, ...data.warnings])],
@@ -97,7 +97,7 @@ function parseResponse(content: string, m: Material): EntryDoc {
   return doc
 }
 
-/** One logical request, one chat invocation. Never retry after a dispatch or unknown outcome. */
+/** 一个逻辑请求对应一次聊天调用。请求已发出或结局未明之后绝不重试。 */
 export async function extractEntry(projectId: number, episodeId: number, request: ExtractRequest, io?: ContinuityIO): Promise<EntryView> {
   if (io) return withContinuityIO(io, () => extractEntry(projectId, episodeId, request))
   const active = continuityIO(), parsed = ExtractRequestSchema.safeParse(request)
@@ -137,8 +137,8 @@ export async function extractEntry(projectId: number, episodeId: number, request
   let dispatched = false, invalidResponse = false
   try {
     active.fault('before_dispatch')
-    // Short transaction verifies the project is still writable and the original operation still exists,
-    // immediately before dispatch: a purge committed between claim and dispatch must never send a request.
+    // 派发前的短事务：验证项目仍可写、原操作仍存在。
+    // 认领与派发之间提交的 purge 绝不能导致请求照发。
     await documentTransaction(async ex => {
       await assertContinuityProjectWritable(ex, projectId)
       const row = await entryRow(projectId, id, ex)
@@ -157,8 +157,8 @@ export async function extractEntry(projectId: number, episodeId: number, request
       if (row.status !== 'extracting') throw new ContinuityError('continuity_conflict', 409)
       await validateSubjects(projectId, doc.subjects, ex)
       await validateDependencies(doc, ex, false)
-      // Preserve dispatched provenance even if the source changed; evaluateEntry exposes stale and
-      // confirmation rechecks assertCurrentSource. Never silently rebind the result to newer text.
+      // 即使来源已变化也保留派发时的溯源；stale 由 evaluateEntry 暴露，
+      // 确认期复查则由 assertCurrentSource 兜底。绝不悄悄把结果绑到更新的文本上。
       const ref = await writeDocument(ex, doc.unit, 'entry', doc)
       active.fault('before_publish')
       const updated = await ex.update(records).set({ status: 'draft', revision: row.revision + 1, documentAssetId: ref.assetId,
@@ -178,7 +178,7 @@ export async function extractEntry(projectId: number, episodeId: number, request
         await ex.update(records).set({ status, errorCode: code, updatedAt: active.now() })
           .where(and(eq(records.id, id), eq(records.status, 'extracting')))
       })
-    } catch { /* Missing project/record stays missing, without logging provider data. */ }
+    } catch { /* 项目/记录缺失就让它保持缺失，不把供应商数据记进日志。 */ }
     throw new ContinuityError(code, status === 'failed' && e instanceof ContinuityError ? e.status : 409, id)
   }
 }

@@ -18,7 +18,7 @@ import {
 import { ApiError } from '../../lib/api/core'
 import { dimensionLabel } from '../../lib/quality-gate-labels'
 
-// ─── Props ───────────────────────────────────────────────────────────────────
+// ─── 属性 ────────────────────────────────────────────────────────────────────
 
 const props = defineProps<{
   runId: number

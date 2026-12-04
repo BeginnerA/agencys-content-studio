@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { dirname, join, resolve } from 'node:path'
 import { isolatedEnv, localMigrationPaths, REPO_ROOT } from '../../probe-lib'
 
-// No src runtime imports until BOTH data/workspace and ROOT have been isolated.
+// 在 data/workspace 与 ROOT 两者都被隔离之前，不得加载任何 src 运行时导入。
 const env = isolatedEnv('m70')
 process.env.CSTUDIO_ROOT = env.tmp
 const originalFetch = globalThis.fetch
@@ -31,13 +31,13 @@ export function cleanup() {
   env.cleanup()
 }
 
-// Sections share one initialization, including concurrent callers; never rerun the old-data seed.
+// 各区段（含并发调用方）共用同一次初始化；绝不重跑旧数据种子。
 let database: ReturnType<typeof initializeDatabase> | undefined
 export function initDatabase() {
   return database ??= initializeDatabase()
 }
 
-/** Start at real 0002 with synthetic old data, then upgrade via production initDb. */
+/** 从真实迁移 0002 起步（合成旧数据），再走生产路径 initDb 升级。 */
 async function initializeDatabase() {
   const { createClient } = await import('@libsql/client')
   const { drizzle } = await import('drizzle-orm/libsql')

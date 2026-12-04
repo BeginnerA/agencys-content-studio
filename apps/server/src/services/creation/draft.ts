@@ -379,7 +379,7 @@ function sanitizeTplKey(name: string): string {
  * - draft v2 同同构建 YAML + lossy；validate 失败 → TemplateTryError('validation_failed')；
  * - key 缺省 `<canvas.name>-try`（sanitize）；冲突自动后缀 -2/-3/…（最多 30 层）；
  * - inputs 预填：text 型不传（default 自会回填）；files 型传 asset 节点 assetId；
- * - createRunRow（queued）→ {templateKey, runId, lossy, input}。
+ * - createRunRow（queued）→ 返回 {templateKey, runId, lossy, input}。
  */
 export async function tryRunTemplate(
   canvasId: number,

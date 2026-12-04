@@ -23,8 +23,8 @@ const gapOf = (unitOrdinal: number, kind: Gap['kind'], entryId: number | null, d
     fingerprint: canonicalHash({ key, unitOrdinal, kind, entryId, documentHash }) }
 }
 
-/** Gaps are listed for every ordinal 1..N-1, even episodes that never existed; only current
- * confirmed valid entries join the pack, and history_unavailable is a separately accepted gap. */
+/** 缺口按每个序号 1..N-1 逐一列出，哪怕是从未存在过的集；只有当前
+ * 确认且有效的条目会进入打包结果，history_unavailable 则作为单独接受的缺口类型。 */
 async function collectPack(unit: Unit, ex: Executor): Promise<{ pack: Packed; gaps: Gap[] }> {
   const rows = await ex.select().from(records).where(and(eq(records.projectId, unit.projectId), eq(records.scopeId, unit.scopeId),
     eq(records.rowType, 'entry'), eq(records.status, 'confirmed'), lt(records.unitOrdinal, unit.unitOrdinal)))
@@ -43,7 +43,7 @@ async function collectPack(unit: Unit, ex: Executor): Promise<{ pack: Packed; ga
   return { pack, gaps }
 }
 
-/** Only a resume target can carry an undecided prior call; its id and status are part of the preview hash.
+/** 只有续写目标可以携带一个结局未决的前次调用；其 id 与状态会参与 preview hash 的计算。
  *  undecided = unknown + dispatching（请求已发出但无回执）：resume 侧两类都要求精确同意，
  *  冻结侧必须同样呈现，否则 dispatching 遗留会变成「闸要求同意、确认面却给不出」的死路。 */
 async function pendingUnknownUse(projectId: number, request: TargetRequest,
@@ -59,7 +59,7 @@ async function buildPreview(projectId: number, request: PreviewRequest, ex: Exec
   const { pack, gaps } = await collectPack(material.target.unit, ex)
   const rendered = renderContinuity(pack, request.includePlans)
   if (rendered.length > TARGET_LIMITS.render) throw new ContinuityError('continuity_context_too_large', 413)
-  // Basis edges must land inside the pack; a missing or diverged dependency fails closed.
+  // 依据边必须落在打包结果之内；依赖缺失或内容散列不一致时一律失败关闭。
   const packRefs = new Map<number, EntryRef>(pack.map(entry => [entry.ref.entryId, entry.ref]))
   const dependencies = pack.flatMap(entry => entry.doc.basis.map(basisRef => {
     const target = packRefs.get(basisRef.entryId)
@@ -74,7 +74,7 @@ async function buildPreview(projectId: number, request: PreviewRequest, ex: Exec
   const entries = pack.map(entry => entry.ref)
   const previewHash = canonicalHash({ kind: 'context_preview', rendererVersion: RENDERER_VERSION,
     target: material.target, entries, dependencies, gaps, includePlans: request.includePlans, renderedHash, unknownUse })
-  // Conservative Task-4 bound: rendered ledger plus the enabled input must fit the future call budget.
+  // 保守上限：渲染后的台账加上本次启用的输入，必须装得进未来一次调用的预算。
   const blockers = rendered.length > material.maxChars
     || rendered.length + JSON.stringify(material.input).length > TARGET_LIMITS.input
     ? ['continuity_context_too_large'] : []
@@ -99,8 +99,8 @@ async function findContextOperation(projectId: number, key: string, requestHash:
   return { contextId: row.id, document: documentRef(row), approvalHash: row.approvalHash! }
 }
 
-/** Replayed operation keys return the original approval; otherwise the pack is recomputed fresh and
- * every handle (previewHash, gap fingerprints, unknown use) is re-derived server-side, never trusted. */
+/** 重放的 operationKey 直接返回原始批准；否则重新全新计算打包结果，
+ * 且每个句柄（previewHash、缺口指纹、未决调用）都在服务端重新推导，绝不信任客户端传入值。 */
 export async function freezeContext(projectId: number, request: FreezeRequest): Promise<Approval> {
   const parsed = FreezeRequestSchema.safeParse(request)
   if (!parsed.success) throw new ContinuityError('continuity_evidence_invalid', 400)
@@ -110,7 +110,7 @@ export async function freezeContext(projectId: number, request: FreezeRequest): 
   if (replay) return replay
   const fresh = await buildPreview(projectId, { target: req.target, includePlans: req.includePlans }, db)
   if (fresh.doc.previewHash !== req.previewHash) throw new ContinuityError('continuity_context_changed', 409)
-  // Acceptances must equal the expected gap set exactly: no missing, no extra, no duplicate, no stale key.
+  // 接受集必须与预期缺口集完全一致：不能缺、不能多、不能重复、不能带过期键。
   const expected = fresh.doc.gaps.map(gap => `${gap.key}:${gap.fingerprint}`).sort()
   const accepted = req.acceptedGaps.map(item => `${item.key}:${item.fingerprint}`).sort()
   if (new Set(accepted).size !== accepted.length || JSON.stringify(expected) !== JSON.stringify(accepted)) {
@@ -126,7 +126,7 @@ export async function freezeContext(projectId: number, request: FreezeRequest): 
   } else if (pending !== null) {
     throw new ContinuityError('continuity_outcome_unknown', 409)
   }
-  // Acceptances and consent live only in the approval hash, never in the preview hash.
+  // 接受集与重复成本同意只进入批准哈希，绝不进入预览哈希。
   const approvalHash = canonicalHash({ kind: 'context_approval', projectId, previewHash: req.previewHash,
     acceptedGaps: accepted, duplicateCostAcceptance: consent })
   const endpoint = await continuityIO().endpoint()
@@ -140,7 +140,7 @@ export async function freezeContext(projectId: number, request: FreezeRequest): 
     for (const ref of fresh.doc.entries) {
       const [row] = await ex.select().from(records).where(and(eq(records.id, ref.entryId), eq(records.projectId, projectId),
         eq(records.rowType, 'entry'))).limit(1)
-      // Each packed entry must still be the confirmed head of its OWN prior episode, not the target unit.
+      // 每个打包条目此刻仍必须是它自己前集的确认头部，而不是目标集的条目。
       if (!row || row.status !== 'confirmed' || row.unitOrdinal !== ref.unitOrdinal
         || canonicalHash(documentRef(row)) !== canonicalHash({ assetId: ref.assetId, versionId: ref.versionId, hash: ref.hash })
         || (await currentConfirmed(row as Unit, ex)) !== row.id
@@ -150,7 +150,7 @@ export async function freezeContext(projectId: number, request: FreezeRequest): 
     }
     const stillPending = await pendingUnknownUse(projectId, req.target, ex)
     if ((stillPending?.id ?? null) !== pending) throw new ContinuityError('continuity_context_changed', 409)
-    // The stored document adds only what the user explicitly submitted on top of the reviewed preview.
+    // 落库文档只在已审阅预览之上追加用户显式提交的内容，其余一律不动。
     const doc: ContextDoc = { ...fresh.doc, acceptedGaps: req.acceptedGaps, duplicateCostAcceptance: consent }
     const ref = await writeDocument(ex, material.target.unit, 'context', doc)
     continuityIO().fault('before_publish')
@@ -167,7 +167,7 @@ export async function freezeContext(projectId: number, request: FreezeRequest): 
   })
 }
 
-/** The approval handle proves nothing by itself: ownership, status, hash and document must all match the row. */
+/** 批准句柄本身证明不了任何事：归属、状态、哈希与文档必须逐项与该行匹配。 */
 export async function readContext(projectId: number, approval: Approval, ex: Executor): Promise<ContextDoc> {
   const parsed = ApprovalSchema.safeParse(approval)
   if (!parsed.success) throw new ContinuityError('continuity_evidence_invalid', 400)

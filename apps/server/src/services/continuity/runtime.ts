@@ -5,7 +5,7 @@ import { recordLlmUsage } from '../usage'
 import type { ContinuityIO } from './contract'
 
 const scope = new AsyncLocalStorage<ContinuityIO>()
-// Resolving endpoint/configuration happens at invocation, never at module initialization.
+// 端点/配置的解析发生在调用时，绝不在模块初始化时发生。
 const defaultIO: ContinuityIO = {
   chat: chatCompleteDetailed, endpoint: resolveLlmEndpoint, budget: checkBudget,
   usage: recordLlmUsage, now: Date.now, fault: () => {},

@@ -53,7 +53,7 @@ export async function listEntries(projectId: number, episodeId: number): Promise
   const found = await db.select().from(records).where(and(eq(records.projectId, projectId), eq(records.unitId, episodeId), eq(records.rowType, 'entry'))).orderBy(records.id)
   return Promise.all(found.map(r => entryView(r, db)))
 }
-/** Must run before rechecking a now-stale preview/revision: successful operations remain replayable. */
+/** 必须在复查已过期的预览/版本之前执行：成功的操作必须保持可重放。 */
 export async function findOperation(projectId: number, key: string, requestHash: string, ex: Executor): Promise<ContentContinuityRecord | null> {
   const [row] = await ex.select().from(records).where(and(eq(records.projectId, projectId), eq(records.rowType, 'entry'), eq(records.operationKey, key))).limit(1)
   if (!row) return null
@@ -72,7 +72,7 @@ export async function currentBasis(unit: Unit, ex: Executor): Promise<{ ref: Ent
   return result
 }
 
-/** Exact dependency identity and previous item semantics; stale drafts are repairable but never confirmable. */
+/** 依赖身份必须逐字节精确匹配，previous 项遵循同样的语义；过期草稿可修复但永远不可确认。 */
 export async function validateDependencies(doc: EntryDoc, ex: Executor, requireCurrent: boolean): Promise<void> {
   for (const ref of doc.basis) {
     const row = await entryRow(doc.unit.projectId, ref.entryId, ex)
@@ -100,7 +100,7 @@ function parseDoc(raw: unknown): EntryDoc {
 }
 function normalizePatch(old: EntryDoc, raw: EntryDoc): EntryDoc {
   if (!raw || !Array.isArray(raw.items) || !Array.isArray(raw.basis) || !Array.isArray(raw.releasedBasis)) return invalid()
-  // Full validation below catches unknown fields; identity/source are never client-editable.
+  // 未声明的字段由下方的全量校验兜住；身份/来源绝不允许客户端修改。
   if (canonicalHash(raw.unit) !== canonicalHash(old.unit) || canonicalHash(raw.source) !== canonicalHash(old.source) || raw.history !== old.history) {
     if (!EntryDocSchema.safeParse(raw).success) return invalid()
     return conflict()
@@ -113,7 +113,7 @@ function normalizePatch(old: EntryDoc, raw: EntryDoc): EntryDoc {
     else item.origin = canonicalHash({ ...item, origin: prior.origin }) === canonicalHash(prior) ? prior.origin : 'edited'
     if (item.previous && !doc.basis.some(r => r.entryId === item.previous!.entryId)) {
       const { itemId: _id, ...ref } = item.previous
-      // Explicitly released edges cannot be silently reintroduced by a dangling previous.
+      // 已显式释放的依据边，不允许被遗留的 previous 引用悄悄接回来。
       if (doc.releasedBasis.some(r => r.ref.entryId === ref.entryId)) throw new ContinuityError('continuity_dependency_invalid', 409)
       doc.basis.push(ref)
     }
@@ -126,7 +126,7 @@ function normalizePatch(old: EntryDoc, raw: EntryDoc): EntryDoc {
   for (const release of doc.releasedBasis) {
     if (![...old.basis, ...old.releasedBasis.map(r => r.ref)].some(ref => canonicalHash(ref) === canonicalHash(release.ref))) return conflict()
   }
-  // Release audit cannot be erased by a later edit.
+  // 释放审计记录不允许被后续编辑抹掉。
   for (const release of old.releasedBasis) {
     if (!doc.releasedBasis.some(r => canonicalHash(r) === canonicalHash(release))) return conflict()
   }
@@ -139,7 +139,7 @@ export async function patchEntry(projectId: number, id: number, request: PatchRe
     if (row.status !== 'draft' || row.revision !== request.expectedRevision) return conflict()
     const old = await entryDocument(row, ex), doc = normalizePatch(old, request.doc)
     if (!PatchRequestSchema.safeParse({ ...request, doc }).success) return invalid()
-    // SourcePick is a strict 4-field schema; the stored Source carries extra identity fields.
+    // SourcePick 是严格的 4 字段 schema；落库的 Source 还携带额外的身份字段。
     const { runId, stepId, assetId, versionId } = doc.source
     const selected = await readSource(projectId, row.unitId, { runId, stepId, assetId, versionId }, ex)
     validateEntryEvidence(doc, selected.text)

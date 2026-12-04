@@ -1,12 +1,12 @@
 /**
- * Stage check integration tests — verify runStage and runAllStages orchestration.
+ * 阶段核验集成测试 — 核验 runStage 与 runAllStages 的编排。
  *
- * Tests cover:
- *   - runStage for each of the 5 stages (outline, episode, scene, dialogue, final)
- *   - Quality issues are persisted correctly
- *   - Quality gates are upserted correctly
- *   - runAllStages returns 5 GateStatus entries
- *   - Gate status derivation from persisted issues
+ * 覆盖面：
+ *   - runStage 逐个跑 5 个阶段（outline、episode、scene、dialogue、final）
+ *   - 质量问题被正确持久化
+ *   - 质量门禁被正确 upsert
+ *   - runAllStages 返回 5 条 GateStatus
+ *   - 门禁状态由持久化的 issue 推导
  */
 import assert from 'node:assert/strict'
 import type { Checker } from '../../probe-lib'
@@ -26,7 +26,7 @@ export async function runService(checker: Checker) {
   const runId = await getSeededRunId()
   const episodeIdx = 1
 
-  // Helper: clean up all issues and gates for this run/episode
+  // 辅助函数：清空该 run/episode 的全部 issue 与 gate
   async function cleanupRun() {
     await db.delete(qualityIssues).where(
       and(eq(qualityIssues.runId, runId), eq(qualityIssues.episodeIdx, episodeIdx)),
@@ -84,7 +84,7 @@ export async function runService(checker: Checker) {
     await cleanupRun()
     const gate = await runStage(runId, episodeIdx, 'episode')
 
-    // Seed data: 10 entries, 8 confirmed = 80% → passes threshold
+    // 种子数据：10 条登记、8 条 confirmed = 80% → 过阈值
     assert.equal(gate.status, 'pass', 'episode should pass with 80% confirmation rate')
     assert.equal(gate.blockingCount, 0, 'no blocking issues expected')
 
@@ -97,7 +97,7 @@ export async function runService(checker: Checker) {
     await cleanupRun()
     const gate = await runStage(runId, episodeIdx, 'scene')
 
-    // Seed data: 2 exec snapshots → snapshot.coverage passes
+    // 种子数据：2 条 exec 快照 → snapshot.coverage 通过
     assert.equal(gate.status, 'pass', 'scene should pass when snapshots exist')
     assert.equal(gate.blockingCount, 0, 'no blocking issues expected')
 
@@ -113,7 +113,7 @@ export async function runService(checker: Checker) {
     assert.equal(gate.runId, runId, 'runId must match')
     assert.equal(gate.stage, 'dialogue', 'stage must be dialogue')
     assert.ok(['pass', 'fail'].includes(gate.status), 'dialogue status must be pass or fail')
-    // Seed data has 1 unresolved review finding → warning issue → status still pass (no blocking)
+    // 种子数据有 1 条未决评审发现 → warning issue → 状态仍为 pass（无阻断）
     assert.equal(gate.status, 'pass', 'dialogue should pass (review findings are warnings, not blocking)')
 
     await cleanupRun()
@@ -126,7 +126,7 @@ export async function runService(checker: Checker) {
     const issues = await db.select().from(qualityIssues).where(
       and(eq(qualityIssues.runId, runId), eq(qualityIssues.episodeIdx, episodeIdx), eq(qualityIssues.stage, 'dialogue')),
     )
-    // Should have at least the review.findings warning
+    // 至少应有一条 review.findings warning
     const reviewIssues = issues.filter(i => i.checker === 'review.findings')
     assert.ok(reviewIssues.length >= 1, 'should have at least 1 review.findings issue')
     assert.equal(reviewIssues[0]!.severity, 'warning', 'review findings issue must be warning severity')
@@ -195,22 +195,22 @@ export async function runService(checker: Checker) {
     await cleanupRun()
   })
 
-  // ─── Idempotency: re-running a stage replaces previous issues ─────────────
+  // ─── 幂等性：重跑同一阶段会替换既有 issue ─────────────────────────────────
 
   await t('runStage: re-running replaces previous issues (no duplicates)', async () => {
     await cleanupRun()
 
-    // Run twice
+    // 跑两遍
     await runStage(runId, episodeIdx, 'outline')
     await runStage(runId, episodeIdx, 'outline')
 
     const issues = await db.select().from(qualityIssues).where(
       and(eq(qualityIssues.runId, runId), eq(qualityIssues.episodeIdx, episodeIdx), eq(qualityIssues.stage, 'outline')),
     )
-    // Outline stage with seed data should produce 0 issues（本 run 有正文产物）
+    // 夹具数据下 outline 阶段本就应产出 0 条 issue（本 run 有正文产物）
     assert.equal(issues.length, 0, 're-running should not create duplicate issues')
 
-    // Gate row should still exist (upserted)
+    // gate 行应仍存在（upsert 而非新建）
     const [gate] = await db.select().from(qualityGates).where(
       and(eq(qualityGates.runId, runId), eq(qualityGates.episodeIdx, episodeIdx), eq(qualityGates.stage, 'outline')),
     )

@@ -114,7 +114,7 @@ async function main(): Promise<void> {
     )[0]!.id
   const getAsset = async (id: number) => (await db.select().from(assets).where(eq(assets.id, id)).limit(1))[0]!
 
-  // ================= sections =================
+  // ================= 分节 =====================
 
   const sectionCleanup = async (): Promise<void> => {
     const { cleanupVersions } = await import('../src/services/version-cleanup')

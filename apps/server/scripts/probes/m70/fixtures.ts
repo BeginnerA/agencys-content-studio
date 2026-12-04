@@ -8,9 +8,9 @@ import type { StepContext } from '../../../src/pipeline/context'
 import { REPO_ROOT } from '../../probe-lib'
 import { temporaryRoot } from './bootstrap'
 
-/** Only the network/config boundary is fake; usage writes the isolated real SQLite DB. */
+/** 只有网络/配置边界是假的；usage 写入的是隔离的真实 SQLite 库。 */
 export function fakeIO(result: LlmResult): { io: ContinuityIO; calls: () => number; messages: ChatMessage[][]; optionsLog: Array<unknown> } {
-  // bootstrap copies tracked prompts only; the continuity-extract prompt is still uncommitted, so it is copied here explicitly.
+  // bootstrap 只复制 git 已跟踪的 prompts；continuity-extract 提示词尚未入库，所以在这里显式补拷。
   const prompt = join(REPO_ROOT, 'workspace/prompts/continuity-extract.md')
   if (existsSync(prompt)) copyFileSync(prompt, join(temporaryRoot, 'workspace/prompts/continuity-extract.md'))
   let count = 0
@@ -40,8 +40,8 @@ export function confirmation(v: EntryView, key: string): ConfirmRequest {
     approvalKey: key }
 }
 
-/** Resume-target fixture templates: written ONLY into the temporary WORKSPACE, never the real one.
- * The step carries inputs:{} because the loader requires the field; prompt_inline avoids prompt files. */
+/** 续跑目标夹具模板：只写入临时 WORKSPACE，绝不写真实目录。
+ * 步骤带 inputs:{} 是因为加载器必填该字段；prompt_inline 则避免依赖提示词文件。 */
 const FIXTURE_TEMPLATES: Record<string, string> = {
   'm70-fixture-episode': `key: m70-fixture-episode
 name: M70离线目标
@@ -190,7 +190,7 @@ export function installTargetFixture(): void {
   }
 }
 
-/** Composes the public continuity services only: extract → human review → confirm. */
+/** 只组合公开的连续性服务：extract → 人工复核 → confirm。 */
 export async function confirmEpisode(f: Awaited<ReturnType<typeof seedStory>>, index: number, io: ContinuityIO): Promise<EntryView> {
   const { confirmEntry } = await import('../../../src/services/continuity/entries')
   const { withContinuityIO } = await import('../../../src/services/continuity/runtime')
@@ -200,7 +200,7 @@ export async function confirmEpisode(f: Awaited<ReturnType<typeof seedStory>>, i
   })
 }
 
-/** Main-flow fixture: extraction, human corrections, then caller explicitly confirms. */
+/** 主流程夹具：先提取、经人工修正，最后由调用方显式确认。 */
 export async function extractAndReview(f: Awaited<ReturnType<typeof seedStory>>, index: number, io: ContinuityIO): Promise<EntryView> {
   const { previewExtraction, extractEntry } = await import('../../../src/services/continuity/extract')
   const { patchEntry, getEntry } = await import('../../../src/services/continuity/entries')
@@ -213,7 +213,7 @@ export async function extractAndReview(f: Awaited<ReturnType<typeof seedStory>>,
     assert.ok(v.doc)
     const reviewed = await storyDocument(f, index, v.doc.basis)
     reviewed.source = v.doc.source; reviewed.history = v.doc.history; reviewed.warnings = v.doc.warnings
-    // Prior topic/channel/knower identity is resolved from actual approved versions, not guessed IDs.
+    // 前序 topic/channel/knower 身份取自实际已批准版本，而不是猜出来的 ID。
     for (const item of reviewed.items) {
       item.origin = 'manual'; item.editNote = '人工逐句复核合成原文'
       for (const ref of reviewed.basis) {
@@ -226,7 +226,7 @@ export async function extractAndReview(f: Awaited<ReturnType<typeof seedStory>>,
   })
 }
 
-/** All runtime imports follow bootstrap; every invocation owns a fresh synthetic project. */
+/** 所有运行时导入都置于 bootstrap 之后；每次调用各自持有全新的合成项目。 */
 export async function seedStory(): Promise<{
   projectId: number; seriesId: number; episodes: [number, number, number]
   sources: [SourcePick, SourcePick, SourcePick]; texts: [string, string, string]
@@ -269,8 +269,8 @@ export async function seedStory(): Promise<{
     sources: picks as [SourcePick, SourcePick, SourcePick], texts }
 }
 
-/** Extra same-project episode source with exact text, for size-boundary probes (numbers must exceed seeded episodes).
- * opts.snapshot=false skips the exec snapshot so the derived source history becomes history_unavailable. */
+/** 同项目额外分集来源，文本精确指定，用于尺寸边界探针（编号必须超出已播种分集）。
+ * opts.snapshot=false 跳过 exec 快照，使派生来源的 history 变成 history_unavailable。 */
 export async function seedSource(story: Awaited<ReturnType<typeof seedStory>>, number: number, text: string,
   opts: { snapshot?: boolean } = {}): Promise<{ pick: SourcePick; episodeId: number }> {
   const { db } = await import('../../../src/db')
@@ -297,8 +297,8 @@ export async function seedSource(story: Awaited<ReturnType<typeof seedStory>>, n
   return { pick: { runId: run!.id, stepId: step!.id, assetId: asset.id, versionId: version.id }, episodeId: episode!.id }
 }
 
-/** A prior run whose template snapshot is the resume-target fixture template, for resume-target probes.
- * opts.template picks another installed fixture snapshot (e.g. m70-fixture-batchrole = no valid target step). */
+/** 一条先前 run，其模板快照即续跑目标夹具模板，用于续跑目标探针。
+ * opts.template 可改选其他已安装的夹具快照（如 m70-fixture-batchrole = 无有效目标步骤）。 */
 export async function seedResumeRun(story: Awaited<ReturnType<typeof seedStory>>, number: number, input: Record<string, unknown>,
   opts: { snapshot?: boolean; template?: string } = {}): Promise<number> {
   const { db } = await import('../../../src/db')
@@ -311,7 +311,7 @@ export async function seedResumeRun(story: Awaited<ReturnType<typeof seedStory>>
   return run!.id
 }
 
-/** Test-only undecided consumption call (the real service owns this state transition): exact unknown row a resume must consent to. */
+/** 仅测试用的未决消费调用（该状态流转由真实服务负责）：续跑必须显式认可的那条 unknown 行。 */
 export async function seedUnknownUse(story: Awaited<ReturnType<typeof seedStory>>, runId: number, episodeId: number): Promise<number> {
   const { db } = await import('../../../src/db')
   const { contentContinuityRecords } = await import('../../../src/db/schema')
@@ -327,10 +327,10 @@ export async function seedUnknownUse(story: Awaited<ReturnType<typeof seedStory>
   return row!.id
 }
 
-/** Binds a frozen approval to a fresh pipeline run/step (server-owned ledger binding) and builds the StepContext.
+/** 把冻结批准绑定到全新 pipeline run/step（台账绑定由服务端持有）并构造 StepContext。
  * gate 义务：run 行一律经公开 createRunRow（统一建 run + 批准认领 CAS）构造，不再手工插入；
  * 引擎惰性建步，探针补目标步行并用与 ai_text 接线同一公开入口绑定 stepId。
- * Idempotent: a context already bound to a run reuses that run (and its bound step) verbatim. */
+ * 幂等：已绑定 run 的 context 原样复用该 run（及其绑定 step）。 */
 export async function makeStepContext(story: Awaited<ReturnType<typeof seedStory>>,
   approval: import('../../../src/services/continuity/contract').Approval): Promise<StepContext> {
   const { db } = await import('../../../src/db')
@@ -438,7 +438,7 @@ export async function insertLedgerRow(projectId: number, o: { rowType: string; s
   return row!.id
 }
 
-/** Test-only persistence, not a substitute for the continuity confirmation service. */
+/** 仅测试用的持久化，不能替代连续性确认服务。 */
 export async function persistEntry(doc: EntryDoc, status: 'draft' | 'confirmed' = 'confirmed'): Promise<EntryRef> {
   const { db } = await import('../../../src/db')
   const { contentContinuityRecords } = await import('../../../src/db/schema')

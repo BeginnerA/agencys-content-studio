@@ -219,7 +219,7 @@ export const memories = sqliteTable(
     content: text('content').notNull(),
     embedding: text('embedding'), // JSON number[]
     embeddingModel: text('embedding_model'), // 写入时模型标识
-    meta: text('meta').notNull().default('{}'), // JSON: {runId,stepId,assetId,source}
+    meta: text('meta').notNull().default('{}'), // JSON 字段：{runId,stepId,assetId,source}
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
@@ -350,7 +350,7 @@ export const publications = sqliteTable('publications', {
   platform: text('platform').notNull(), // douyin|wechat_channels|kuaishou|xiaohongshu|bilibili|other
   url: text('url'),
   publishedAt: integer('published_at'),
-  metrics: text('metrics').notNull().default('{}'), // JSON: {views,likes,comments,favorites,shares}
+  metrics: text('metrics').notNull().default('{}'), // JSON 字段：{views,likes,comments,favorites,shares}
   title: text('title'), // 发布标题
   abGroup: text('ab_group'), // A/B 测试分组
   note: text('note'),

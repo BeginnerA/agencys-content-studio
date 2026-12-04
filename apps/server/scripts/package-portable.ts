@@ -352,7 +352,7 @@ async function smoke(): Promise<void> {
   }
 }
 
-// ---------- [7] zip ----------
+// ---------- [7] 压缩打包 -----
 function makeZip(): void {
   step('压缩分发包')
   const zipPath = join(DIST_DIR, `百工工作室-便携版-v${pkgVersion()}.zip`)
@@ -376,7 +376,7 @@ function pkgVersion(): string {
   }
 }
 
-// ---------- main ----------
+// ---------- 主流程 --------
 async function main(): Promise<void> {
   if (process.platform !== 'win32') {
     console.error('本脚本当前仅面向 Windows 便携包（node.exe、平台二进制瘦身均为 win32/x64 假设）')

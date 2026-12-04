@@ -56,7 +56,7 @@ const clamp = (v: number, lo: number, hi: number): number =>
 // ---- 布局 / 边路径（纯派生，逐字迁至 use-canvas-layout）----
 const { layout, worldW, worldH, nodeStyle, edgePaths } = useCanvasLayout(props)
 
-// ---- pan / zoom ----
+// ---- 平移 / 缩放 ---
 const viewport = ref<HTMLElement | null>(null)
 const pan = ref({ x: 40, y: 40 })
 const zoom = ref(1)

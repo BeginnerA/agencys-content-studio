@@ -26,7 +26,7 @@ const unsupported = (): never => { throw new ContinuityError('continuity_unsuppo
 const invalid = (): never => { throw new ContinuityError('continuity_source_invalid', 400) }
 const missing = (): never => { throw new ContinuityError('continuity_source_invalid', 404) }
 
-/** Only protocol/host/path survive: credentials, query strings and fragments never reach hashes or logs. */
+/** 只保留 protocol/host/path：凭据、查询串与片段永远不会进入哈希或日志。 */
 export function sanitizeBaseUrl(raw: string): string {
   try {
     const url = new URL(raw)
@@ -34,7 +34,7 @@ export function sanitizeBaseUrl(raw: string): string {
   } catch { return '' }
 }
 
-/** A template may lower the render cap for its own prompts; it can never raise the 24000 hard cap. */
+/** 模板可以为自身的提示词调低渲染上限；但永远不能抬高 24000 的硬上限。 */
 export function maxRenderChars(template: Template): number {
   const raw = template.defaults?.['continuity']
   const value = raw !== null && typeof raw === 'object' && !Array.isArray(raw)
@@ -43,7 +43,7 @@ export function maxRenderChars(template: Template): number {
     ? Math.min(TARGET_LIMITS.render, value) : TARGET_LIMITS.render
 }
 
-/** Exactly one explicitly declared non-batch episode_script ai_text step may consume the pack. */
+/** 有且只有一个显式声明、非 batch 的 episode_script ai_text 步骤可以消费打包结果。 */
 export function targetStep(template: Template): Template['steps'][number] {
   const found = template.steps.filter(step => step.action === 'ai_text' && !step.batch
     && (step.params as Record<string, unknown> | undefined)?.['continuity_role'] === 'episode_script')
@@ -54,7 +54,7 @@ export function targetStep(template: Template): Template['steps'][number] {
 const declaredInput = (template: Template, wanted: string): Template['inputs'][number] | undefined =>
   template.inputs.find(input => input.key === wanted)
 
-/** Targets must declare the two mandatory continuity inputs; missing declarations are unsupported. */
+/** 目标模板必须声明两个必备连续性输入；缺声明的模板不支持。 */
 export function requireTargetInputs(template: Template): void {
   const brief = declaredInput(template, 'brief')
   const episode = declaredInput(template, 'episode_number')
@@ -73,7 +73,7 @@ function declaredValue(kind: Template['inputs'][number]['kind'], value: unknown)
   }
 }
 
-/** Continuity is always on for a target run; the ledger slot is reserved, never caller-supplied. */
+/** 目标运行的连续性永远开启；台账槽位由系统保留，绝不由调用方提供。 */
 export function effectiveInput(template: Template, unit: Unit, raw: Record<string, unknown>): Record<string, unknown> {
   const input: Record<string, unknown> = { ...raw }
   delete input['continuity_context']
@@ -117,7 +117,7 @@ export function resumeSnapshotTemplate(run: { templateKey: string; templateSnaps
 function finish(unit: Unit, request: TargetRequest, template: Template, stepKey: string,
     input: Record<string, unknown>, projectId: number, endpoint: LlmEndpoint): MaterializedTarget {
   const templateSnapshotHash = snapshotHashOf(template)
-  // Credential-free configuration identity: provider/model, sanitized endpoint, options, template and project only.
+  // 配置身份不含任何凭据：只有 provider/model、脱敏后的端点、options、模板与项目。
   const configHash = canonicalHash({ kind: 'continuity_config', provider: endpoint.providerKey, model: endpoint.model,
     baseUrl: sanitizeBaseUrl(endpoint.baseUrl), options: llmOptions(template),
     template: { key: template.key, version: template.version, snapshotHash: templateSnapshotHash },
@@ -129,7 +129,7 @@ function finish(unit: Unit, request: TargetRequest, template: Template, stepKey:
   }
 }
 
-/** Manual targets read the current real template library; resume targets read the original run snapshot. */
+/** 手动目标读当前真实模板库；续跑目标读源 run 的原始快照。 */
 export async function materializeTarget(projectId: number, request: TargetRequest, ex: Executor,
     endpoint: LlmEndpoint): Promise<MaterializedTarget> {
   if (request.kind === 'route') {
@@ -178,7 +178,7 @@ export async function materializeTarget(projectId: number, request: TargetReques
   return finish(unit, request, template, step.key, input, projectId, endpoint)
 }
 
-/** Endpoint resolution happens at invocation, before any write transaction; freeze passes it back explicitly. */
+/** 端点解析发生在调用时、任何写事务之前；冻结时由调用方显式回传。 */
 export async function resolveTarget(projectId: number, request: TargetRequest, ex: Executor): Promise<MaterializedTarget> {
   const parsed = TargetRequestSchema.safeParse(request)
   if (!parsed.success) return invalid()

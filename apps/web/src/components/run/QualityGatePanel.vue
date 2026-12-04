@@ -17,7 +17,7 @@ import {
   severityLabel,
 } from '../../lib/quality-gate-labels'
 
-// ─── Props ───────────────────────────────────────────────────────────────────
+// ─── 属性 ────────────────────────────────────────────────────────────────────
 
 const props = defineProps<{
   runId: number

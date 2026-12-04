@@ -1,19 +1,19 @@
 /**
- * Endpoint contract tests — verify the 5 REST endpoints for quality gates.
+ * 端点契约测试 — 核验质量门禁的 5 条 REST 端点。
  *
- * Tests cover:
- *   - POST /runs/:id/quality-gates: trigger all-stage check (valid/invalid body)
- *   - GET /runs/:id/quality-gates: query all gates for a run
- *   - GET /runs/:id/quality-gates/:stage: query single stage gate + issues
- *   - POST /quality-gates/issues/:id/exempt: exempt a blocking issue
- *   - POST /quality-gates/issues/:id/unexempt: cancel an exemption
+ * 覆盖面：
+ *   - POST /runs/:id/quality-gates：触发全阶段核验（合法/非法请求体）
+ *   - GET /runs/:id/quality-gates：查询一个 run 的全部门禁
+ *   - GET /runs/:id/quality-gates/:stage：查询单阶段门禁 + 问题清单
+ *   - POST /quality-gates/issues/:id/exempt：豁免一条阻断级问题
+ *   - POST /quality-gates/issues/:id/unexempt：撤销一次豁免
  */
 import assert from 'node:assert/strict'
 import type { Checker } from '../../probe-lib'
 import { initDatabase, getSeededRunId } from './bootstrap'
 import { test } from './helpers'
 
-/** Parse response body as JSON (typed accessor for Hono Response). */
+/** 把响应体解析为 JSON（Hono Response 的带类型访问器）。 */
 async function json(res: Response): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any
   return res.json()
 }
@@ -28,13 +28,13 @@ export async function runEndpoints(checker: Checker) {
   const { qualityGatesRoutes } = await import('../../../src/routes/quality-gates')
   const { Hono } = await import('hono')
 
-  // Build test Hono app with quality gates routes mounted at root
+  // 构建测试用 Hono 应用，把质量门禁路由挂载在根路径
   const app = new Hono()
   app.route('/', qualityGatesRoutes)
 
   const runId = await getSeededRunId()
 
-  // Helper: clean up all issues and gates for this run
+  // 辅助函数：清空这个 run 的全部 issue 与 gate
   async function cleanupRun() {
     await db.delete(qualityIssues).where(eq(qualityIssues.runId, runId))
     await db.delete(qualityGates).where(eq(qualityGates.runId, runId))
@@ -130,14 +130,14 @@ export async function runEndpoints(checker: Checker) {
 
   await t('GET /runs/:id/quality-gates: returns gates after trigger', async () => {
     await cleanupRun()
-    // First trigger to create gates
+    // 先触发一次以创建门禁
     await app.request(`/runs/${runId}/quality-gates`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ episodeIdx: 0 }),
     })
 
-    // Then query
+    // 然后查询
     const res = await app.request(`/runs/${runId}/quality-gates?episodeIdx=0`)
     assert.equal(res.status, 200, `status must be 200, got ${res.status}`)
     const data = await json(res)
@@ -154,14 +154,14 @@ export async function runEndpoints(checker: Checker) {
 
   await t('GET /runs/:id/quality-gates: defaults episodeIdx to 0 when omitted', async () => {
     await cleanupRun()
-    // Create gates for episode 0
+    // 为分集 0 创建门禁
     await app.request(`/runs/${runId}/quality-gates`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ episodeIdx: 0 }),
     })
 
-    // Query without episodeIdx param
+    // 不带 episodeIdx 参数查询
     const res = await app.request(`/runs/${runId}/quality-gates`)
     assert.equal(res.status, 200, `status must be 200, got ${res.status}`)
     const data = await json(res)
@@ -173,7 +173,7 @@ export async function runEndpoints(checker: Checker) {
 
   await t('GET /runs/:id/quality-gates/:stage: returns gate + issues for valid stage', async () => {
     await cleanupRun()
-    // Trigger first
+    // 先触发
     await app.request(`/runs/${runId}/quality-gates`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -207,26 +207,26 @@ export async function runEndpoints(checker: Checker) {
 
   await t('GET /runs/:id/quality-gates/:stage: issues have parsed evidence JSON', async () => {
     await cleanupRun()
-    // Trigger to create issues
+    // 触发以生成 issue
     await app.request(`/runs/${runId}/quality-gates`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ episodeIdx: 0 }),
     })
 
-    // The seeded open review finding makes the dialogue stage emit a review.findings issue every run,
-    // so this assertion is unconditional: an empty dialogue issue set is a regression, not a pass.
+    // 已播种的未决评审发现会让 dialogue 阶段在每次运行都产出一条 review.findings issue，
+    // 所以此断言是无条件的：dialogue 的 issue 集为空属于回归，而不是通过。
     const res = await app.request(`/runs/${runId}/quality-gates/dialogue?episodeIdx=0`)
     assert.equal(res.status, 200, `status must be 200, got ${res.status}`)
     const data = await json(res)
     assert.ok(Array.isArray(data.issues), 'response must contain issues array')
     assert.ok(data.issues.length > 0, 'dialogue stage must carry the seeded review.findings issue')
     for (const issue of data.issues) {
-      // Evidence must be parsed from its stored JSON string into an object by the endpoint
+      // evidence 必须由端点从存储的 JSON 字符串解析成对象
       assert.equal(typeof issue.evidence, 'object', `evidence must be parsed to an object, got ${typeof issue.evidence}`)
       assert.notEqual(issue.evidence, null, 'parsed evidence must not be null')
     }
-    // The review.findings issue in particular carries the findings array in its evidence
+    // 其中 review.findings issue 的 evidence 里携带 findings 数组
     const reviewIssue = data.issues.find((i: { checker: string }) => i.checker === 'review.findings')
     assert.ok(reviewIssue, 'dialogue stage must expose the review.findings checker issue')
     assert.ok(Array.isArray(reviewIssue.evidence.findings), 'review.findings evidence carries the findings list')
@@ -257,7 +257,7 @@ export async function runEndpoints(checker: Checker) {
     })
     const exemptionRunId = exemptionRun!.id
 
-    // Trigger to create issues
+    // 触发以生成 issue
     await app.request(`/runs/${exemptionRunId}/quality-gates`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -279,8 +279,8 @@ export async function runEndpoints(checker: Checker) {
     const data = await json(res)
     assert.ok(data.gate, 'response must contain gate object')
 
-    // The exempted issue flips its flag and, once it was the only blocking issue in its stage,
-    // the re-evaluated gate reads exempt — proving the write actually reached the source of truth.
+    // 被豁免的 issue 翻转了自身标记；当它曾是该阶段唯一的阻断级 issue 时，
+    // 重估后的门禁应读作 exempt —— 证明这次写入真正到达了真源。
     const [row] = await db.select().from(qualityIssues).where(eq(qualityIssues.id, issueId)).limit(1)
     assert.equal(row!.exempted, 1, 'issue row must record the exemption')
     assert.equal(row!.exemptReason, 'acceptable for testing', 'exemption reason persisted verbatim')
@@ -356,7 +356,7 @@ export async function runEndpoints(checker: Checker) {
 
   await t('POST /quality-gates/issues/:id/unexempt: non-exempted issue → 400', async () => {
     await cleanupRun()
-    // Create a blocking issue
+    // 创建一条阻断级 issue
     const now = Date.now()
     const [inserted] = await db.insert(qualityIssues).values({
       runId, episodeIdx: 0, stage: 'outline',

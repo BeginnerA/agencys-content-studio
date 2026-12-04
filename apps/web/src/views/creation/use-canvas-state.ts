@@ -55,7 +55,7 @@ export function useCanvasState() {
     () => doc.value?.canvas.projectId ?? projectId.value ?? 0,
   )
 
-  // ===== toast =====
+  // ===== 轻提示 ====
   const toastMsg = ref('')
   let toastTimer: number | null = null
   function toast(msg: string): void {

@@ -155,7 +155,7 @@ async function main(): Promise<void> {
     })
   }
 
-  // ================= sections =================
+  // ================= 分节 =====================
 
   const sectionSplit = async (): Promise<void> => {
     await initDb()

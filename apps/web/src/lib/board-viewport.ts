@@ -130,7 +130,7 @@ export function useBoardViewport(
     return true
   }
 
-  // ---- zoom ----
+  // ---- 缩放 ----
   function applyZoom(nz: number, cx: number, cy: number): void {
     const z = clamp(nz, ZOOM_MIN, ZOOM_MAX)
     if (Math.abs(z - zoom.value) < 1e-4) return

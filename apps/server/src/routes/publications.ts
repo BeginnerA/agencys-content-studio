@@ -214,7 +214,7 @@ publicationsRoutes.get('/publications/trend', h(async (c) => {
     const acc = map.get(day)!
     acc.count++
     let m: Record<string, unknown> = {}
-    try { m = JSON.parse(r.metrics) } catch { /* skip */ }
+    try { m = JSON.parse(r.metrics) } catch { /* 忽略 */ }
     const n = (k: string) => typeof m[k] === 'number' && Number.isFinite(m[k]) ? (m[k] as number) : 0
     acc.views += n('views')
     acc.interactions += n('likes') + n('comments') + n('favorites') + n('shares')
@@ -242,7 +242,7 @@ publicationsRoutes.get('/publications/ab-groups', h(async (c) => {
     acc.count++
     acc.platforms.add(r.platform)
     let m: Record<string, unknown> = {}
-    try { m = JSON.parse(r.metrics) } catch { /* skip */ }
+    try { m = JSON.parse(r.metrics) } catch { /* 忽略 */ }
     const n = (k: string) => typeof m[k] === 'number' && Number.isFinite(m[k]) ? (m[k] as number) : 0
     acc.views += n('views')
     acc.interactions += n('likes') + n('comments') + n('favorites') + n('shares')

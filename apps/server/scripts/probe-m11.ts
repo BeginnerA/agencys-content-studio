@@ -222,7 +222,7 @@ async function main(): Promise<void> {
     return { runId, sbStepId, imgStepId, voiceStepId, skipStepId, mergeStepId, t1, t2, imgA, audioSrc }
   }
 
-  // ================= sections =================
+  // ================= 分节 =====================
   // rerun / cascade / bgm / regression 四节因 ≤800 行红线拆至 scripts/probes/m11/modules/*（断言逐字保留），
   // 经下方 m11Ctx 注入共享 helpers；align / transition / template 留在本文件。
 

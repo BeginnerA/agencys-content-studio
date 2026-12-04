@@ -171,7 +171,7 @@ async function main(): Promise<void> {
     return { status: res.status, body: json }
   }
 
-  // ================= sections =================
+  // ================= 分节 =====================
 
   /** ① ② 风格多预设：解析矩阵 + DB 顺序/停用跳过 + 单值注入等价 */
   const sectionStyleMulti = async (): Promise<void> => {

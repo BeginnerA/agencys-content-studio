@@ -42,7 +42,7 @@ async function runInvocationBody(checker: Checker) {
   const { absPathOf } = await import('../../../src/services/storage')
   const { previewExtraction, extractEntry } = await import('../../../src/services/continuity/extract')
   const { confirmEntry } = await import('../../../src/services/continuity/entries')
-  // Task-5 services under test: absent until implementation lands (genuine RED).
+  // 被测的 executeContinuityText 与 getImpact：实现落地前尚不存在（真实 RED）。
   const { executeContinuityText } = await import('../../../src/services/continuity/invocation')
   const { getImpact } = await import('../../../src/services/continuity/impact')
   const { recoverContinuityOperations } = await import('../../../src/services/continuity/recovery')
@@ -58,7 +58,7 @@ async function runInvocationBody(checker: Checker) {
       acceptedGaps: p.doc.gaps.map(g => ({ key: g.key, fingerprint: g.fingerprint, reason: '已核对' })),
       operationKey: randomUUID() })
   }
-  /** Confirm prior episodes under the extraction fake, then freeze the target and bind a run/step. */
+  /** 在提取假端点下确认先前分集，然后冻结目标并绑定 run/step。 */
   const setup = async (confirmCount: number, targetIndex: number, brief: string) => {
     const f = await seedStory(), ef = fakeIO(empty)
     await withContinuityIO(ef.io, async () => {
@@ -84,7 +84,7 @@ async function runInvocationBody(checker: Checker) {
   }
   const execute = (ctx: StepContext, fake: ReturnType<typeof fakeIO>, messages: ChatMessage[] = msgs()) =>
     executeContinuityText(ctx, messages, out, fake.io)
-  /** Crash simulation: persist a prepared/dispatching consumption row exactly as the service would. */
+  /** 崩溃模拟：按服务本来的写法持久化一条 prepared/dispatching 消费行。 */
   const seedConsumption = async (story: Story, approval: Approval, ctx: StepContext, state: 'prepared' | 'dispatching',
     messages: ChatMessage[], operationKey: string, requestHashSeed: string) => {
     const contextDoc = await readContext(story.projectId, approval, db)
@@ -128,7 +128,7 @@ async function runInvocationBody(checker: Checker) {
     const contextDoc = await readContext(f.projectId, approval, db)
     assert.equal(useDoc.configHash, contextDoc.target.configHash)
     assert.equal(useDoc.entries.map(e => e.unitOrdinal).sort((a, b) => a - b).join(','), '1,2')
-    // Reentry while the engine step is still not succeeded: evidence, not step state, decides.
+    // 引擎步骤尚未 succeeded 时重入：由证据（而非步骤状态）决定去向。
     const again = await execute(ctx, fake)
     assert.equal(fake.calls(), 1)
     assert.deepEqual(again.assetIds, result.assetIds)
@@ -219,7 +219,7 @@ async function runInvocationBody(checker: Checker) {
     const useDoc = await readUseDoc(row)
     assert.equal(useDoc.round, 'initial')
     assert.deepEqual(useDoc.messages, msgs())
-    // Message drift against a second prepared leftover must conflict and leave the row untouched.
+    // 对第二条 prepared 残留做消息漂移必须冲突，且该行原样不动。
     const second = await setup(2, 2, '继续寻找红信封')
     await seedConsumption(second.f, second.approval, second.ctx, 'prepared', msgs(' 漂移'), `u${second.ctx.run.id}x${second.ctx.step.id}-initial`, 'b')
     const drifted = fakeIO(script)
@@ -251,12 +251,12 @@ async function runInvocationBody(checker: Checker) {
     assert.equal(rows[0]!.status, 'completed')
     assert.equal(rows[1]!.status, 'completed')
     assert.ok(rows[1]!.operationKey.startsWith(`u${ctx.run.id}x${ctx.step.id}-rj-`))
-    // Same persisted fingerprint reuses the round without a new model call.
+    // 持久化指纹相同则复用该轮，不再发起新的模型调用。
     const replay = fakeIO(script)
     const reused = await execute(ctx, replay, msgs('（按意见重写）'))
     assert.equal(replay.calls(), 0)
     assert.deepEqual(reused.assetIds, revised.assetIds)
-    // A different fingerprint opens the next round.
+    // 指纹不同则开启下一轮。
     await setGate('第二次意见，结构再调整')
     const third = fakeIO(script)
     await execute(ctx, third, msgs('（再改）'))
@@ -265,7 +265,7 @@ async function runInvocationBody(checker: Checker) {
   })
 
   await t('engine attempt counters never authorize; unknown outcomes are never released', async () => {
-    // A failed round cannot be retried by bumping engine counters.
+    // 失败的轮次不能靠拨高引擎计数器重试。
     const a = await setup(2, 2, '继续寻找红信封')
     const faultFake = fakeIO(script)
     faultFake.io.fault = point => { if (point === 'before_dispatch') throw new Error('fault') }
@@ -274,7 +274,7 @@ async function runInvocationBody(checker: Checker) {
     const bumped = fakeIO(script)
     await assert.rejects(execute(a.ctx, bumped), code(409, 'continuity_conflict'))
     assert.equal(bumped.calls(), 0)
-    // An unknown outcome blocks every later attempt, even a persisted gate reject.
+    // unknown 结局会阻断之后每一次尝试，即便是已持久化的门禁驳回也不例外。
     const b = await setup(2, 2, '继续寻找红信封')
     const unknownFake = fakeIO(script)
     unknownFake.io.fault = point => { if (point === 'after_response') throw new Error('fault') }
@@ -313,7 +313,7 @@ async function runInvocationBody(checker: Checker) {
     const fake = fakeIO(script)
     await execute(ctx, fake)
     const target = await useRow(f.projectId, ctx.run.id, ctx.step.id)
-    // Built on the pack: entry 3 ← pack entry 2, entry 4 ← entry 3, draft entry 5 ← entry 4, plus a consumption of entry 4.
+    // 在 pack 之上构建：entry 3 ← pack 的 entry 2，entry 4 ← entry 3，草稿 entry 5 ← entry 4，另含一次对 entry 4 的消费。
     const impactItem = (id: string, topicKey: string, value: string): Item =>
       ({ id, topicKey, channel: 'fact', type: 'state', operation: 'set', subjects: ['a'], value, previous: null,
         evidence: [], origin: 'manual', editNote: '探针构造', included: true })
@@ -393,7 +393,7 @@ async function runInvocationBody(checker: Checker) {
     assert.equal(watch.calls(), 0)
     await recoverContinuityOperations()
     assert.equal((await useRow(a.f.projectId, a.ctx.run.id, a.ctx.step.id)).status, 'unknown')
-    // Prepared leftovers are deliberately untouched and remain continuable.
+    // prepared 残留被刻意保留不动，保持可续跑。
     const b = await setup(1, 1, '第二集简报')
     await seedConsumption(b.f, b.approval, b.ctx, 'prepared', msgs(), `u${b.ctx.run.id}x${b.ctx.step.id}-initial`, 'e')
     await recoverContinuityOperations()

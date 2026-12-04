@@ -5,10 +5,10 @@ import { ContinuityError, DocRefSchema, EntryDocSchema, validateEntryEvidence, t
 import { resolveUnit, validateSubjects } from './scope'
 import { assertCurrentSource, readContinuityVersion, readSource } from './sources'
 
-/** Lifecycle (draft/confirmed/superseded) is separate; only actual basis edges propagate staleness. */
+/** 生命周期（draft/confirmed/superseded）与有效性是两回事；只有真实存在的依据边才会传播过期。 */
 export async function evaluateEntry(id: number, ex: Executor): Promise<{ validity: Validity; history: History; reasons: string[] }> {
   const visited = new Set<number>()
-  // Completed results belong only to this call and its executor, never to a later evaluation.
+  // 已完成的计算结果只属于本次调用及其 executor，绝不供后续评估复用。
   const completed = new Map<number, Awaited<ReturnType<typeof evaluateEntry>>>()
   async function evaluate(entryId: number): ReturnType<typeof evaluateEntry> {
     if (visited.has(entryId)) return { validity: 'corrupt', history: 'history_unavailable', reasons: ['basis_cycle', 'history_unavailable'] }

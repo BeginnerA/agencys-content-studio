@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
-/** Historical IDs deliberately have no cascading FK: deleted sources remain explainable. */
+/** 历史 ID 刻意不建级联外键：来源被删之后仍然可以解释、可追溯。 */
 export const contentContinuityRecords = sqliteTable('content_continuity_records', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   projectId: integer('project_id').notNull(),

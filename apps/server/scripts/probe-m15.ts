@@ -225,7 +225,7 @@ async function main(): Promise<void> {
   }
   const setEquals = (a: Set<string>, b: Set<string>): boolean => a.size === b.size && [...a].every((x) => b.has(x))
 
-  // ================= sections =================
+  // ================= 分节 =====================
 
   /** ① dag：依赖语义共享模块矩阵（引擎与画布单一真源） */
   const sectionDag = async (): Promise<void> => {

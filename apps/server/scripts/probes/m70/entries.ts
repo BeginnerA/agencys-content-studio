@@ -243,7 +243,7 @@ export async function runEntries(checker: Checker) {
     })
   })
 
-  // ---- service-level size boundaries: 1000 value / 200 items / 120000 source / 160000 input / 200000 document ----
+  // ---- 服务层尺寸边界：value 1000 / items 200 / source 120000 / input 160000 / document 200000 ----
   await t('value 1000 is accepted and 1001 rejected without a new version', async () => {
     const f = await seedStory(), fake = fakeIO(empty)
     await withContinuityIO(fake.io, async () => {
@@ -313,7 +313,7 @@ export async function runEntries(checker: Checker) {
       assert.equal((await confirmEntry(f.projectId, head.id, confirmation(head, randomUUID()))).status, 'confirmed')
       assert.equal(heavy.calls(), 1)
     })
-    // A distinct scoped fake for the boundary phase; the heavy response must not leak into other episodes.
+    // 边界阶段用另一个独立作用域的假端点；超限大响应不得泄漏到其他分集。
     const plain = fakeIO(empty)
     await withContinuityIO(plain.io, async () => {
       const over = await seedSource(f, 5, 'x'.repeat(120_000)), under = await seedSource(f, 6, 'x'.repeat(500))

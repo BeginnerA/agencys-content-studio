@@ -19,7 +19,7 @@ function object(text: string | null): Record<string, unknown> {
   try {
     const parsed: unknown = JSON.parse(text ?? '{}')
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>
-  } catch { /* Never expose raw stored input or parser errors. */ }
+  } catch { /* 绝不外泄原始入库输入或解析器错误。 */ }
   return invalid(400)
 }
 function outputIds(output: Record<string, unknown>): number[] {
@@ -43,7 +43,7 @@ function sourceText(projectId: number, relPath: string | null): string {
   return text
 }
 
-/** Immutable version content, read through the caller's transaction, not global provenance reads. */
+/** 不可变版本内容，一律经由调用方的事务读取，不走全局溯源读。 */
 export async function readContinuityVersion(ex: Executor, projectId: number, ref: DocRef): Promise<string> {
   if (!DocRefSchema.safeParse(ref).success || !Number.isSafeInteger(projectId) || projectId <= 0) return invalid(400)
   const [version] = await ex.select().from(contentVersions).where(and(eq(contentVersions.id, ref.versionId),
@@ -70,7 +70,7 @@ async function runStep(unit: Unit, runId: number, stepId: number, ex: Executor) 
   const output = object(step.output)
   const gate = output.gate ?? null
   const historicalScript = run.templateKey === 'mengbao-episode' && step.stepKey === 'write_script'
-  // Missing template history alone does not establish that an unknown legacy step was gated.
+  // 模板历史缺失本身不能证明某个未知的遗留步骤确实经过了闸门。
   const requiresGate = !!definition?.gate || gate !== null || historicalScript
   const approved = !requiresGate || (typeof gate === 'object' && gate !== null && 'decision' in gate && gate.decision === 'approve')
   const declaredRole = definition?.params?.continuity_role === 'episode_script' || historicalScript
@@ -109,14 +109,14 @@ function makeSource(located: Awaited<ReturnType<typeof locate>>, versionId: numb
   const { unit, run, step, asset, history, inheritedViaRunId, templateSnapshotHash } = located
   const identity = { ...unit, runId: run.id, stepId: step.id, assetId: asset.id, versionId, hash, templateKey: run.templateKey,
     templateSnapshotHash, stepKey: step.stepKey, outputHash: canonicalHash(located.outputIds), gateHash: canonicalHash(located.gate) }
-  // Missing execution history is an independent warning, not a change of the selected source.
+  // 执行历史缺失是一条独立告警，不代表所选来源发生变化。
   return { ...identity, fingerprint: canonicalHash(identity), history, inheritedViaRunId }
 }
 function requireApproved(located: Awaited<ReturnType<typeof locate>>) {
   if (located.step.status !== 'succeeded' || !located.approved) invalid(409)
 }
 
-/** Selecting an old immutable version is allowed for review/drafts; this does NOT approve it. */
+/** 选择旧的不可变版本仅用于审阅/草稿；这并不等于批准它。 */
 export async function readSource(projectId: number, episodeId: number, pick: SourcePick, ex: Executor): Promise<{ source: Source; text: string }> {
   if (!SourcePickSchema.safeParse(pick).success) return invalid(400)
   const located = await locate(projectId, episodeId, pick, ex)
@@ -129,7 +129,7 @@ export async function readSource(projectId: number, episodeId: number, pick: Sou
   return { source: makeSource(located, pick.versionId, version.sha256), text }
 }
 
-/** Call before confirming/freezing/consuming, with the same executor as that operation. */
+/** 在确认/冻结/消费之前调用，且与该操作使用同一个 executor。 */
 export async function assertCurrentSource(source: Source, ex: Executor): Promise<void> {
   if (!SourceSchema.safeParse(source).success) return invalid(400)
   const { fingerprint, history: _history, inheritedViaRunId: _via, ...identity } = source
@@ -151,7 +151,7 @@ export async function captureSource(projectId: number, episodeId: number, raw: u
   const before = await locate(projectId, episodeId, pick, db)
   requireApproved(before)
   if (bytesHash(sourceText(projectId, before.asset.relPath)) !== pick.seenHash) return changed()
-  // Fingerprint the source independently of a not-yet-existing version ID.
+  // 在尚不存在的版本 ID 之外独立计算来源指纹。
   const fingerprint = makeSource(before, 1, pick.seenHash).fingerprint
   return db.transaction(async tx => {
     const current = await locate(projectId, episodeId, pick, tx)
@@ -160,7 +160,7 @@ export async function captureSource(projectId: number, episodeId: number, raw: u
     if (bytesHash(text) !== pick.seenHash || makeSource(current, 1, pick.seenHash).fingerprint !== fingerprint) return changed()
     let version = (await versions(tx, projectId, pick.assetId))[0]
     if (!version) version = await recordAssetTextVersion({ asset: current.asset, content: text, source: 'baseline', executor: tx })
-    // Even an existing baseline must agree with its real immutable file and the working copy.
+    // 即使是既有基线，也必须与它真实的不可变文件和工作副本一致。
     await readContinuityVersion(tx, projectId, { assetId: pick.assetId, versionId: version.id, hash: pick.seenHash })
     const source = makeSource(current, version.id, pick.seenHash)
     await assertCurrentSource(source, tx)

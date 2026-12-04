@@ -369,7 +369,7 @@ export async function runSources(checker: Checker) {
     const rollback = new Error('synthetic diamond rollback')
     await assert.rejects(db.transaction(async tx => {
       let ancestorDocumentReads = 0
-      // Observe actual executor results without replacing SQLite queries or version-file reads.
+      // 观察真实的执行器结果，不替换 SQLite 查询或版本文件读取。
       const observed = new Proxy(tx, {
         get(target, key, receiver) {
           if (key !== 'select') return Reflect.get(target, key, receiver)
@@ -438,7 +438,7 @@ export async function runSources(checker: Checker) {
   await t('snapshot transaction rechecks changed source and rolls back an unpublished baseline', async () => {
     const s = await seedStory(), pick = s.sources[0], before = await count()
     const original = db.transaction.bind(db)
-    // Schedule a real source mutation after the preliminary read, before the transaction starts.
+    // 在预读之后、事务开始之前，安排一次真实的来源变更。
     db.transaction = (async (callback, config) => {
       await changeOutput(pick, { asset_ids: [pick.assetId], gate: { decision: 'approve', at: 99 } })
       return original(callback, config)
@@ -461,7 +461,7 @@ export async function runSources(checker: Checker) {
     const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, pick.runId))
     const template = JSON.parse(run!.templateSnapshot!)
     template.key = 'other-template'
-    // mengbao v19 declares the target role; strip it to recreate the undeclared-legacy premise.
+    // mengbao v19 已声明目标角色；把它剥掉，重建「遗留未声明」的前提。
     const legacy = template.steps.find((step: { key: string }) => step.key === 'write_script')
     if (legacy?.params) delete legacy.params['continuity_role']
     await db.update(pipelineRuns).set({ templateKey: template.key, templateSnapshot: JSON.stringify(template) }).where(eq(pipelineRuns.id, pick.runId))

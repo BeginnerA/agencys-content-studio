@@ -1,9 +1,9 @@
 /**
- * Test helper for multi-stage quality check probe.
+ * 多阶段质量核验探针的测试辅助。
  *
- * Wraps assert-throwing test bodies into checker.check(true/false, ...)
- * so that each test counts as one PASS or FAIL assertion without aborting
- * the remaining sections.
+ * 把「断言即抛错」的测试体包进 checker.check(true/false, ...)，
+ * 让每个测试都折算成一条 PASS 或 FAIL 断言，
+ * 而不会中断其余区段的执行。
  */
 import type { Checker } from '../../probe-lib'
 

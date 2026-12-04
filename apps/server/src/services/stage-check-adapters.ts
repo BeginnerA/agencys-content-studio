@@ -1,10 +1,10 @@
 /**
- * Stage-check adapters: convert QC reports, delivery-cert reports, and
- * quality scores into the unified QualityIssueInput format consumed by the
- * stage-check orchestration pipeline.
+ * Stage-check 适配器：把 QC 报告、交付包认证报告和
+ * 质量评分转换成 stage-check 编排流水线消费的
+ * 统一 QualityIssueInput 格式。
  *
- * Each adapter is a pure mapping function (no DB writes) that translates
- * domain-specific check results into the shared issue shape.
+ * 每个适配器都是纯映射函数（不写数据库），负责把
+ * 各领域的检查结果翻译成共享的问题形状。
  */
 
 import type { QcReport, QcCheck } from './qc/types.js'
@@ -12,9 +12,9 @@ import type { DeliveryCert, CertCheck } from './delivery-cert/types.js'
 import { scoreQuality } from './eval-quality.js'
 import type { QualityIssueInput, Stage } from './stage-check.js'
 
-// ─── QC check-key → stage mapping ────────────────────────────────────────────
-// Dialogue-stage checks are timeline / duration / subtitle related;
-// everything else maps to the final stage.
+// ─── QC 检查键 → 阶段映射 ─────────────────────────────────────────────────────
+// 对话阶段的检查都与时间轴 / 时长 / 字幕相关；
+// 其余一律归入 final 阶段。
 
 const DIALOGUE_QC_KEYS: ReadonlySet<string> = new Set([
   'duration_vs_timeline',
@@ -28,16 +28,16 @@ function qcKeyToStage(key: string): Stage {
   return DIALOGUE_QC_KEYS.has(key) ? 'dialogue' : 'final'
 }
 
-// ─── QC statuses that produce issues ─────────────────────────────────────────
+// ─── 会产出问题的 QC 状态 ─────────────────────────────────────────────────────
 
 const QC_ISSUE_STATUSES: ReadonlySet<string> = new Set(['failed', 'stale', 'not_tested'])
 
 // ─── adaptQcToIssues ─────────────────────────────────────────────────────────
 
 /**
- * Convert a QcReport into QualityIssueInput records.
- * Only checks with a non-passing status (failed / stale / not_tested) are
- * emitted; passed and not_applicable checks are silently skipped.
+ * 把 QcReport 转换成 QualityIssueInput 记录。
+ * 只有状态不通过（failed / stale / not_tested）的检查会
+ * 被产出；passed 与 not_applicable 的检查静默跳过。
  */
 export function adaptQcToIssues(
   runId: number,
@@ -72,15 +72,15 @@ export function adaptQcToIssues(
   return issues
 }
 
-// ─── Cert statuses that produce issues ───────────────────────────────────────
+// ─── 会产出问题的认证状态 ─────────────────────────────────────────────────────
 
 const CERT_ISSUE_STATUSES: ReadonlySet<string> = new Set(['failed', 'stale'])
 
 // ─── adaptCertToIssues ───────────────────────────────────────────────────────
 
 /**
- * Convert a DeliveryCert into QualityIssueInput records.
- * Only checks with failed or stale status are emitted.
+ * 把 DeliveryCert 转换成 QualityIssueInput 记录。
+ * 只产出状态为 failed 或 stale 的检查。
  */
 export function adaptCertToIssues(
   runId: number,
@@ -115,15 +115,15 @@ export function adaptCertToIssues(
   return issues
 }
 
-// ─── Score threshold ─────────────────────────────────────────────────────────
+// ─── 评分阈值 ────────────────────────────────────────────────────────────────
 
 const SCORE_THRESHOLD = 0.7
 
 // ─── adaptScoreToIssues ──────────────────────────────────────────────────────
 
 /**
- * Call scoreQuality and convert any dimension below the threshold into a
- * QualityIssueInput record.
+ * 调用 scoreQuality，把低于阈值的每个维度
+ * 转换成一条 QualityIssueInput 记录。
  */
 export async function adaptScoreToIssues(
   runId: number,

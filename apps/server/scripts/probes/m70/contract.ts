@@ -20,7 +20,7 @@ export async function runContract(checker: Checker) {
     await Promise.all([initDb(), initDb()])
     assert.deepEqual(await Promise.all(queries.map(q => sqlite.execute(q))), before)
   })
-  // First RED is a real SQLite assertion, before any new module exists.
+  // 第一个 RED 是真实的 SQLite 断言，发生在任何新模块出现之前。
   if (!(await sqlite.execute("SELECT name FROM sqlite_master WHERE name='content_continuity_records'")).rows.length) return
   await t('fresh database migrates; successor snapshot changes only the new table', async () => {
     const { createClient } = await import('@libsql/client')

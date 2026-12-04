@@ -1,12 +1,12 @@
 /**
- * Multi-stage quality check probe — isolated environment bootstrap.
+ * 多阶段质量核验探针 — 隔离环境引导。
  *
- * Responsibilities:
- *   1. Create a temporary isolated directory (CSTUDIO_DATA / CSTUDIO_WORKSPACE)
- *   2. Copy all migration files (0000–0006) into the temp area
- *   3. Apply migrations via initDb to create quality_issues / quality_gates tables
- *   4. Seed test data for all five pipeline stages
- *   5. Block real fetch (no network calls allowed)
+ * 职责：
+ *   1. 创建临时隔离目录（CSTUDIO_DATA / CSTUDIO_WORKSPACE）
+ *   2. 把全部迁移文件（0000–0006）复制进临时区
+ *   3. 经 initDb 应用迁移，建出 quality_issues / quality_gates 表
+ *   4. 为五个流水线阶段播种测试数据
+ *   5. 封锁真实 fetch（禁止任何网络调用）
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -14,13 +14,13 @@ import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { isolatedEnv, localMigrationPaths, REPO_ROOT } from '../../probe-lib'
 
-// ── Isolated environment (must be set up before any src module loads) ──────
+// ── 隔离环境（必须在任何 src 模块加载前就位） ──────────────────────────────
 const env = isolatedEnv('m73')
 process.env.CSTUDIO_ROOT = env.tmp
 const originalFetch = globalThis.fetch
 globalThis.fetch = async () => { throw new Error('M73 probe forbids unmocked fetch') }
 
-// ── Copy migration files ────────────────────────────────────────────────────
+// ── 复制迁移文件 ────────────────────────────────────────────────────────────
 const paths = execFileSync('git', ['ls-files', '-z', '--', 'apps/server/drizzle', 'workspace/templates', 'workspace/prompts'], {
   cwd: REPO_ROOT, encoding: 'utf8',
 }).split('\0').filter(Boolean)
@@ -40,7 +40,7 @@ for (const rel of paths) {
 export const migrationsDir = join(env.tmp, 'apps/server/drizzle')
 export const temporaryRoot = env.tmp
 
-// ── Database initialization (lazy singleton) ─────────────────────────────────
+// ── 数据库初始化（惰性单例） ─────────────────────────────────────────────────
 let closeDatabase: (() => void) | undefined
 let database: ReturnType<typeof initializeDatabase> | undefined
 
@@ -54,23 +54,23 @@ export function initDatabase() {
   return database ??= initializeDatabase()
 }
 
-/** Apply all migrations and then seed test data for quality-check stages. */
+/** 应用全部迁移，然后为质量核验各阶段播种测试数据。 */
 async function initializeDatabase() {
   const { createClient } = await import('@libsql/client')
   const { drizzle } = await import('drizzle-orm/libsql')
   const { migrate } = await import('drizzle-orm/libsql/migrator')
 
-  // Build a clean database with all migrations applied
+  // 建一个套用全部迁移的干净数据库
   const client = createClient({ url: `file:${join(env.tmp, 'data/studio.db')}` })
   try {
     await migrate(drizzle(client), { migrationsFolder: migrationsDir })
-    // Verify quality_issues table exists (0006 migration)
+    // 核验 quality_issues 表存在（0006 迁移）
     assert.equal(
       (await client.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='quality_issues'")).rows.length,
       1,
       'quality_issues table must exist after migration',
     )
-    // Verify quality_gates table exists (0006 migration)
+    // 核验 quality_gates 表存在（0006 迁移）
     assert.equal(
       (await client.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='quality_gates'")).rows.length,
       1,
@@ -80,7 +80,7 @@ async function initializeDatabase() {
     client.close()
   }
 
-  // Initialize runtime database connection via the app's own initDb
+  // 用应用自己的 initDb 初始化运行时数据库连接
   const runtimeEnv = await import('../../../src/env')
   assert.equal(runtimeEnv.ROOT, resolve(env.tmp))
   assert.equal(runtimeEnv.DATA_DIR, resolve(env.tmp, 'data'))
@@ -90,23 +90,23 @@ async function initializeDatabase() {
   closeDatabase = () => sqlite.close()
   await initDb()
 
-  // Seed test data for all five pipeline stages
+  // 为五个流水线阶段播种测试数据
   await seedQualityCheckData()
 
   return { initDb, sqlite }
 }
 
-// ── Seed data ───────────────────────────────────────────────────────────────
+// ── 种子数据 ────────────────────────────────────────────────────────────────
 
 /**
- * Seed test data covering all five pipeline stages:
- *   - 1 project
- *   - 1 pipeline_run (completed)
+ * 播种覆盖五个流水线阶段的测试数据：
+ *   - 1 个项目
+ *   - 1 条 pipeline_run（completed）
  *   - 1 条本 run 的正文 text 产物（大纲完整性只认本 run 落地的正文）
- *   - 2 content_versions（项目内的实体基线类版本，不构成本 run 的正文）
- *   - 2 exec_snapshots (so scene snapshot coverage check passes)
- *   - 10 continuity entry records (8 confirmed → 80% rate, episode check passes)
- *   - 2 review_findings (1 unresolved, for dialogue stage)
+ *   - 2 条 content_versions（项目内的实体基线类版本，不构成本 run 的正文）
+ *   - 2 条 exec_snapshots（让 scene 阶段的快照覆盖检查通过）
+ *   - 10 条 continuity 登记行（8 条 confirmed → 80% 比例，分集检查通过）
+ *   - 2 条 review_findings（1 条未决，供 dialogue 阶段用）
  */
 async function seedQualityCheckData() {
   const { db } = await import('../../../src/db')
@@ -115,13 +115,13 @@ async function seedQualityCheckData() {
     contentContinuityRecords, reviewFindings,
   } = await import('../../../src/db/schema')
 
-  // Project
+  // 项目行
   const [project] = await db.insert(projects).values({
     name: 'M73多阶段质量测试项目', createdAt: 1, updatedAt: 1,
   }).returning()
   const pid = project!.id
 
-  // Pipeline run
+  // 流水线 run 行
   const [run] = await db.insert(pipelineRuns).values({
     projectId: pid,
     templateKey: 'mengbao-episode',
@@ -151,7 +151,7 @@ async function seedQualityCheckData() {
     },
   ])
 
-  // Execution snapshots (2 → scene snapshot coverage check passes)
+  // 执行快照（2 条 → 让 scene 阶段的快照覆盖检查通过）
   await db.insert(execSnapshots).values([
     {
       projectId: pid, execKind: 'pipeline_step', runId,
@@ -163,10 +163,10 @@ async function seedQualityCheckData() {
     },
   ])
 
-  // Continuity records: 1 confirmed entry for episode 1 (100% >= 80% → passes threshold).
-  // The unique constraint idx_continuity_confirmed_unit allows only 1 confirmed entry per
-  // (project, scopeKind, scopeId, unitKind, unitId), so we use a single confirmed entry.
-  // Note: unitId must be > 0 per ck_continuity_unit check constraint.
+  // 连续性登记：分集 1 恰好 1 条 confirmed（100% >= 80% → 过阈值）。
+  // 唯一约束 idx_continuity_confirmed_unit 限定每个
+  // (project, scopeKind, scopeId, unitKind, unitId) 只能有 1 条 confirmed，
+  // 所以这里只播种 1 条 confirmed。注意：unitId 按 ck_continuity_unit 检查约束必须 > 0。
   await db.insert(contentContinuityRecords).values({
     projectId: pid, scopeKind: 'series', scopeId: 1,
     unitKind: 'episode', unitId: 1, unitOrdinal: 1,
@@ -177,7 +177,7 @@ async function seedQualityCheckData() {
     createdAt: 1, updatedAt: 1,
   })
 
-  // Review findings: 1 unresolved (warning for dialogue stage)
+  // 评审发现：1 条未决（作为 dialogue 阶段的 warning）
   await db.insert(reviewFindings).values({
     projectId: pid,
     runId,
@@ -192,10 +192,10 @@ async function seedQualityCheckData() {
   })
 }
 
-/** Exported run ID accessor (populated after initDatabase). */
+/** 导出的 run ID 访问器（在 initDatabase 之后填充）。 */
 export let SEEDED_RUN_ID: number | undefined
 
-/** Resolve the seeded run ID (queries the database). */
+/** 解析已播种的 run ID（查询数据库）。 */
 export async function getSeededRunId(): Promise<number> {
   if (SEEDED_RUN_ID !== undefined) return SEEDED_RUN_ID
   const { db } = await import('../../../src/db')

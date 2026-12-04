@@ -193,7 +193,7 @@ export const SourceCandidateSchema = z.strictObject({
   runId: id, stepId: id, stepKey: key, title: z.string(), assetId: id, versionId: id.nullable(), versions: z.array(DocRefSchema),
   currentHash: hash, confirmable: z.boolean(), reasons: strings, declaredRole: z.boolean(), inheritedViaRunId: id.nullable(),
 })
-/** Downstream impact of one consumption row: direct pack consumers, indirect basis-descendants and missing-evidence rows. */
+/** 单条消费行的下游影响面：直接消费打包结果者、间接的依据后代，以及缺证据的行。 */
 export const ImpactRowSchema = z.strictObject({
   recordId: id, kind: z.enum(['entry', 'use']), unitOrdinal: id, runId: id.nullable(), stepId: id.nullable(),
   state: key, document: DocRefSchema.nullable(), reason: key, inheritedViaRunId: id.nullable(),
@@ -201,7 +201,7 @@ export const ImpactRowSchema = z.strictObject({
 export const ImpactViewSchema = z.strictObject({
   direct: z.array(ImpactRowSchema), indirect: z.array(ImpactRowSchema), unknown: z.array(ImpactRowSchema),
 })
-// Template is an existing in-process contract, not an unvalidated unknown placeholder.
+// Template 是既有的进程内契约，不是未经校验的未知占位符。
 export const TemplateSchema = z.strictObject({
   key, version: count, name: key, description: z.string().optional(), genre: key, scene: z.string().optional(), next: strings.optional(),
   inputs: z.array(z.strictObject({
@@ -252,8 +252,8 @@ export type TargetMaterial = z.infer<typeof TargetMaterialSchema>
 export type ImpactRow = z.infer<typeof ImpactRowSchema>
 export type ImpactView = z.infer<typeof ImpactViewSchema>
 
-/** Caller supplies the selected immutable source version, never the current asset.
- * A matching quote proves the citation, not the interpretation; human confirmation remains mandatory.
+/** 调用方传入的是选定的不可变来源版本，绝不是当前资产。
+ * 引文匹配只能证明「引用了原文」，证明不了「解读正确」；人工确认始终强制要求。
  */
 export function validateEntryEvidence(doc: EntryDoc, sourceText: string): void {
   if (sourceText.length > 120_000) throw new ContinuityError('continuity_context_too_large', 413)

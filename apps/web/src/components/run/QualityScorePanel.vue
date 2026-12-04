@@ -12,7 +12,7 @@ import Icon from '../common/Icon.vue'
 import { qualityApi, type QualityScoreView } from '../../lib/api/runs'
 import { ApiError } from '../../lib/api/core'
 
-// ─── Props ───────────────────────────────────────────────────────────────────
+// ─── 属性 ────────────────────────────────────────────────────────────────────
 
 const props = defineProps<{
   runId: number

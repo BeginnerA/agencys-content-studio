@@ -154,7 +154,7 @@ async function main(): Promise<void> {
   const epOf = (body: any, n: number): any =>
     (Array.isArray(body?.episodes) ? body.episodes : []).find((e: any) => e.number === n)
 
-  // ================= sections =================
+  // ================= 分节 =====================
 
   /** ① params：集级参数覆盖（校验矩阵 + run 链路 + context 三层叠加） */
   const sectionParams = async (): Promise<void> => {

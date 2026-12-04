@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { ContinuityError, EntryDocSchema, EntryRefSchema, type EntryDoc, type EntryRef, type Item, type ItemRef } from './contract'
 
-/** Canonical JSON, not a body hash: raw documents are hashed separately as UTF-8 bytes. */
+/** 对规范化 JSON 做哈希，而不是对报文体做哈希：原始文档另行按 UTF-8 字节单独哈希。 */
 export function canonicalHash(value: unknown): string {
   const ancestors = new Set<object>()
   const invalid = (): never => { throw new ContinuityError('continuity_conflict', 400) }
@@ -23,7 +23,7 @@ export function canonicalHash(value: unknown): string {
         if (!d.enumerable || !('value' in d)) return invalid()
       }
       if (array) {
-        if (keys.length !== v.length + 1) return invalid() // Reject sparse arrays and extra properties.
+        if (keys.length !== v.length + 1) return invalid() // 拒绝稀疏数组和多余属性。
         const encoded: string[] = []
         for (let i = 0; i < v.length; i++) {
           const d = descriptors[String(i)]
@@ -38,7 +38,7 @@ export function canonicalHash(value: unknown): string {
   return createHash('sha256').update(encode(value), 'utf8').digest('hex')
 }
 
-/** Pure structural fold. DB ownership/current validity and source bytes are service preconditions. */
+/** 纯结构折叠。数据库归属/当前有效性与来源字节都是服务层前置条件，不在本函数处理。 */
 export function foldEntries(entries: { ref: EntryRef; doc: EntryDoc }[]): { current: ItemRef[]; closed: ItemRef[]; retracted: ItemRef[] } {
   for (const entry of entries) {
     if (!EntryRefSchema.safeParse(entry.ref).success || !EntryDocSchema.safeParse(entry.doc).success) {

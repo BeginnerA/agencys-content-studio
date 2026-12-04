@@ -94,7 +94,7 @@ async function main(): Promise<void> {
       .returning()
   )[0]!.id
 
-  // ================= sections =================
+  // ================= 分节 =====================
 
   const sectionAssetRef = async (): Promise<void> => {
     const { MAX_REF_IMAGE_BYTES, assetToDataUri } = await import('../src/services/asset-ref')

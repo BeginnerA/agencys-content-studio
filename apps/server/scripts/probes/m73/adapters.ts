@@ -1,11 +1,11 @@
 /**
- * Adapter tests — verify that QC reports, delivery certs, and score results
- * are correctly converted into the unified QualityIssueInput format.
+ * 适配器测试 — 核验 QC 报告、交付认证与评分结果
+ * 能正确转换成统一的 QualityIssueInput 格式。
  *
- * Tests cover:
- *   - adaptQcToIssues: status filtering, stage mapping, severity mapping, checkType mapping
- *   - adaptCertToIssues: status filtering, fixed stage='final' and dimension='delivery'
- *   - adaptScoreToIssues: importability and function signature verification
+ * 覆盖面：
+ *   - adaptQcToIssues：状态过滤、stage 映射、severity 映射、checkType 映射
+ *   - adaptCertToIssues：状态过滤、固定 stage='final' 与 dimension='delivery'
+ *   - adaptScoreToIssues：可导入性与函数签名核验
  */
 import assert from 'node:assert/strict'
 import type { Checker } from '../../probe-lib'
@@ -40,7 +40,7 @@ export async function runAdapters(checker: Checker) {
     }
 
     const issues = adaptQcToIssues(1, 0, report)
-    // passed and not_applicable → skipped; failed/stale/not_tested → issues
+    // passed 与 not_applicable → 跳过；failed/stale/not_tested → 生成 issue
     assert.equal(issues.length, 3, `expected 3 issues, got ${issues.length}`)
     assert.ok(issues.every(i => i.runId === 1), 'all issues must reference runId=1')
     assert.ok(issues.every(i => i.episodeIdx === 0), 'all issues must reference episodeIdx=0')
@@ -51,13 +51,13 @@ export async function runAdapters(checker: Checker) {
       runId: 1, finalAssetId: 100, checkedAt: 1, mediaSha256: null,
       verdict: 'not_ready', missing: [],
       checks: [
-        // Dialogue-stage keys (from DIALOGUE_QC_KEYS set)
+        // dialogue 阶段的键（来自 DIALOGUE_QC_KEYS 集合）
         mkQcCheck('subtitle_alignment_present', 'failed', 'metadata', 'ffprobe', 'misaligned'),
         mkQcCheck('duration_vs_timeline', 'failed', 'metadata', 'ffprobe', 'duration mismatch'),
         mkQcCheck('timeline_source', 'failed', 'metadata', 'params.timeline', 'no timeline'),
         mkQcCheck('shot_duration_applied', 'failed', 'metadata', 'ffprobe', 'not applied'),
         mkQcCheck('rework_receipt_consistency', 'failed', 'metadata', 'rework_ledger', 'inconsistent'),
-        // Final-stage key
+        // final 阶段的键
         mkQcCheck('file_readable', 'failed', 'metadata', 'ffprobe', 'unreadable'),
       ],
     }
@@ -141,7 +141,7 @@ export async function runAdapters(checker: Checker) {
     }
 
     const issues = adaptCertToIssues(1, 0, cert)
-    // passed and not_tested → skipped; failed/stale → issues
+    // passed 与 not_tested → 跳过；failed/stale → 生成 issue
     assert.equal(issues.length, 2, `expected 2 issues, got ${issues.length}`)
   })
 
@@ -193,13 +193,13 @@ export async function runAdapters(checker: Checker) {
 
   await t('adaptScoreToIssues: function is importable and has correct signature', () => {
     assert.equal(typeof adaptScoreToIssues, 'function', 'adaptScoreToIssues must be a function')
-    // The function takes (runId, episodeIdx) and returns Promise<QualityIssueInput[]>
-    // We verify the arity (2 params) without actually calling it (needs DB context)
+    // 该函数接收 (runId, episodeIdx)，返回 Promise<QualityIssueInput[]>
+    // 只核验参数个数（2 个），不实际调用（需要 DB 上下文）
     assert.equal(adaptScoreToIssues.length, 2, 'adaptScoreToIssues must accept 2 parameters')
   })
 }
 
-// ─── Mock constructors ─────────────────────────────────────────────────────
+// ─── Mock 构造器 ───────────────────────────────────────────────────────────
 
 function mkQcCheck(
   key: QcReport['checks'][number]['key'],

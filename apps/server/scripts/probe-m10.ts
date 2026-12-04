@@ -321,7 +321,7 @@ async function main(): Promise<void> {
     return { runId, sbStepId, imgStepId, motionStepId, mergeStepId, sbId, final, t1, t2, t3, a1v1, a1v2, a2, m1, sbRel }
   }
 
-  // ================= sections =================
+  // ================= 分节 =====================
 
   const sectionOps = async (): Promise<void> => {
     const s = await seedRun()

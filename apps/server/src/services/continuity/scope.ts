@@ -13,7 +13,7 @@ export async function resolveUnit(projectId: number, episodeId: number, ex: Exec
   return unit.data
 }
 
-/** Structural evidence validation is pure; entity ownership is a same-executor service guard. */
+/** 结构性证据校验是纯函数；实体归属校验则是同一 executor 内的服务层守卫。 */
 export async function validateSubjects(projectId: number, subjects: Subject[], ex: Executor): Promise<void> {
   if (!SubjectSchema.array().safeParse(subjects).success) throw new ContinuityError('continuity_evidence_invalid', 400)
   const ids = [...new Set(subjects.flatMap(s => s.entityId === null ? [] : [s.entityId]))]

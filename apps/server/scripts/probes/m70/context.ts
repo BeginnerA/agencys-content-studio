@@ -22,7 +22,7 @@ const freezeOf = (req: PreviewRequest, previewHash: string, acceptedGaps: Freeze
 const acceptAll = (p: Preview): FreezeRequest['acceptedGaps'] =>
   p.doc.gaps.map(g => ({ key: g.key, fingerprint: g.fingerprint, reason: '已核对该缺口' }))
 
-// ---- pure renderer fixtures (fold-probe reference/hash reuse); foldEntries revalidates every doc ----
+// ---- 纯渲染夹具（复用 fold 探针的 reference/hash）；foldEntries 会重新校验每一份 doc ----
 const item = (id: string, topicKey: string, value: string, extra: Partial<Item> = {}): Item =>
   ({ id, topicKey, channel: 'fact', type: 'state', operation: 'set', subjects: ['a'], value, previous: null,
     evidence: [], origin: 'manual', editNote: '探针构造', included: true, ...extra }) as Item
@@ -44,7 +44,7 @@ const sectionOf = (text: string, title: string): string => text.split('【').fin
 export async function runContext(checker: Checker) {
   installTargetFixture()
   await initDatabase()
-  // Direct preview/freeze calls below share this fake endpoint: configHash stays deterministic without env providers.
+  // 下方的 preview/freeze 直调共用这个假端点：不依赖 env 供应商，configHash 仍保持确定性。
   await withContinuityIO(fakeIO(empty).io, () => runContextBody(checker))
 }
 
@@ -65,7 +65,7 @@ async function runContextBody(checker: Checker) {
     e instanceof ContinuityError && e.status === status && (!name || e.code === name)
   const counts = async () => ({ assets: (await db.select().from(assets)).length,
     versions: (await db.select().from(contentVersions)).length, records: (await db.select().from(records)).length })
-  // Test-only manipulation: removes a confirmed registration to form a missing ledger row.
+  // 仅测试用的操作：删掉一条已确认登记，制造台账缺行。
   const dropConfirmed = async (projectId: number, ordinal: number) => {
     await db.delete(records).where(and(eq(records.projectId, projectId), eq(records.rowType, 'entry'),
       eq(records.status, 'confirmed'), eq(records.unitOrdinal, ordinal)))
@@ -366,7 +366,7 @@ async function runContextBody(checker: Checker) {
     const noSnapshot = await seedResumeRun(f, 3, { episode_number: 3, brief: '续写第三集' }, { snapshot: false })
     await assert.rejects(preview(f.projectId, { target: { kind: 'resume', runId: noSnapshot }, includePlans: false }),
       code(400, 'continuity_unsupported'))
-    // mengbao v19 wires its target step now; a snapshot without a non-batch target step stays unsupported.
+    // mengbao v19 现已接线目标步骤；快照若缺非 batch 目标步骤，仍判 unsupported。
     const noRole = await seedResumeRun(f, 3, { episode_number: 3, brief: '续写第三集' }, { template: 'm70-fixture-batchrole' })
     await assert.rejects(preview(f.projectId, { target: { kind: 'resume', runId: noRole }, includePlans: false }),
       code(400, 'continuity_unsupported'))
@@ -444,7 +444,7 @@ async function runContextBody(checker: Checker) {
     const episodeId = f.episodes[2]!
     const asPreview = (templateKey: string, input: Record<string, unknown>): PreviewRequest =>
       ({ target: { kind: 'manual', episodeId, templateKey, input } as TargetRequest, includePlans: false })
-    // mengbao v19 is a wired target; the role+batch fixture is the non-batch-step rejection case.
+    // mengbao v19 是已接线目标；batchrole 夹具对应「缺非 batch 目标步骤」的拒绝用例。
     await assert.rejects(preview(f.projectId, asPreview('m70-fixture-batchrole', { episode_number: 3, brief: '简报' })),
       code(400, 'continuity_unsupported'))
     await assert.rejects(preview(f.projectId, asPreview('m70-fixture-noin', { episode_number: 3, brief: '简报' })),

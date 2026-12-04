@@ -116,7 +116,7 @@ async function main(): Promise<void> {
   /** 近似比较（cost 浮点） */
   const near = (a: number, b: number, eps = 1e-9): boolean => Math.abs(a - b) < eps
 
-  // ================= sections =================
+  // ================= 分节 =====================
 
   const sectionMigrate = async (): Promise<void> => {
     await initDb()

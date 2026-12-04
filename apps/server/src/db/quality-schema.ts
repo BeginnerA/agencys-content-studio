@@ -19,8 +19,8 @@ export const qualityScores = sqliteTable(
     coherenceScore: real('coherence_score').notNull(),
     costScore: real('cost_score').notNull(),
     overallScore: real('overall_score').notNull(),
-    weights: text('weights').notNull(),   // JSON: { citation, consistency, coherence, cost }
-    metadata: text('metadata').notNull(), // JSON: { templateVersion, promptVersion, model, params, assetVersions }
+    weights: text('weights').notNull(),   // JSON 字段：{ citation, consistency, coherence, cost }
+    metadata: text('metadata').notNull(), // JSON 字段：{ templateVersion, promptVersion, model, params, assetVersions }
     evaluability: text('evaluability').notNull().default('{"citation":false,"consistency":false,"coherence":false,"cost":false}'), // JSON: { citation, consistency, coherence, cost } 各维度是否有足够数据
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),

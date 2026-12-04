@@ -89,7 +89,7 @@ async function main(): Promise<void> {
     return row.id
   }
 
-  // ================= sections =================
+  // ================= 分节 =====================
 
   const sectionMigrate = async (): Promise<void> => {
     await initDb() // setup 已跑一次 → 本次即幂等验证

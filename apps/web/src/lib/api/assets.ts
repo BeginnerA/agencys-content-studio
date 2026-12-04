@@ -255,7 +255,7 @@ export async function uploadFiles(
           const d = JSON.parse(xhr.responseText) as ApiErrorBody
           if (d?.error?.message) message = d.error.message
         } catch {
-          // ignore
+          // 忽略
         }
         reject(new ApiError(xhr.status, 'upload', message))
       }
