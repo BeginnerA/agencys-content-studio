@@ -2,7 +2,7 @@
  * 架构结构闸——手动执行：
  *   cd apps/server && npx tsx scripts/probe-arch.ts
  *
- * 钉住七条结构规则（不是代码卫生，是依赖方向与职责归属），每条对应一个同名 runner：
+ * 钉住下列结构规则（不是代码卫生，是依赖方向与职责归属），每条对应一个同名 runner：
  *   规则一 dependency-direction 通用基座不得反向依赖画布产品链：src/pipeline/** 不得 import services/creation/。
  *          基座是被全部产品链复用的执行substrate，一旦它 import 某个产品的目录，
  *          「模板 + 可插拔 action」的扩展点就名存实亡——新增体裁必须改核心文件。
@@ -31,6 +31,13 @@
  *          产品专属实现由组合根 bootstrapActions 注册；bootstrap 后注册实现与静态声明清单
  *          loader.KNOWN_ACTIONS 必须集合相等（一侧声明、一侧实现，防漂移闸不得退化为自证），
  *          重复 bootstrap 不得替换已注册实现。
+ *
+ *   规则八 canvas-chain-boundary 画布节点执行不创建 pipelineRun，不得静默接入 run 链的续跑/门禁/阶段 QC 能力；
+ *          合成参数入口按链分开命名，画布侧不得再导出同名 buildComposeArgs。
+ *
+ *   规则九 gate-derivation-single-source 阶段门禁状态只允许一处推导（services/gate-eval.ts 的 reevaluateGate），
+ *          阶段重跑收尾必须调它，不得另算一份「有阻断即失败」；重跑清理必须按主键集合圈定本轮被替换的
+ *          测量行，不得按阶段裸删——同阶段里别的检查器（含跨阶段产出）的既有发现必须保留。
  *
  * 全部规则都不维护手工豁免清单：违规集合由扫描/实跑断言算出，期望值是空集。
  * 退出码：0 = 全部通过；1 = 有 FAIL。
@@ -93,6 +100,32 @@ function walkTs(dir: string, out: string[] = []): string[] {
     else if (e.name.endsWith('.ts')) out.push(p)
   }
   return out
+}
+
+/**
+ * 取出源码里每一处 `delete(qualityIssues).where(…)` 语句（含括号配平的完整条件），
+ * 供门禁清理范围的结构性断言使用——按行匹配会被换行的条件绕过，括号配平才钉得住语义。
+ */
+function qualityIssueClearScopes(code: string): string[] {
+  const scopes: string[] = []
+  const opener = /delete\(\s*qualityIssues\s*\)\s*\.\s*where\s*\(/g
+  let match: RegExpExecArray | null
+  while ((match = opener.exec(code)) !== null) {
+    let depth = 0
+    let end = code.length - 1
+    for (let i = match.index + match[0].length - 1; i < code.length; i++) {
+      if (code[i] === '(') depth += 1
+      else if (code[i] === ')') {
+        depth -= 1
+        if (depth === 0) {
+          end = i
+          break
+        }
+      }
+    }
+    scopes.push(code.slice(match.index, end + 1))
+  }
+  return scopes
 }
 
 /** 字符串字面量 token：start = 开引号在源文件中的偏移（用于换算真实行号），content = 引号内原文 */
@@ -509,9 +542,36 @@ async function main(): Promise<void> {
       const genIndexSrc = readFileSync(join(SERVER_SRC, 'services/creation/gen/index.ts'), 'utf8')
       check(genIndexSrc.includes('buildCanvasComposeArgs') && !genIndexSrc.includes('export { buildComposeArgs }'), '画布公共面不得再导出同名 buildComposeArgs')
     },
+
+    // 规则九 门禁状态推导只有一处实现，重跑清理只按本轮替换的行圈定：
+    // 阶段重跑与豁免/取消豁免端点必须共用 gate-eval 的推导，否则重跑会把已豁免阶段写回失败，
+    // 两套口径也会随豁免规则演进漂移；清理若按阶段裸删，同阶段里别的检查器（含按检查键落到别阶段的产出）
+    // 的既有发现会被连带清除，界面与门禁同时少掉真实存在的失败项。
+    // 行为侧（豁免后重跑仍为已豁免、跨阶段行由其所属阶段门禁计入）由 m74 gate-rerun 节实跑钉住。
+    'gate-derivation-single-source': async () => {
+      const stageCheck = lexSource(readFileSync(join(SERVER_SRC, 'services/stage-check.ts'), 'utf8')).code
+      const gateEval = lexSource(readFileSync(join(SERVER_SRC, 'services/gate-eval.ts'), 'utf8')).code
+      check(
+        /import\s*\{[^}]*reevaluateGate[^}]*\}\s*from\s*'\.\/gate-eval\.js'/.test(stageCheck),
+        '重跑收尾必须调用豁免侧的同一推导，而不是另算一份',
+      )
+      check(!/const\s+exemptCount\s*=\s*0/.test(stageCheck), '重跑路径不再把豁免计数硬编码为零')
+      check(!stageCheck.includes("blockingCount > 0 ? 'fail' : 'pass'"), '重跑路径不再自带「有阻断即失败」的第二套状态判定')
+      check(gateEval.includes("status: GateStatus['status']"), '状态推导仍住在豁免侧实现里')
+      check(
+        /eq\(\s*qualityIssues\.lifecycle\s*,\s*'measurement'\s*\)/.test(stageCheck),
+        '重跑只读写本轮测量行——跨重跑的结论行不得进入清理与豁免接回范围',
+      )
+      const clears = qualityIssueClearScopes(stageCheck)
+      check(clears.length > 0, '重跑路径存在清理被替换旧行的语句')
+      const keyed = clears.filter((scope) => /inArray\(\s*qualityIssues\.id\s*,/.test(scope))
+      check(keyed.length === clears.length, `每处清理都按主键集合圈定本轮替换的行（${keyed.length}/${clears.length}）`)
+      const byStage = clears.filter((scope) => /qualityIssues\.stage/.test(scope))
+      check(byStage.length === 0, `清理不得按阶段裸删（命中 ${byStage.length} 处：${byStage[0]?.slice(0, 80) ?? '无'}）`)
+    },
   }
 
-  await runSections({ log, title: 'ARCH', checker, sections: ['dependency-direction', 'product-action-ownership', 'utility-ownership', 'provider-error-ownership', 'srt-ownership', 'frame-ownership', 'registry-inversion', 'canvas-chain-boundary'] as const, runners, cleanup })
+  await runSections({ log, title: 'ARCH', checker, sections: ['dependency-direction', 'product-action-ownership', 'utility-ownership', 'provider-error-ownership', 'srt-ownership', 'frame-ownership', 'registry-inversion', 'canvas-chain-boundary', 'gate-derivation-single-source'] as const, runners, cleanup })
 }
 
 void main()

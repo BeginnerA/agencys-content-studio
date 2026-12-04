@@ -520,8 +520,10 @@ export async function runEndpoints(checker: Checker): Promise<void> {
       assert.equal((gate as { status?: string })?.status, 'exempt', `全部阻断豁免后状态转已豁免，实得 ${JSON.stringify(gate)}`)
       assert.ok(((gate as { exemptCount?: number })?.exemptCount ?? 0) >= 1, '豁免计数随结果回显')
 
+      // 限定生命周期：人工豁免作用于本轮测量行，同一检查器在结论生命周期里还并存一条未被豁免的
+      // 持久结论行，只按检查器名查会把两行都捞出来，readBack[0] 落到哪一行取决于返回顺序。
       const readBack = await rowsOf<{ exempted: number; exemptReason: string }>(
-        "SELECT exempted, exempt_reason AS exemptReason FROM quality_issues WHERE run_id = ? AND checker = 'character.consistency' AND severity = 'blocking'",
+        "SELECT exempted, exempt_reason AS exemptReason FROM quality_issues WHERE run_id = ? AND lifecycle = 'measurement' AND checker = 'character.consistency' AND severity = 'blocking'",
         [gateRun],
       )
       assert.equal(Number(readBack[0]?.exempted), 1, '豁免位落库')

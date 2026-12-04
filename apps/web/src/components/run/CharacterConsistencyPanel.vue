@@ -14,6 +14,7 @@ import { onMounted, ref, watch } from 'vue'
 import Icon from '../common/Icon.vue'
 import { confirmDialog } from '../../lib/confirm'
 import { fmtTime } from '../../lib/format'
+import { severityLabel } from '../../lib/quality-gate-labels'
 import {
   consistencyApi,
   type CharacterConsistencyEntity,
@@ -69,10 +70,6 @@ async function triggerEval(): Promise<void> {
   } finally {
     running.value = false
   }
-}
-
-function severityLabel(s: string): string {
-  return s === 'blocking' ? '阻断' : s === 'warning' ? '警告' : s
 }
 
 function severityClass(s: string): string {

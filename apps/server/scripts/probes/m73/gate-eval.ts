@@ -1,11 +1,11 @@
 /**
- * Gate evaluation tests — verify exemptIssue, unexemptIssue, and reevaluateGate.
+ * 门禁评估测试 — 核验 exemptIssue、unexemptIssue 与 reevaluateGate。
  *
- * Tests cover:
- *   - reevaluateGate: status transitions (fail → exempt → pass)
- *   - exemptIssue: validation (non-blocking throws, already-exempted throws, non-existent throws)
- *   - unexemptIssue: validation (non-exempted throws)
- *   - Counting: blockingCount, warningCount, exemptCount accuracy
+ * 覆盖面：
+ *   - reevaluateGate：状态流转（fail → exempt → pass）
+ *   - exemptIssue：校验（非阻断级抛错、已豁免再豁免抛错、不存在抛错）
+ *   - unexemptIssue：校验（未豁免时撤销抛错）
+ *   - 计数：blockingCount、warningCount、exemptCount 的准确性
  */
 import assert from 'node:assert/strict'
 import type { Checker } from '../../probe-lib'
@@ -25,7 +25,7 @@ export async function runGateEval(checker: Checker) {
   const episodeIdx = 1
   const stage = 'outline' as const
 
-  // Helper: insert a quality issue directly
+  // 辅助函数：直接插入一条质量 issue
   async function insertIssue(severity: string, exempted = 0): Promise<number> {
     const now = Date.now()
     const [row] = await db.insert(qualityIssues).values({
@@ -43,7 +43,7 @@ export async function runGateEval(checker: Checker) {
     return row!.id
   }
 
-  // Helper: clean up test issues and gates for this (run, episode, stage)
+  // 辅助函数：清空该 (run, episode, stage) 的测试 issue 与 gate
   async function cleanupStage() {
     await db.delete(qualityIssues).where(
       and(eq(qualityIssues.runId, runId), eq(qualityIssues.episodeIdx, episodeIdx), eq(qualityIssues.stage, stage)),
@@ -53,7 +53,7 @@ export async function runGateEval(checker: Checker) {
     )
   }
 
-  // ─── reevaluateGate: status derivation ─────────────────────────────────────
+  // ─── reevaluateGate：状态推导 ──────────────────────────────────────────────
 
   await t('reevaluateGate: blocking issues → status=fail', async () => {
     await cleanupStage()
@@ -75,7 +75,7 @@ export async function runGateEval(checker: Checker) {
     const id1 = await insertIssue('blocking')
     const id2 = await insertIssue('blocking')
 
-    // Exempt both
+    // 两条都豁免
     await db.update(qualityIssues).set({ exempted: 1, exemptedBy: 'tester', exemptedAt: Date.now(), exemptReason: 'test' })
       .where(eq(qualityIssues.id, id1))
     await db.update(qualityIssues).set({ exempted: 1, exemptedBy: 'tester', exemptedAt: Date.now(), exemptReason: 'test' })
@@ -118,17 +118,17 @@ export async function runGateEval(checker: Checker) {
     await cleanupStage()
   })
 
-  // ─── exemptIssue: happy path ──────────────────────────────────────────────
+  // ─── exemptIssue：正常路径 ────────────────────────────────────────────────
 
   await t('exemptIssue: exempting a blocking issue changes gate to exempt/pass', async () => {
     await cleanupStage()
     const id = await insertIssue('blocking')
 
-    // Before exemption: gate should be fail
+    // 豁免前：门禁应为 fail
     const before = await reevaluateGate(runId, episodeIdx, stage)
     assert.equal(before.status, 'fail', 'before exemption, gate must be fail')
 
-    // Exempt the blocking issue
+    // 豁免这条阻断级 issue
     const after = await exemptIssue(id, 'operator', 'acceptable risk')
     assert.equal(after.status, 'exempt', 'after exempting the only blocking issue, gate must be exempt')
     assert.equal(after.exemptCount, 1, 'exemptCount must be 1')
@@ -152,7 +152,7 @@ export async function runGateEval(checker: Checker) {
     await cleanupStage()
   })
 
-  // ─── exemptIssue: validation errors ───────────────────────────────────────
+  // ─── exemptIssue：校验报错 ────────────────────────────────────────────────
 
   await t('exemptIssue: non-blocking issue throws', async () => {
     await cleanupStage()
@@ -189,13 +189,43 @@ export async function runGateEval(checker: Checker) {
     )
   })
 
-  // ─── unexemptIssue: happy path ────────────────────────────────────────────
+  await t('exemptIssue: 持久结论行不受门禁豁免影响', async () => {
+    await cleanupStage()
+    const now = Date.now()
+    const [conclusion] = await db.insert(qualityIssues).values({
+      runId,
+      episodeIdx,
+      stage: 'conclusion',
+      checker: 'character.consistency',
+      dimension: 'consistency',
+      severity: 'blocking',
+      checkType: 'subjective',
+      evidence: JSON.stringify({ test: true }),
+      lifecycle: 'conclusion',
+      issueKey: 'character.consistency:probe:conclusion',
+      createdAt: now,
+    }).returning()
+
+    try {
+      await assert.rejects(
+        () => exemptIssue(conclusion!.id, 'operator', 'test'),
+        /not found as a current-round measurement issue/,
+        '豁免只作用于门禁计量的测量行；跨重跑结论行有自己的处置流程',
+      )
+      const [unchanged] = await db.select().from(qualityIssues).where(eq(qualityIssues.id, conclusion!.id))
+      assert.equal(unchanged?.exempted, 0, '结论行不得被写入豁免位')
+    } finally {
+      await db.delete(qualityIssues).where(eq(qualityIssues.id, conclusion!.id))
+    }
+  })
+
+  // ─── unexemptIssue：正常路径 ──────────────────────────────────────────────
 
   await t('unexemptIssue: revoking exemption restores fail status', async () => {
     await cleanupStage()
     const id = await insertIssue('blocking')
 
-    // Exempt then unexempt
+    // 先豁免再撤销豁免
     await exemptIssue(id, 'operator', 'test')
     const after = await unexemptIssue(id)
     assert.equal(after.status, 'fail', 'after unexempt, gate must be fail again')
@@ -204,7 +234,7 @@ export async function runGateEval(checker: Checker) {
     await cleanupStage()
   })
 
-  // ─── unexemptIssue: validation errors ─────────────────────────────────────
+  // ─── unexemptIssue：校验报错 ──────────────────────────────────────────────
 
   await t('unexemptIssue: non-exempted issue throws', async () => {
     await cleanupStage()
@@ -227,12 +257,12 @@ export async function runGateEval(checker: Checker) {
     )
   })
 
-  // ─── Mixed exemption scenarios ────────────────────────────────────────────
+  // ─── 混合豁免场景 ─────────────────────────────────────────────────────────
 
   await t('reevaluateGate: partial exemption → still fail', async () => {
     await cleanupStage()
     const id1 = await insertIssue('blocking')
-    await insertIssue('blocking') // id2 — not exempted
+    await insertIssue('blocking') // id2 —— 未被豁免
 
     await exemptIssue(id1, 'operator', 'one of two')
 

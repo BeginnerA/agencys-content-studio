@@ -1,18 +1,18 @@
 /**
- * Quality gates routes — multi-stage quality check REST endpoints.
+ * 质量闸门路由——多阶段质量核验的 REST 端点。
  *
- * Provides endpoints to trigger quality checks across five pipeline stages
- * (outline → episode → scene → dialogue → final), query gate status and
- * associated issues, and manage exemptions for blocking issues.
+ * 提供触发五个流水线阶段质量核验的端点
+ * （outline → episode → scene → dialogue → final），查询闸门状态与
+ * 关联问题，并管理阻断级问题的豁免。
  *
- * Endpoints:
- *   POST /runs/:id/quality-gates              — trigger all-stage check
- *   GET  /runs/:id/quality-gates              — query all gates for a run
- *   GET  /runs/:id/quality-gates/:stage       — query single stage gate + issues
- *   POST /quality-gates/issues/:id/exempt     — exempt a blocking issue
- *   POST /quality-gates/issues/:id/unexempt   — cancel an exemption
- *   POST /runs/:id/consistency-eval           — run per-character consistency evaluation (calls the scoring model)
- *   GET  /runs/:id/character-consistency      — read persisted consistency results + aggregated issues (no LLM)
+ * 端点：
+ *   POST /runs/:id/quality-gates              — 触发全阶段核验
+ *   GET  /runs/:id/quality-gates              — 查询该运行的全部闸门
+ *   GET  /runs/:id/quality-gates/:stage       — 查询单个阶段的闸门 + 问题
+ *   POST /quality-gates/issues/:id/exempt     — 豁免一条阻断级问题
+ *   POST /quality-gates/issues/:id/unexempt   — 撤销一次豁免
+ *   POST /runs/:id/consistency-eval           — 运行逐角色一致性评估（调用评分模型）
+ *   GET  /runs/:id/character-consistency      — 读取已落库的一致性结果 + 汇总问题（不调 LLM）
  */
 import { Hono } from 'hono'
 import { and, eq, notInArray } from 'drizzle-orm'
@@ -25,10 +25,10 @@ import { HttpError, h, idParam, notFound } from './helpers.js'
 
 export const qualityGatesRoutes = new Hono()
 
-/** Valid stage names for path parameter validation. */
+/** 路径参数校验用的合法阶段名。 */
 const VALID_STAGES: Stage[] = ['outline', 'episode', 'scene', 'dialogue', 'final']
 
-// ─── POST /runs/:id/quality-gates — trigger all-stage check ─────────────────
+// ─── POST /runs/:id/quality-gates —— 触发全阶段核验 ─────────────────────────
 
 qualityGatesRoutes.post('/runs/:id/quality-gates', h(async (c) => {
   const runId = idParam(c)
@@ -58,12 +58,16 @@ qualityGatesRoutes.post('/runs/:id/quality-gates', h(async (c) => {
         notInArray(qualityGates.stage, stages),
       ),
     )
+  // 问题行的清理范围必须由生命周期决定，不能只按阶段名：跨重跑持久的一致性结论同样不在
+  // 本次适用阶段集合里，只按阶段过滤会把它们一起删掉（只读面板变空，末段复检还会把
+  // 「已评价过的低分」读成「未评价」，连人工豁免的问题对象一起消失）。
   await db
     .delete(qualityIssues)
     .where(
       and(
         eq(qualityIssues.runId, runId),
         eq(qualityIssues.episodeIdx, episodeIdx),
+        eq(qualityIssues.lifecycle, 'measurement'),
         notInArray(qualityIssues.stage, stages),
       ),
     )
@@ -71,7 +75,7 @@ qualityGatesRoutes.post('/runs/:id/quality-gates', h(async (c) => {
   return c.json({ gates, applicableStages: stages }, 201)
 }))
 
-// ─── GET /runs/:id/quality-gates — query all gates for a run ────────────────
+// ─── GET /runs/:id/quality-gates —— 查询该运行的全部闸门 ────────────────────
 
 qualityGatesRoutes.get('/runs/:id/quality-gates', h(async (c) => {
   const runId = idParam(c)
@@ -98,7 +102,7 @@ qualityGatesRoutes.get('/runs/:id/quality-gates', h(async (c) => {
   return c.json({ gates: rows, applicableStages })
 }))
 
-// ─── GET /runs/:id/quality-gates/:stage — query single stage gate + issues ──
+// ─── GET /runs/:id/quality-gates/:stage —— 查询单个阶段的闸门 + 问题 ────────
 
 qualityGatesRoutes.get('/runs/:id/quality-gates/:stage', h(async (c) => {
   const runId = idParam(c)
@@ -114,7 +118,7 @@ qualityGatesRoutes.get('/runs/:id/quality-gates/:stage', h(async (c) => {
     throw new HttpError(400, 'bad_episode_idx', 'episodeIdx must be a non-negative integer')
   }
 
-  // Fetch the gate row
+  // 取闸门行
   const gateRows = await db
     .select()
     .from(qualityGates)
@@ -131,7 +135,7 @@ qualityGatesRoutes.get('/runs/:id/quality-gates/:stage', h(async (c) => {
     return c.json({ error: { code: 'not_found', message: `Gate for stage '${stage}' not found` } }, 404)
   }
 
-  // Fetch associated issues with parsed evidence JSON
+  // 取关联问题，并把 evidence JSON 解析出来
   const issueRows = await db
     .select()
     .from(qualityIssues)
@@ -151,7 +155,7 @@ qualityGatesRoutes.get('/runs/:id/quality-gates/:stage', h(async (c) => {
   return c.json({ gate: gateRows[0], issues })
 }))
 
-// ─── POST /quality-gates/issues/:id/exempt — exempt a blocking issue ────────
+// ─── POST /quality-gates/issues/:id/exempt —— 豁免一条阻断级问题 ────────────
 
 qualityGatesRoutes.post('/quality-gates/issues/:id/exempt', h(async (c) => {
   const rawId = c.req.param('id')
@@ -177,7 +181,7 @@ qualityGatesRoutes.post('/quality-gates/issues/:id/exempt', h(async (c) => {
   }
 }))
 
-// ─── POST /quality-gates/issues/:id/unexempt — cancel an exemption ──────────
+// ─── POST /quality-gates/issues/:id/unexempt —— 撤销一次豁免 ────────────────
 
 qualityGatesRoutes.post('/quality-gates/issues/:id/unexempt', h(async (c) => {
   const rawId = c.req.param('id')
@@ -194,7 +198,7 @@ qualityGatesRoutes.post('/quality-gates/issues/:id/unexempt', h(async (c) => {
   }
 }))
 
-// ─── POST /runs/:id/consistency-eval — per-character consistency evaluation ──
+// ─── POST /runs/:id/consistency-eval —— 逐角色一致性评估 ─────────────────────
 
 qualityGatesRoutes.post('/runs/:id/consistency-eval', h(async (c) => {
   const runId = idParam(c)
@@ -210,7 +214,7 @@ qualityGatesRoutes.post('/runs/:id/consistency-eval', h(async (c) => {
   return c.json(result)
 }))
 
-// ─── GET /runs/:id/character-consistency — persisted results (no LLM) ───────
+// ─── GET /runs/:id/character-consistency —— 已落库结果（不调 LLM） ───────────
 
 qualityGatesRoutes.get('/runs/:id/character-consistency', h(async (c) => {
   const runId = idParam(c)
@@ -254,7 +258,7 @@ qualityGatesRoutes.get('/runs/:id/character-consistency', h(async (c) => {
     })
     .sort((a, b) => a.entityId - b.entityId)
 
-  // Issues produced by the consistency checker, grouped per target entity
+  // 一致性检查器产出的问题，按目标实体分组
   const issueRows = await db
     .select({ targetId: qualityIssues.targetId, severity: qualityIssues.severity })
     .from(qualityIssues)
@@ -282,9 +286,9 @@ qualityGatesRoutes.get('/runs/:id/character-consistency', h(async (c) => {
   return c.json({ runId, entities })
 }))
 
-// ─── Internal helpers ────────────────────────────────────────────────────────
+// ─── 内部辅助 ────────────────────────────────────────────────────────────────
 
-/** Safely parse a JSON string, returning the original value on failure. */
+/** 安全解析 JSON 字符串，失败时原样返回入参。 */
 function safeParseJson(s: string): unknown {
   try {
     return JSON.parse(s)
