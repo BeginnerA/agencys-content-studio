@@ -8,6 +8,8 @@
  *   - draft 节直插 draft 项目 + 会话，走 app.request 内存 HTTP 核验「不进项目列表」；
  *   - plan 节 stub globalThis.fetch 回放 OpenAI 兼容响应，直测规划后的智能填写与回落可见性；
  *   - confirm 节直插离线 apiConfigs + 待确认会话（旁路 LLM），stub engine.startRun 阻断真实媒体执行；
+ *     待确认会话的前置（预检就绪 + 计划哈希入库）逐次显式断言，不就绪时判红一条并结束本节，
+ *     避免确认调用抛错把本节其余断言一起吞掉。
  *   - delete 节走 app.request 内存 HTTP 删会话，核验「未立项连影子项目一并清除 / 已立项只删记录 / 在途拒绝」。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元（保 parseProbeOutput 精确）。
@@ -286,19 +288,26 @@ async function main(): Promise<void> {
         await insertCfg({ name: 'video', providerKey: 'siliconflow_video', serviceType: 'video', model: 'Wan2.2-I2V-A14B', extra: { creationCapabilities: { model: 'Wan2.2-I2V-A14B', verified: true, modes: ['i2v', 't2v'], durations: [10], aspectRatios: ['9:16', '16:9', '1:1'], resolution: '720p' } }, pricing: '{"second":0.1}' })
 
         // 直建「待确认」会话（项目为 draft 影子态，旁路 LLM）
-        const makeReadyDraftSession = async (meta: { name: string; genre: string; tags: string[] }): Promise<{ projectId: number; sessionId: number; planRevision: number; planHash: string }> => {
+        // 前置不就绪时判红一条并返回 null，调用方据此早退。不这么做的后果：会话被静默写成 draft、
+        // 计划哈希为空却被强制断言掩盖，确认调用抛错把本节后面所有断言吞成一次无差别中止，
+        // 现场只剩一行栈信息，看不出是环境没就绪还是被测行为坏了。
+        const makeReadyDraftSession = async (meta: { name: string; genre: string; tags: string[] }): Promise<{ projectId: number; sessionId: number; planRevision: number; planHash: string } | null> => {
           const t = Date.now()
           const [p] = await db.insert(projects).values({ name: meta.name, genre: meta.genre, templateKey: 'easy-video', status: 'draft', brief: '规划阶段写入的简介', tags: JSON.stringify(meta.tags), createdAt: t, updatedAt: t }).returning()
           const plan = creationPlanSchema.parse(makePlan('slideshow'))
-          const pf = await preflightPlan(p!.id, plan)
+          const pf = p ? await preflightPlan(p.id, plan) : null
           const key = `m40cfm${t}${Math.random().toString(36).slice(2, 6)}`
-          await db.insert(creationSessions).values({ projectId: p!.id, requestKey: key, status: pf.ready ? 'ready' : 'draft', plan: JSON.stringify(plan), planRevision: 1, planHash: pf.execution ? hashJson({ plan, execution: pf.execution }) : null, preflight: JSON.stringify(pf), runHistory: '[]', createdAt: t, updatedAt: t })
-          const [s] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key))
+          if (p && pf) await db.insert(creationSessions).values({ projectId: p.id, requestKey: key, status: pf.ready ? 'ready' : 'draft', plan: JSON.stringify(plan), planRevision: 1, planHash: pf.execution ? hashJson({ plan, execution: pf.execution }) : null, preflight: JSON.stringify(pf), runHistory: '[]', createdAt: t, updatedAt: t })
+          const [s] = p && pf ? await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key)) : []
+          const ready = !!p && !!pf && pf.ready === true && !!s && typeof s.planHash === 'string' && s.planHash.length > 0
+          check(ready, `待确认会话前置就绪（影子项目 ${p?.id ?? '未建行'} / 预检 ready=${String(pf?.ready)} / 会话状态 ${s?.status ?? '未建行'} / 计划哈希 ${s?.planHash ? '已生成' : '缺失'}）`)
+          if (!ready) return null
           return { projectId: p!.id, sessionId: s!.id, planRevision: s!.planRevision, planHash: s!.planHash! }
         }
 
         check(true, 'confirm 节离线端点与待确认草稿会话就绪')
         const a = await makeReadyDraftSession({ name: '咖啡冲煮三分钟', genre: 'talking_head', tags: ['轻松创作', '口播'] })
+        if (!a) return
         const resA = await confirmCreation(a.sessionId, { planRevision: a.planRevision, planHash: a.planHash, idempotencyKey: 'm40confirmA1', acceptUnpriced: false, project: { name: '我的咖啡课', genre: 'note', tags: ['咖啡', '教学'], templateKey: 'mengbao-episode', brief: '用户手改简介' } })
         const [pa] = await db.select().from(projects).where(eq(projects.id, a.projectId))
         check(pa!.status === 'active', '点开始制作（确认）→ 项目才转正为 active')
@@ -311,11 +320,13 @@ async function main(): Promise<void> {
         check(!!projMsg && !projMsg.includes('真源调整'), '立项消息在位且无调整噪音（覆盖值全部合法）')
 
         const b = await makeReadyDraftSession({ name: '咖啡冲煮三分钟', genre: 'talking_head', tags: ['轻松创作'] })
+        if (!b) return
         await confirmCreation(b.sessionId, { planRevision: b.planRevision, planHash: b.planHash, idempotencyKey: 'm40confirmB1', acceptUnpriced: false })
         const [pb] = await db.select().from(projects).where(eq(projects.id, b.projectId))
         check(pb!.status === 'active' && pb!.name === '咖啡冲煮三分钟' && pb!.genre === 'talking_head', '不带覆盖值 → 沿用规划时智能填写的草稿行值转正')
 
         const c = await makeReadyDraftSession({ name: '咖啡冲煮三分钟', genre: 'talking_head', tags: ['轻松创作'] })
+        if (!c) return
         const resC = await confirmCreation(c.sessionId, { planRevision: c.planRevision, planHash: c.planHash, idempotencyKey: 'm40confirmC1', acceptUnpriced: false, project: { templateKey: 'ghost-template', genre: 'meme' } })
         const [pc] = await db.select().from(projects).where(eq(projects.id, c.projectId))
         const msgsC = await db.select().from(creationMessages).where(eq(creationMessages.sessionId, c.sessionId))
@@ -323,6 +334,7 @@ async function main(): Promise<void> {
         check(msgsC.some((m) => m.content.includes('立项信息已按平台真源调整')), '非法覆盖的调整说明落进对话流（可见）')
 
         const d = await makeReadyDraftSession({ name: '咖啡冲煮三分钟', genre: 'talking_head', tags: ['轻松创作'] })
+        if (!d) return
         const reqD = { planRevision: d.planRevision, planHash: d.planHash, idempotencyKey: 'm40confirmD1', acceptUnpriced: false, project: { name: '重复提交测试' } }
         const [da, dbr] = await Promise.all([confirmCreation(d.sessionId, reqD), confirmCreation(d.sessionId, reqD)])
         check(da.runId === dbr.runId && started === 4, '并发/重发确认 → 同一 run，立项只发生一次')
