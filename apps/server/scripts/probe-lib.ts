@@ -6,6 +6,11 @@
  *   - makeChecker(log)：PASS/FAIL 断言计数闭包（与原各探针 check 语义逐字一致）
  *   - runSections(cfg)：--section 派发 + 汇总 + 退出码 + 临时目录清理
  *
+ * 另外导出探针绿态谓词 probeIsGreen / 判红原因 probeFailReasons / 退码噪声谓词 isExitNoise：统一
+ * runner 的逐行标记、fail-fast、最终退出码与本库汇总表的总计行共用同一判定（零断言与非零退出码都算判红）；
+ * 「已跑出的断言零失败却非零退出码」是否算噪声也只由 isExitNoise 定义，顶层 runner 与嵌套 helper 各自都不重写一份。
+ * 嵌套子探针（大探针里跑前序探针）用 runSubProbeWithRerun，退码噪声的复跑规则也只有一处实现。
+ *
  * 设计约束：本库只做「与断言内容无关」的机械部分。各探针入口先 makeChecker 得到
  * 贯穿 registry 与全部分节的唯一 checker，节模块 runner 闭包捕获同一 checker.check，
  * 因此拆分前后 PASS/FAIL 文案与总数逐字不变、退出码语义不变。
@@ -80,11 +85,23 @@ export function localMigrationPaths(): string[] {
   return paths
 }
 
-/** 清理同前缀历史残留临时目录，但跳过仍被存活探针进程占用的目录（根治并行 --jobs≥2 下嵌套回归子探针与顶层同名探针互相误删 SQLite 库）。 */
-export function sweepStaleProbeTempDirs(prefix: string): void {
+/** 全部探针临时目录共用的命名空间前缀；isolatedEnv 在其后追加本次运行的标签。 */
+const PROBE_TMP_PREFIX = 'acs-probe-'
+
+/**
+ * 清理历史残留的探针临时目录：扫描范围是整个 `acs-probe-` 命名空间，而不是调用方自己的标签前缀。
+ * 只按同名前缀清扫会留下永久垃圾——探针改名或换标签之后，旧标签目录再没有任何调用会去清它。
+ * 扩大范围的安全性完全由活性判定承担：目录内带存活 PID 哨兵的保留（并行/嵌套子探针各自建目录、
+ * 各自写哨兵），无哨兵的历史目录有 5 分钟 mtime 宽限（避开「刚建尚未写哨兵」的竞态）后才视为孤儿，
+ * 读异常一律保守保留；Windows 下句柄占用导致删除失败也只是留到下次。
+ * @param callerPrefix 调用方本次使用的目录前缀，必须落在探针命名空间内——不在其中说明它清的不是
+ *   探针目录，本函数不接受替它做全局清扫。
+ */
+export function sweepStaleProbeTempDirs(callerPrefix: string): void {
+  if (!callerPrefix.startsWith(PROBE_TMP_PREFIX)) return
   const root = tmpdir()
   for (const name of readdirSync(root)) {
-    if (!name.startsWith(prefix)) continue
+    if (!name.startsWith(PROBE_TMP_PREFIX)) continue
     const dir = join(root, name)
     if (probeDirIsLive(dir)) continue // 存活并行探针 → 跳过
     try {
@@ -106,8 +123,8 @@ export function sweepStaleProbeTempDirs(prefix: string): void {
  *   注意：junction 不是只读视图，写入会直接落到真实 workspace；桥接子目录只能读。
  */
 export function isolatedEnv(tag: string, opts?: { bridge?: Array<'templates' | 'prompts'> }): IsolatedEnvResult {
-  const prefix = `acs-probe-${tag}-`
-  // 清理历史残留（跳过存活并行探针目录，避免并行下互删 SQLite 库）
+  const prefix = `${PROBE_TMP_PREFIX}${tag}-`
+  // 清理命名空间内的历史残留（跳过存活并行探针目录，避免并行下互删 SQLite 库）
   sweepStaleProbeTempDirs(prefix)
   const tmp = mkdtempSync(join(tmpdir(), prefix))
   writeProbePidSentinel(tmp)
@@ -226,8 +243,12 @@ export interface ProbeResult {
   fail: number
   /** 墙钟耗时（ms） */
   ms: number
-  /** 子进程退出码（0 = 全绿） */
+  /** 子进程退出码（0 = 全绿）；判绿看最后一次执行 */
   code: number
+  /** 因退码噪声自动复跑的次数（0 = 未复跑）；只在展示层出现，不参与绿态判定 */
+  reruns?: number
+  /** 首次执行的退出码：复跑过才有值，用于把「首次崩在哪」写进汇总行 */
+  firstCode?: number
 }
 
 /**
@@ -244,6 +265,77 @@ export function parseProbeOutput(stdout: string): { pass: number; fail: number }
   return { pass, fail }
 }
 
+/**
+ * 一枚探针是否算绿：子进程退出码为 0、断言零失败，**并且确实跑出过断言**。
+ * 零断言必须判红：入口文件其实是夹具模块、`--section=` 打错、断言集合被意外清空，产出的都是
+ * 「0 通过 0 失败 + 退出码 0」的空转行；只看退出码与失败数会把它放行成全绿，套件规模随之虚高。
+ * 逐行标记、fail-fast 中断、最终退出码、汇总表状态列与总计行共用本谓词，避免同一判定分家成两套口径。
+ */
+export function probeIsGreen(r: ProbeResult): boolean {
+  return r.code === 0 && r.fail === 0 && r.pass > 0
+}
+
+/** 判红原因清单（零断言 / 失败断言数 / 非零退出码），供逐行标记与汇总表共用。 */
+export function probeFailReasons(r: ProbeResult): string[] {
+  const reasons: string[] = []
+  if (r.pass === 0) reasons.push('零断言')
+  if (r.fail > 0) reasons.push(`失败 ${r.fail}`)
+  if (r.code !== 0) reasons.push(`退出码 ${r.code}`)
+  return reasons
+}
+
+/**
+ * 退码噪声：已跑出的断言零失败（进程崩在中段时后半段断言并未跑过，不能写成「全部通过」）且确实跑出过断言，退出码却非零。
+ * 这是环境层失真而非被测语义失真——Windows 下 libsql 句柄未散、断言跑完之后进程收尾崩溃
+ * （实弹值如 3221225477）都属此类，直接判红会给验收席一条不存在的缺陷。
+ * 触发条件刻意收得很窄：真正的功能失败一定先体现为 FAIL 行，因此复跑不会掩盖它；
+ * 「零断言 + 非零退出码」是直接崩在启动段，复跑只会重现同一个崩点，也不掩盖。
+ * **本谓词是退码噪声的唯一判定处**：统一 runner（顶层）与嵌套子探针 helper 都吃它，
+ * 否则同一现象在两层各写一份口径，就会出现「嵌套层复跑过、顶层判红」的假缺陷。
+ */
+export function isExitNoise(r: Pick<ProbeResult, 'pass' | 'fail' | 'code'>): boolean {
+  return r.code !== 0 && r.fail === 0 && r.pass > 0
+}
+
+/** 一次子探针执行的原样回执（spawnSync 结果的最小投影）。 */
+export interface SubProbeRun {
+  status: number | null
+  stdout?: string | null
+  stderr?: string | null
+}
+
+export interface SubProbeOutcome {
+  /** 最后一次执行是否绿（走 probeIsGreen：退出码 0 且零失败断言且断言数大于 0） */
+  green: boolean
+  /** 实际执行次数：2 表示触发过复跑，断言文案要据此注明 */
+  attempts: number
+  /** 最后一次执行的合并输出，判红时供 tail 诊断 */
+  output: string
+  /** 最后一次执行的退出码 */
+  status: number | null
+}
+
+/**
+ * 跑「前序探针子进程」这类嵌套断言，并为退码噪声留一次自动复跑。
+ * 判绿与复跑触发都不在这里另算一套：绿态走 probeIsGreen（退出码 0 且零失败且断言数大于 0），
+ * 复跑触发走 isExitNoise（与统一 runner 顶层同一谓词）。因此「退出码 0 却零断言」这类空转行
+ * 在嵌套层同样判红，不再出现「只看退码」的第五处口径分家。
+ * 复跑复用调用方传入的同一个 spawn 闭包，隔离环境（独立临时目录、删掉的 env 变量、超时）逐字不变。
+ */
+export function runSubProbeWithRerun(spawn: () => SubProbeRun): SubProbeOutcome {
+  const attempt = (r: SubProbeRun): { probe: ProbeResult; outcome: SubProbeOutcome } => {
+    const output = `${r.stdout ?? ''}\n${r.stderr ?? ''}`
+    const { pass, fail } = parseProbeOutput(output)
+    // status 为 null 表示子进程被信号杀掉，等同非零退出码
+    const probe: ProbeResult = { id: '', pass, fail, ms: 0, code: r.status ?? 1 }
+    return { probe, outcome: { green: probeIsGreen(probe), attempts: 0, output, status: r.status } }
+  }
+  const first = attempt(spawn())
+  if (!isExitNoise(first.probe)) return { ...first.outcome, attempts: 1 }
+  const second = attempt(spawn())
+  return { ...second.outcome, attempts: 2 }
+}
+
 /** 对齐汇总表（id / 断言数 / 耗时 / 状态 + 总计行）。 */
 export function formatSummary(rows: ProbeResult[]): string {
   const idw = Math.max(4, ...rows.map((r) => r.id.length))
@@ -253,14 +345,24 @@ export function formatSummary(rows: ProbeResult[]): string {
   let tp = 0
   let tf = 0
   let tms = 0
+  let tr = 0
   for (const r of rows) {
     tp += r.pass
     tf += r.fail
     tms += r.ms
-    out.push(line({ id: r.id, n: String(r.pass + r.fail), ms: `${(r.ms / 1000).toFixed(1)}s`, st: r.code === 0 && r.fail === 0 ? '✅ PASS' : `❌ FAIL(${r.fail})` }))
+    tr += r.reruns ?? 0
+    const green = probeIsGreen(r)
+    // 复跑事实必须出现在状态列：一行「绿」如果是靠复跑才绿的，读者需要知道崩点存在过，
+    // 否则同一枚探针下一轮直接判红时会被当成新缺陷。
+    const mark = (r.reruns ?? 0) > 0 ? `（复跑 ${r.reruns} 次，首次退出码 ${r.firstCode ?? '?'}）` : ''
+    out.push(line({ id: r.id, n: String(r.pass + r.fail), ms: `${(r.ms / 1000).toFixed(1)}s`, st: `${green ? '✅ PASS' : `❌ FAIL(${probeFailReasons(r).join('、')})`}${mark}` }))
   }
+  const badIds = rows.filter((r) => !probeIsGreen(r)).map((r) => r.id)
+  const rerunIds = rows.filter((r) => (r.reruns ?? 0) > 0).map((r) => r.id)
   out.push('  ' + '-'.repeat(idw + 28))
-  out.push(line({ id: 'TOTAL', n: String(tp + tf), ms: `${(tms / 1000).toFixed(1)}s`, st: tf === 0 ? `✅ ${tp} 断言全绿 / ${rows.length} 探针` : `❌ ${tf} 失败 / ${tp} 通过` }))
+  // 总计行必须与逐行同一谓词：只看失败断言数会把「非零退出码但零失败」或「零断言」的行算成全绿。
+  const rerunNote = rerunIds.length ? ` / 退码噪声复跑 ${rerunIds.length} 枚(${rerunIds.join(',')})` : ''
+  out.push(line({ id: 'TOTAL', n: String(tp + tf), ms: `${(tms / 1000).toFixed(1)}s`, st: badIds.length === 0 ? `✅ ${tp} 断言全绿 / ${rows.length} 探针${rerunNote}` : `❌ ${badIds.length} 枚判红(${badIds.join(',')}) / ${tf} 失败 / ${tp} 通过${rerunNote}` }))
   out.push('═'.repeat(idw + 32))
   return out.join('\n')
 }

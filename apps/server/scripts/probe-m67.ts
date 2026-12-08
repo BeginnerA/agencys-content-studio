@@ -27,7 +27,7 @@ await runSections({
     parse: async () => {
       const { parseTable, TableParseError, TABLE_MAX_ROWS } = await import('../src/services/table-parse')
       const { zipSync, strToU8 } = await import('fflate')
-      const { makeXlsx, makeZipBombXlsx } = await import('./probe-m67-fixtures')
+      const { makeXlsx, makeZipBombXlsx } = await import('./fixtures-m67')
 
       const SI = (t: string): string => `<si><t>${t}</t></si>`
       const STYLES = `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy/m/d h:mm"/></numFmts><cellXfs count="2"><xf numFmtId="14" applyNumberFormat="1"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs></styleSheet>`
@@ -90,7 +90,7 @@ await runSections({
       const { assembleRows, matchRows, parseMapping, ImportError } = await import('../src/services/publication-import')
       const { db } = await import('../src/db')
       const { publications } = await import('../src/db/schema')
-      const { createProject } = await import('./probe-m67-fixtures')
+      const { createProject } = await import('./fixtures-m67')
 
       // —— parseMapping 校验面 ——
       let bad = ''
@@ -173,7 +173,7 @@ await runSections({
       const { db } = await import('../src/db')
       const { publications, pipelineRuns, pipelineSteps } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { createProject } = await import('./probe-m67-fixtures')
+      const { createProject } = await import('./fixtures-m67')
       const { publicationIngest } = await import('../src/pipeline/actions/publication-ingest')
       const { readTextAsset } = await import('../src/services/storage')
 

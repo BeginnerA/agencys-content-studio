@@ -4,10 +4,18 @@
  *
  * 功能：发现全部 scripts/probe-*.ts → 按里程碑自然序排列 → 并行子进程执行
  * （各探针用独立临时库 acs-probe-mXX-*，互不冲突可安全并行）→ 解析 PASS/FAIL
- * 断言数 + 计时 → 末尾打印对齐汇总表。任一探针失败则整体退出码非零。
+ * 断言数 + 计时 → 末尾打印对齐汇总表。
  *
- * 供 `probe:all`（并行全量）与 `probe:ci`（fail-fast 串行）消费。
- * 说明：本 runner 只编排既有探针，不改动任何探针断言逻辑；权威门禁 = 子进程退出码，
+ * 绿态判定只有一处谓词（probe-lib 的 probeIsGreen）：退出码 0 且零失败断言且**断言数大于 0**。
+ * 逐行标记、--fail-fast 中断、最终退出码、汇总表总计行全部走它，不允许各自另算一份——
+ * 零断言的行（入口其实是夹具模块、分节名打错、断言被意外清空）判红，且判红行会写明原因
+ * （零断言 / 失败 N / 退出码 N），避免「看不出为什么红」。
+ * 「已跑出的断言零失败却非零退出码」先按 probe-lib 的 isExitNoise 认成退码噪声自动复跑一次（与嵌套子探针层
+ * 共用同一谓词，判据不分家）；复跑次数与首次退出码写进该行与汇总表，二次仍非零才判红。
+ * --fail-fast 同样复跑：它是快速定位工具，一次噪声停机会把真红推迟到下一轮才暴露。
+ * --fail-fast 是串行快速定位模式（并发强制为 1，遇到第一枚判红即中止），日常门禁走默认并行。
+ *
+ * 说明：本 runner 只编排既有探针，不改动任何探针断言逻辑；权威门禁 = 子进程退出码 + 绿态谓词，
  * PASS/FAIL 计数仅供展示汇总（parseProbeOutput 词元计数已核验精确）。
  */
 import { spawn } from 'node:child_process'
@@ -15,7 +23,7 @@ import { readdirSync } from 'node:fs'
 import cpus from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { formatSummary, parseProbeOutput, type ProbeResult } from './probe-lib'
+import { formatSummary, isExitNoise, parseProbeOutput, probeFailReasons, probeIsGreen, type ProbeResult } from './probe-lib'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SERVER_DIR = resolve(HERE, '..') // apps/server
@@ -38,7 +46,8 @@ function argvFlag(name: string): string | undefined {
 }
 const hasFlag = (name: string): boolean => process.argv.includes(`--${name}`)
 
-function runOne(id: string, file: string): Promise<ProbeResult> {
+/** 执行一次子探针并把合并输出带出来（不回显；回显由最终判定决定）。 */
+function spawnOnce(id: string, file: string): Promise<ProbeResult & { out: string }> {
   const t0 = Date.now()
   return new Promise((res) => {
     // 复用仓库既有 `node --import tsx` 启动式（见 package.json dev/start）；cwd=apps/server 使 tsx 可解析
@@ -48,11 +57,34 @@ function runOne(id: string, file: string): Promise<ProbeResult> {
     child.stderr.on('data', (d: Buffer) => (out += d.toString()))
     child.on('close', (code) => {
       const { pass, fail } = parseProbeOutput(out)
-      if (process.env.PROBE_VERBOSE === '1') process.stdout.write(out)
-      else if (code !== 0) process.stdout.write(out) // 失败时回显完整输出便于定位
-      res({ id, pass, fail, ms: Date.now() - t0, code: code ?? 1 })
+      res({ id, pass, fail, ms: Date.now() - t0, code: code ?? 1, out })
     })
   })
+}
+
+/**
+ * 跑一枚探针，退码噪声自动复跑一次（判据是 probe-lib 的 isExitNoise，与嵌套子探针层同一份实现）。
+ * Why: 已跑出的断言零失败、退出码却非零（进程崩在中段时后半段断言并未跑过，不能写成「全部通过」；
+ * Windows 下 libsql 句柄未散、收尾崩溃，实弹值 3221225477）在顶层
+ * 也会被当成缺陷报出去。嵌套层早已复跑，顶层不复跑就是同一现象两层口径分家——实测已各撞一次。
+ * 二次结果记账：最终以第二次执行为准，并把复跑次数与首次退出码写进行标记与汇总表，绿也不是「无声的绿」。
+ * fail-fast 模式同样复跑：它是定位工具，一次噪声停机会把真红推迟到下一轮才暴露，与快速定位的目的相反。
+ */
+async function runOne(id: string, file: string): Promise<ProbeResult> {
+  const first = await spawnOnce(id, file)
+  if (!isExitNoise(first)) return echoIfNeeded(first, first.out)
+  console.log(`  ⟳ ${id} 退码噪声（exit=${first.code}，已跑出的 ${first.pass} 条断言零失败；后半段可能未跑完）→ 自动复跑一次`)
+  const second = await spawnOnce(id, file)
+  return echoIfNeeded({ ...second, reruns: 1, firstCode: first.code }, second.out)
+}
+
+/**
+ * 判红线索回显：凡判红就回显完整输出（非零退出码 / 有失败断言 / 零断言）。
+ * 只看退出码与断言数会把「有 FAIL 但退出码 0」的行留成一个孤零零的 ❌，读者无从定位。
+ */
+function echoIfNeeded(result: ProbeResult, out: string): ProbeResult {
+  if (process.env.PROBE_VERBOSE === '1' || !probeIsGreen(result)) process.stdout.write(out)
+  return result
 }
 
 async function main(): Promise<void> {
@@ -85,9 +117,10 @@ async function main(): Promise<void> {
       const t = targets[idx++]!
       const r = await runOne(t.id, t.file)
       results.push(r)
-      const mark = r.code === 0 && r.fail === 0 ? '✅' : '❌'
-      console.log(`  ${mark} ${t.id.padEnd(6)} ${String(r.pass + r.fail).padStart(4)} 断言  ${(r.ms / 1000).toFixed(1)}s${r.fail ? `  失败 ${r.fail}` : ''}`)
-      if (failFast && (r.code !== 0 || r.fail > 0)) {
+      const green = probeIsGreen(r)
+      const reasons = green ? [] : probeFailReasons(r)
+      console.log(`  ${green ? '✅' : '❌'} ${t.id.padEnd(6)} ${String(r.pass + r.fail).padStart(4)} 断言  ${(r.ms / 1000).toFixed(1)}s${(r.reruns ?? 0) > 0 ? `  复跑 ${r.reruns} 次（首次退出码 ${r.firstCode ?? '?'}）` : ''}${reasons.length ? `  ${reasons.join(' / ')}` : ''}`)
+      if (failFast && !green) {
         aborted = true
         break
       }
@@ -98,8 +131,7 @@ async function main(): Promise<void> {
 
   results.sort((a, b) => milestoneSortKey(a.id) - milestoneSortKey(b.id) || a.id.localeCompare(b.id))
   console.log(formatSummary(results))
-  const bad = results.some((r) => r.code !== 0 || r.fail > 0)
-  process.exitCode = bad ? 1 : 0
+  process.exitCode = results.some((r) => !probeIsGreen(r)) ? 1 : 0
 }
 
 void main()

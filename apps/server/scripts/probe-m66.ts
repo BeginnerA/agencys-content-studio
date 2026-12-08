@@ -207,7 +207,7 @@ await runSections({
       check(merged.watermark?.position === 'tl', '既有槽 merge 行为零变化')
 
       // resolveBrandConfig 恒填 compliance（隔离库：平台无配置 → 全缺省）
-      const { createProject } = await import('./probe-m66-fixtures')
+      const { createProject } = await import('./fixtures-m66')
       const projectId = await createProject()
       const resolved = await bc.resolveBrandConfig(projectId, null)
       check(resolved.compliance?.enabled === true && resolved.compliance?.producer === '个人创作者', 'resolveBrandConfig 恒填 compliance（缺省开）')
@@ -345,7 +345,7 @@ await runSections({
       const { db } = await import('../src/db')
       const { assets } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { createProject } = await import('./probe-m66-fixtures')
+      const { createProject } = await import('./fixtures-m66')
 
       const ffmpegBin = resolveFfmpeg()!
       const projectId = await createProject()
@@ -394,7 +394,7 @@ await runSections({
     },
     export: async () => {
       const { buildRunExport } = await import('../src/services/export')
-      const { createProject } = await import('./probe-m66-fixtures')
+      const { createProject } = await import('./fixtures-m66')
       const { db } = await import('../src/db')
       const { pipelineRuns, pipelineSteps, projects } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')

@@ -38,7 +38,7 @@ const REPO_ROOT = resolve(HERE, '..', '..', '..') // apps/server/scripts -> 仓�
 // ---- 隔离环境：必须在任何 src 模块加载前设置 ----
 // 清理历史残留：libsql 在 Windows 下不释放文件句柄（close 后仍 EBUSY）——本进程退出时 db 文件必留；
 // 本次运行在创建自己的目录前清掉旧的（占用中则跳过，自动收敛为最多一份）。
-import { sweepStaleProbeTempDirs, writeProbePidSentinel } from './probe-lib'
+import { runSubProbeWithRerun, sweepStaleProbeTempDirs, writeProbePidSentinel } from './probe-lib'
 
 const TMP_PREFIX = 'acs-probe-m13-'
 // 清理历史残留（跳过存活并行探针目录，避免并行 --jobs≥2 下嵌套回归子探针与顶层同名探针互删 SQLite 库）
@@ -638,19 +638,24 @@ async function main(): Promise<void> {
     for (const p of probes) {
       // 直接以 tsx 运行前序探针脚本（runner 收敛后无 probe:<id> 包脚本，经 process.execPath 与 run-probes 同款启动式）
       const script = join(REPO_ROOT, 'apps', 'server', 'scripts', `${p.replace('probe:', 'probe-')}.ts`)
-      const r = spawnSync(process.execPath, ['--import', 'tsx', script], {
-        cwd: join(REPO_ROOT, 'apps', 'server'),
-        env: childEnv,
-        encoding: 'utf8',
-        timeout: 15 * 60_000,
-      })
-      const out = `${r.stdout ?? ''}\n${r.stderr ?? ''}`
+      const spawnOnce = () => {
+        const r = spawnSync(process.execPath, ['--import', 'tsx', script], {
+          cwd: join(REPO_ROOT, 'apps', 'server'),
+          env: childEnv,
+          encoding: 'utf8',
+          timeout: 15 * 60_000,
+        })
+        return { status: r.status, stdout: r.stdout, stderr: r.stderr }
+      }
+      // 退码噪声复跑判据只有一处实现（probe-lib 的 isExitNoise）：非零退码且零失败且跑出过断言时复跑一次
+      const done = runSubProbeWithRerun(spawnOnce)
+      const out = done.output
       const tail = out
         .split('\n')
         .filter((l) => l.includes('探针结果') || l.includes('FAIL'))
         .slice(-3)
         .join(' | ')
-      check(r.status === 0, `${p} 全绿（exit=${String(r.status)}${r.status === 0 ? '' : `；${tail || out.slice(-300).trim()}`}）`)
+      check(done.green, `${p} 全绿${done.attempts > 1 ? `（复跑 ${done.attempts - 1} 次）` : ''}（exit=${String(done.status)}${done.green ? '' : `；${tail || out.slice(-300).trim()}`}）`)
     }
   }
 

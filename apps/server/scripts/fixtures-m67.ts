@@ -1,6 +1,10 @@
 import { zipSync, strToU8 } from 'fflate'
 
-/** probe-m67 夹具：最小项目播种 + xlsx 现场打包（列名以 src/db/schema.ts 为准，缺列时按 NOT NULL 约束补齐） */
+/**
+ * probe-m67 的夹具模块：最小项目播种 + xlsx 现场打包（列名以 src/db/schema.ts 为准，缺列时按 NOT NULL 约束补齐）。
+ * 文件名刻意不以 probe- 开头：统一 runner 按该前缀发现探针，夹具被当成探针执行时会产出
+ * 「零断言、退出码 0」的空转行，把没验证的东西计进全绿名额。
+ */
 export async function createProject(): Promise<number> {
   const { db } = await import('../src/db')
   const { projects } = await import('../src/db/schema')

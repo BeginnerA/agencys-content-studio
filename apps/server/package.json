@@ -12,7 +12,7 @@
     "db:adopt": "tsx scripts/adopt-legacy-migrations.ts",
     "check:schema": "tsx scripts/check-schema-parity.ts",
     "probe:all": "tsx scripts/run-probes.ts",
-    "probe:ci": "tsx scripts/run-probes.ts --fail-fast",
+    "probe:ci": "tsx scripts/run-probes.ts",
     "validate:templates": "tsx scripts/validate-templates.ts",
     "check:comments": "tsx scripts/check-comment-pointers.ts",
     "bench": "tsx scripts/bench-stress.ts",

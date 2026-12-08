@@ -21,12 +21,16 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
+import { writeProbePidSentinel } from './probe-lib'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '..', '..', '..') // apps/server/scripts -> 仓库根（apps/server 的上上级）
 
 // ---- 隔离环境：必须在任何 src 模块加载前设置 ----
 const TMP = mkdtempSync(join(tmpdir(), 'acs-probe-m2a-'))
+// PID 哨兵：探针临时目录清扫按整个 acs-probe- 命名空间回收孤儿目录，活性判定优先读哨兵。
+// 缺了它，本探针跑过 5 分钟 mtime 宽限后，并行探针的清扫会把这个仍在使用的目录当垃圾删掉。
+writeProbePidSentinel(TMP)
 process.env.CSTUDIO_ROOT = REPO_ROOT
 process.env.CSTUDIO_DATA = join(TMP, 'data')
 process.env.CSTUDIO_WORKSPACE = join(TMP, 'workspace')
