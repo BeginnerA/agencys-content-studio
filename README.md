@@ -64,7 +64,7 @@ pnpm dev
 pnpm build              # 双端构建
 pnpm typecheck          # 双端类型检查
 pnpm ci:check           # 一键门禁：typecheck → check:schema → web:build → check:comments → format:check → validate:templates → probe:ci
-pnpm probe:ci           # 全量探针（默认并发 4 且带 --strict-skip，85 枚 / 7383 项断言 / 跳过 19，本机实测墙钟约 5 分钟）
+pnpm probe:ci           # 全量探针（默认并发 4 且带 --strict-skip，85 枚 / 7400 项断言 / 跳过 19，本机实测墙钟约 4 分钟）
 pnpm validate:templates # 模板校验
 ```
 
