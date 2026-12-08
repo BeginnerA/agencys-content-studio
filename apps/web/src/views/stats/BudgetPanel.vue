@@ -4,8 +4,14 @@
  * 展示预算配置 + 使用情况 + 告警历史。
  * [重设计·渐进优化] 顶部新增 KPI 概览条、内容卡片化、进度条与编辑表单层级优化；
  * 仅改模板与样式，后端接口与保存/校验逻辑保持不变。
+ *
+ * 新告警的感知面：挂载取首帧读数后起 60s 低频轮询，卸载时清定时器与页面可见性监听；
+ * 轮询走静默刷新——不碰 loading（不闪加载态）、编辑态期间不回写（草稿不被读数盖掉）、页面隐藏时不空转、
+ * 切回可见立即补一次，后台失败保留上一次读数（错误条只属于用户主动操作）。
+ * 为何轮询而不是订阅事件：见下方 POLL_MS 处的说明；周期与这四条行为由
+ * apps/server/scripts/probe-budget-alerts.ts 的 panel 节钉住。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import { budgetApi, projectApi } from '../../lib/api'
 import type {
@@ -51,7 +57,41 @@ async function load() {
   }
 }
 
-onMounted(() => void load())
+/**
+ * 新告警感知用低频轮询，不订阅 socket 事件通道，两个原因：
+ * 服务端事件桥接按 run/project 房间投递，全局告警（无项目归属）在投递前就被丢弃；
+ * 本面板是跨项目看板，挂载时不在任何房间里。告警本身是分钟级时效，60s 轮询够用。
+ */
+const POLL_MS = 60_000
+let timer: ReturnType<typeof setInterval> | null = null
+
+/** 静默刷新：不碰 loading（避免整页闪回加载态），编辑草稿未被后端读数覆盖 */
+async function refreshSilently(): Promise<void> {
+  if (editing.value || document.hidden) return
+  try {
+    const [ov, al] = await Promise.all([
+      budgetApi.overview(),
+      budgetApi.alerts(),
+    ])
+    overview.value = ov
+    alerts.value = al.items
+  } catch {
+    /* 后台刷新失败保留上一次读数；错误面只属于用户主动操作 */
+  }
+}
+function onPageVisible(): void {
+  if (!document.hidden) void refreshSilently()
+}
+
+onMounted(() => {
+  void load()
+  timer = setInterval(() => void refreshSilently(), POLL_MS)
+  document.addEventListener('visibilitychange', onPageVisible)
+})
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer)
+  document.removeEventListener('visibilitychange', onPageVisible)
+})
 
 function startEdit() {
   const ov = overview.value

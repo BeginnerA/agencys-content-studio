@@ -4,11 +4,14 @@
  *   基数 tokens=1e6、char=1e3、image/second=1。
  * - 快照语义：写入时定价并落列，后续改价只影响新记录。
  * - 纪律：成本记录绝不阻断流水线（recordUsage 异常仅 log.warn）。
+ * - 告警咽喉：有价用量落库后在此触发 checkAlerts（不 await、失败仅 log），使全部写入方自动获得告警，
+ *   不依赖调用方各自记得调；POST /budget/check-alerts 仍保留为手动补查入口。
  */
 import { and, asc, desc, eq, gte, inArray, lte, sql, sum, type SQL } from 'drizzle-orm'
 import { db } from '../db'
 import { apiConfigs, pipelineRuns, settings, usageRecords } from '../db/schema'
 import { createLogger } from '../logger'
+import { checkAlerts } from './budget'
 import type { LlmUsage } from './llm'
 import type { UsageUnit } from '@agencys/ai-provider-kit'
 
@@ -174,9 +177,21 @@ export async function recordUsage(input: UsageInput): Promise<void> {
       meta: JSON.stringify(input.meta ?? {}),
       createdAt: Date.now(),
     })
+    // 未计价行（cost 为 null）不改「已花费」合计，跳过告警检查避免空转查询
+    if (cost !== null) triggerBudgetAlerts(input.projectId)
   } catch (e) {
     log.warn(`用量记录失败（不影响流水线）：${String(e)}`)
   }
+}
+
+/**
+ * 用量落库后的预算告警触发：fire-and-forget 是刻意的——告警检查（读配置 + 三次求和 + 写行）
+ * 既不该拖慢也不该打断业务写入；异常在此吞掉并 log，绝不让它冒泡成 unhandledRejection。
+ */
+function triggerBudgetAlerts(projectId: number): void {
+  void checkAlerts({ projectId }).catch((e) =>
+    log.warn(`预算告警检查失败（不影响用量记录）：${String(e)}`),
+  )
 }
 
 /** LLM 用量落库（usage 为空或 total=0 → 不写；否则 tokens_in/out 两行） */

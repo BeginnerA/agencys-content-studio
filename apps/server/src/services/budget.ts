@@ -140,7 +140,9 @@ export async function checkAlerts(q: { projectId: number }): Promise<void> {
     const spent = await getSpent({ projectId: c.scopeId ?? undefined, monthly: c.kind === 'monthly' })
     const ratio = c.budget > 0 ? spent / c.budget : 0
     if (ratio >= alertRatio) {
-      // 去抖：24h 内同 scope+kind 已告警则跳过
+      // 去抖：24h 内同 scope+kind 已告警则跳过。
+      // 去抖是尽力而为——下面的「查近期告警」与「插新告警」不在同一事务，极端并发下两条检阈可能都读到
+      // 无近期告警而各写一行。取舍是宁可重复告警也不给检阈加锁串行化：告警是提示面，不是资金动作。
       const recentAlert = await db
         .select({ id: budgetAlerts.id })
         .from(budgetAlerts)
