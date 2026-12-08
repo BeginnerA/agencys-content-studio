@@ -163,6 +163,7 @@ async function main(): Promise<void> {
         badName.status === 400 && badName.data?.error?.code === 'bad_vendor',
         `vendor 形状非法判入参错（实得 ${badName.status}/${JSON.stringify(badName.data?.error?.code)}）`,
       )
+      noPlaintext('vendor 形状非法响应', badName.text)
       const emptyKey = await req('POST', '/vendor-credentials', { vendor: 'probe-vend-c', api_key: '' })
       check(
         emptyKey.status === 400 && emptyKey.data?.error?.code === 'bad_key',
@@ -170,6 +171,7 @@ async function main(): Promise<void> {
       )
       const missingVendor = await req('POST', '/vendor-credentials', { api_key: FIX_KEY })
       check(missingVendor.status === 400, `缺 vendor 判 400（实得 ${missingVendor.status}）`)
+      noPlaintext('缺 vendor 响应', missingVendor.text)
       noPlaintext('入参闸响应', emptyKey.text)
 
       // 短密钥的脱敏口径钉成设计现状：不足五位整体折叠成 '****'（连尾号都不留），恰满五位起才留后四位。
@@ -186,6 +188,10 @@ async function main(): Promise<void> {
         `五位密钥起按后四位脱敏（实得 ${JSON.stringify(five.data?.credential?.apiKeyMasked)}）`,
       )
       check(five.data?.credential?.hasKey === true, `刚过阈值的密钥仍计为已保管（实得 ${JSON.stringify(five.data?.credential?.hasKey)}）`)
+      const shortList = await listItem('probe-vend-four')
+      const shortListFive = await listItem('probe-vend-five')
+      check(shortList.item?.apiKeyMasked === '****', `列表读取同样把短密钥折叠成四颗星（实得 ${JSON.stringify(shortList.item?.apiKeyMasked)}）`)
+      check(shortListFive.item?.apiKeyMasked === '****b123', `列表读取对恰满五位的密钥留后四位（实得 ${JSON.stringify(shortListFive.item?.apiKeyMasked)}）`)
     },
 
     // ── 二、幂等更新与 PUT ────────────────────────────────────────────────
@@ -249,6 +255,7 @@ async function main(): Promise<void> {
         badKey.status === 400 && badKey.data?.error?.code === 'bad_key',
         `PUT 空串密钥判入参错而非抹掉密钥位（实得 ${badKey.status}/${JSON.stringify(badKey.data?.error?.code)}）`,
       )
+      noPlaintext('PUT 空串密钥响应', badKey.text)
       const afterBad = await listItem('probe-vend-u')
       check(afterBad.item?.hasKey === true, `空串拒绝后原密钥仍在（实得 hasKey ${JSON.stringify(afterBad.item?.hasKey)}）`)
       // 轮换写回的是同一个按厂商命名的槽位：旧值被覆盖，且不因轮换多出一个同厂商槽位。
@@ -269,6 +276,7 @@ async function main(): Promise<void> {
       check(typeof seedRowId === 'number', `前置：内置厂商条目在列表里（实得 ${JSON.stringify(seedItem.item?.id)}）`)
       const disabled = await req('DELETE', `/vendor-credentials/${seedRowId}`)
       check(disabled.status === 200, `前置：内置厂商已停用（实得 ${disabled.status}）`)
+      noPlaintext('内置厂商停用响应', disabled.text)
       const putDisabled = await req('PUT', `/vendor-credentials/${seedRowId}`, { name: '停用期改名' })
       check(putDisabled.status === 200, `停用行仍可 PUT 更新（实得 ${putDisabled.status} ${putDisabled.text.slice(0, 60)}）`)
       check((await dbRow('ollama'))?.isActive === 0, 'PUT 只改别名不复活停用行（启用位仍为停用）')
@@ -283,6 +291,7 @@ async function main(): Promise<void> {
 
       const ghost = await req('PUT', '/vendor-credentials/99999999', { name: '不存在的条目' })
       check(ghost.status === 404, `未知 id 的 PUT 判 404（实得 ${ghost.status}）`)
+      noPlaintext('未知 id 的 PUT 响应', ghost.text)
     },
 
     // ── 三、删除归宿与关联实例守卫 ────────────────────────────────────────
@@ -308,18 +317,21 @@ async function main(): Promise<void> {
         blocked.status === 400 && blocked.data?.error?.code === 'has_configs',
         `凭证下仍有实例时删除判 400（实得 ${blocked.status}/${JSON.stringify(blocked.data?.error?.code)}）`,
       )
+      noPlaintext('删除被拒响应', blocked.text)
       const still = await listItem('probe-vend-d')
       check(!!still.item, `删除被拒后条目仍可见（实得 ${JSON.stringify(still.item?.id)}）`)
 
       const cfgId = cfg.data?.config?.id as number
       const unlinked = await req('DELETE', `/api-configs/${cfgId}`)
       check(unlinked.status === 200, `前置：解除实例关联（实得 ${unlinked.status} ${unlinked.text.slice(0, 80)}）`)
+      noPlaintext('实例解除响应', unlinked.text)
       const afterUnlink = await listItem('probe-vend-d')
       check(afterUnlink.item?.configCount === 0, `实例删除后计数回落（实得 ${JSON.stringify(afterUnlink.item?.configCount)}）`)
 
       const refBefore = (await dbRow('probe-vend-d'))?.apiKeyRef
       const removed = await req('DELETE', `/vendor-credentials/${id}`)
       check(removed.status === 200, `无关联实例后删除判 200（实得 ${removed.status} ${removed.text.slice(0, 80)}）`)
+      noPlaintext('物理删响应', removed.text)
       const gone = await listItem('probe-vend-d')
       check(!gone.item, `删除后列表不再包含该条目（实得 ${JSON.stringify(gone.items.map((r) => r.vendor))}）`)
       const row = await dbRow('probe-vend-d')
@@ -332,10 +344,12 @@ async function main(): Promise<void> {
       const again = await req('DELETE', `/vendor-credentials/${id}`)
       check(again.status === 404, `重复删除判 404 而非静默成功（实得 ${again.status}）`)
 
+      noPlaintext('重复删除响应', again.text)
       // 轮换过的条目删除后，文件里既不该留下那条槽位，也不该在任何槽位里继续留着轮换后的明文。
       const uId = (await listItem('probe-vend-u')).item?.id as number
       const dropped = await req('DELETE', `/vendor-credentials/${uId}`)
       check(dropped.status === 200, `前置：轮换过的条目可删除（实得 ${dropped.status}）`)
+      noPlaintext('轮换条目删除响应', dropped.text)
       const storeAfterDelete = await secretsStore()
       check(
         !(await secretsSlots()).includes('local:vendor:probe-vend-u'),
@@ -354,16 +368,16 @@ async function main(): Promise<void> {
 
       const softDeleted = await req('DELETE', `/vendor-credentials/${seedId}`)
       check(softDeleted.status === 200, `内置厂商删除判 200（实得 ${softDeleted.status} ${softDeleted.text.slice(0, 80)}）`)
+      noPlaintext('内置厂商软删响应', softDeleted.text)
       const afterSoft = await listItem(seedVendor)
       check(!afterSoft.item, `内置厂商软删后不再出现在列表（实得 ${JSON.stringify(afterSoft.items.map((r) => r.vendor))}）`)
       const softRow = await dbRow(seedVendor)
       check(softRow?.isActive === 0, `内置厂商行保留并标停用（软删语义，实得 ${JSON.stringify(softRow?.isActive)}）`)
 
       const firstSoftSlots = await secretsSlots()
-      check(
-        !firstSoftSlots.includes(softRow?.apiKeyRef ?? ''),
-        `软删条目不留密钥槽位（实得引用位 ${JSON.stringify(softRow?.apiKeyRef)}）`,
-      )
+      const softRef = softRow?.apiKeyRef
+      check(typeof softRef === 'string', `软删后该行仍可读回引用位（恒真排除：引用位缺失即判红，实得 ${JSON.stringify(softRef)}）`)
+      check(!!softRef && !firstSoftSlots.includes(softRef), `软删条目不留密钥槽位（引用位 ${JSON.stringify(softRef)} 是否仍占位）`)
 
       const revived = await req('POST', '/vendor-credentials', { vendor: seedVendor, name: '复活别名', api_key: FIX_KEY })
       check(revived.status === 200, `同名重新添加走复活而非新建（实得 ${revived.status} ${revived.text.slice(0, 80)}）`)
@@ -379,6 +393,7 @@ async function main(): Promise<void> {
       const revivedRef = (await dbRow(seedVendor))?.apiKeyRef
       const deletedAgain = await req('DELETE', `/vendor-credentials/${seedId}`)
       check(deletedAgain.status === 200, `复活后可再次停用（实得 ${deletedAgain.status}）`)
+      noPlaintext('复活后再停用响应', deletedAgain.text)
       const resetRow = await dbRow(seedVendor)
       check(
         resetRow?.isActive === 0 && resetRow?.apiKeyRef === 'local',
@@ -392,6 +407,7 @@ async function main(): Promise<void> {
 
       const ghost = await req('DELETE', '/vendor-credentials/99999999')
       check(ghost.status === 404, `未知 id 的 DELETE 判 404（实得 ${ghost.status}）`)
+      noPlaintext('未知 id 的 DELETE 响应', ghost.text)
     },
   }
 
