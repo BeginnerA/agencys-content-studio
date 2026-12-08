@@ -44,5 +44,5 @@
 git config core.hooksPath .githooks   # 启用推送前静态门禁（一次性；撤销：git config --unset core.hooksPath）
 ```
 
-启用后每次 `git push` 前自动按序跑五环：双端类型检查 → 数据库 schema 对账 → 前端格式检查 → 注释自解释检查 → 模板静态校验，任一失败即阻断推送。钩子刻意不含前端构建与全量探针（耗时且部分探针要联网）；完整门禁用 `pnpm ci:check`，只跑探针用 `pnpm probe:ci`（默认并行）。
+启用后每次 `git push` 前自动按序跑五环：双端类型检查 → 数据库 schema 对账 → 前端格式检查 → 注释自解释检查 → 模板静态校验，任一失败即阻断推送。钩子刻意不含前端构建与全量探针（耗时且部分探针要联网）；完整门禁用 `pnpm ci:check`，只跑探针用 `pnpm probe:ci`（默认并行）。`probe:ci` 带 `--strict-skip` 旗标，`pnpm probe:all` 不带：两者都并发跑完全部探针，差别只在「一枚探针整轮只登记跳过项」这一种行——`probe:ci` 把它判红，`probe:all` 只在汇总里单列警示。探针里散落的跳过项（该枚仍跑出了断言）两档都不判红。
 
