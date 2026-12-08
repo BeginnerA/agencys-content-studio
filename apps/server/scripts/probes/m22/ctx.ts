@@ -8,8 +8,8 @@
 
 export interface M22Ctx {
   check: (cond: boolean, msg: string) => void
-  // multi-frame 节 SKIP 分支直接用 log.info（非断言路径）
-  log: import('../../../src/logger').Logger
+  /** 三态跳过登记：输出独立 `  SKIP  ` 词元并计入 skipped，不与 PASS/FAIL 混计 */
+  skip: (msg: string) => void
   // ---- src 值（入口动态 import 后注入）----
   db: typeof import('../../../src/db').db
   sqlite: typeof import('../../../src/db').sqlite

@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import type { M22Ctx } from './ctx'
 
 export async function run(ctx: M22Ctx): Promise<void> {
-  const { check, log, db, T0, projects, canvases, canvasNodes, UNIFORM_FRAME_COUNT_RANGE, frameTimesOf, resolveFfmpeg, ensureProjectDirs, relPathOf, absPathOf, registerAsset, extractNodeFrame } = ctx
+  const { check, skip, db, T0, projects, canvases, canvasNodes, UNIFORM_FRAME_COUNT_RANGE, frameTimesOf, resolveFfmpeg, ensureProjectDirs, relPathOf, absPathOf, registerAsset, extractNodeFrame } = ctx
   check(UNIFORM_FRAME_COUNT_RANGE.lo === 2 && UNIFORM_FRAME_COUNT_RANGE.hi === 9, 'count 范围常量 2–9')
   check(frameTimesOf('uniform', null, 3, 10).join(',') === '0.1,5,9.9', 'uniform×3：首/中/尾（0.1 / 5 / 9.9）')
   check(frameTimesOf('uniform', null, 2, 10).join(',') === '0.1,9.9', 'uniform×2：首/尾')
@@ -33,7 +33,7 @@ export async function run(ctx: M22Ctx): Promise<void> {
   // ---- 真实 ffmpeg 全链（本地二进制；缺 → SKIP） ----
   const ffmpeg = resolveFfmpeg()
   if (!ffmpeg) {
-    log.info('  SKIP  multi-frame 全链（未找到 ffmpeg：仓库根 pnpm install / 配置 CSTUDIO_FFMPEG_PATH）')
+    skip('multi-frame 全链（未找到 ffmpeg：仓库根 pnpm install / 配置 CSTUDIO_FFMPEG_PATH）')
     return
   }
   const [projF] = await db

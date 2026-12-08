@@ -10,7 +10,8 @@
 
 export interface M18Ctx {
   check: (cond: boolean, msg: string) => void
-  log: import('../../../src/logger').Logger
+  /** 三态跳过登记：输出独立 `  SKIP  ` 词元并计入 skipped，不与 PASS/FAIL 混计 */
+  skip: (msg: string) => void
   // ---- setup 工厂 / helper（入口 main 定义后注入）----
   mkProject: (name: string) => Promise<number>
   mkAsset: (

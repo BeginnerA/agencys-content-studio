@@ -160,7 +160,7 @@ async function main(): Promise<void> {
 
   const ctx = {
     check,
-    log,
+    skip: checker.skip,
     mkProject,
     mkAsset,
     genMedia,

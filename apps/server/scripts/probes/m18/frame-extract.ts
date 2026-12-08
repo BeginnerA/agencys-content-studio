@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import type { M18Ctx } from './ctx'
 
 export async function run(ctx: M18Ctx): Promise<void> {
-  const { check, log, db, T0, genTasks, mkProject, mkAsset, jreq, ffmpegBin, relPathOf, absPathOf, genMedia, assets, eq } = ctx
+  const { check, skip, db, T0, genTasks, mkProject, mkAsset, jreq, ffmpegBin, relPathOf, absPathOf, genMedia, assets, eq } = ctx
   const { buildFrameExtractArgs, frameTimeOf } = await import('../../../src/services/creation/gen')
 
   // ---- frameTimeOf 全模式矩阵 ----
@@ -31,7 +31,7 @@ export async function run(ctx: M18Ctx): Promise<void> {
   const mkNode = async (body: unknown): Promise<number> => (await jreq('POST', `/api/v1/canvases/${C}/nodes`, body)).body.node.id
 
   if (!ffmpegBin) {
-    log.info('  SKIP  抽帧端点全链（未找到 ffmpeg：仓库根 pnpm install / 配置 CSTUDIO_FFMPEG_PATH）')
+    skip('抽帧端点全链（未找到 ffmpeg：仓库根 pnpm install / 配置 CSTUDIO_FFMPEG_PATH）')
     return
   }
   const vRel = relPathOf(PID, 'creation_video', 'probe-src-2s.mp4')

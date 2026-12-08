@@ -96,7 +96,7 @@ async function main(): Promise<void> {
 
   const ctx = {
     check,
-    log,
+    skip: checker.skip,
     db,
     sqlite,
     eq,

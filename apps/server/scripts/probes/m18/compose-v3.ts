@@ -3,7 +3,7 @@ import { existsSync, statSync } from 'node:fs'
 import type { M18Ctx } from './ctx'
 
 export async function run(ctx: M18Ctx): Promise<void> {
-  const { check, log, db, mkProject, mkAsset, jreq, ffmpegBin, relPathOf, absPathOf, genMedia, settleTasks, probeMediaDuration, assets, and, eq } = ctx
+  const { check, skip, db, mkProject, mkAsset, jreq, ffmpegBin, relPathOf, absPathOf, genMedia, settleTasks, probeMediaDuration, assets, and, eq } = ctx
   const { buildCanvasComposeArgs: buildComposeArgs } = await import('../../../src/services/creation/gen')
   const SZ = { width: 100, height: 100 }
 
@@ -61,7 +61,7 @@ export async function run(ctx: M18Ctx): Promise<void> {
   const C = (await jreq('POST', `/api/v1/projects/${PID}/canvases`, { name: '合成画布' })).body.canvas.id
   const mkNode = async (body: unknown): Promise<number> => (await jreq('POST', `/api/v1/canvases/${C}/nodes`, body)).body.node.id
   if (!ffmpegBin) {
-    log.info('  SKIP  真实合成全链（未找到 ffmpeg）')
+    skip('真实合成全链（未找到 ffmpeg）')
     return
   }
   const v1Rel = relPathOf(PID, 'creation_video', 'seg1.mp4')
