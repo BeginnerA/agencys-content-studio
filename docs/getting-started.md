@@ -35,3 +35,14 @@
 `topic-radar` 选题 → `note-clip` / `article-clip` / `talking-clip` / `quick-video` / `mengbao-episode` 生产 → `platform-adapt` 适配（或模板内 `to_platforms` / `with_platform_copy` 步骤）→ `review-restock` 复盘回灌 → 回到 `topic-radar`
 
 **完成态「下一步建议」**：run 完成后，运行页顶部出现推荐下游 chips（由模板 `next` 声明，如选题雷达完成 → 「去图文笔记 / 去深度长文 / 去创作策划」）；点击直达该模板的表单，启动即接力。failed / cancelled 不显示（先「断点续跑」或重跑）；模板均可独立使用，`next` 只是推荐、不是强制串链。
+
+## 改代码后的首次配置（只跑应用的人不需要）
+
+仓库自带推送前门禁脚本 `.githooks/pre-push`，但**不会自动改写你的 git 配置**——每台机器需手动启用一次：
+
+```bash
+git config core.hooksPath .githooks   # 启用推送前静态门禁（一次性；撤销：git config --unset core.hooksPath）
+```
+
+启用后每次 `git push` 前自动按序跑五环：双端类型检查 → 数据库 schema 对账 → 前端格式检查 → 注释自解释检查 → 模板静态校验，任一失败即阻断推送。钩子刻意不含前端构建与全量探针（耗时且部分探针要联网）；完整门禁用 `pnpm ci:check`，只跑探针用 `pnpm probe:ci`（默认并行）。
+

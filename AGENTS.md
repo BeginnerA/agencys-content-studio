@@ -59,14 +59,23 @@
 
 ## 提交前必须跑
 
+推送前钩子 `.githooks/pre-push` 执行下面五环（顺序一致，照抄即等价于跑过钩子）：
+
 ```bash
-pnpm check:comments   # 注释指针门禁（几秒）
-pnpm -r typecheck
+pnpm -r typecheck                          # 双端类型检查（server tsc + web vue-tsc）
+pnpm check:schema                          # 迁移与 schema 对账
+pnpm --filter @acs/web format:check        # 前端格式检查
+pnpm check:comments                        # 注释指针门禁（几秒）
+pnpm --filter @acs/server validate:templates  # 模板静态校验
 ```
 
-`ci:check` 已把 `check:comments` 排在 typecheck 之后、format 之前。
+钩子需要每仓一次性启用：`git config core.hooksPath .githooks`（仓库不自动改写你的 git 配置）。
+`pnpm ci:check` 在这五环之外再加前端构建与全量探针；它把注释门禁排在类型检查之后、格式检查之前。
+注释门禁还有一道扫描面哨兵，判据有两条：任一被扫目录命中 0 个文件即判红（目录被改名时不会静默零命中），总命中数低于阈值也判红。阈值默认 500，`ACS_COMMENTS_MIN` 只允许调高：调低无效（按默认值 500 判定），写成非数字值直接判红——没有把门禁关掉的旁路。
+全量探针遇到「已跑出的断言零失败而退出码非零」的单次噪声（Windows 下进程收尾崩溃；进程崩在中段时后半段断言并未跑过，所以这里不说"全部通过"）会自动复跑一次，复跑次数（按额外次数计，跑 2 次记 1 次）与首次退出码写进该探针行与汇总表；第二次仍非零才判红。有失败断言或零断言的行不复跑——那是真缺陷，复跑只会掩盖。
 
 ## 其他
 
 - 临时脚本、审计输出一律放 `.superpowers/tmp-audit/`，不要散落到 `apps/` 或仓库根。
+- 需要还原单个文件时，先 `git diff -- <file> > .superpowers/tmp-audit/<还原前>.diff` 留证，再由控制方执行还原；协作者与子代理不得自行 `git checkout` / `git restore` / `git reset`——这些命令会静默丢弃未提交工作区，取证现场一旦丢失无法重建。
 - 文档写在 `docs/`，里程碑记录写在 `docs/records/`；注释里可以**直述**结论，但不要用编号把读者指向这些文件。
