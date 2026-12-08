@@ -13,7 +13,7 @@
  *   bilingual  buildBilingualSrt 矩阵 / 翻译契约解析 / resolveVoiceChain 七级（待补）
  *   compliance 词库解析 / scanText 命中矩阵 / parseLlmVerdict / overallStatus（已直测）+ 写回/视图（待补）
  *
- * 退出码：0 = 全部断言通过；1 = 有 FAIL。
+ * 退出码：0 = 无失败断言（跳过项单列，不计红）；1 = 有 FAIL。断言与跳过文案内不嵌三态词元。
  */
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -26,7 +26,7 @@ const REPO_ROOT = resolve(HERE, '..', '..', '..') // apps/server/scripts -> 仓�
 // ---- 隔离环境：必须在任何 src 模块加载前设置 ----
 // 清理历史残留：libsql 在 Windows 下不释放文件句柄（close 后仍 EBUSY）——本次运行在创建自己的目录前
 // 清掉旧的（占用中则跳过，自动收敛为最多一份）。
-import { sweepStaleProbeTempDirs, writeProbePidSentinel } from './probe-lib'
+import { makeChecker, sweepStaleProbeTempDirs, writeProbePidSentinel } from './probe-lib'
 
 const TMP_PREFIX = 'acs-probe-m24-'
 // 清理历史残留（跳过存活并行探针目录，避免并行 --jobs≥2 下嵌套回归子探针与顶层同名探针互删 SQLite 库）
@@ -88,17 +88,17 @@ async function main(): Promise<void> {
   const { listActionKeys } = await import('../src/pipeline/actions')
 
   const log = createLogger('probe-m24')
-  let failed = 0
-  const check = (cond: boolean, msg: string): void => {
-    if (cond) log.info(`  PASS  ${msg}`)
-    else {
-      failed += 1
-      log.error(`  FAIL  ${msg}`)
-    }
-  }
+  // 三态计数走 probe-lib 唯一实现（跳过项显式成行，既不伪装成通过也不计入断言数）
+  const checker = makeChecker(log)
+  const check = checker.check
+  const skip = checker.skip
 
   // ================= summary：摘要纯函数面（冒烟；DB/钩子面补） =================
   const sectionSummary = async (): Promise<void> => {
+    // 头清单缺口逐条显式登记（不新造断言，只让缺口出现在汇总的跳过数里；置于节首以免前置缺失早退时看不见）
+    skip('待补：summary upsert 幂等保 id（同键重写不换新主键）')
+    skip('待补：summary recall types 过滤（按类型召回的边界集）')
+    skip('待补：summary 钩子开关的跨进程生效面（settings 变更后引擎侧读到的值）')
     // name 四型约定
     check(summaryName('project', {}) === 'summary:project', 'summaryName project → summary:project')
     check(summaryName('series', { seriesId: 7 }) === 'summary:series:7', 'summaryName series+id → summary:series:7')
@@ -159,7 +159,7 @@ async function main(): Promise<void> {
     const { embeddingStatus } = await import('../src/services/embedding')
     const embOk = (await embeddingStatus()).ready
     if (!embOk) {
-      log.warn('SKIP  summary DB 面 —— embedding 模型未就绪（运行 pnpm --filter @acs/server model:prepare）', {})
+      skip('summary DB 面未跑 —— embedding 模型未就绪（运行 pnpm --filter @acs/server model:prepare）')
       return
     }
     const T0 = 1_700_000_000_000
@@ -232,6 +232,7 @@ async function main(): Promise<void> {
 
   // ================= eval：评分纯函数三件套（冒烟；变体展开补） =================
   const sectionEval = async (): Promise<void> => {
+    skip('待补：eval 变体展开（多组×多变体的矩阵与缺组降级）')
     check(clampScore(8.54) === 8.5 && clampScore(-2) === 0 && clampScore(11) === 10, 'clampScore 钳制+一位小数')
     check(clampScore('8' as unknown) === null && clampScore(NaN) === null, 'clampScore 非数值 → null')
     const okJson = '{"scores":[{"asset_id":1,"consistency":8.5,"style":7,"quality":6.5,"note":"n1"},{"asset_id":2,"consistency":9,"style":9,"quality":9,"note":"n2"}]}'
@@ -320,6 +321,9 @@ async function main(): Promise<void> {
 
   // ================= translate：platform-adapt v2 / translate-export / 命名规范（8 断言） =================
   const sectionTranslate = async (): Promise<void> => {
+    skip('待补：target_lang 默认 zh 回归（未传语种时的落库值）')
+    skip('待补：译名命名规范纯函数（大小写/空格/冲突后缀）')
+    skip('待补：params.lang 透传（运行入参覆盖项目层语种）')
     const { loadTemplate } = await import('../src/pipeline/loader')
     const { interpolate } = await import('../src/pipeline/refs')
     const { loadPromptTemplate } = await import('../src/services/llm')
@@ -347,6 +351,9 @@ async function main(): Promise<void> {
 
   // ================= bilingual：buildBilingualSrt / 翻译契约解析 / voice_map 七级（12 断言） =================
   const sectionBilingual = async (): Promise<void> => {
+    skip('待补：buildBilingualSrt 矩阵（缺译文/缺时序/双行长度失衡）')
+    skip('待补：翻译契约解析（LLM 回包畸形结构 → 宽容降级）')
+    skip('待补：resolveVoiceChain 七级全链（仅覆盖 params 级与非 ASCII 降级）')
     const { buildBilingualSrt, parseSrtCues } = await import('../src/services/subtitle/srt')
     const { parseLineTranslations } = await import('../src/pipeline/actions/subtitle')
     const { resolveVoiceChain } = await import('../src/pipeline/actions/tts')
@@ -383,6 +390,8 @@ async function main(): Promise<void> {
 
   // ================= compliance：词库与判定纯函数（冒烟；写回/视图补） =================
   const sectionCompliance = async (): Promise<void> => {
+    skip('待补：合规结论写回（词库命中 → 台账字段落库）')
+    skip('待补：合规视图（前端读取端的聚合形状与排序）')
     check(stripCodeFence('```json\n{"a":1}\n```') === '{"a":1}', 'stripCodeFence 剥围栏')
     check(normalizeText('ＣＵＥ　测') === 'cue 测', 'normalizeText 全角→半角 + 小写')
     const rules = parseRules('# 注释\n\n广告|最好|block\n广告|第一|block\n医疗|无效退款\n坏行无词段||\n广告|最好|block\n辱骂|xx|BLOCK')
@@ -547,16 +556,15 @@ async function main(): Promise<void> {
       await runners[name]!()
     }
   } catch (err) {
-    failed += 1
-    console.error(`\n探针异常终止: ${(err as Error).stack ?? err}`)
+    check(false, `探针异常终止: ${(err as Error).stack ?? err}`)
   } finally {
-    console.log(`\n==== M24 探针结果: ${failed > 0 ? `${failed} 项失败` : '全部通过'} ====`)
+    console.log(`\n==== M24 探针结果: ${checker.passed} 通过 / ${checker.failed} 失败 / ${checker.skipped} 跳过 ====`)
     try {
       rmSync(TMP, { recursive: true, force: true })
     } catch {
       console.log(`临时目录未完全清理（Windows libsql 句柄；下次运行自动清理）: ${TMP}`)
     }
-    process.exitCode = failed > 0 ? 1 : 0
+    process.exitCode = checker.failed > 0 ? 1 : 0
   }
 }
 

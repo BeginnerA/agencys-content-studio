@@ -3,7 +3,7 @@
  *   cd apps/server && npx tsx scripts/probe-m26.ts [--section=runner|probe-lib|existence-gates|split-audit|ollama-seed|stress]
  *
  * 零网络零计费，隔离临时库（acs-probe-m26-*）。验证交付的机械正确性：
- *   runner       —— run-probes 的纯函数 parseProbeOutput（PASS/FAIL 逐行计数）+ formatSummary（对齐表）
+ *   runner       —— run-probes 的纯函数 parseProbeOutput（PASS/FAIL/SKIP 逐行计数）+ formatSummary（对齐表）
  *   probe-lib     —— makeChecker 计数语义 + isolatedEnv 目录前缀隔离与清理
  *   existence-gates —— 模板校验器的两道存在性闸：清空模板目录必须判红（旧实现 0 份 0 错误判绿）、
  *                      review_variant 与 next 指向缺失模板必须判红、非出厂工作区必须打印跳过
@@ -11,7 +11,7 @@
  *   ollama-seed   —— initDb 后 api_providers 查得 ollama_llm（vendor=ollama/service_type=llm/11434）+ 幂等重放不重复插
  *   stress        —— percentile 数学对拍 + 小样本 projects/assets 落隔离库（bench-stress 种子原语背书）
  *
- * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元（保 parseProbeOutput 精确）。
+ * 退出码：0 = 全部断言通过；1 = 有 FAIL。断言与跳过文案内不嵌 PASS/FAIL/SKIP 词元（保 parseProbeOutput 精确）。
  */
 import { existsSync, readdirSync, readFileSync, cpSync, mkdirSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -76,7 +76,7 @@ async function main(): Promise<void> {
   const { createLogger } = await import('../src/logger')
   const log = createLogger('probe-m26')
   const checker: Checker = makeChecker(log)
-  const { check } = checker
+  const { check, skip } = checker
 
   const runners: Record<string, () => Promise<void>> = {
     // ============ runner：run-probes 纯函数矩阵 ============
@@ -86,20 +86,22 @@ async function main(): Promise<void> {
         '{"level":"info","msg":"  PASS  断言一"}',
         '{"level":"error","msg":"  FAIL  断言二"}',
         '{"level":"info","msg":"  PASS  断言三"}',
+        '{"level":"info","msg":"  SKIP  前置缺失项"}',
         '{"level":"info","msg":"==== M99 探针结果: 全部通过 ===="}',
         '',
       ].join('\n')
       const parsed = parseProbeOutput(sample)
       check(parsed.pass === 2, `parseProbeOutput 计通过=2（实得 ${parsed.pass}）`)
       check(parsed.fail === 1, `parseProbeOutput 计失败=1（实得 ${parsed.fail}）`)
+      check(parsed.skip === 1, `parseProbeOutput 计跳过=1 且不污染通过/失败计数（实得 ${parsed.skip}）`)
       const empty = parseProbeOutput('')
       check(empty.pass === 0 && empty.fail === 0, 'parseProbeOutput 空流零计数')
       const noise = parseProbeOutput('random text without markers\nanother plain line')
       check(noise.pass === 0 && noise.fail === 0, 'parseProbeOutput 无标记噪声零计数')
 
       const rows: ProbeResult[] = [
-        { id: 'm26', pass: 10, fail: 0, ms: 1234, code: 0 },
-        { id: 'm3', pass: 5, fail: 1, ms: 99, code: 1 },
+        { id: 'm26', pass: 10, fail: 0, skip: 0, ms: 1234, code: 0 },
+        { id: 'm3', pass: 5, fail: 1, skip: 0, ms: 99, code: 1 },
       ]
       const summary = formatSummary(rows)
       check(summary.includes('m26') && summary.includes('m3'), 'formatSummary 含各探针行')
@@ -121,9 +123,11 @@ async function main(): Promise<void> {
       const c = makeChecker(fake)
       c.check(true, '真值断言')
       c.check(false, '假值断言')
-      check(c.passed === 1 && c.failed === 1, `makeChecker 计数 passed=1/failed=1（实得 ${c.passed}/${c.failed}）`)
+      c.skip('前置缺失断言')
+      check(c.passed === 1 && c.failed === 1 && c.skipped === 1, `makeChecker 计数 passed=1/failed=1/skipped=1（实得 ${c.passed}/${c.failed}/${c.skipped}）`)
       check(rec.some((r) => r.level === 'info' && r.msg.includes('PASS')), 'makeChecker 通过标记走 info')
       check(rec.some((r) => r.level === 'error' && r.msg.includes('FAIL')), 'makeChecker 失败标记走 error')
+      check(rec.some((r) => r.level === 'info' && r.msg.includes('SKIP')), 'makeChecker 跳过标记走 info 并留独立跳过词元（不计通过也不计失败）')
 
       // isolatedEnv：新建隔离目录 + 设 env 三件套 + 清理；测毕还原主临时 env 不污染后续节
       const before = {
@@ -236,7 +240,7 @@ async function main(): Promise<void> {
             process.env.CSTUDIO_DATA = saved.D
           }
         } else {
-          check(true, '本机无 git：出厂对账闸的红灯场景跳过（该闸在无版本库环境下本就打印跳过）')
+          skip('本机无 git：出厂对账闸的红灯场景未跑（该闸在无版本库环境下本就打印跳过）')
         }
       } finally {
         process.env.CSTUDIO_ROOT = before.R

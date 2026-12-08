@@ -186,6 +186,10 @@ function main(): void {
       ? '本机 git 不可用，或该检出不是 git 工作树'
       : `模板目录被指向 ${TEMPLATES_DIR}，不是出厂 workspace 副本`
     console.log(`⏭️  本闸跳过（${why}）；闸二不依赖 git，仍然生效`)
+    // 机器可读判定行：人读的 ⏭️ 文案在管道里等于「没输出」，上游（统一 runner / 门禁脚本）需要
+    // 一个稳定前缀来区分「闸生效且通过」与「闸被前置条件跳过」。退出码暂不变（跳过仍算绿），
+    // 把 SKIPPED 计为红属于门禁链收紧，另行登记。
+    console.log(`GATE1=SKIPPED(${why})`)
   } else {
     const trackedSet = new Set(tracked)
     const missing = tracked.filter((k) => !onDisk.has(k))
@@ -198,6 +202,7 @@ function main(): void {
         ? `✅ 索引登记 ${tracked.length} 份全部落盘${localOnly.length ? `（另有 ${localOnly.length} 份工作区自建模板不参与对账）` : ''}`
         : `❌ 索引登记 ${tracked.length} 份，缺失 ${missing.length} 份：${missing.join(', ')}`,
     )
+    console.log('GATE1=ACTIVE')
   }
 
   // ---------- 闸二 · 引用闭包（代码 → 模板、模板 → 模板）----------

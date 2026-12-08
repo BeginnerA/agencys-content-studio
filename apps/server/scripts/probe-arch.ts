@@ -51,7 +51,7 @@
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { basename, join, relative } from 'node:path'
-import { REPO_ROOT, formatSummary, isExitNoise, isolatedEnv, makeChecker, probeFailReasons, probeIsGreen, runSections, runSubProbeWithRerun, type Checker, type SubProbeRun } from './probe-lib'
+import { REPO_ROOT, classifyProbe, formatSummary, isExitNoise, isolatedEnv, makeChecker, parseProbeOutput, probeFailReasons, probeIsGreen, runSections, runSubProbeWithRerun, type Checker, type SubProbeRun } from './probe-lib'
 import { scanFloorViolations } from './scan-floor'
 
 // 桥接真实 templates（只读）：templateFlags 经 env 的 WORKSPACE_DIR 解析模板路径，
@@ -609,7 +609,7 @@ async function main(): Promise<void> {
       const runnerSrc = readFileSync(join(SERVER_SCRIPTS, 'run-probes.ts'), 'utf8')
       const libSrc = readFileSync(join(SERVER_SCRIPTS, 'probe-lib.ts'), 'utf8')
       check(/r\.code === 0 && r\.fail === 0 && r\.pass > 0/.test(libSrc), '绿态谓词把「零断言」计为判红，空转行不得占全绿名额')
-      check(runnerSrc.includes('probeIsGreen') && !/const\s+mark\s*=/.test(runnerSrc), '统一 runner 的逐行标记、fail-fast 与退出码共用同一绿态谓词')
+      check(runnerSrc.includes('classifyProbe(') && !/const\s+mark\s*=/.test(runnerSrc), '统一 runner 的逐行标记、fail-fast 与退出码共用同一分级谓词（其判绿分支仍是绿态谓词）')
       check(!/tf === 0 \?/.test(libSrc) && !/st:\s*r\.code === 0/.test(libSrc), '汇总表不再按单条件标绿（旧形态「失败数为零」或「退出码为零」即 PASS 不得重现）')
 
       check(runnerSrc.includes('/^probe-.+\\.ts$/'), '统一 runner 仍按 probe- 前缀发现探针（本节镜像同一模式，改发现面需同步）')
@@ -628,9 +628,9 @@ async function main(): Promise<void> {
 
       // 绿态谓词与汇总表的行为断言：文本存在性只证明代码在，证明不了判定成立，故直接喂合成行取实判
       const synthetic = [
-        { id: 'noop', pass: 0, fail: 0, code: 0, ms: 1 },
-        { id: 'crash', pass: 1, fail: 0, code: 3, ms: 1 },
-        { id: 'bad', pass: 1, fail: 1, code: 0, ms: 1 },
+        { id: 'noop', pass: 0, fail: 0, skip: 0, code: 0, ms: 1 },
+        { id: 'crash', pass: 1, fail: 0, skip: 0, code: 3, ms: 1 },
+        { id: 'bad', pass: 1, fail: 1, skip: 0, code: 0, ms: 1 },
       ]
       const synthReasons = synthetic.map((r) => probeFailReasons(r).join('、') || '绿')
       check(synthetic.every((r) => !probeIsGreen(r)), `零断言 / 非零退出码 / 有失败断言三枚合成行都不被认作绿（实得：${synthReasons.join(' | ')}）`)
@@ -744,7 +744,7 @@ async function main(): Promise<void> {
 
       // 复用本节开头已读取的 runnerSrc / libSrc（同一文件不重复读第二份）
       check(runnerSrc.includes('isExitNoise(') && !/code\s*!==\s*0\s*&&[^\n]*fail\s*===\s*0/.test(runnerSrc), '顶层 runner 的复跑判据吃共享谓词，不得内联退码噪声条件')
-      check(runnerSrc.includes('probeIsGreen(') && !/green:\s*r\.status === 0/.test(libSrc) && !/green:\s*status === 0/.test(libSrc), '嵌套 helper 的判绿走 probeIsGreen（不再只看退出码）')
+      check(libSrc.includes('green: probeIsGreen(') && runnerSrc.includes('classifyProbe(') && !/green:\s*r?\.status === 0/.test(libSrc), '嵌套 helper 与统一 runner 的判绿都走共享谓词（不再只看退出码）')
       check((libSrc.match(/export function isExitNoise/g) || []).length === 1, '退码噪声判据全仓只有一处定义')
 
       const commentGate = readFileSync(join(SERVER_SCRIPTS, 'check-comment-pointers.ts'), 'utf8')
@@ -774,6 +774,22 @@ async function main(): Promise<void> {
       const absentDocRings = GATE_RINGS.filter((ring) => !commitSection.includes(ring))
       check(commitSection.length > 0 && absentDocRings.length === 0, `AGENTS.md「提交前必须跑」列出钩子五环（缺：${absentDocRings.join('、') || '无'}）`)
       check(inOrder(commitSection, GATE_RINGS), 'AGENTS.md「提交前必须跑」的命令顺序与钩子一致（读者照抄即等价于跑过钩子）')
+
+      // 运行态三态契约：前置缺失必须显式成行，既不得伪装成通过，也不得改由退出码表达。
+      const fakePassFiles = ['probe-m26.ts', 'probe-m61.ts', 'probe-m66.ts', 'probe-m3.ts']
+      const stillFakePass = fakePassFiles.filter((f) => /check\(\s*true\s*,[^\n]*(跳过|SKIP)/.test(readFileSync(join(SERVER_SCRIPTS, f), 'utf8')))
+      check(stillFakePass.length === 0, `指定软跳过点不再以真值断言冒充通过（仍在冒充：${stillFakePass.join('、') || '无'}）`)
+      const m3Src = readFileSync(join(SERVER_SCRIPTS, 'probe-m3.ts'), 'utf8')
+      check(!/skipReason\s*\?\s*2/.test(m3Src), '前序探针不再用退出码表达跳过（旧三元退出码形态不得重现）')
+      check(readFileSync(join(SERVER_SCRIPTS, 'validate-templates.ts'), 'utf8').includes('GATE1='), '模板门禁闸一打印机器可读判定行（生效与跳过可被上游解析，不再只有一行人读提示）')
+      check(runnerSrc.includes("hasFlag('strict-skip')") && (pkg.scripts?.['probe:ci'] ?? '').includes('--strict-skip'), '纯跳过分级旗标在 runner 读取处生效，且门禁脚本确实带上它')
+      const todoGap = (f: string): number => (readFileSync(join(SERVER_SCRIPTS, f), 'utf8').match(/待补：/g) || []).length
+      check(todoGap('probe-m24.ts') >= 12 && todoGap('probe-m25.ts') >= 4, `待补清单逐项落成跳过行（实得 m24=${todoGap('probe-m24.ts')} m25=${todoGap('probe-m25.ts')}）`)
+      const triState = parseProbeOutput(["  PASS  一", "  SKIP  二", "  SKIP  三", "  FAIL  四"].join('\n'))
+      check(triState.pass === 1 && triState.fail === 1 && triState.skip === 2, `输出解析按三态计数且互不污染（实得 ${JSON.stringify(triState)}）`)
+      const pureRow = { id: 'pure', pass: 0, fail: 0, skip: 3, ms: 1, code: 0 }
+      check(classifyProbe(pureRow) === 'skipped' && classifyProbe(pureRow, true) === 'red', '纯跳过两档分级：默认档不计红，strict 档判红')
+      check(classifyProbe({ ...pureRow, pass: 1 }) === 'green' && classifyProbe({ ...pureRow, skip: 0 }) === 'red' && /纯 SKIP/.test(formatSummary([pureRow])), '跑出过断言仍判绿；零断言且零跳过仍判红；纯跳过在汇总里单列警示行')
     },
   }
 

@@ -1,6 +1,6 @@
 /**
  * 混剪标题智能编排探针（混剪开场标题智能编排 + 标题字卡）——手动执行：
- *   cd apps/server && npx tsx scripts/probe-m61.ts [--section=pure|ass|template|llm|ai|live]
+ *   cd apps/server && npx tsx scripts/probe-m61.ts [--section=pure|ass|template|llm|ai|live|skip-contract]
  *
  * 隔离策略：isolatedEnv('m61', bridge templates+prompts) 一次性临时目录（独立 studio.db + workspace），
  * 必须先于任何 src 动态 import。live 零网络零付费：真 engine.startRun 走 photo-montage v3
@@ -18,6 +18,8 @@
  *  - llm：style_mode=llm mock 离线（成功采用+计费 1 行 / 畸形产物降级 rule 仍计费 / 无实例降级零调用）；
  *  - ai：T6 全 mock 离线实弹（LLM 桩产 shots JSON + 图像桩 b64_json 出底图 → 底图分支卡真烧 ffmpeg；
  *    溯源 mode=ai + 叠字白像素 + 计费 llm2+image1）；降级边界：未配图像实例 → 生图步失败 run 收敛 failed（引擎全局语义，非断链 silent 降级）；
+ *  - skip-contract：跳过项的计数与判红口径（纯跳过默认档不计红/门禁档判红、有断言又有跳过仍判绿、
+ *    零断言零跳过的空转两档都判红），并钉住本探针的前置缺失分支走共享跳过通道而非恒真断言；
  *  - live：run A rule+local 全链（卡段片首/总长含卡/首帧含白字/ASS 裁标题 cue/溯源增键/images 计数排除卡/
  *    timeline 容错/临时 png 清理）；run B 对照组 off（资产与成片 params 零增键、总长逐字节 = 现状语义）；
  *    run C T7 分层烧录实弹（rule 开卡不开：标题 cue 走 Title1 居中，墨迹位置 vs 对照底部分层）。
@@ -31,12 +33,13 @@ import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib
 
 const { cleanup } = isolatedEnv('m61', { bridge: ['templates', 'prompts'] })
 
-const SECTIONS = ['pure', 'ass', 'template', 'llm', 'ai', 'live'] as const
+const SECTIONS = ['pure', 'ass', 'template', 'llm', 'ai', 'live', 'skip-contract'] as const
 
 const { createLogger } = await import('../src/logger')
 const log = createLogger('probe-m61')
 const checker: Checker = makeChecker(log)
 const check = checker.check
+const skip = checker.skip
 
 await runSections({
   log,
@@ -351,7 +354,7 @@ await runSections({
       const ffmpeg = resolveFfmpeg()!
       const font = resolveCjkFont()
       if (!font) {
-        check(true, 'CJK 字体缺失环境：ai 节实弹软跳过（底图分支形状由 pure 节覆盖）')
+        skip('CJK 字体缺失环境：ai 节实弹未跑（底图分支形状由 pure 节覆盖）')
         return
       }
       const [proj] = await db.insert(projects).values({ name: 'm61-ai', genre: 'other', templateKey: 'photo-montage', status: 'active', settings: '{}', tags: '[]', createdAt: Date.now(), updatedAt: Date.now() }).returning()
@@ -550,7 +553,7 @@ await runSections({
       }
       const font = resolveCjkFont()
       if (!font) {
-        check(true, 'CJK 字体缺失环境：live 字卡断言软跳过（降级路径由 pure 节覆盖）')
+        skip('CJK 字体缺失环境：live 字卡断言未跑（降级路径由 pure 节覆盖）')
         return
       }
 
@@ -633,6 +636,66 @@ await runSections({
       check(inkC >= 60 && inkC <= 180, `C 标题 cue 走 Title1 居中：1s 处墨迹行中心 ${inkC}（H/2=120 分层带内）`)
       const inkB = await inkCenterY(absPathOf(fvB.relPath!), 1)
       check(inkB > 180, `对照 B 标题 Default 底部：墨迹行中心 ${inkB}（与 C 分层位置可辨：B 底 C 中）`)
+    },
+
+    // ============ skip-contract：跳过项的计数与判红口径 ============
+    // 本里程碑是「前置缺失就走跳过通道」的实际使用方（字体缺失时 ai/live 节各登记一条跳过）。
+    // 这里钉的是该通道被判定成什么：判据一律吃 probe-lib 的唯一真源函数，不在探针内另写一套分支，
+    // 否则手动全量档与门禁档的放行口径会分家——前置缺失既能被放行也能被拦，取决于谁跑的哪条命令。
+    'skip-contract': async () => {
+      const { classifyProbe, formatSummary, isPureSkip, parseProbeOutput, probeIsGreen } = await import('./probe-lib')
+
+      // ① 纯跳过：一枚断言都没跑，只登记了跳过项。默认档不算红也不算绿，门禁档必须判红。
+      const pure = { id: 'm61-sim-pure', pass: 0, fail: 0, skip: 2, ms: 1, code: 0 }
+      check(isPureSkip(pure) === true, `「零断言 + 有跳过项」的形状被认成纯跳过（实得 ${String(isPureSkip(pure))}）`)
+      check(classifyProbe(pure) === 'skipped', `手动全量档把纯跳过记为不计红也不计绿（实得 ${classifyProbe(pure)}）`)
+      check(classifyProbe(pure, true) === 'red', `门禁档把纯跳过判红，不让前置缺失冒充一轮干净跑完（实得 ${classifyProbe(pure, true)}）`)
+      check(
+        /纯 SKIP/.test(formatSummary([pure])),
+        '默认档的汇总行把纯跳过单列成警示行，不被读成「这枚探针跑过了」',
+      )
+      const strictSummary = formatSummary([pure], true)
+      check(
+        strictSummary.includes('纯跳过') && !strictSummary.includes('⏭'),
+        '门禁档的同一条汇总把该行计入判红原因，不再走跳过警示',
+      )
+
+      // ② 混合形状：确实跑出过断言、另有跳过项。两档都判绿——跳过面由行内跳过数暴露，不升级成失败。
+      const mixed = { id: 'm61-sim-mixed', pass: 3, fail: 0, skip: 2, ms: 1, code: 0 }
+      check(probeIsGreen(mixed) === true, `有断言又有跳过仍算跑过（实得 ${String(probeIsGreen(mixed))}）`)
+      check(
+        classifyProbe(mixed) === 'green' && classifyProbe(mixed, true) === 'green',
+        `混合形状两档都判绿（实得 ${classifyProbe(mixed)}/${classifyProbe(mixed, true)}）`,
+      )
+
+      // ③ 空转：零断言且零跳过（入口其实是夹具模块、--section= 打错、断言集合被清空）。两档都判红。
+      const idle = { id: 'm61-sim-idle', pass: 0, fail: 0, skip: 0, ms: 1, code: 0 }
+      check(
+        classifyProbe(idle) === 'red' && classifyProbe(idle, true) === 'red',
+        `零断言零跳过的空转行两档都判红（实得 ${classifyProbe(idle)}/${classifyProbe(idle, true)}）`,
+      )
+      check(probeIsGreen(idle) === false, `空转不占全绿名额（实得 ${String(probeIsGreen(idle))}）`)
+
+      // 计数口径：三态词元逐行各计一次、互不污染。下面三条字符串是喂给计数器的输入数据，
+      // 只在本节内存里存在、不会被写进探针输出，故不违反「断言文案内不嵌三态词元」的口径。
+      const counted = parseProbeOutput(['  PASS  断言一', '  SKIP  字体缺失节未跑', '  FAIL  形状不符'].join('\n'))
+      check(
+        counted.pass === 1 && counted.skip === 1 && counted.fail === 1,
+        `三态逐行计数互不污染（实得 ${JSON.stringify(counted)}）`,
+      )
+
+      // 本探针自身的跳过通道形状：不得退化为「恒真断言冒充跳过」——那种写法在汇总里与真断言同形，
+      // 读者看不出这一节其实什么都没验，也让①的纯跳过判定再也观测不到前置缺失。
+      const { fileURLToPath } = await import('node:url')
+      const selfSrc = readFileSync(fileURLToPath(import.meta.url), 'utf8')
+      check(
+        !/check\(\s*true\s*,[^\n]*跳过/.test(selfSrc),
+        '本探针没有「恒真断言 + 跳过文案」的旧形态',
+      )
+      check(
+        (selfSrc.match(/\bskip\('/g) || []).length >= 2,
+        `本探针的前置缺失分支走共享跳过通道（实得 ${String((selfSrc.match(/\bskip\('/g) || []).length)} 处）`,
+      )
     },
   },
 })

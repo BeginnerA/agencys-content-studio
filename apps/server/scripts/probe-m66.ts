@@ -22,6 +22,7 @@ const { createLogger } = await import('../src/logger')
 const log = createLogger('probe-m66')
 const checker: Checker = makeChecker(log)
 const check = checker.check
+const skip = checker.skip
 
 await runSections({
   log, title: 'M66', checker, cleanup, sections: SECTIONS,
@@ -331,7 +332,7 @@ await runSections({
       // enabled:true 链路产参（隔离环境字体存在性不定 → 只断言形状）
       const arg = resolveComplianceArg(sanitizeCompliance({ enabled: true }))
       if (arg) check(!!arg.text && !!arg.fontAbs && arg.margin_px >= 0, '开启时角标参数形状完整')
-      else check(true, '无 CJK 字体环境 → null 降级（合法路径）')
+      else skip('无 CJK 字体环境 → 角标参数降级为 null，本项形状断言未跑')
     },
     implicit: async () => {
       const { saveGeneratedMedia } = await import('../src/services/net')

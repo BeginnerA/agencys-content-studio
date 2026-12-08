@@ -15,7 +15,8 @@
  *   subtitle  measured 字幕对齐：splitDisplayLines 分层切行 + planMeasuredSrt 比例分配/合并/leadIn（纯函数，无 LLM/ffprobe）
  *   templates  模板可加载性：note-clip 结构断言 + talking-clip/mengbao-episode 基线实载（真实模板拷入隔离 workspace）
  *
- * 退出码：0 = 全部断言通过；1 = 有 FAIL；2 = 前置缺失（模型未就绪，memory 相关 section 输出 SKIP）。
+ * 退出码：0 = 无失败断言（含前置缺失导致的跳过）；1 = 有 FAIL；未知 --section 亦判 1。
+ * 前置缺失（模型未就绪）改走 makeChecker.skip 显式登记跳过项，不再用退出码 2 表达语义。
  */
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -28,7 +29,7 @@ const REPO_ROOT = resolve(HERE, '..', '..', '..') // apps/server/scripts -> 仓�
 // ---- 隔离环境：必须在任何 src 模块加载前设置 ----
 // 清理历史残留：libsql 在 Windows 下不释放文件句柄（close 后仍 EBUSY）——本进程退出时 db 文件必留；
 // 本次运行在创建自己的目录前清掉旧的（占用中则跳过，自动收敛为最多一份）。
-import { sweepStaleProbeTempDirs, writeProbePidSentinel } from './probe-lib'
+import { makeChecker, sweepStaleProbeTempDirs, writeProbePidSentinel } from './probe-lib'
 
 const TMP_PREFIX = 'acs-probe-m3-'
 // 清理历史残留（跳过存活并行探针目录，避免并行 --jobs≥2 下嵌套回归子探针与顶层同名探针互删 SQLite 库）
@@ -118,15 +119,9 @@ async function main(): Promise<void> {
   const { createLogger } = await import('../src/logger')
 
   const log = createLogger('probe-m3')
-  let failed = 0
-  let skipReason: string | null = null
-  const check = (cond: boolean, msg: string): void => {
-    if (cond) log.info(`  PASS  ${msg}`)
-    else {
-      failed += 1
-      log.error(`  FAIL  ${msg}`)
-    }
-  }
+  // 三态计数走 probe-lib 唯一实现（跳过项显式成行，既不伪装成通过也不再用退出码表达）
+  const checker = makeChecker(log)
+  const check = checker.check
 
   /**
    * 模型桥接：隔离环境把 data/ 指向临时目录，而模型（45MB）属外部资产——
@@ -168,8 +163,7 @@ async function main(): Promise<void> {
     const st0 = await embeddingStatus()
     log.info(`embeddingStatus: ready=${st0.ready} modelName=${st0.modelName} dims=${st0.dims} dir=${st0.modelDir}`)
     if (!st0.ready) {
-      skipReason = `embedding 模型未就绪：${st0.error}`
-      log.warn(`SKIP  memory section —— ${skipReason}`)
+      checker.skip(`embedding 模型未就绪：${st0.error} → memory 节断言未跑`)
       return
     }
     const v = await embed('阳光明媚，正适合户外走走')
@@ -211,8 +205,7 @@ async function main(): Promise<void> {
     const { embeddingStatus } = await import('../src/services/embedding')
     const st = await embeddingStatus()
     if (!st.ready) {
-      skipReason = `embedding 模型未就绪：${st.error}`
-      log.warn(`SKIP  memory-action section —— ${skipReason}`)
+      checker.skip(`embedding 模型未就绪：${st.error} → memory-action 节断言未跑`)
       return
     }
     const { db } = await import('../src/db')
@@ -742,12 +735,9 @@ async function main(): Promise<void> {
       await runners[name]!()
     }
   } catch (err) {
-    failed += 1
-    console.error(`\n探针异常终止: ${(err as Error).stack ?? err}`)
+    check(false, `探针异常终止: ${(err as Error).stack ?? err}`)
   } finally {
-    const verdict =
-      failed > 0 ? `${failed} 项失败` : skipReason ? `SKIP（${skipReason}）` : '全部通过'
-    console.log(`\n==== M3 探针结果: ${verdict} ====`)
+    console.log(`\n==== M3 探针结果: ${checker.passed} 通过 / ${checker.failed} 失败 / ${checker.skipped} 跳过 ====`)
     try {
       sqlite.close() // 释放 db 连接（Windows 下句柄可能仍被 libsql 持有 → 失败不阻断）
     } catch { /* 已关闭或未初始化 */ }
@@ -756,7 +746,7 @@ async function main(): Promise<void> {
     } catch {
       console.log(`临时目录未完全清理（Windows libsql 句柄；下次运行自动清理）: ${TMP}`)
     }
-    process.exitCode = failed > 0 ? 1 : skipReason ? 2 : 0
+    process.exitCode = checker.failed > 0 ? 1 : 0
   }
 }
 

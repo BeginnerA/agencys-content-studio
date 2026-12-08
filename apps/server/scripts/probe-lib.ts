@@ -157,14 +157,23 @@ export function isolatedEnv(tag: string, opts?: { bridge?: Array<'templates' | '
 
 export interface Checker {
   check: (cond: boolean, msg: string) => void
+  /** 显式跳过：既不计通过也不计失败，只在输出里留一条 SKIP 行 */
+  skip: (msg: string) => void
   readonly failed: number
   readonly passed: number
+  readonly skipped: number
 }
 
-/** PASS/FAIL 断言计数闭包（语义与原探针逐字一致：PASS 走 info，FAIL 走 error 并计数）。 */
+/**
+ * PASS/FAIL/SKIP 三态断言计数闭包（PASS 走 info，FAIL 走 error 并计数，语义与原探针逐字一致）。
+ * Why 要有 skip：前置缺失（缺字体、缺 git、模型未就绪）早先写成 `check(true, '…跳过')`，
+ * 在汇总里与真断言同形——读者看不出这一节其实什么都没验。SKIP 走独立词元与独立计数，
+ * 不混进 PASS/FAIL，跳过面就能被 runner 与门禁看见。
+ */
 export function makeChecker(log: Logger): Checker {
   let failed = 0
   let passed = 0
+  let skipped = 0
   return {
     check: (cond: boolean, msg: string): void => {
       if (cond) {
@@ -175,11 +184,18 @@ export function makeChecker(log: Logger): Checker {
         log.error(`  FAIL  ${msg}`)
       }
     },
+    skip: (msg: string): void => {
+      skipped += 1
+      log.info(`  SKIP  ${msg}`)
+    },
     get failed() {
       return failed
     },
     get passed() {
       return passed
+    },
+    get skipped() {
+      return skipped
     },
   }
 }
@@ -226,7 +242,7 @@ export async function runSections(cfg: RunSectionsConfig): Promise<void> {
   } catch (err) {
     checker.check(false, `探针异常终止: ${(err as Error).stack ?? String(err)}`)
   } finally {
-    console.log(`\n==== ${title} 探针结果: ${checker.failed > 0 ? `${checker.failed} 项失败` : '全部通过'} ====`)
+    console.log(`\n==== ${title} 探针结果: ${checker.passed} 通过 / ${checker.failed} 失败 / ${checker.skipped} 跳过 ====`)
     cleanup?.()
     process.exitCode = checker.failed > 0 ? 1 : 0
   }
@@ -241,6 +257,8 @@ export interface ProbeResult {
   id: string
   pass: number
   fail: number
+  /** 显式跳过条数（SKIP 词元）；不计入 pass/fail，只用于分级判定与展示 */
+  skip: number
   /** 墙钟耗时（ms） */
   ms: number
   /** 子进程退出码（0 = 全绿）；判绿看最后一次执行 */
@@ -252,17 +270,20 @@ export interface ProbeResult {
 }
 
 /**
- * 从探针 stdout 统计断言数：逐行计 `PASS` / `FAIL` 词元（logger 每断言一行 JSON，
- * 唯一 ASCII 词元即 check 标记；已核验断言文案不内嵌 PASS/FAIL，故计数精确）。
+ * 从探针 stdout 统计断言数：逐行计 `PASS` / `FAIL` / `SKIP` 词元（logger 每断言一行 JSON，
+ * 唯一 ASCII 词元即 check/skip 标记；已核验断言文案不内嵌这三个词元——跳过类文案一律用中文
+ * 「跳过」描述，只有 makeChecker.skip 产 ASCII SKIP，故计数精确）。
  */
-export function parseProbeOutput(stdout: string): { pass: number; fail: number } {
+export function parseProbeOutput(stdout: string): { pass: number; fail: number; skip: number } {
   let pass = 0
   let fail = 0
+  let skip = 0
   for (const line of stdout.split(/\r?\n/)) {
     if (/\bPASS\b/.test(line)) pass += 1
     if (/\bFAIL\b/.test(line)) fail += 1
+    if (/\bSKIP\b/.test(line)) skip += 1
   }
-  return { pass, fail }
+  return { pass, fail, skip }
 }
 
 /**
@@ -275,10 +296,33 @@ export function probeIsGreen(r: ProbeResult): boolean {
   return r.code === 0 && r.fail === 0 && r.pass > 0
 }
 
-/** 判红原因清单（零断言 / 失败断言数 / 非零退出码），供逐行标记与汇总表共用。 */
+/**
+ * 纯 SKIP 终态：一枚断言都没跑（pass+fail 为零），但显式登记了跳过项，且进程正常收尾。
+ * 与「零断言空转」的区别就在 skip 行——前者是前置缺失的诚实申报，后者是探针其实没执行。
+ * 退出码非零的纯跳过不算：那是崩在收尾，交给判红而不是分级放行。
+ */
+export function isPureSkip(r: Pick<ProbeResult, 'pass' | 'fail' | 'skip' | 'code'>): boolean {
+  return r.pass === 0 && r.fail === 0 && r.skip > 0 && r.code === 0
+}
+
+export type ProbeVerdict = 'green' | 'skipped' | 'red'
+
+/**
+ * 三档判定（唯一的运行态分级处）：判绿走 probeIsGreen，纯 SKIP 按档位分流，其余判红。
+ * 默认档（手动全量跑）把纯 SKIP 记成「不算红也不算绿」——本机缺字体/缺模型时前序探针没跑，
+ * 不该被当成缺陷；strict 档（门禁链）把它判红——门禁里不允许前置静默缺失冒充一轮干净跑完。
+ * 「有 PASS 也有 SKIP」在两档都是绿：跳过项由行内跳过数暴露，不影响该节确实跑过断言。
+ */
+export function classifyProbe(r: ProbeResult, strictSkip = false): ProbeVerdict {
+  if (probeIsGreen(r)) return 'green'
+  if (isPureSkip(r)) return strictSkip ? 'red' : 'skipped'
+  return 'red'
+}
+
+/** 判红原因清单（零断言 / 纯跳过 / 失败断言数 / 非零退出码），供逐行标记与汇总表共用。 */
 export function probeFailReasons(r: ProbeResult): string[] {
   const reasons: string[] = []
-  if (r.pass === 0) reasons.push('零断言')
+  if (r.pass === 0) reasons.push(r.skip > 0 ? `纯跳过 ${r.skip}` : '零断言')
   if (r.fail > 0) reasons.push(`失败 ${r.fail}`)
   if (r.code !== 0) reasons.push(`退出码 ${r.code}`)
   return reasons
@@ -325,9 +369,9 @@ export interface SubProbeOutcome {
 export function runSubProbeWithRerun(spawn: () => SubProbeRun): SubProbeOutcome {
   const attempt = (r: SubProbeRun): { probe: ProbeResult; outcome: SubProbeOutcome } => {
     const output = `${r.stdout ?? ''}\n${r.stderr ?? ''}`
-    const { pass, fail } = parseProbeOutput(output)
+    const { pass, fail, skip } = parseProbeOutput(output)
     // status 为 null 表示子进程被信号杀掉，等同非零退出码
-    const probe: ProbeResult = { id: '', pass, fail, ms: 0, code: r.status ?? 1 }
+    const probe: ProbeResult = { id: '', pass, fail, skip, ms: 0, code: r.status ?? 1 }
     return { probe, outcome: { green: probeIsGreen(probe), attempts: 0, output, status: r.status } }
   }
   const first = attempt(spawn())
@@ -336,33 +380,45 @@ export function runSubProbeWithRerun(spawn: () => SubProbeRun): SubProbeOutcome 
   return { ...second.outcome, attempts: 2 }
 }
 
-/** 对齐汇总表（id / 断言数 / 耗时 / 状态 + 总计行）。 */
-export function formatSummary(rows: ProbeResult[]): string {
+/**
+ * 对齐汇总表（id / 断言数 / 耗时 / 状态 + 总计行 + 纯 SKIP 警示行）。
+ * `strictSkip` 只影响纯 SKIP 行的显示档位（红或警示），判定本身走 classifyProbe。
+ */
+export function formatSummary(rows: ProbeResult[], strictSkip = false): string {
   const idw = Math.max(4, ...rows.map((r) => r.id.length))
   const line = (r: { id: string; n: string; ms: string; st: string }): string =>
     `  ${r.id.padEnd(idw)}  ${r.n.padStart(7)}  ${r.ms.padStart(9)}  ${r.st}`
   const out: string[] = ['\n' + '═'.repeat(idw + 32), line({ id: 'probe', n: 'assert', ms: 'time', st: 'status' }), '  ' + '-'.repeat(idw + 28)]
   let tp = 0
   let tf = 0
+  let tsk = 0
   let tms = 0
   let tr = 0
   for (const r of rows) {
     tp += r.pass
     tf += r.fail
+    tsk += r.skip
     tms += r.ms
     tr += r.reruns ?? 0
-    const green = probeIsGreen(r)
+    const verdict = classifyProbe(r, strictSkip)
     // 复跑事实必须出现在状态列：一行「绿」如果是靠复跑才绿的，读者需要知道崩点存在过，
     // 否则同一枚探针下一轮直接判红时会被当成新缺陷。
     const mark = (r.reruns ?? 0) > 0 ? `（复跑 ${r.reruns} 次，首次退出码 ${r.firstCode ?? '?'}）` : ''
-    out.push(line({ id: r.id, n: String(r.pass + r.fail), ms: `${(r.ms / 1000).toFixed(1)}s`, st: `${green ? '✅ PASS' : `❌ FAIL(${probeFailReasons(r).join('、')})`}${mark}` }))
+    // 跳过数与状态同列出现：绿行也要露出「这一节有几项没验」，否则跳过面只剩文件里一行注释。
+    const skipMark = verdict === 'green' && r.skip > 0 ? `（跳过 ${r.skip}）` : ''
+    const st = verdict === 'green' ? '✅ PASS' : verdict === 'skipped' ? `⏭️ SKIP(${r.skip})` : `❌ FAIL(${probeFailReasons(r).join('、')})`
+    out.push(line({ id: r.id, n: String(r.pass + r.fail), ms: `${(r.ms / 1000).toFixed(1)}s`, st: `${st}${skipMark}${mark}` }))
   }
-  const badIds = rows.filter((r) => !probeIsGreen(r)).map((r) => r.id)
+  const badIds = rows.filter((r) => classifyProbe(r, strictSkip) === 'red').map((r) => r.id)
+  const skipIds = rows.filter((r) => classifyProbe(r, strictSkip) === 'skipped').map((r) => r.id)
   const rerunIds = rows.filter((r) => (r.reruns ?? 0) > 0).map((r) => r.id)
   out.push('  ' + '-'.repeat(idw + 28))
   // 总计行必须与逐行同一谓词：只看失败断言数会把「非零退出码但零失败」或「零断言」的行算成全绿。
   const rerunNote = rerunIds.length ? ` / 退码噪声复跑 ${rerunIds.length} 枚(${rerunIds.join(',')})` : ''
-  out.push(line({ id: 'TOTAL', n: String(tp + tf), ms: `${(tms / 1000).toFixed(1)}s`, st: badIds.length === 0 ? `✅ ${tp} 断言全绿 / ${rows.length} 探针${rerunNote}` : `❌ ${badIds.length} 枚判红(${badIds.join(',')}) / ${tf} 失败 / ${tp} 通过${rerunNote}` }))
+  const skipNote = tsk > 0 ? ` / 跳过 ${tsk}` : ''
+  out.push(line({ id: 'TOTAL', n: String(tp + tf), ms: `${(tms / 1000).toFixed(1)}s`, st: badIds.length === 0 ? `✅ ${tp} 断言全绿${skipIds.length ? ` + 纯跳过 ${skipIds.length} 枚（不计绿）` : ''} / ${rows.length} 探针${skipNote}${rerunNote}` : `❌ ${badIds.length} 枚判红(${badIds.join(',')}) / ${tf} 失败 / ${tp} 通过${skipNote}${rerunNote}` }))
+  // 纯 SKIP 单列一行：它既不进判红清单也不进全绿计数，不写明就会被读成「这枚探针跑过了」。
+  if (skipIds.length) out.push(`  ⚠️ 纯 SKIP ${skipIds.length} 枚(${skipIds.join(',')}) —— 未产出断言，仅登记跳过项${strictSkip ? '（strict 档已判红）' : '（默认档不计红；门禁链跑 --strict-skip）'}`)
   out.push('═'.repeat(idw + 32))
   return out.join('\n')
 }

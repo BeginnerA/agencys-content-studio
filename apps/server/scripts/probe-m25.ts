@@ -16,7 +16,7 @@
  *   fetch         assertSafeUrl SSRF 矩阵 / extractReadableText / decodeEntities（已直测）+ 网络抓取（e2e）
  *   analyze       parseTimelineJson / 帧数常量（已直测）+ ffprobe/ASR/多模态接线（待补）
  *
- * 退出码：0 = 全部断言通过；1 = 有 FAIL。
+ * 退出码：0 = 无失败断言（跳过项单列，不计红）；1 = 有 FAIL。断言与跳过文案内不嵌三态词元。
  */
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -27,7 +27,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '..', '..', '..') // apps/server/scripts -> 仓库根
 
 // ---- 隔离环境：必须在任何 src 模块加载前设置 ----
-import { sweepStaleProbeTempDirs, writeProbePidSentinel } from './probe-lib'
+import { makeChecker, sweepStaleProbeTempDirs, writeProbePidSentinel } from './probe-lib'
 
 const TMP_PREFIX = 'acs-probe-m25-'
 // 清理历史残留（跳过存活并行探针目录，避免并行 --jobs≥2 下嵌套回归子探针与顶层同名探针互删 SQLite 库）
@@ -60,15 +60,10 @@ const canon = (v: unknown): string => JSON.stringify(v)
 async function main(): Promise<void> {
   const { createLogger } = await import('../src/logger')
   const log = createLogger('probe-m25')
-  let failed = 0
-  const check = (cond: boolean, msg: string): void => {
-    if (cond) log.info(`  PASS  ${msg}`)
-    else {
-      failed += 1
-      log.error(`  FAIL  ${msg}`)
-    }
-  }
-  const skip = (msg: string): void => log.info(`  SKIP  ${msg}`)
+  // 三态计数走 probe-lib 唯一实现（本文件早先自写的 skip 助手零调用，已并入统一 API）
+  const checker = makeChecker(log)
+  const check = checker.check
+  const skip = checker.skip
 
   // ---- 隔离库懒初始化（多节共用；首用节自建一次性 project） ----
   type ProbeDb = {
@@ -171,6 +166,9 @@ async function main(): Promise<void> {
       ferr = e instanceof DocParseError && (e as { code?: string }).code === 'bad_format'
     }
     check(ferr, '非 docx/epub 入口调用 → DocParseError(bad_format)')
+    // 头清单缺口逐条显式登记（不新造断言，只让缺口出现在汇总的跳过数里）
+    skip('待补：epubToText 端到端（真实 epub 样本落库往返）')
+    skip('待补：parseDocBuffer 端到端（docx 样本 → 分章产物）')
   }
 
   // ================= content-write：G2 内容覆写常量与错误契约（落库往返补） =================
@@ -234,6 +232,7 @@ async function main(): Promise<void> {
       g3 = err instanceof ContentEditError ? err.code : 'other'
     }
     check(g3 === 'empty_content', '空/空白内容 → empty_content')
+    skip('待补：原子覆写落库往返（并发覆写下的旧文件保留与回滚）')
   }
 
   // ================= graph-layout：G3 确定性力导向布局 =================
@@ -305,6 +304,7 @@ async function main(): Promise<void> {
     check(badSeverity?.divergences.length === 0, '非法 severity 条目丢弃')
     check(parseAuditVerdict('not json at all') === null, '非 JSON → null（宽容降级）')
     check(parseAuditVerdict('{"faithful":"yes","divergences":"nope"}')?.faithful === true, 'faithful 非布尔 + divergences 非数组 → 宽容缺省 true')
+    skip('待补：adapt_audit action 接线（引擎执行路径的入参/出参贯通）')
   }
 
   // ---- text_split mock StepContext（merge/append 节共用：只喂 source 通道）----
@@ -575,6 +575,9 @@ async function main(): Promise<void> {
     check(irRes.ok === true, `image-reverse 模板校验 ok（errors=${JSON.stringify(irRes.errors)}）`)
     check(irRes.template?.steps.map((s) => s.action).join(',') === 'image_analyze,ai_text', '步骤链：analyze→copy（actions 全在 KNOWN_ACTIONS）')
     check(irRes.template?.steps[0]?.gate?.mode === 'required', 'image_analyze 挂 required 反推审阅门控')
+    skip('待补：ffprobe 接线（真实媒体探测入 video_analyze 的时长/帧数）')
+    skip('待补：ASR 接线（转写文本进时间轴契约）')
+    skip('待补：多模态接线（图片分析入 image_analyze 的供应商回包形状）')
   }
 
   const runners: Record<string, () => Promise<void>> = {
@@ -609,16 +612,15 @@ async function main(): Promise<void> {
       await runners[name]!()
     }
   } catch (err) {
-    failed += 1
-    console.error(`\n探针异常终止: ${(err as Error).stack ?? err}`)
+    check(false, `探针异常终止: ${(err as Error).stack ?? err}`)
   } finally {
-    console.log(`\n==== M25 探针结果: ${failed > 0 ? `${failed} 项失败` : '全部通过'} ====`)
+    console.log(`\n==== M25 探针结果: ${checker.passed} 通过 / ${checker.failed} 失败 / ${checker.skipped} 跳过 ====`)
     try {
       rmSync(TMP, { recursive: true, force: true })
     } catch {
       console.log(`临时目录未完全清理（Windows libsql 句柄；下次运行自动清理）: ${TMP}`)
     }
-    process.exitCode = failed > 0 ? 1 : 0
+    process.exitCode = checker.failed > 0 ? 1 : 0
   }
 }
 
