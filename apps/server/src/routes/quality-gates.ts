@@ -15,18 +15,19 @@
  *   GET  /runs/:id/character-consistency      — 读取已落库的一致性结果 + 汇总问题（不调 LLM）
  */
 import { Hono } from 'hono'
-import { and, eq, notInArray } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { db } from '../db/index.js'
 import { pipelineRuns, qualityGates, qualityIssues } from '../db/schema.js'
-import { runAllStages, applicableStagesOf, type GateStatus, type Stage } from '../services/stage-check.js'
+import { runAllStages, applicableStagesOf, STAGE_ORDER, type GateStatus, type Stage } from '../services/stage-check.js'
+import { orderByStage, pruneRetiredStageRows, visibleStagesOf } from '../services/gate-retention.js'
 import { exemptIssue, unexemptIssue } from '../services/gate-eval.js'
 import { runConsistencyEval } from '../services/consistency-eval.js'
 import { HttpError, h, idParam, notFound } from './helpers.js'
 
 export const qualityGatesRoutes = new Hono()
 
-/** 路径参数校验用的合法阶段名。 */
-const VALID_STAGES: Stage[] = ['outline', 'episode', 'scene', 'dialogue', 'final']
+/** 路径参数校验用的合法阶段名：直接取编排层的阶段顺序，不再另写一份清单。 */
+const VALID_STAGES = new Set<Stage>(STAGE_ORDER)
 
 // ─── POST /runs/:id/quality-gates —— 触发全阶段核验 ─────────────────────────
 
@@ -45,34 +46,23 @@ qualityGatesRoutes.post('/runs/:id/quality-gates', h(async (c) => {
   // 只跑本 run 有校验对象的阶段：没有正文就不查内容，没有连续性台账就不查连续性，没有成片
   // 就不查成片核验，否则会写进一批与模板无关的假红/假绿门禁行。
   const stages = await applicableStagesOf(runId, episodeIdx)
+  // 本轮起点必须早于任何检查器执行：清场要靠它把「本轮写出的跨阶段行」与上一轮的遗留行分开，
+  // 晚一步取会把本轮自己写的行也认成遗留行删掉。
+  const runStartedAt = Date.now()
   const gates: GateStatus[] = await runAllStages(runId, episodeIdx, stages)
 
-  // 清掉不适用阶段的旧行：模板改版前跑过全量检查的 run 会留下这些行，其它调用方读到
-  // 会把与本 run 无关的阶段当成当前结论。门禁是状态快照，重算即以本次适用阶段为准。
-  await db
-    .delete(qualityGates)
-    .where(
-      and(
-        eq(qualityGates.runId, runId),
-        eq(qualityGates.episodeIdx, episodeIdx),
-        notInArray(qualityGates.stage, stages),
-      ),
-    )
-  // 问题行的清理范围必须由生命周期决定，不能只按阶段名：跨重跑持久的一致性结论同样不在
-  // 本次适用阶段集合里，只按阶段过滤会把它们一起删掉（只读面板变空，末段复检还会把
-  // 「已评价过的低分」读成「未评价」，连人工豁免的问题对象一起消失）。
-  await db
-    .delete(qualityIssues)
-    .where(
-      and(
-        eq(qualityIssues.runId, runId),
-        eq(qualityIssues.episodeIdx, episodeIdx),
-        eq(qualityIssues.lifecycle, 'measurement'),
-        notInArray(qualityIssues.stage, stages),
-      ),
-    )
+  // 不适用阶段的清场（含「本轮已执行检查器族的跨阶段产出行」保留与闸门重算）见 gate-retention：
+  // 成片质检会把阻断写在别的阶段上，裸按阶段名删会让刚产出的真实阻断在库里和面板上同时消失。
+  const retained = await pruneRetiredStageRows(runId, episodeIdx, stages, runStartedAt)
 
-  return c.json({ gates, applicableStages: stages }, 201)
+  return c.json(
+    {
+      // 阶段序与 applicableStages 同一口径，调用方不必自己再排一次
+      gates: orderByStage([...gates, ...retained]),
+      applicableStages: await visibleStagesOf(runId, episodeIdx),
+    },
+    201,
+  )
 }))
 
 // ─── GET /runs/:id/quality-gates —— 查询该运行的全部闸门 ────────────────────
@@ -96,10 +86,12 @@ qualityGatesRoutes.get('/runs/:id/quality-gates', h(async (c) => {
       ),
     )
 
-  // 阶段集合由服务端统一判定：右栏阶段条只渲染这些阶段，与「运行全部检查」实际执行的阶段一致。
-  const applicableStages = await applicableStagesOf(runId, episodeIdx)
+  // 阶段集合由服务端统一判定：右栏阶段条只渲染这些阶段，与「运行全部检查」实际执行的阶段一致；
+  // 本轮不适用但仍有存活测量行的阶段也在其中（否则那条红没有任何阶段条可挂）。
+  // 闸门列表按同一条流水线顺序回排（库侧查询没有排序子句），只读端点与触发响应给调用方的阶段序一致。
+  const applicableStages = await visibleStagesOf(runId, episodeIdx)
 
-  return c.json({ gates: rows, applicableStages })
+  return c.json({ gates: orderByStage(rows), applicableStages })
 }))
 
 // ─── GET /runs/:id/quality-gates/:stage —— 查询单个阶段的闸门 + 问题 ────────
@@ -108,8 +100,8 @@ qualityGatesRoutes.get('/runs/:id/quality-gates/:stage', h(async (c) => {
   const runId = idParam(c)
   const stage = c.req.param('stage') as Stage
 
-  if (!VALID_STAGES.includes(stage)) {
-    throw new HttpError(400, 'bad_stage', `stage must be one of: ${VALID_STAGES.join(', ')}`)
+  if (!VALID_STAGES.has(stage)) {
+    throw new HttpError(400, 'bad_stage', `stage must be one of: ${[...VALID_STAGES].join(', ')}`)
   }
 
   const rawEpisode = c.req.query('episodeIdx')

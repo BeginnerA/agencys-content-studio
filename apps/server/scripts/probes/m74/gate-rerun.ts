@@ -11,6 +11,9 @@
  *     这些行既要由所属阶段的门禁计入（否则真实阻断两处都不计），又要在重跑时被同一个检查器族
  *     替换掉（否则重复行累积、计数虚高），清理范围还不能裸按阶段名——那会连带清掉同阶段里
  *     别的检查器本轮没跑到的发现。
+ *   - 全量触发收尾要清掉「本次不适用阶段」的遗留行，但删范围不能裸按阶段名：末段质检按检查键把时长/字幕类
+ *     发现写在别的阶段上，本轮刚产出的阻断行若随「该阶段不适用」一起删掉，真实阻断在库里和任何门禁面板上
+ *     都不存在（面板只渲染服务端下发的阶段集合，红点凭空消失比留下一行旧红更坏）。
  *
  * 夹具口径：项目 / 角色 / 分层基准 / 一致性评价 / 门禁触发 / 豁免全部经真实端点写入；
  * 运行记录、出图任务行与「模板改版后遗留的历史阶段行」没有可调用形态，沿用同目录引导文件的直建惯例；
@@ -31,7 +34,7 @@ import {
   newRunOutput,
   newTaskFixture,
 } from './bootstrap'
-import { call, count, rowsOf, test } from './helpers'
+import { call, count, rowsOf, test, type CallResult } from './helpers'
 import { installStubFetch, replyScore, restoreFetch } from './llm-stub'
 
 async function newProject(name: string): Promise<number> {
@@ -108,12 +111,19 @@ async function synthClip(absPath: string, durSec: number): Promise<boolean> {
  * 让 QC 的 duration_vs_timeline 判 failed。该键按阶段分派落在对白阶段行上，
  * 于是末段阶段自身没有阻断行、阻断只存在于别的阶段——跨阶段产出的归属由此可观测。
  */
-async function newQcDriftRun(label: string, declaredSec: number): Promise<{ runId: number; measured: number }> {
+async function newQcDriftRun(
+  label: string,
+  declaredSec: number,
+  opts: { dialogueSubject?: boolean } = {},
+): Promise<{ runId: number; measured: number }> {
   const project = await newProject(`门禁归属项目${label}`)
   const runId = await newRunFixture(project)
   await newRunOutput(project, runId, { kind: 'text', purpose: 'script', name: `归属正文${label}.md` })
   await newRunOutput(project, runId, { kind: 'image', purpose: 'shot_image', name: `归属分镜${label}.png` })
-  await newRunOutput(project, runId, { kind: 'text', purpose: 'subtitle', name: `归属字幕${label}.srt` })
+  // 字幕产物是对白阶段的适用对象：不写它，对白阶段本轮就不该被执行（跨阶段产出吞行场景）
+  if (opts.dialogueSubject !== false) {
+    await newRunOutput(project, runId, { kind: 'text', purpose: 'subtitle', name: `归属字幕${label}.srt` })
+  }
 
   const { absPathOf, relPathOf } = await import('../../../src/services/storage')
   const { probeMediaDuration, resolveFfprobe } = await import('../../../src/services/ffmpeg')
@@ -208,11 +218,12 @@ async function finalGateRow(runId: number): Promise<{ status: string; blockingCo
 }
 
 /** 触发一次全量门禁（重跑走同一端点，不另造调用形态），并断言末段在本次适用阶段内 */
-async function triggerGates(runId: number): Promise<void> {
+async function triggerGates(runId: number): Promise<CallResult> {
   const res = await call('POST', `/runs/${runId}/quality-gates`, { episodeIdx: 0 })
   assert.equal(res.status, 201, `门禁触发应 201，实得 ${res.status} ${res.body}`)
   const applicable: string[] = res.data?.applicableStages ?? []
   assert.ok(applicable.includes('final'), `末段应适用，实得 ${JSON.stringify(applicable)}`)
+  return res
 }
 
 export async function runGateRerun(checker: Checker): Promise<void> {
@@ -482,6 +493,174 @@ export async function runGateRerun(checker: Checker): Promise<void> {
       const gate = await gateRow(drift.runId, 'dialogue')
       assert.equal(gate.status, 'exempt', `重跑后对白门禁保持已豁免，实得 ${JSON.stringify(gate)}`)
     })
+
+    // ── 六、不适用阶段不得吞掉本轮写出的跨阶段产出行（门禁可见性）──────────────
+    // 全量触发后按「阶段不适用」整批删行，末段质检按检查键派发到对白阶段的阻断行会被一起删掉：
+    // 该阶段本轮没执行、门禁行也一起删，于是真实阻断在库里和面板上都不存在。
+    // 清理范围必须由「阶段不适用 ∩ 检查器族本轮没跑」共同决定，聚合行跟着存活行走。
+    const orphan = await newQcDriftRun('吞行', 9, { dialogueSubject: false })
+    const orphanTrigger = await triggerGates(orphan.runId)
+
+    await t('前置：本运行对白阶段不适用（无字幕/配音/审片问题），末段适用', async () => {
+      // 判据取服务端的适用性判定本身：响应里的阶段集合已含「因保留行而可见」的阶段，不能用它自证。
+      const { applicableStagesOf } = await import('../../../src/services/stage-check')
+      const executed = await applicableStagesOf(orphan.runId, 0)
+      assert.ok(!executed.includes('dialogue'), `对白阶段本轮不适用，实得 ${JSON.stringify(executed)}`)
+      assert.ok(executed.includes('final'), `末段阶段适用，实得 ${JSON.stringify(executed)}`)
+    })
+
+    await t('末段质检写在对白阶段的阻断行不被全量触发清掉', async () => {
+      const rows = await measurementRows(orphan.runId, 'dialogue')
+      assert.ok(
+        rows.some((r) => r.checker === 'qc.duration_vs_timeline' && r.severity === 'blocking'),
+        `本轮产出的跨阶段阻断行应存活，实得对白行 ${rows.map((r) => `${r.checker}/${r.severity}`).join(' ') || '无行'}`,
+      )
+    })
+
+    await t('保留行所在阶段的门禁行不被连带删除且计入该阻断', async () => {
+      const gate = await gateRow(orphan.runId, 'dialogue')
+      assert.equal(gate.status, 'fail', `对白门禁计入该阻断，实得 ${JSON.stringify(gate)}`)
+      assert.ok(gate.blockingCount >= 1, `对白门禁阻断计数非零，实得 ${gate.blockingCount}`)
+    })
+
+    await t('存活阶段的门禁随触发响应与只读端点可见（面板据此渲染阶段条）', async () => {
+      const listed: Array<{ stage: string }> = orphanTrigger.data?.gates ?? []
+      assert.ok(
+        listed.some((g) => g.stage === 'dialogue'),
+        `触发响应带出对白阶段门禁行，实得 ${listed.map((g) => g.stage).join('/') || '无'}`,
+      )
+      const read = await call('GET', `/runs/${orphan.runId}/quality-gates`)
+      assert.equal(read.status, 200, `只读端点应 200，实得 ${read.status}`)
+      const readStages: string[] = read.data?.applicableStages ?? []
+      assert.ok(readStages.includes('dialogue'), `只读阶段集合含存活行阶段，实得 ${JSON.stringify(readStages)}`)
+      const readGates: Array<{ stage: string }> = read.data?.gates ?? []
+      assert.ok(readGates.some((g) => g.stage === 'dialogue'), `只读闸门列表带出该阶段，实得 ${readGates.map((g) => g.stage).join('/')}`)
+      // 阶段条被点开时走单阶段端点：闸门行随存活行保留，这里不能判 404。
+      const single = await call('GET', `/runs/${orphan.runId}/quality-gates/dialogue`)
+      assert.equal(single.status, 200, `存活阶段的单阶段端点应 200，实得 ${single.status} ${single.body?.slice(0, 80)}`)
+      const singleIssues: Array<{ checker: string }> = single.data?.issues ?? []
+      assert.ok(
+        singleIssues.some((i) => i.checker === 'qc.duration_vs_timeline'),
+        `单阶段端点带出该阻断，实得 ${singleIssues.map((i) => i.checker).join('/') || '无问题'}`,
+      )
+    })
+
+    await t('对照：对白阶段自有检查器的遗留行仍被清理（保留本轮产出，不放宽清理）', async () => {
+      const { sqlite } = await import('../../../src/db')
+      await sqlite.execute({
+        sql: `INSERT INTO quality_issues (run_id, episode_idx, stage, checker, dimension, severity, check_type, evidence, lifecycle, created_at)
+              VALUES (?, 0, 'dialogue', 'review.findings', 'review.findings', 'blocking', 'deterministic', '{"unresolvedCount":2}', 'measurement', ?)`,
+        args: [orphan.runId, Date.now()],
+      })
+      assert.equal(
+        await count("SELECT COUNT(*) AS n FROM quality_issues WHERE run_id = ? AND checker = 'review.findings'", [orphan.runId]),
+        1,
+        '前置：对白阶段留有一条本轮没执行的检查器阻断行',
+      )
+      await triggerGates(orphan.runId)
+      assert.equal(
+        await count("SELECT COUNT(*) AS n FROM quality_issues WHERE run_id = ? AND checker = 'review.findings'", [orphan.runId]),
+        0,
+        '本轮未执行的检查器族行按原语义清理',
+      )
+      const kept = await rowsOf<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM quality_issues WHERE run_id = ? AND checker = 'qc.duration_vs_timeline'",
+        [orphan.runId],
+      )
+      assert.equal(Number(kept[0]?.n), 1, `本轮产出行既不丢也不累积，实得 ${kept[0]?.n}`)
+      const gate = await gateRow(orphan.runId, 'dialogue')
+      assert.equal(gate.blockingCount, 1, `清掉遗留行后该阶段阻断计数随之回落，实得 ${JSON.stringify(gate)}`)
+    })
+    // ── 七、宽前缀不得把上一轮的行认成本轮产出（孤儿门禁永续显红）──────────────
+    // 末段质检族的声明是宽前缀 'qc.'，于是上一轮对白阶段检查器写出的 qc.subtitle_alignment 行
+    // 也按前缀命中「本轮族」。只按前缀判归属，那个阶段的门禁行就永远删不掉、永远显红，
+    // 而该阶段本轮既没执行也没有新产出。归属还得看写入时刻：本轮起点之后写的行才是本轮产出。
+    // 无漂移夹具（声明=实测）让本轮末段不产出任何对白阶段行，孤儿场景才成立。
+    const legacy = await newQcDriftRun('宽前缀', 2, { dialogueSubject: false })
+    {
+      const { sqlite } = await import('../../../src/db')
+      await sqlite.execute({
+        sql: `INSERT INTO quality_issues (run_id, episode_idx, stage, checker, dimension, severity, check_type, evidence, lifecycle, created_at)
+              VALUES (?, 0, 'dialogue', 'qc.subtitle_alignment', 'qc.subtitle_alignment', 'blocking', 'deterministic', '{"reason":"上一轮遗留的对白阶段阻断"}', 'measurement', ?)`,
+        args: [legacy.runId, Date.now() - 120_000],
+      })
+    }
+    await t('前置：对白阶段本轮不适用，库里只留一条上一轮写下的宽前缀阻断行', async () => {
+      const { applicableStagesOf } = await import('../../../src/services/stage-check')
+      const executed = await applicableStagesOf(legacy.runId, 0)
+      assert.ok(!executed.includes('dialogue'), `对白阶段本轮不适用，实得 ${JSON.stringify(executed)}`)
+      const rows = await measurementRows(legacy.runId, 'dialogue')
+      assert.deepEqual(
+        rows.map((r) => r.checker),
+        ['qc.subtitle_alignment'],
+        `触发前对白阶段只该有那条遗留行，实得 ${rows.map((r) => r.checker).join(' ') || '无行'}`,
+      )
+    })
+
+    const legacyTrigger = await triggerGates(legacy.runId)
+
+    await t('上一轮写下的宽前缀行在本轮触发后被淘汰（不永续占位）', async () => {
+      const left = await count(
+        "SELECT COUNT(*) AS n FROM quality_issues WHERE run_id = ? AND stage = 'dialogue' AND lifecycle = 'measurement'",
+        [legacy.runId],
+      )
+      assert.equal(left, 0, `对白阶段遗留测量行应清零，实得 ${left}`)
+    })
+
+    await t('孤儿阶段的门禁行随清场删除（阶段条不再挂一条无来源的红）', async () => {
+      const gates = await rowsOf<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM quality_gates WHERE run_id = ? AND stage = 'dialogue'",
+        [legacy.runId],
+      )
+      assert.equal(Number(gates[0]?.n), 0, `对白阶段不应再有门禁行，实得 ${gates[0]?.n}`)
+    })
+
+    await t('孤儿阶段不回显进触发响应与只读端点，单阶段端点判 404', async () => {
+      const listed: Array<{ stage: string }> = legacyTrigger.data?.gates ?? []
+      assert.ok(
+        !listed.some((g) => g.stage === 'dialogue'),
+        `触发响应不应带出对白阶段门禁行，实得 ${listed.map((g) => g.stage).join('/')}`,
+      )
+      const read = await call('GET', `/runs/${legacy.runId}/quality-gates`)
+      const readStages: string[] = read.data?.applicableStages ?? []
+      assert.ok(!readStages.includes('dialogue'), `只读阶段集合不应含对白阶段，实得 ${JSON.stringify(readStages)}`)
+      const single = await call('GET', `/runs/${legacy.runId}/quality-gates/dialogue`)
+      assert.equal(single.status, 404, `无存活行的阶段单查仍判 404，实得 ${single.status}`)
+    })
+
+    // 触发响应与只读端点必须给同一阶段序（且都按流水线顺序回排）：右栏阶段条与「运行全部检查」
+    // 的按钮反馈共用一份顺序，否则同一次触发前后阶段条会自己跳序，读者以为门禁状态变了。
+    await t('触发响应与只读端点的阶段序一致', async () => {
+      const { STAGE_ORDER } = await import('../../../src/services/stage-check')
+      const posted: string[] = (legacyTrigger.data?.gates ?? []).map((g: { stage: string }) => g.stage)
+      const read = await call('GET', `/runs/${legacy.runId}/quality-gates`)
+      const got: string[] = (read.data?.gates ?? []).map((g: { stage: string }) => g.stage)
+      assert.ok(posted.length > 0, `触发响应应带回排好的门禁行，实得 ${posted.length} 行`)
+      assert.deepEqual(got, posted, `只读端点阶段序须与触发响应逐位相同，触发 ${posted.join('/')} / 只读 ${got.join('/')}`)
+      const idx = (stage: string): number => (STAGE_ORDER as readonly string[]).indexOf(stage)
+      assert.ok(
+        posted.every((stage, i) => i === 0 || idx(stage) >= idx(posted[i - 1] as string)),
+        `阶段序按流水线顺序递增，实得 ${posted.join('/')}`,
+      )
+    })
+
+    await t('对照：本轮写出的跨阶段行按写入时刻保留（时间判据不误删本轮产出）', async () => {
+      const readAt = () =>
+        rowsOf<{ createdAt: number; severity: string }>(
+          'SELECT created_at AS createdAt, severity FROM quality_issues WHERE run_id = ? AND checker = ?',
+          [orphan.runId, 'qc.duration_vs_timeline'],
+        )
+      const before = await readAt()
+      assert.equal(before.length, 1, `前置：本轮已写出一条跨阶段阻断行，实得 ${before.length}`)
+      const firstAt = Number(before[0]?.createdAt)
+      await triggerGates(orphan.runId)
+      const after = await readAt()
+      assert.equal(after.length, 1, `重跑后该跨阶段行仍存活（不被时间判据删成零行），实得 ${after.length}`)
+      assert.ok(Number(after[0]?.createdAt) >= firstAt, `存活行的写入时刻不倒退（前 ${firstAt} / 后 ${after[0]?.createdAt}）`)
+      const gate = await gateRow(orphan.runId, 'dialogue')
+      assert.ok(gate.blockingCount >= 1, `该阶段门禁仍计入本轮这条阻断，实得 ${gate.blockingCount}`)
+    })
+
   } finally {
     restoreFetch()
   }

@@ -7,7 +7,7 @@
  * 各领域的检查结果翻译成共享的问题形状。
  */
 
-import type { QcReport, QcCheck } from './qc/types.js'
+import type { QcReport, QcCheck, QcCheckKey } from './qc/types.js'
 import type { DeliveryCert, CertCheck } from './delivery-cert/types.js'
 import { scoreQuality } from './eval-quality.js'
 import type { QualityIssueInput, Stage } from './stage-check.js'
@@ -16,7 +16,11 @@ import type { QualityIssueInput, Stage } from './stage-check.js'
 // 对话阶段的检查都与时间轴 / 时长 / 字幕相关；
 // 其余一律归入 final 阶段。
 
-const DIALOGUE_QC_KEYS: ReadonlySet<string> = new Set([
+/**
+ * 时间轴/时长/字幕类检查键归对白阶段，其余归末段。清单类型钉在 QC 的检查键目录上：
+ * 改名或增删键时这里编译期就断，不会出现「质检改了键名、阶段分派静默落到末段」的漂移。
+ */
+const DIALOGUE_QC_KEYS: ReadonlySet<QcCheckKey> = new Set<QcCheckKey>([
   'duration_vs_timeline',
   'timeline_source',
   'shot_duration_applied',
@@ -24,7 +28,7 @@ const DIALOGUE_QC_KEYS: ReadonlySet<string> = new Set([
   'rework_receipt_consistency',
 ])
 
-function qcKeyToStage(key: string): Stage {
+function qcKeyToStage(key: QcCheckKey): Stage {
   return DIALOGUE_QC_KEYS.has(key) ? 'dialogue' : 'final'
 }
 

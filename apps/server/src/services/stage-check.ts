@@ -26,6 +26,7 @@ import {
   reviewFindings,
 } from '../db/schema.js'
 import { reevaluateGate } from './gate-eval.js'
+import { familiesWrittenBy, familyOwnsChecker } from './checker-family.js'
 
 // ─── 共享类型定义 ────────────────────────────────────────────────────────────
 // 这些类型被适配层与闸门评估服务导入，
@@ -541,8 +542,8 @@ const CHECKERS: StageChecker[] = [
 
 // ─── 编排函数 ────────────────────────────────────────────────────────────────
 
-/** 顺序迭代时使用的阶段顺序。 */
-const STAGE_ORDER: Stage[] = ['outline', 'episode', 'scene', 'dialogue', 'final']
+/** 顺序迭代时使用的阶段顺序（也是对外回显阶段集合的排序口径）。 */
+export const STAGE_ORDER: Stage[] = ['outline', 'episode', 'scene', 'dialogue', 'final']
 
 // ─── 阶段适用性 ──────────────────────────────────────────────────────────────
 // 判定与 checker 读同一批数据：本 run 自有的产物资产、本集的连续性台账、本 run 的审片问题。
@@ -656,6 +657,11 @@ export async function applicableStagesOf(
   return stages
 }
 
+/** 给定阶段集合本轮会写出的检查器族前缀（归属判定与阶段执行的清理共用同一份实现）。 */
+export function checkerFamiliesOf(stages: readonly Stage[]): string[] {
+  return familiesWrittenBy(CHECKERS, stages)
+}
+
 /**
  * 对一个 run 与一集按顺序执行给定阶段（默认执行全部五个）。
  * 知道哪些阶段存在可校验对象的调用方（见 applicableStagesOf）
@@ -702,8 +708,8 @@ export async function runStage(
   // 清理与门禁重算的范围必须跟着这些行走，否则旧行随重跑叠加、新行没有阶段门禁计它。
   const touchedStages = new Set<Stage>([stage, ...allIssues.map((i) => i.stage)])
   // 本轮只替换自己检查器族写过的行：同阶段里别族（其它阶段注册检查器的产出）一律保留。
-  const families = stageCheckers.flatMap((c) => c.emits ?? [c.name])
-  const ownedByThisRun = (checkerName: string): boolean => families.some((f) => checkerName.startsWith(f))
+  const families = familiesWrittenBy(CHECKERS, [stage])
+  const ownedByThisRun = (checkerName: string): boolean => familyOwnsChecker(families, checkerName)
 
   // 2. 人工豁免是对「这条检查项在这个对象上」的裁定，不是某一行记录上的标记。重跑会给同一问题
   //    分配新行号，所以先按问题身份（检查器 + 维度 + 定位对象）把裁定取回、重建后再接回去，否则
