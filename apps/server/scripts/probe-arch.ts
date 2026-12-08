@@ -52,6 +52,8 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { basename, join, relative } from 'node:path'
 import { REPO_ROOT, isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
+// 词法扫描件在独立模块里：本入口顶层就启动 main（副作用），复用方只能引 scripts/lex-source.ts。
+import { lexSource } from './lex-source'
 
 // 桥接真实 templates（只读）：templateFlags 经 env 的 WORKSPACE_DIR 解析模板路径，
 // 隔离环境若不桥接，出厂 YAML 全部「不存在」→ conversationOnly 恒 false，归属规则会 vacuously 绿。
@@ -134,110 +136,6 @@ function qualityIssueClearScopes(code: string): string[] {
     scopes.push(code.slice(match.index, end + 1))
   }
   return scopes
-}
-
-/** 字符串字面量 token：start = 开引号在源文件中的偏移（用于换算真实行号），content = 引号内原文 */
-interface StringToken { start: number; content: string }
-
-/** 出现在这些关键字之后的 `/` 是正则字面量开头，而不是除号 */
-const REGEX_PREFIX_KEYWORDS = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'case', 'do', 'else', 'yield', 'await', 'void', 'delete', 'throw', 'new'])
-
-/**
- * 轻量词法扫描（非完整 parser，只区分代码 / 注释 / 字符串 / 模板字符串 / 正则字面量）：
- * - 注释在返回的 code 视图里原位替换为空格（保留换行），注释文本不参与匹配、行号不漂移；
- * - 字符串与模板字符串整体提取为 token，字符串内部嵌套的引号不会被误当作新的字符串边界；
- * - 正则字面量整体跳过（按前一显著字符区分正则与除号），正则里的引号不会破坏字符串边界；
- * - 模板字符串的 ${} 插值按花括号深度回到代码态处理，支持嵌套模板。
- * code 视图与源文件等长、换行位置一致，token.start 可直接换算源文件行号。
- */
-function lexSource(src: string): { code: string; strings: StringToken[] } {
-  const out = src.split('')
-  const strings: StringToken[] = []
-  type Mode = 'code' | 'line-comment' | 'block-comment' | 'sq' | 'dq' | 'tpl' | 'regex'
-  let mode: Mode = 'code'
-  let tokenStart = 0
-  let prev = '' // 代码态最后一个显著字符；'x' 代表「刚结束一个字面量」（其后只能是除号）
-  const tplBraces: number[] = [] // 模板字符串 ${} 插值的花括号深度栈
-  let inClass = false // 正则 [...] 字符类内部（类内的 / 不结束正则）
-  const blank = (i: number): void => {
-    if (src[i] !== '\n' && src[i] !== '\r') out[i] = ' '
-  }
-  // 前一显著字符是表达式前缀（或行首/关键字）时，`/` 开启正则；否则视为除号
-  const regexAllowed = (i: number): boolean => {
-    if (prev === '') return true
-    if (/[=(,:[!&|?{};+\-*%<>~^]/.test(prev)) return true
-    let j = i - 1
-    while (j >= 0 && /\s/.test(out[j]!)) j--
-    const end = j + 1
-    while (j >= 0 && /[A-Za-z0-9_$]/.test(out[j]!)) j--
-    return REGEX_PREFIX_KEYWORDS.has(out.slice(j + 1, end).join(''))
-  }
-  for (let i = 0; i < src.length; i++) {
-    const c = src[i]!
-    const next = src[i + 1]
-    switch (mode) {
-      case 'line-comment':
-        blank(i)
-        if (c === '\n') mode = 'code'
-        break
-      case 'block-comment':
-        blank(i)
-        if (c === '*' && next === '/') { blank(i + 1); i++; mode = 'code' }
-        break
-      case 'sq':
-      case 'dq': {
-        const q = mode === 'sq' ? "'" : '"'
-        if (c === '\\') { i++; break } // 转义：下一字符原样保留
-        if (c === q || c === '\n') {
-          // 闭引号正常结束；遇换行视为未终结字符串，就地结算（换行保留在代码视图）
-          strings.push({ start: tokenStart, content: src.slice(tokenStart + 1, i) })
-          mode = 'code'
-          prev = 'x'
-        }
-        break
-      }
-      case 'tpl':
-        if (c === '\\') { i++; break }
-        if (c === '`') {
-          strings.push({ start: tokenStart, content: src.slice(tokenStart + 1, i) })
-          mode = 'code'
-          prev = 'x'
-        } else if (c === '$' && next === '{') {
-          tplBraces.push(0)
-          i++
-          mode = 'code'
-          prev = '{'
-        }
-        break
-      case 'regex':
-        if (c === '\\') { i++; break }
-        if (c === '[') inClass = true
-        else if (c === ']') inClass = false
-        else if (c === '/' && !inClass) {
-          while (i + 1 < src.length && /[a-z]/.test(src[i + 1]!)) i++ // 跳过 g/i/m 等标志位
-          mode = 'code'
-          prev = 'x'
-        } else if (c === '\n') mode = 'code' // 未终结正则（合法代码不会出现）：按除号退场
-        break
-      case 'code':
-        if (c === '/' && next === '/') { blank(i); blank(i + 1); i++; mode = 'line-comment'; break }
-        if (c === '/' && next === '*') { blank(i); blank(i + 1); i++; mode = 'block-comment'; break }
-        if (c === '/' && regexAllowed(i)) { mode = 'regex'; inClass = false; break }
-        if (c === "'" || c === '"') { tokenStart = i; mode = c === "'" ? 'sq' : 'dq'; break }
-        if (c === '`') { tokenStart = i; mode = 'tpl'; break }
-        if (tplBraces.length > 0) {
-          const top = tplBraces.length - 1
-          if (c === '{') tplBraces[top] = tplBraces[top]! + 1
-          else if (c === '}') {
-            if (tplBraces[top] === 0) { tplBraces.pop(); mode = 'tpl'; break } // 插值结束，回到模板态
-            tplBraces[top] = tplBraces[top]! - 1
-          }
-        }
-        if (!/\s/.test(c)) prev = c
-        break
-    }
-  }
-  return { code: out.join(''), strings }
 }
 
 /** 命中产品链目录的 specifier：services/creation 本身或其子路径；services/creation-chat 不命中 */

@@ -47,6 +47,7 @@ async function main(): Promise<void> {
   const { app } = await import('../src/app')
   const { preflightNode, previewCanvasRun, startCanvasNodeRun, recoverCanvasTasks } = await import('../src/services/creation/gen')
   const { runCanvasNodes } = await import('../src/services/creation/ops')
+  const { checkBudget } = await import('../src/services/budget')
 
   const log = createLogger('probe-m66')
   const checker: Checker = makeChecker(log)
@@ -275,6 +276,23 @@ async function main(): Promise<void> {
     const taskCount = async (): Promise<number> =>
       Number((await db.select({ id: genTasks.id }).from(genTasks).where(eq(genTasks.canvasNodeId, N.id))).length)
 
+    // 预算判定两头都取自产品真源，探针不抄「预算」二字：
+    //   · 机器码位 = checkBudget 返回的 code（runs / 批 / 编排链走 BudgetBlockedError 带 code，画布链只透传 message）；
+    //   · 行形态 = 产品把 message 加工进 problems 时加的前缀，在一次必然超限的预检上现算（armBudgetMark）。
+    // 于是：改拦截文案不再假绿/假红，漏透传或改机器码仍然判红。
+    const budgetHit = async (estTotal: number | null, variants = 1): Promise<{ code: string; message: string } | null> =>
+      await checkBudget({ projectId: PID, estimatedCost: (estTotal ?? 0) * variants })
+    let budgetMark = ''
+    const armBudgetMark = (problems: string[], hit: { message: string } | null): void => {
+      if (!hit) return // 同源未命中（预算放行）→不装填，由下一条首缀长度断言判红
+      const line = problems.find((p) => p.includes(hit.message))
+      if (line) budgetMark = line.slice(0, line.indexOf(hit.message))
+    }
+    const budgetLines = (problems: string[]): string[] => {
+      if (!budgetMark) throw new Error('预算行首缀尚未装填：需先在一次必然超限的 preflightNode 结果上调用 armBudgetMark')
+      return problems.filter((p) => p.includes(budgetMark))
+    }
+
     // 单价：5 元/张（全局 pricing 兜底：{ image: { 'probe-img:m1': { image: 5 } } }）
     await setSetting('pricing', { image: { 'probe-img:m1': { image: 5 } } })
     const est = await previewCanvasRun(canvasRow, [N.id])
@@ -283,24 +301,31 @@ async function main(): Promise<void> {
     // 预算 3 元 → 单节点（5 元）超限：run 400 + preflight problem + 预估标记 blocked，且不建任务
     await setSetting('budgets', { projects: { [String(PID)]: { total: 3 } } })
     const pf = await preflightNode(N.id)
-    check(pf.problems.some((p) => p.includes('预算')) === true, '预算超限：preflightNode problems 含预算拦截')
+    const hitOver = await budgetHit(pf.estimate.total)
+    check(hitOver?.code === 'budget_total_exceeded', `预算超限命中机器码 budget_total_exceeded（实得 ${hitOver?.code ?? '同源未命中'}）`)
+    armBudgetMark(pf.problems, hitOver)
+    check(budgetMark.length >= 2, `预算行首缀由产品侧现算装填（实得 ${JSON.stringify(budgetMark)}；空或过短＝message 没透传进 problems）`)
+    check(budgetLines(pf.problems).length === 1, '预算超限：preflightNode problems 恰有一条预算行（判定不吃文案字面量）')
     const runRes = await jreq('POST', `/api/v1/nodes/${N.id}/run`, {})
-    check(runRes.status === 400 && String(runRes.body?.error?.message ?? '').includes('预算'), '预算超限：单节点 run → 400 附预算文案')
+    check(runRes.status === 400 && budgetLines([String(runRes.body?.error?.message ?? '')]).length === 1, '预算超限：单节点 run → 400 附同一预算行')
     check((await taskCount()) === 0, '预算超限：零任务入队（未建任务即未计费）')
     const pv = await preview()
-    check(pv.nodes[0].ready === false && pv.nodes[0].problems.some((p: string) => p.includes('预算')) === true, '预算超限：run-preview 标记未就绪 + 原因')
+    check(pv.nodes[0].ready === false && budgetLines(pv.nodes[0].problems).length === 1, '预算超限：run-preview 标记未就绪 + 原因')
     check(pv.total.blocked >= 1 && pv.total.amount === 5, '预算超限：预估仍展示金额（blocked 计数含该节点）')
 
     // variants 放大：预算 12（单发 5 通过 / 3 连发 15 超限）
     await setSetting('budgets', { projects: { [String(PID)]: { total: 12 } } })
-    check((await preflightNode(N.id)).problems.some((p) => p.includes('预算')) === false, '预算 12：单发（5 元）放行')
-    check((await preflightNode(N.id, 2)).problems.some((p) => p.includes('预算')) === false, '预算 12：×2（10 元）放行')
+    const pf12 = await preflightNode(N.id)
+    check((await budgetHit(pf12.estimate.total)) === null && budgetLines(pf12.problems).length === 0, '预算 12：单发（5 元）放行（同源未命中，问题集无预算行）')
+    const pf12x2 = await preflightNode(N.id, 2)
+    check((await budgetHit(pf12x2.estimate.total, 2)) === null && budgetLines(pf12x2.problems).length === 0, '预算 12：×2（10 元）放行（同源未命中，问题集无预算行）')
     const pf4 = await preflightNode(N.id, 3)
-    check(pf4.problems.some((p) => p.includes('预算')) === true, '预算 12：×3（15 元）拦截（按 variants 放大预计成本）')
+    check((await budgetHit(pf4.estimate.total, 3))?.code === 'budget_total_exceeded' && budgetLines(pf4.problems).length === 1, '预算 12：×3（15 元）拦截（按 variants 放大预计成本，机器码同源）')
 
     // 已花费计入：预算 20、已花 18 + 本次 5 → 拦截（与其余付费入口同源 spend 查询）
     await setSetting('budgets', { projects: { [String(PID)]: { total: 20 } } })
-    check((await preflightNode(N.id)).problems.some((p) => p.includes('预算')) === false, '预算 20：已花 0 + 本次 5 放行')
+    const pfFresh = await preflightNode(N.id)
+    check((await budgetHit(pfFresh.estimate.total)) === null && budgetLines(pfFresh.problems).length === 0, '预算 20：已花 0 + 本次 5 放行（同源未命中，问题集无预算行）')
     await db.insert(usageRecords).values({
       projectId: PID,
       runId: null,
@@ -318,15 +343,17 @@ async function main(): Promise<void> {
       meta: '{}',
       createdAt: T0,
     })
-    check((await preflightNode(N.id)).problems.some((p) => p.includes('预算')) === true, '预算 20：已花 18 + 本次 5 → 拦截（spend 感知）')
+    const pfSpent = await preflightNode(N.id)
+    const hitSpent = await budgetHit(pfSpent.estimate.total)
+    check(hitSpent?.code === 'budget_total_exceeded' && budgetLines(pfSpent.problems).length === 1, '预算 20：已花 18 + 本次 5 → 拦截（spend 感知，机器码同源）')
     const batch = await runCanvasNodes(canvasRow, { nodeIds: [N.id] })
-    check(batch.started.length === 0 && batch.skipped.some((s) => s.problems.join('').includes('预算')), '预算超限：批量执行 skipped 附预算原因')
+    check(batch.started.length === 0 && batch.skipped.some((s) => budgetLines(s.problems).length === 1), '预算超限：批量执行 skipped 附同一预算行（未就绪前缀拆分后仍同形）')
 
     // 未计价节点按 knownCost 口径放行（与创作会话一致：无法预估 ≠ 拒绝执行）
     await setSetting('budgets', { projects: { [String(PID)]: { total: 1 } } })
     const L = await mkNode(C, { genKind: 'llm', prompt: 'UNPRICED-LLM' })
     const pfL = await preflightNode(L.id)
-    check(pfL.problems.some((p) => p.includes('预算')) === false, '未计价节点（llm tokens 不可预知）：预算闸按 knownCost 放行')
+    check(budgetLines(pfL.problems).length === 0, '未计价节点（llm tokens 不可预知）：预算闸按 knownCost 放行（问题集无预算行）')
 
     await db.delete(settings).where(inArray(settings.key, ['pricing', 'budgets']))
     await db.delete(usageRecords).where(eq(usageRecords.projectId, PID))

@@ -26,6 +26,7 @@ import {
   type SubProbeRun,
 } from '../../probe-lib'
 import { scanFloorViolations } from '../../scan-floor'
+import { lexSource } from '../../lex-source'
 
 // 本节全部被检对象都在服务端脚本目录与仓库根的装配声明文件里，路径在本文件重算，不依赖入口常量。
 const SERVER_SCRIPTS = join(REPO_ROOT, 'apps', 'server', 'scripts')
@@ -228,10 +229,11 @@ export async function runGateAssembly(checker: Checker): Promise<void> {
 
   // 运行态三态契约：前置缺失必须显式成行，既不得伪装成通过，也不得改由退出码表达。
   // 冒充形态由全量枚举判定（含 probes/ 子目录），不吃写死的文件清单——写死清单时新增一处冒充会静默落在闸外。
-  // 判定只看代码行：注释与文档串里引用旧写法是「说明」不是「冒充」；排除按整行注释形态判定，与匹配式的单行范围同口径。
+  // 判定先过词法扫描取代码视图（注释原位抹成空格、换行保留）：早先按「整行是否为注释形态」排除，
+  // 行尾注释会被误判成冒充点（`check(true, '字体缺失') // 早期写法 check(true, '已跳过')` 这类说明文字），
+  // 反过来把不带星号前缀的多行块注释里的旧写法也当成代码。词法视图两种都判绿，且真代码行仍判红。
   const FAKE_PASS_FORM = /check\(\s*true\s*,[^\n]*(跳过|SKIP)/
-  const isDocLine = (line: string): boolean => /^\s*(?:\/\/|\/?\*)/.test(line)
-  const fakePassHit = (src: string): boolean => src.split(/\r?\n/).some((line) => !isDocLine(line) && FAKE_PASS_FORM.test(line))
+  const fakePassHit = (src: string): boolean => FAKE_PASS_FORM.test(lexSource(src).code)
   const scriptTsFiles = walkTs(SERVER_SCRIPTS, [])
   const stillFakePass = scriptTsFiles
     .filter((abs) => fakePassHit(readFileSync(abs, 'utf8')))
@@ -240,8 +242,12 @@ export async function runGateAssembly(checker: Checker): Promise<void> {
   // 枚举面空转（判定式被改坏、目录解析为空）同样表现为「零命中即绿」，故喂合成源正反各验一次判定本身。
   // 合成串按片段拼接：本文件也在被枚举的脚本面里，写成整行字面量会让闸把自己这一行当成冒充点。
   const synthFakeLine = ['check(', 'true, ', "'字体缺失，已跳过')"].join('')
-  const synthDocLine = ['   * 早期写法 check(', 'true, ', "'前置缺失，已跳过'", ') 已废弃'].join('')
-  check(fakePassHit(synthFakeLine) && !fakePassHit(synthDocLine), '假通过判定对代码行判红、对文档串行判绿（枚举非空转）')
+  const synthDocBlock = ['/*', ' * 早期写法 check(', 'true, ', "'前置缺失，已跳过'", ') 已废弃', '*/'].join('\n')
+  const synthTrailingComment = ['const legacy = 1; // 早期写法 check(', 'true, ', "'前置缺失，已跳过')"].join('')
+  check(
+    fakePassHit(synthFakeLine) && !fakePassHit(synthDocBlock) && !fakePassHit(synthTrailingComment),
+    '假通过判定吃代码视图：真代码行判红、整段文档串与行尾注释判绿（枚举非空转，且不被注释骗过）',
+  )
   const m3Src = readFileSync(join(SERVER_SCRIPTS, 'probe-m3.ts'), 'utf8')
   check(!/skipReason\s*\?\s*2/.test(m3Src), '前序探针不再用退出码表达跳过（旧三元退出码形态不得重现）')
   check(readFileSync(join(SERVER_SCRIPTS, 'validate-templates.ts'), 'utf8').includes('GATE1='), '模板门禁闸一打印机器可读判定行（生效与跳过可被上游解析，不再只有一行人读提示）')

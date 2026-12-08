@@ -5,12 +5,12 @@
  * 隔离策略：CSTUDIO_ROOT / CSTUDIO_DATA / CSTUDIO_WORKSPACE 指向一次性临时目录
  * （独立 studio.db + workspace），不触碰开发库（同 probe-m3）。
  *
- * section（默认 all = 全部；本探针无模型/网络依赖，无 SKIP 路径）：
+ * section（默认 all = 全部；本探针无模型/网络依赖，无 SKIP 路径；统计端点一律走 app.request 内存 HTTP）：
  *   migrate  空库 migrate 自动建 batches/usage_records/publications 三表 + 8 索引 + runs/assets 增列
  *   usage    定价四级匹配（provider:model → provider:* → provider → model）+ 快照语义 + 聚合口径
  *   batch    批次实弹：两阶段校验零落库 / 串行槽位 / gate 挂起不推进 / partial_failed / cancelBatch / recover 过滤
  *   export   buildRunExport 实弹：zip 解包自校验（manifest / role 目录 / 重名 -1 / 勾选 / 错误分支）
- *   stats    buildOverview 逐项与 SQL 直查核对（runs/cost/assets/activity/publications）
+ *   stats    buildOverview 逐项与 SQL 直查核对（runs/cost/assets/activity/publications）+ cost-breakdown 路由契约（app.request 内存 HTTP：分组键口径 / 三维总账与明细求和 / 时间窗收窄 / 空集形状）
  *
  * 退出码：0 = 全部断言通过；1 = 有 FAIL。
  */
@@ -628,6 +628,116 @@ async function main(): Promise<void> {
     const qRuns = (await sqlite.execute(`SELECT COUNT(*) AS n FROM pipeline_runs WHERE project_id = ${pid}`)).rows[0] as unknown as { n: number }
     const qCost = (await sqlite.execute(`SELECT COALESCE(SUM(cost),0) AS c FROM usage_records WHERE project_id = ${pid}`)).rows[0] as unknown as { c: number }
     check(Number(qRuns.n) === ov.runs.total && near(Number(qCost.c), ov.cost.total), `SQL 直查核对（runs=${qRuns.n} cost=${qCost.c}）`)
+
+    // ---------- GET /stats/cost-breakdown：跨项目成本分解的路由契约 ----------
+    // 走 app.request 内存 HTTP（零网络，同 probe-m13/m14 形态），断的是路由真实响应而不是服务层返回。
+    // 自造用量行放在独立时间窗 [tb, tb+1] 内：全库聚合口径会吃进同库其它 section 的用量行，
+    // 因此精确键集合只在这段窗口里断言；跨维度总账一致/求和对 SQL 直查的核对同样按窗口取。
+    const tb = t + 3 * 86_400_000
+    const pidB = (
+      await db
+        .insert(projects)
+        .values({ name: 'M4 成本分解探针', genre: 'other', templateKey: 'probe-m4-plain', settings: '{}', tags: '[]', createdAt: tb, updatedAt: tb })
+        .returning()
+    )[0]!.id
+    await db.insert(usageRecords).values([
+      { projectId: pidB, kind: 'video', provider: 'dashscope', model: 'wan2.6', quantity: 5, unit: 'second', unitPrice: 0.6, cost: 3, currency: 'CNY', meta: '{}', createdAt: tb },
+      { projectId: pidB, kind: 'llm', provider: 'dashscope', model: 'qwen-plus', quantity: 1000, unit: 'tokens_in', unitPrice: 0.0008, cost: 0.8, currency: 'CNY', meta: '{}', createdAt: tb },
+      { projectId: pid, kind: 'image', provider: null, model: null, quantity: 2, unit: 'image', unitPrice: 0.5, cost: 1, currency: 'CNY', meta: '{}', createdAt: tb },
+      { projectId: pid, kind: 'music', provider: 'minimax', model: null, quantity: 30, unit: 'second', unitPrice: null, cost: null, currency: 'CNY', meta: '{}', createdAt: tb + 1 },
+    ])
+    // 块首自证：夹具窗口 [tb, tb+1] 内的行数与未计价行数必须正好是上面这四行。
+    // 没有这条，后面的「精确键集合」判红就分不清是被测聚合口径错，还是窗口被别的写入污染、夹具本身没落下去。
+    const winRow = (
+      await sqlite.execute(
+        `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN cost IS NULL THEN 1 ELSE 0 END),0) AS u FROM usage_records WHERE created_at >= ${tb} AND created_at <= ${tb + 1}`,
+      )
+    ).rows[0] as unknown as { n: number; u: number }
+    check(
+      Number(winRow.n) === 4 && Number(winRow.u) === 1,
+      `夹具自证：窗口内用量行 ${winRow.n} 条、其中未计价 ${winRow.u} 条（预期 4 / 1），窗口外的行不参与本块的键集合断言`,
+    )
+
+    const { app } = await import('../src/app')
+    const greq = async (path: string): Promise<{ status: number; body: any }> => {
+      const res = await app.request(`/api/v1${path}`)
+      let json: any = null
+      try {
+        json = await res.json()
+      } catch {
+        /* 非 JSON 响应 */
+      }
+      return { status: res.status, body: json }
+    }
+    const dimKeys = (dim: any): string[] => (dim?.items ?? []).map((it: any) => String(it.key)).sort()
+    const dimSum = (dim: any, field: string): number => (dim?.items ?? []).reduce((s: number, it: any) => s + Number(it[field]), 0)
+
+    const shape = await greq('/stats/cost-breakdown')
+    check(
+      shape.status === 200 && ['byProviderModel', 'byProject', 'byKind', 'totals'].every((k) => k in (shape.body ?? {})),
+      `cost-breakdown 200 且四键齐全（实得 ${Object.keys(shape.body ?? {}).join(' / ') || '非 JSON'}）`,
+    )
+
+    const win = await greq(`/stats/cost-breakdown?from=${tb}&to=${tb + 1}`)
+    const byPm = win.body.byProviderModel
+    const byProj = win.body.byProject
+    const byKind = win.body.byKind
+    check(
+      dimKeys(byPm).join('|') === ':|dashscope:qwen-plus|dashscope:wan2.6|minimax:',
+      `provider_model 维度键 = provider 冒号 model 拼接，缺失侧留空段（实得 ${dimKeys(byPm).join(' | ')}）`,
+    )
+    check(
+      dimKeys(byProj).join('|') === [pid, pidB].map(String).sort().join('|') && dimKeys(byKind).join('|') === 'image|llm|music|video',
+      `project 维度按项目分列（${dimKeys(byProj).join('|')}）、kind 维度按用途分列（${dimKeys(byKind).join('|')}）＝跨项目同表聚合`,
+    )
+    const unpricedItem = (byPm?.items ?? []).find((it: any) => it.key === 'minimax:')
+    check(
+      unpricedItem != null && unpricedItem.quantity === 30 && unpricedItem.cost === 0 && unpricedItem.unpriced === 1 && unpricedItem.count === 1,
+      `未计价行（cost 为 NULL）计 quantity 与 unpriced、不计 cost（实得 ${JSON.stringify(unpricedItem ?? null)}）`,
+    )
+    check(
+      byPm.totals.quantity === byProj.totals.quantity &&
+        byProj.totals.quantity === byKind.totals.quantity &&
+        near(byPm.totals.cost, byProj.totals.cost) &&
+        near(byProj.totals.cost, byKind.totals.cost) &&
+        byPm.totals.unpriced === byKind.totals.unpriced,
+      `三个分组维度的总账相等（quantity=${byPm.totals.quantity} cost=${byPm.totals.cost} unpriced=${byPm.totals.unpriced}）`,
+    )
+    check(
+      ['quantity', 'cost', 'unpriced'].every((f) => [byPm, byProj, byKind].every((d) => near(dimSum(d, f), Number(d.totals[f])))),
+      `每维度 items 逐项求和 === 该维度 totals（分组明细与总账无漏计，cost 求和 ${dimSum(byPm, 'cost')}）`,
+    )
+    check(
+      win.body.totals.quantity === byPm.totals.quantity &&
+        near(Number(win.body.totals.cost), Number(byPm.totals.cost)) &&
+        win.body.totals.unpriced === byPm.totals.unpriced,
+      `响应顶层 totals 即 provider_model 维度总账（${JSON.stringify(win.body.totals)}）`,
+    )
+    const qWin = (
+      await sqlite.execute(
+        `SELECT COALESCE(SUM(cost),0) AS c, COALESCE(SUM(quantity),0) AS q, SUM(CASE WHEN cost IS NULL THEN 1 ELSE 0 END) AS u ` +
+          `FROM usage_records WHERE created_at BETWEEN ${tb} AND ${tb + 1}`,
+      )
+    ).rows[0] as unknown as { c: number; q: number; u: number }
+    check(
+      near(Number(qWin.c), Number(byPm.totals.cost)) && Number(qWin.q) === byPm.totals.quantity && Number(qWin.u) === byPm.totals.unpriced,
+      `窗口总账与 SQL 直查对齐（sql cost=${qWin.c} quantity=${qWin.q} unpriced=${qWin.u}）`,
+    )
+
+    const one = await greq(`/stats/cost-breakdown?from=${tb + 1}&to=${tb + 1}`)
+    check(
+      dimKeys(one.body.byKind).join('|') === 'music' &&
+        one.body.byKind.totals.quantity === 30 &&
+        near(Number(one.body.byKind.totals.cost), 0) &&
+        one.body.byKind.totals.unpriced === 1,
+      `from/to 窗口收窄生效：只命中窗内那一行（kind=${dimKeys(one.body.byKind).join('|') || '无'} quantity=${one.body.byKind.totals.quantity}）`,
+    )
+    const empty = await greq(`/stats/cost-breakdown?from=${tb + 2}&to=${tb + 3}`)
+    check(
+      ['byProviderModel', 'byProject', 'byKind'].every((k) => Array.isArray(empty.body[k]?.items) && empty.body[k].items.length === 0) &&
+        ['quantity', 'cost', 'unpriced'].every((f) => Number(empty.body.totals?.[f]) === 0),
+      `空窗口形状：items 为空数组 + totals 三项补零（${JSON.stringify(empty.body.totals ?? null)}）`,
+    )
   }
 
   // ================= 分发 =================
