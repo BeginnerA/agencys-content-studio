@@ -41,7 +41,11 @@ export function serializeTemplate(tpl: Template, opts?: SerializeOptions): strin
     o['kind'] = d.kind
     o['required'] = d.required
     if (d.accept !== undefined) o['accept'] = [...d.accept]
+    if (d.options !== undefined) o['options'] = [...d.options]
+    if (d.option_labels !== undefined) o['option_labels'] = [...d.option_labels]
     if (d.default !== undefined) o['default'] = d.default
+    if (d.visible_when !== undefined) o['visible_when'] = d.visible_when
+    if (d.auto !== undefined) o['auto'] = d.auto
     return o
   })
   if (tpl.defaults !== undefined && Object.keys(tpl.defaults).length > 0) doc['defaults'] = tpl.defaults

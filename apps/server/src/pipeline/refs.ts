@@ -1,8 +1,8 @@
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../db'
 import { assets, pipelineSteps } from '../db/schema'
-import type { Template } from './types'
-import { RefResolveError, isValidDateInput } from './types'
+import type { Template, TemplateInputDef } from './types'
+import { RefResolveError, DATE_INPUT_RE, isValidDateInput } from './types'
 import { isContinuityPurpose } from '../services/continuity/reserved'
 
 /**
@@ -268,10 +268,39 @@ export function applyInputDefaults(tpl: Template, input: Record<string, unknown>
   }
 }
 
-/** 校验启动输入满足模板 inputs 声明（run 启动前调用，抛错含模板约束） */
+/** 启动自动取值：仅用户未填时生效（显式值优先）。date_compact 取 publish_date，缺省取当天 */
+export function applyAutoInputs(tpl: Template, input: Record<string, unknown>, now?: Date): void {
+  const d = now ?? new Date()
+  const compactToday = Number(`${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`)
+  for (const def of tpl.inputs) {
+    if (!def.auto) continue
+    const v = input[def.key]
+    if (!(v === undefined || v === null || v === '')) continue
+    if (def.auto === 'timestamp') {
+      input[def.key] = Math.floor(d.getTime() / 1000)
+      continue
+    }
+    const pd = input['publish_date']
+    input[def.key] = typeof pd === 'string' && DATE_INPUT_RE.test(pd) ? Number(pd.replace(/-/g, '')) : compactToday
+  }
+}
+
+/** 输入可见性：visible_when 缺省 = 可见（表达式合法性与引用键由加载期保证） */
+export function inputVisible(def: TemplateInputDef, input: Record<string, unknown>): boolean {
+  if (!def.visible_when) return true
+  return evalWhenOp(parseWhenExpr(def.visible_when), { runInput: input, stepOutputs: new Map() })
+}
+
+/** 校验启动输入满足模板 inputs 声明（run 启动前调用，抛错含模板约束）；不可见输入先剔除再校验 */
 export function validateRunInput(tpl: Template, input: Record<string, unknown>): void {
   applyInputDefaults(tpl, input)
+  applyAutoInputs(tpl, input)
+  const visible = new Map(tpl.inputs.map((def) => [def.key, inputVisible(def, input)]))
+  for (const [key, vis] of visible) {
+    if (!vis) delete input[key]
+  }
   for (const def of tpl.inputs) {
+    if (!visible.get(def.key)) continue
     const v = input[def.key]
     if (v === undefined || v === null || v === '') {
       if (def.required) throw new Error(`输入「${def.label ?? def.key}」为必填`)

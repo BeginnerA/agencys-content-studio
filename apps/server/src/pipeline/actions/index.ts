@@ -17,6 +17,7 @@ import { publicationIngest } from './publication-ingest'
 import { memoryRecall } from './memory-recall'
 import { memorySummary } from './memory-summary'
 import { memoryWrite } from './memory-write'
+import { research } from './research'
 import { tts } from './tts'
 import { subtitle } from './subtitle'
 import { textSplit } from './text-split'
@@ -45,6 +46,7 @@ registerAction('memory_write', memoryWrite)
 registerAction('memory_recall', memoryRecall)
 registerAction('memory_summary', memorySummary)
 registerAction('compliance_check', complianceCheck)
+registerAction('research', research)
 registerAction('character_sync', characterSync)
 registerAction('entity_sync', entitySync)
 registerAction('text_split', textSplit)

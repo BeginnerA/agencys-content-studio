@@ -31,6 +31,7 @@ export const KNOWN_ACTIONS = [
   'adapt_audit', // 一致性回查（批 2 接线）
   'video_analyze', // 视频解析含 ASR（批 3 接线）
   'image_analyze', // 图片反推：多模态逐图反推生成提示词（image-reverse 链，video_analyze 同源形态）
+  'research', // 材料准备：手动素材合并 / 自动联网检索（赛事口播双模式的统一入料口）
 ] as const
 
 const cache = new Map<string, Template>()
@@ -72,6 +73,7 @@ function validate(raw: Record<string, unknown>, key: string): Template {
   // inputs 声明深校验（kind 合法集 + options 约束 + default 类型与 kind 一致）
   const inputDefs: TemplateInputDef[] = []
   const declaredInputs = new Set<string>()
+  const pendingVisible: Array<{ key: string; expr: string }> = []
   if (raw.inputs !== undefined) {
     if (!Array.isArray(raw.inputs)) fail('inputs 需为数组')
     for (const d of raw.inputs as Array<Record<string, unknown>>) {
@@ -117,6 +119,22 @@ function validate(raw: Record<string, unknown>, key: string): Template {
         if (kind === 'multi_select' && (dv as string[]).some((x) => !options!.includes(x))) return fail(`输入 ${ik} 的 default 含不在 options 候选项内的选项`)
         if (kind === 'date' && !isValidDateInput(dv)) return fail(`输入 ${ik} 的 default 需为合法日期（YYYY-MM-DD）`)
       }
+      // 条件显隐：表达式必须可解析且只引用 input.*（步骤计数在表单里没有意义）
+      if (d['visible_when'] !== undefined) {
+        if (typeof d['visible_when'] !== 'string' || !d['visible_when'].trim()) {
+          return fail(`输入 ${ik} 的 visible_when 需为非空字符串`)
+        }
+        try {
+          const op = parseWhenExpr(d['visible_when'])
+          if (op.t === 'step_count') return fail(`输入 ${ik} 的 visible_when 不支持步骤计数（仅 input.* 表达式）`)
+          pendingVisible.push({ key: ik as string, expr: d['visible_when'] })
+        } catch (err) {
+          return fail(`输入 ${ik} 的 visible_when 无法解析：${(err as Error).message}`)
+        }
+      }
+      if (d['auto'] !== undefined && d['auto'] !== 'date_compact' && d['auto'] !== 'timestamp') {
+        return fail(`输入 ${ik} 的 auto「${String(d['auto'])}」非法（支持 date_compact / timestamp）`)
+      }
       inputDefs.push({
         key: ik as string,
         label: typeof d['label'] === 'string' ? d['label'] : undefined,
@@ -126,8 +144,17 @@ function validate(raw: Record<string, unknown>, key: string): Template {
         options,
         option_labels: optionLabels,
         default: dv as TemplateInputDef['default'],
+        visible_when: typeof d['visible_when'] === 'string' ? d['visible_when'] : undefined,
+        auto: d['auto'] as TemplateInputDef['auto'],
       })
       declaredInputs.add(ik as string)
+    }
+    // 引用校验后置：visible_when 可引用声明在它后面的输入
+    for (const pv of pendingVisible) {
+      const ref = whenRefs(parseWhenExpr(pv.expr))
+      if (!ref.inputKey || !declaredInputs.has(ref.inputKey)) {
+        return fail(`输入 ${pv.key} 的 visible_when 引用了未声明的输入「${ref.inputKey ?? '?'}」`)
+      }
     }
   }
   const steps: TemplateStepDef[] = []

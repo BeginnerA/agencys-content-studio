@@ -14,6 +14,14 @@ import { env, PROMPTS_DIR } from '../env'
 import { createLogger } from '../logger'
 import { resolveApiKey } from './secrets'
 
+// 联网对话（厂商原生 web search）：宿主唯一引入口，业务层不直接依赖 kit
+export {
+  chatCompleteWithSearch,
+  type WebSearchVendor,
+  type WebSearchCitation,
+  type WebSearchChatResult,
+} from '@agencys/ai-provider-kit'
+
 const log = createLogger('llm')
 
 export interface LlmEndpoint {

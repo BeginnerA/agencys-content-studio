@@ -17,6 +17,18 @@ export interface TemplateInputDef {
   option_labels?: string[]
   /** 启动时用户未传则回填（落库前完成；UI 表单预填同源；multi_select 默认为字符串数组） */
   default?: string | number | boolean | string[]
+  /**
+   * 条件显隐（表单 + 启动校验共用一条规则）：表达式沿用步骤 when 的 input.* 语法
+   * （`input.x == lit` / `input.x exists|empty` / true|false）。求值为假的输入不参与必填与类型校验，
+   * 并在启动时从 run 输入里剔除——切模式后残留的旧值不会漏进运行。
+   */
+  visible_when?: string
+  /**
+   * 启动时自动取值（仅在用户未填时生效，显式值优先）：
+   * - date_compact：优先取本模板内 kind=date 的 publish_date 输入的紧凑日期（2026-12-09 → 20261209），缺省取当天；
+   * - timestamp：epoch 秒。
+   */
+  auto?: 'date_compact' | 'timestamp'
 }
 
 /** 日期输入（kind=date）存储格式：YYYY-MM-DD（loader/refs/run-create 三处消费共用，防正则漂移） */
