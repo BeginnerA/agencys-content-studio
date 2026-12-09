@@ -1,12 +1,15 @@
 /**
  * 前端纯逻辑回归探针（node:vm + 假 DOM，零新增依赖）
  *
- * 要拦的改坏：显隐与仲裁类决策函数被改坏后，当前没有任何自动化会判红。三族具体病灶：
+ * 要拦的改坏：显隐与仲裁类决策函数被改坏后，当前没有任何自动化会判红。四族具体病灶：
  * - 覆盖层 Escape 只应由最顶层消费（层级仲裁退化成「谁都在顶」或「永远看栈底」时，
  *   一次按键会把两层一起关掉，或者一层都关不掉）；
  * - 快捷键匹配被放宽（忽略 shift、忽略输入法组合态）会让中文选词的回车误触发全局动作；
  * - 画布视口的坐标换算（滚轮锚点用元素局部坐标、fit 居中、稳定回写基线）错一个坐标空间，
- *   缩放就会「漂移」，而这类数值错误在页面上只表现为手感不对，人工回归难以稳定复现。
+ *   缩放就会「漂移」，而这类数值错误在页面上只表现为手感不对，人工回归难以稳定复现；
+ * - 模板速查字典是给使用者看的唯一字段真源：服务端加了动作或输入类型而字典没跟上，
+ *   页面照旧渲染、没有任何报错，只有使用者按字典写完模板后被加载器一句「未注册」挡回来。
+ *   字典自身的分组标题重复、条目缺正文、筛选判据被改宽或改窄，也都是「看不见的坏」。
  *
  * 手法：apps/web/src/lib 下的模块经 node:vm 加载，而不是宿主直接 import，理由三条：
  * 1) apps/server 的编译基线没有 DOM 类型库，服务端也不该为测试在前端之外引入 vue 运行时依赖；
@@ -25,6 +28,7 @@ import { join } from 'node:path'
 import vm from 'node:vm'
 import { REPO_ROOT, isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 import { lexSource } from './lex-source'
+import { makeDictSection } from './web-dict-audit'
 
 const { cleanup: envCleanup } = isolatedEnv('weblogic')
 
@@ -303,7 +307,7 @@ interface ViewportModule {
   useBoardViewport(opts?: unknown): ViewportApi
 }
 
-const TARGETS = ['lib/esc-layer.ts', 'lib/hotkeys.ts', 'lib/quality-gate-labels.ts', 'lib/board-viewport.ts'] as const
+const TARGETS = ['lib/esc-layer.ts', 'lib/hotkeys.ts', 'lib/quality-gate-labels.ts', 'lib/template-dict.ts', 'lib/board-viewport.ts'] as const
 
 /* ------------------------------------------------------------------ */
 /* 分节实现                                                            */
@@ -324,7 +328,7 @@ function makeRegistry(check: Checker['check']): () => Promise<void> {
 
     const allowed = new Set(['vue'])
     const offenders = TARGETS.filter((rel) => staticImportSpecifiers(rel).some((spec) => !allowed.has(spec)))
-    check(offenders.length === 0, `四个被测模块的静态依赖面只含 vue 或为空（越界面：${offenders.length ? offenders.join('、') : '无'}）`)
+    check(offenders.length === 0, `${TARGETS.length} 个被测模块的静态依赖面只含 vue 或为空（越界面：${offenders.length ? offenders.join('、') : '无'}）`)
   }
 }
 
@@ -678,7 +682,7 @@ void (async () => {
 
   log.info(`前端纯逻辑回归：模块 ${TARGETS.length} 个，全部经 node:vm 加载（假 DOM 与假定时器，不进真时钟）`)
 
-  const sections = ['esc-layer', 'hotkeys', 'labels', 'viewport'] as const
+  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'viewport'] as const
   await runSections({
     log,
     title: '前端纯逻辑',
@@ -689,6 +693,8 @@ void (async () => {
       'esc-layer': makeEscLayerSection(check),
       hotkeys: makeHotkeysSection(check),
       labels: makeLabelsSection(check),
+      // 字典判据面在 web-dict-audit.ts（本文件逼近单文件行数上限），这里只把 node:vm 装载函数递进去
+      dict: makeDictSection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
       viewport: makeViewportSection(check),
     },
     cleanup: envCleanup,

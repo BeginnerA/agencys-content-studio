@@ -1,14 +1,18 @@
 /**
  * 模板配置字典：把 YAML 模板字段翻译成普通使用者能看懂的说明。
  * 纯展示层数据（不参与引擎执行），供「字段速查」弹层与说明书视图消费。
- * [同步] ACTION_TEXT/ACTION_DESC 的键须与 server `apps/server/src/pipeline/loader.ts`
- * 的 KNOWN_ACTIONS 同步维护（新增 action 时两处都加）。
+ * ACTION_TEXT/ACTION_DESC 的键集与 server `apps/server/src/pipeline/loader.ts` 的
+ * KNOWN_ACTIONS、KIND_TEXT 的键集与同文件 inputs kind 合法集，由
+ * `apps/server/scripts/probe-web-logic.ts` 的「模板字典对账」节逐位比对，
+ * 任一侧增删而未同步另一侧即判红（不再依赖手工提醒）。
  */
 
 export interface HelpItem {
   name: string
   desc: string
   example?: string
+  /** 加载期强校验项：缺了模板直接报错，速查表上打「必填」标记 */
+  req?: boolean
 }
 
 export interface HelpGroup {
@@ -17,36 +21,59 @@ export interface HelpGroup {
   items: HelpItem[]
 }
 
-/** 12 种 action 的通俗名（步骤列表/流程徽标旁展示） */
+/** 全部可注册 action 的通俗名（步骤列表/流程徽标旁展示；键集须与 loader.KNOWN_ACTIONS 相等） */
 export const ACTION_TEXT: Record<string, string> = {
   manual_ingest: '素材导入',
+  publication_ingest: '发布记录入库',
+  literal: '文本直落',
   ai_text: 'AI 写文本',
   ai_image: 'AI 出图',
   ai_video: 'AI 生成视频',
   tts: '配音合成',
   subtitle: '字幕生成',
+  dialogue_subtitle: '对白逐镜转写',
   ffmpeg_merge: '合成成片',
+  text_split: '文本切分',
+  video_analyze: '视频解析',
+  image_analyze: '图片反推',
   memory_write: '写入记忆',
   memory_recall: '召回记忆',
+  memory_summary: '记忆压缩',
   character_sync: '角色建档',
   entity_sync: '场景道具建档',
-  text_split: '文本切分',
+  compliance_check: '合规检查',
+  adapt_audit: '改编忠实度回查',
 }
 
 /** action 一句话用途（速查表「动作字典」组） */
 const ACTION_DESC: Record<string, string> = {
   manual_ingest: '到 Web 里粘贴文本或上传素材，人工准备物料',
+  publication_ingest:
+    '把启动时勾选的平台发布记录装配成复盘文档，免导 CSV（复盘回灌专用）',
+  literal:
+    '不调模型，直接把给定文本或引用的上游内容落成一个素材（画布接模板时最常用的桥接件）',
   ai_text: '按提示词文件生成文稿、台词、分镜文案等文本',
   ai_image: '按分镜或提示词生成图片；批量步骤通常是「每个分镜一张图」',
   ai_video: '为分镜生成视频片段；支持首帧参考图保持视觉一致',
   tts: '把台词逐句合成配音（声线可在角色库或默认参数里定）',
   subtitle: '对白切句估时，产出可烧录的字幕文件（SRT）',
+  dialogue_subtitle:
+    '逐镜拿真实音轨做语音转写产字幕，比按台词估时更准（需批准方案里带转写配置）',
   ffmpeg_merge: '把画面 + 配音 + 字幕合成一条成片 mp4',
+  text_split: '长文（如小说）按章切分，产出章节资产',
+  video_analyze:
+    '读一条视频：抽帧 + 音轨转写，反推分镜与文案（复刻既有片子时用）',
+  image_analyze:
+    '逐张反推图片的主体/风格/构图/色板，产出可直接投产的出图提示词',
   memory_write: '把这一步的内容沉淀到长期记忆，供以后创作参考',
   memory_recall: '从长期记忆里检索参考内容，注入后续生成',
+  memory_summary:
+    '把长内容压缩成摘要写进长期记忆（层级：项目 / 系列 / 单集 / 自定义）',
   character_sync: '角色档案 + 定妆照入库，保证跨集角色不漂移',
   entity_sync: '场景 / 道具档案与参考图入库，供出图时锚定',
-  text_split: '长文（如小说）按章切分，产出章节资产',
+  compliance_check:
+    '先扫本地违禁词库，再（可选）让模型复审，产出合规报告并标记产物',
+  adapt_audit: '对照章节原文回查改编有没有漏掉、改掉、多加，产出忠实度报告',
 }
 
 export function actionText(a: string): string {
@@ -80,25 +107,30 @@ const KIND_DESC: Record<string, string> = {
   publications: '勾选项目发布记录（复盘回灌专用，无需导 CSV）',
 }
 
+/** 分组标题里的数量随字典实际长度取，避免加了动作而标题还停在旧数字 */
+const ACTION_COUNT = Object.keys(ACTION_TEXT).length
+const KIND_COUNT = Object.keys(KIND_TEXT).length
+
 /** 字段速查弹层的分组内容（新建模板「能配什么」的完整字典） */
 export const HELP_GROUPS: HelpGroup[] = [
   {
     title: '模板信息（YAML 最外层）',
-    note: '决定模板叫什么、出现在哪里、如何被挑选。',
+    note: '决定模板叫什么、出现在哪里、如何被挑选。除 key 外都可选。',
     items: [
       {
         name: 'key',
-        desc: '模板唯一标识，同时是文件名；创建后不可修改',
+        req: true,
+        desc: '模板唯一标识，同时是文件名（仅字母 / 数字 / 下划线 / 中划线）；创建后不可修改',
         example: 'quick-video',
       },
       {
         name: 'version',
-        desc: '版本号，做了实质修改后 +1（仅作标识，不影响运行）',
+        desc: '版本号，做了实质修改后 +1（写成数字；仅作标识，不影响运行）',
         example: '1',
       },
       {
         name: 'name',
-        desc: '模板显示名，出现在场景卡、项目页等界面',
+        desc: '模板显示名，出现在场景卡、项目页等界面；不写则拿 key 当名字',
         example: '快速视频',
       },
       {
@@ -108,19 +140,34 @@ export const HELP_GROUPS: HelpGroup[] = [
       },
       {
         name: 'genre',
-        desc: '体裁标签，用于展示分类',
+        desc: '体裁标签，用于展示分类；不写 = other（通用）',
         example:
-          'drama_short（短剧）/ talking_head（口播）/ note（图文）/ article（长文）',
+          'drama_short（短剧）/ talking_head（口播）/ note（图文）/ article（长文）/ other（通用）',
       },
       {
         name: 'scene',
-        desc: '出现在「启动流水线」的哪个分组',
+        desc: '出现在「启动流水线」的哪个分组；不写或写了未知值都归到「其他」组',
         example: 'produce 出成品 / plan 做规划 / operate 发布与复盘',
       },
       {
         name: 'next',
-        desc: '完成后推荐的下游模板（运行页「下一步建议」）',
+        desc: '完成后推荐的下游模板 key 列表（运行页「下一步建议」）；引用了不存在的模板会在保存时告警',
         example: '[review-restock]',
+      },
+      {
+        name: 'visibility',
+        desc: '写 conversation = 轻松创作批准链内部模板：只在对话页方案确认后调度，手动启动 / 排程 / 建项目的选择器里看不到它',
+        example: 'conversation',
+      },
+      {
+        name: 'builtin',
+        desc: '写 true = 系统出厂内置模板，界面只读、服务端拒绝改删（自己新建的模板不要加）',
+        example: 'true',
+      },
+      {
+        name: 'review_variant',
+        desc: '轻松创作时勾「审阅闸」就切到这个同构带闸模板执行；没声明的模板勾选无效（不靠 -review 后缀猜）',
+        example: 'easy-video-review',
       },
     ],
   },
@@ -130,16 +177,26 @@ export const HELP_GROUPS: HelpGroup[] = [
     items: [
       {
         name: 'key',
+        req: true,
         desc: '字段标识，下游步骤用 input.<key> 取它的值',
         example: 'idea',
       },
       {
         name: 'label',
-        desc: '显示给填写者的问题文字',
+        desc: '显示给填写者的问题文字；不写则表单上显示 key',
         example: '创意/选题（一句话即可）',
       },
-      { name: 'kind', desc: '字段类型，见下方「输入类型」', example: 'text' },
-      { name: 'required', desc: '是否必填（true / false）', example: 'true' },
+      {
+        name: 'kind',
+        req: true,
+        desc: `字段类型（${KIND_COUNT} 种），见下方「输入类型」`,
+        example: 'text',
+      },
+      {
+        name: 'required',
+        desc: '是否必填（true / false）；不写 = false，留空也能启动',
+        example: 'true',
+      },
       {
         name: 'accept',
         desc: 'kind 为 files 时限定文件格式（可选）',
@@ -147,7 +204,7 @@ export const HELP_GROUPS: HelpGroup[] = [
       },
       {
         name: 'options',
-        desc: 'kind 为 select / multi_select 时的候选项列表（必填，非空字符串数组）',
+        desc: 'kind 为 select / multi_select 时的候选项列表（这两种必填，须为非空且不重复的字符串数组；其他 kind 写了直接报错）',
         example: '[抖音, 小红书, 视频号]',
       },
       {
@@ -157,14 +214,14 @@ export const HELP_GROUPS: HelpGroup[] = [
       },
       {
         name: 'default',
-        desc: '默认值，类型须与 kind 一致（multi_select 默认值为数组，需均在 options 内；可选）',
+        desc: '默认值，类型须与 kind 一致（multi_select 默认值为数组，需均在 options 内；date 需为合法日期；可选）',
         example: '抖音',
       },
     ],
   },
   {
     title: '默认参数 defaults',
-    note: '预设供应商 / 模型 / 音色 / 尺寸等；项目设置与运行表单的「本集参数覆盖」可以覆盖它。',
+    note: '只有 llm / image / audio / video 四个槽；预设供应商 / 模型 / 音色 / 尺寸等，项目设置与运行表单的「本集参数覆盖」可以覆盖它。',
     items: [
       {
         name: 'llm',
@@ -190,67 +247,198 @@ export const HELP_GROUPS: HelpGroup[] = [
   },
   {
     title: '流水线步骤 steps（按顺序做哪些事）',
-    note: '每个列表项 = 一个步骤，按声明顺序从上往下跑（可用 after 调整依赖）。',
+    note: 'steps 必填且至少一步；每个列表项 = 一个步骤，按声明顺序从上往下跑（可用 after 调整依赖）。步骤里 key / action / inputs 三项必写。',
     items: [
       {
         name: 'key',
-        desc: '步骤标识；下游用 steps.<key>.asset 或 .assets 引用它的产物',
+        req: true,
+        desc: '步骤标识（同一模板内不可重复）；下游用 steps.<key>.asset 或 .assets 引用它的产物',
         example: 'draft',
       },
       {
         name: 'action',
-        desc: '这一步具体做什么——12 种动作见「动作字典」',
+        req: true,
+        desc: `这一步具体做什么——${ACTION_COUNT} 种动作见「动作字典」，写了未注册的动作模板加载即报错`,
         example: 'ai_text',
       },
       {
-        name: 'title',
-        desc: '步骤显示名，出现在时间线与工作台上',
-        example: '快脚本',
-      },
-      {
         name: 'inputs',
-        desc: '输入从哪来：input.<字段> 来自启动表单；steps.<上游>.asset(s) 来自前序产物；也可直接写固定值',
+        req: true,
+        desc: '这一步吃哪些输入（必须是对象，可以给空对象）。值支持 input. / steps. / assets purpose= 三种引用与固定值，见「引用与内插」',
         example: 'idea: input.idea',
       },
       {
+        name: 'title',
+        desc: '步骤显示名，出现在时间线与工作台上；不写则用 key',
+        example: '快脚本',
+      },
+      {
         name: 'params',
-        desc: '这一步的参数，如 prompt_tpl（用哪个提示词文件）、name_tpl（产物文件名）',
+        desc: '这一步的专属参数，见「步骤 params 常用键」',
         example: 'prompt_tpl: quick-script.md',
       },
       {
         name: 'gate',
-        desc: '人工审阅闸门：执行前暂停，等你在 Web 上批准 / 驳回 / 跳过',
+        desc: '人工审阅闸门：执行前暂停，等你在 Web 上批准 / 驳回 / 跳过。必写 mode: required 与 message（提示语，支持内插）',
         example: 'mode: required, message: 请审阅脚本…',
       },
       {
+        name: 'gate.when',
+        desc: '闸门生效条件：不满足就直接免审直过（步骤照常执行、不挂起）；写法见「条件表达式」',
+        example: 'input.confirm == true',
+      },
+      {
+        name: 'gate.skip_label',
+        desc: '写了才在挂起态显示「跳过」按钮（免审放行、已有产物保留）；不写就没有跳过入口',
+        example: '暂跳过审阅',
+      },
+      {
+        name: 'gate.reject',
+        desc: '驳回行为：写 stop = 驳回后保留产物并停止整条流水线；缺省沿用「驳回后整步重跑」。停止型闸门不允许再配 skip_label',
+        example: 'reject: stop',
+      },
+      {
         name: 'batch',
-        desc: '批量展开：field 指向数组输入，逐项分别执行；max_concurrent 并发数；retry 失败重试',
+        desc: '批量展开：field 指向一个数组输入（必填），逐项分别执行；max_concurrent 并发数（≥1 整数，缺省 2）；retry 失败重试次数（≥0 整数）',
         example: '{ field: shots, max_concurrent: 2, retry: 1 }',
       },
       {
         name: 'when',
-        desc: '条件执行：满足条件才跑（可引用 input 或 steps.x.count）',
+        desc: '条件执行：全部条件满足才跑，不满足则该步记为「跳过」；写成数组 = 且关系。写法见「条件表达式」',
         example: 'input.confirm == true',
       },
       {
         name: 'when_any',
-        desc: '条件执行（任一满足即可），多个条件的「或」组',
+        desc: '条件执行（或组）：数组里任一条件满足即可。与 when 同时写时 = when 全满足 且 when_any 任一满足',
         example: '["steps.a.count > 0", "steps.b.count > 0"]',
       },
       {
         name: 'after',
-        desc: '声明依赖哪些上游步骤；不写 = 紧随上一步；[] = 无依赖、可并行',
+        desc: '声明依赖哪些上游步骤 key（只能引用排在前面的步骤）；不写 = 紧随上一步；[] = 无依赖、可并行',
         example: '[recall]',
       },
       {
+        name: 'after_skipped',
+        desc: '写 continue = 允许「可选的上游被跳过」时本步照常被调度；不写则沿用历史语义：上游被跳过会一路传播下去，本步也跟着跳过',
+        example: 'after_skipped: continue',
+      },
+      {
         name: 'output',
-        desc: '产物标记，例如把这一步标记为成片（final_video）',
+        desc: '步骤产物标记，供画布视图与说明书展示（如标成 final_video）。注意：真正决定入库用途标记的是各动作读的 params.output_purpose，合成成片的 final_video 由动作自己写死',
         example: 'purpose: final_video',
       },
     ],
   },
   {
-    title: '动作字典 action（12 种可复用的步骤动作）',
+    title: '引用与内插（步骤 inputs 的值怎么写）',
+    note: '整串写引用形态时取上游的值；引用不到未成功的步骤会报错，上游被跳过或零产物则宽容解析成空数组。',
+    items: [
+      {
+        name: 'input.<key>',
+        desc: '取启动表单里该字段的值；选填字段没填时解析为空，由动作自行跳过',
+        example: 'idea: input.idea',
+      },
+      {
+        name: 'steps.<key>.asset',
+        desc: '取前序步骤产物里的第一个（返回的仍是数组，便于统一消费）',
+        example: 'script: steps.draft.asset',
+      },
+      {
+        name: 'steps.<key>.assets',
+        desc: '取前序步骤的全部产物资产（批量步骤的逐项结果）',
+        example: 'shots: steps.images.assets',
+      },
+      {
+        name: 'assets purpose=<purpose>',
+        desc: '跨 run 复用：取本项目内所有该用途、未删除的资产（按更新时间升序）',
+        example: 'refs: assets purpose=character_ref',
+      },
+      {
+        name: '固定值',
+        desc: '不是引用形态的内容原样透传（字符串 / 数字 / 数组 / 对象都支持，数组与对象逐元素递归解析）',
+        example: 'count: 3',
+      },
+      {
+        name: '内插 {input.x}',
+        desc: '写在普通文本里做拼接，如文件名与提示词；{x:03d} 补零到三位。占位对应的输入缺失会直接报错（防残缺文件名）',
+        example: 'name_tpl: ep{episode_number:03d}-成片.md',
+      },
+    ],
+  },
+  {
+    title: '条件表达式（when / when_any / gate.when 的写法）',
+    note: '只支持下面几种写法；写错形态模板加载即报错，不会静默当成真。数组形式的 when = 且关系，when_any = 或关系。',
+    items: [
+      {
+        name: 'input.<key> exists',
+        desc: '该启动输入填了东西（非空、非空数组）才成立',
+        example: 'input.brief exists',
+      },
+      {
+        name: 'input.<key> empty',
+        desc: '该启动输入没填（不存在 / 空串 / 空数组都算空）',
+        example: 'input.refs empty',
+      },
+      {
+        name: 'input.<key> == / != 值',
+        desc: '与字面量比较；值支持数字、true/false、裸词（带空格或符号的字面量不支持）',
+        example: 'input.platform == 抖音',
+      },
+      {
+        name: 'steps.<key>.count 比较',
+        desc: '按前序步骤的产物条数判断，运算符支持 == != >= <= > <',
+        example: 'steps.shots.count >= 3',
+      },
+      {
+        name: 'true / false',
+        desc: '恒真 / 恒假（临时停用某一步时写 false）',
+        example: 'false',
+      },
+    ],
+  },
+  {
+    title: '步骤 params 常用键',
+    note: 'params 是自由对象，各动作认的键不同；下面是最常用的几个。',
+    items: [
+      {
+        name: 'prompt_tpl',
+        desc: '用 prompts 目录下的哪个提示词文件；文件不存在时保存只告警、运行才失败。ai_text 步骤要与 prompt_inline 二选一必填',
+        example: 'quick-script.md',
+      },
+      {
+        name: 'prompt_inline',
+        desc: '直接内联指令文本（不引用提示词文件），画布上的文本节点映射到模板时用；与 prompt_tpl 二选一',
+        example: 'prompt_inline: 按下面的选题写一条 30 秒口播稿',
+      },
+      {
+        name: 'max_input_chars',
+        desc: '仅 ai_text：注入提示词的素材内容超长时按此字符数截断',
+        example: 'max_input_chars: 8000',
+      },
+      {
+        name: 'name_tpl',
+        desc: '产物文件名模板，可带 {input.x} / {x:03d} 内插；不写则由动作按步骤名兜底',
+        example: 'ep{episode_number:03d}-分镜.json',
+      },
+      {
+        name: 'output_purpose',
+        desc: '本步产物入库的用途标记，决定它能否被 assets purpose= 回捞与在交付包里的归类。ai_text / literal 缺省 text，ai_image 缺省 shot_image，text_split 缺省 chapters，adapt_audit 缺省 audit_report；tts / subtitle / 合成等动作自己定，写这里无效',
+        example: 'output_purpose: storyboard',
+      },
+      {
+        name: 'output_format',
+        desc: '仅 ai_text：让产物按结构化 JSON 落盘而不是 Markdown，下游按同名契约解析；缺省 markdown',
+        example: 'output_format: storyboard-json',
+      },
+      {
+        name: 'continuity_role',
+        desc: '仅 ai_text：标记这一步是「承接连续性包」的剧本步（episode_script），且该步不得配 batch；启用连续性的运行只允许一个这样的步骤',
+        example: 'continuity_role: episode_script',
+      },
+    ],
+  },
+  {
+    title: `动作字典 action（${ACTION_COUNT} 种可复用的步骤动作）`,
     note: '模板由这些既有动作组合而成——新增模板通常不需要写代码。',
     items: Object.entries(ACTION_TEXT).map(([k, v]) => ({
       name: k,
@@ -259,7 +447,7 @@ export const HELP_GROUPS: HelpGroup[] = [
     })),
   },
   {
-    title: '输入类型 kind（输入字段的可选类型）',
+    title: `输入类型 kind（${KIND_COUNT} 种输入字段类型）`,
     items: Object.entries(KIND_TEXT).map(([k, v]) => ({
       name: k,
       desc: KIND_DESC[k] ?? v,
@@ -267,3 +455,107 @@ export const HELP_GROUPS: HelpGroup[] = [
     })),
   },
 ]
+
+/* ------------------------------------------------------------------ */
+/* 速查表搜索筛选（纯函数：弹层渲染与回归探针共用同一套判据）              */
+/* ------------------------------------------------------------------ */
+
+export interface HelpGroupMatch {
+  group: HelpGroup
+  /** 该组里命中的条目（保持字典原顺序） */
+  items: HelpItem[]
+}
+
+export interface HelpFilterResult {
+  /** 命中分组；零命中的分组不出现在列表里 */
+  groups: HelpGroupMatch[]
+  /** 本次筛出的条目数 */
+  hits: number
+  /** 字典条目总数（与是否筛选无关，用于「共 N 条说明」） */
+  total: number
+}
+
+/** 一条说明可被搜到的文本面：字段名、说明正文、示例 */
+function itemHaystack(it: HelpItem): string {
+  return `${it.name} ${it.desc} ${it.example ?? ''}`.toLowerCase()
+}
+
+/**
+ * 关键词 + 分组筛选。三条行为契约：
+ * 1. 空白分词后逐词须全部命中同一条目（搜「gate when」不会捞出只提 gate 的项）；
+ * 2. 关键词命中分组标题或分组说明时整组放行（搜「动作」该看得到动作字典全表）；
+ * 3. 空关键词 = 不筛内容，只按 groupTitle 收窄（无 groupTitle 则返回全量）。
+ */
+export function filterHelp(
+  groups: HelpGroup[],
+  query: string,
+  groupTitle?: string,
+): HelpFilterResult {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const matched: HelpGroupMatch[] = []
+  let hits = 0
+  let total = 0
+  for (const g of groups) {
+    total += g.items.length
+    if (groupTitle && g.title !== groupTitle) continue
+    const head = `${g.title} ${g.note ?? ''}`.toLowerCase()
+    const wholeGroup = terms.length > 0 && terms.every((t) => head.includes(t))
+    const items =
+      wholeGroup || terms.length === 0
+        ? g.items
+        : g.items.filter((it) =>
+            terms.every((t) => itemHaystack(it).includes(t)),
+          )
+    if (items.length === 0) continue
+    matched.push({ group: g, items })
+    hits += items.length
+  }
+  return { groups: matched, hits, total }
+}
+
+export interface HighlightSlice {
+  text: string
+  hit: boolean
+}
+
+/** 把文本按关键词切成「命中 / 未命中」片段（大小写不敏感，多词命中区重叠时合并） */
+export function splitHighlight(text: string, query: string): HighlightSlice[] {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const lower = text.toLowerCase()
+  const spans: Array<[number, number]> = []
+  for (const term of terms) {
+    let from = 0
+    for (;;) {
+      const at = lower.indexOf(term, from)
+      if (at < 0) break
+      spans.push([at, at + term.length])
+      from = at + term.length
+    }
+  }
+  if (spans.length === 0) return [{ text, hit: false }]
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1])
+  const merged: Array<{ start: number; end: number }> = []
+  for (const [start, end] of spans) {
+    const last = merged[merged.length - 1]
+    if (last && start <= last.end) last.end = Math.max(last.end, end)
+    else merged.push({ start, end })
+  }
+  const slices: HighlightSlice[] = []
+  let cursor = 0
+  for (const { start, end } of merged) {
+    if (start > cursor)
+      slices.push({ text: text.slice(cursor, start), hit: false })
+    slices.push({ text: text.slice(start, end), hit: true })
+    cursor = end
+  }
+  if (cursor < text.length)
+    slices.push({ text: text.slice(cursor), hit: false })
+  return slices
+}
+
+/** 分组筛选下拉/筹码用的元信息：标题 + 该组条目数（未筛时的命中数） */
+export function helpGroupStats(
+  groups: HelpGroup[],
+): Array<{ title: string; count: number }> {
+  return groups.map((g) => ({ title: g.title, count: g.items.length }))
+}
