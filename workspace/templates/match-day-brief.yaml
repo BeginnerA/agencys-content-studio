@@ -1,23 +1,37 @@
 key: match-day-brief
 version: 1
 name: 赛事预测口播 · 一期一片
-description: 适合：足球等赛前预测类竖屏口播（一场一批，85–95 秒，单人出镜不换脸）。流程：生产单（人工审阅后才继续，先拦事实与禁令）→ 禁用词合规 → 分段台词 → 逐句配音 → 精确字幕 → 分镜提示词 → 首帧出图（人工审阅）→ 图生视频 → 合成成片。关闭图生视频时降级为静态底图逐镜出图。单段台词秒数受图生视频供应商单条时长上限约束，故按输入的分段秒数上限切段。
+description: 适合：足球等赛前预测类竖屏口播（一场一批，85–95 秒，单人出镜不换脸）。流程：材料准备（手动上传素材汇编 / 自动联网检索并标注来源）→ 生产单（人工审阅后才继续，先拦事实与禁令）→ 禁用词合规 → 分段台词 → 逐句配音 → 精确字幕 → 分镜提示词 → 首帧出图（人工审阅）→ 图生视频 → 合成成片。关闭图生视频时降级为静态底图逐镜出图。单段台词秒数受图生视频供应商单条时长上限约束，故按输入的分段秒数上限切段。
 genre: talking_head
 scene: produce
 next: [review-restock]
 inputs:
   - key: episode_no
-    label: 期号（开场报号与批量去重取模依据）
+    label: 期号（开场报号与批量去重取模依据；留空自动取发布日期）
     kind: int
-    required: true
+    required: false
+    auto: date_compact
   - key: publish_date
     label: 发布日期
     kind: date
     required: true
+  - key: data_mode
+    label: 材料来源
+    kind: select
+    required: false
+    options: [manual, auto]
+    option_labels: [手动：上传赛事素材表, 自动：AI 联网检索并标注来源]
+    default: manual
+  - key: match
+    label: 赛事（联赛 + 主队 vs 客队，如「意甲 佛罗伦萨 vs 卡利亚里」）
+    kind: text
+    required: true
+    visible_when: input.data_mode == auto
   - key: materials
     label: 赛事素材表（每场 5–6 条可查证事实，md/txt）
     kind: files
     required: true
+    visible_when: input.data_mode == manual
     accept: [.md, .txt]
   - key: prev_result
     label: 上一条真实战绩（留空则整段省略背书，不得编造）
@@ -75,13 +89,27 @@ defaults:
   video: { provider: volcengine_video, duration: 14, resolution: "720p", aspect_ratio: "9:16" }
   audio: { provider: pollinations_audio, voice: "Cherry" }
 steps:
+  - key: research
+    action: research
+    title: 材料准备（手动汇编 / 自动联网检索）
+    inputs:
+      data_mode: input.data_mode
+      materials: input.materials
+      match: input.match
+      publish_date: input.publish_date
+      character_name: input.character_name
+    params:
+      prompt_tpl: match-research.md
+      # 缺省按 LLM 实例主机判方言；普通兼容网关需显式写 zhipu / dashscope / openai
+      search_vendor: auto
   - key: brief
     action: ai_text
     title: 生产单（总控表/逐字稿/字幕表/贴片表/发布包/自检）
+    after: [research]
     inputs:
       episode_no: input.episode_no
       publish_date: input.publish_date
-      materials: input.materials
+      materials: steps.research.asset
       prev_result: input.prev_result
       target_seconds: input.target_seconds
       max_sec_per_segment: input.max_sec_per_segment

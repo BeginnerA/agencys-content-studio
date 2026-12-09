@@ -29,6 +29,8 @@ import vm from 'node:vm'
 import { REPO_ROOT, isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 import { lexSource } from './lex-source'
 import { makeDictSection } from './web-dict-audit'
+import { makeVisibleSection } from './web-visible-audit'
+import { makeSampleSection } from './web-sample-audit'
 
 const { cleanup: envCleanup } = isolatedEnv('weblogic')
 
@@ -307,7 +309,7 @@ interface ViewportModule {
   useBoardViewport(opts?: unknown): ViewportApi
 }
 
-const TARGETS = ['lib/esc-layer.ts', 'lib/hotkeys.ts', 'lib/quality-gate-labels.ts', 'lib/template-dict.ts', 'lib/board-viewport.ts'] as const
+const TARGETS = ['lib/esc-layer.ts', 'lib/hotkeys.ts', 'lib/quality-gate-labels.ts', 'lib/template-dict.ts', 'lib/board-viewport.ts', 'lib/template-visible.ts', 'lib/template-sample.ts'] as const
 
 /* ------------------------------------------------------------------ */
 /* 分节实现                                                            */
@@ -676,13 +678,14 @@ function makeViewportSection(check: Checker['check']): () => Promise<void> {
 
 void (async () => {
   const { createLogger } = await import('../src/logger')
+  const { validateTemplateText } = await import('../src/pipeline/loader')
   const log = createLogger('probe-web-logic')
   const checker = makeChecker(log)
   const check = checker.check
 
   log.info(`前端纯逻辑回归：模块 ${TARGETS.length} 个，全部经 node:vm 加载（假 DOM 与假定时器，不进真时钟）`)
 
-  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'viewport'] as const
+  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'visible', 'sample', 'viewport'] as const
   await runSections({
     log,
     title: '前端纯逻辑',
@@ -695,6 +698,9 @@ void (async () => {
       labels: makeLabelsSection(check),
       // 字典判据面在 web-dict-audit.ts（本文件逼近单文件行数上限），这里只把 node:vm 装载函数递进去
       dict: makeDictSection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
+      visible: makeVisibleSection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
+      // 示例模板判据面在 web-sample-audit.ts；校验闸与「创建」按钮背后是同一个函数，探针喂真闸不另写宽松版
+      sample: makeSampleSection(check, (rel, opts) => loadWebModule(rel, opts ?? {}), validateTemplateText),
       viewport: makeViewportSection(check),
     },
     cleanup: envCleanup,
