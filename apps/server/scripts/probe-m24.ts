@@ -404,14 +404,14 @@ async function main(): Promise<void> {
     const loaded = loadRules()
     check(loaded.source === 'file' && loaded.rules.length === 2, 'loadRules 现读临时词库')
     const hits = scanText('这是"最好"的产品，行业领先，BEST 时代', [
-      { category: '广告', word: '最好', level: 'block' },
-      { category: '广告', word: '行业领先', level: 'warn' },
-      { category: '广告', word: 'ＢＥＳＴ', level: 'warn' },
+      { category: '广告', word: '最好', level: 'block', maxCount: 0 },
+      { category: '广告', word: '行业领先', level: 'warn', maxCount: 0 },
+      { category: '广告', word: 'ＢＥＳＴ', level: 'warn', maxCount: 0 },
     ])
     check(hits.length === 3 && hits[0]?.level === 'block', 'scanText：block 先 + 全角词命中（ＢＥＳＴ→best）')
     check(hits.find((h) => h.word === '最好')?.count === 1 && hits.find((h) => h.word === 'ＢＥＳＴ') != null, '命中计数与全角归一')
-    check(scanText('', [{ category: 'c', word: 'x', level: 'warn' }]).length === 0, '空文本零命中')
-    check(scanText('aaabb', [{ category: 'c', word: 'ab', level: 'warn' }])[0]?.count === 1, '重叠计数不重复（ab 非重叠推进）')
+    check(scanText('', [{ category: 'c', word: 'x', level: 'warn', maxCount: 0 }]).length === 0, '空文本零命中')
+    check(scanText('aaabb', [{ category: 'c', word: 'ab', level: 'warn', maxCount: 0 }])[0]?.count === 1, '重叠计数不重复（ab 非重叠推进）')
     // LLM 复审解析
     const v1 = parseLlmVerdict('{"verdict":"risk","items":[{"category":"广告合规","quote":"最好","reason":"绝对化用语"}]}')
     check(v1?.verdict === 'risk' && v1.items.length === 1, 'parseLlmVerdict 正常')
@@ -419,10 +419,10 @@ async function main(): Promise<void> {
     check(parseLlmVerdict('{"verdict":"maybe","items":[]}') === null, 'verdict 非法 → null')
     check(parseLlmVerdict('{"verdict":"pass","items":[{"category":"x"}]}')?.items.length === 0, 'items 缺 reason → 行剔除')
     // 综合判定矩阵
-    check(overallStatus([{ word: 'w', category: 'c', level: 'block', count: 1 }], null) === 'block', 'block 词库 → block（LLM null 不影响）')
+    check(overallStatus([{ word: 'w', category: 'c', level: 'block', count: 1, maxCount: 0 }], null) === 'block', 'block 词库 → block（LLM null 不影响）')
     check(overallStatus([], { verdict: 'block', items: [] }) === 'block', 'LLM block → block')
-    check(overallStatus([{ word: 'w', category: 'c', level: 'warn', count: 1 }], null) === 'warn', 'warn 命中 → warn')
-    check(overallStatus([{ word: 'w', category: 'c', level: 'warn', count: 1 }], { verdict: 'pass', items: [] }) === 'warn', '词库 warn + LLM pass → warn（并集）')
+    check(overallStatus([{ word: 'w', category: 'c', level: 'warn', count: 1, maxCount: 0 }], null) === 'warn', 'warn 命中 → warn')
+    check(overallStatus([{ word: 'w', category: 'c', level: 'warn', count: 1, maxCount: 0 }], { verdict: 'pass', items: [] }) === 'warn', '词库 warn + LLM pass → warn（并集）')
     check(overallStatus([], { verdict: 'risk', items: [] }) === 'warn', '无命中 + LLM risk → warn')
     check(overallStatus([], null) === 'pass', '双轨皆干净 → pass')
     // 注册面（loader 白名单 + action registry 双同步）
@@ -474,7 +474,7 @@ async function main(): Promise<void> {
     })
     const m1 = await recordCompliance(marked.id, {
       status: 'warn',
-      hits: [{ word: '行业领先', category: '广告', level: 'warn', count: 1 }],
+      hits: [{ word: '行业领先', category: '广告', level: 'warn', count: 1, maxCount: 0 }],
       llm: null,
       checkedAt: T0,
     })

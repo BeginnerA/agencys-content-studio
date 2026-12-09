@@ -14,11 +14,13 @@ import { createLogger } from '../logger'
 
 const log = createLogger('compliance')
 
-/** 词库行格式：类别|词|级别（block|warn；缺省 warn）；# 注释；空行跳过 */
+/** 词库行格式：类别|词|级别|允许次数（block|warn；级别缺省 warn；允许次数缺省 0=出现即命中）；# 注释；空行跳过 */
 export interface ComplianceRule {
   category: string
   word: string
   level: 'block' | 'warn'
+  /** 放行配额：文本里出现 ≤ 该次数不算违规（0 = 出现一次即命中，即旧语义） */
+  maxCount: number
 }
 
 /**
@@ -28,33 +30,33 @@ export interface ComplianceRule {
  * 这是标记/拦截语义的地板，非完整法务词库，不构成法务意见（沿用此前免责）。
  */
 export const BASE_RULES: ComplianceRule[] = [
-  { category: '广告', word: '最便宜', level: 'block' },
-  { category: '广告', word: '最佳', level: 'block' },
-  { category: '广告', word: '最好', level: 'block' },
-  { category: '广告', word: '最优', level: 'block' },
-  { category: '广告', word: '第一', level: 'block' },
-  { category: '广告', word: '首选', level: 'block' },
-  { category: '广告', word: '绝对', level: 'block' },
-  { category: '广告', word: '极致', level: 'block' },
-  { category: '广告', word: '顶尖', level: 'block' },
-  { category: '广告', word: '顶级', level: 'block' },
-  { category: '广告', word: '独家', level: 'block' },
-  { category: '广告', word: '唯一', level: 'block' },
-  { category: '广告', word: '万能', level: 'block' },
-  { category: '广告', word: '100%', level: 'block' },
-  { category: '广告', word: '百分百', level: 'block' },
-  { category: '广告', word: '无副作用', level: 'block' },
-  { category: '广告', word: '根治', level: 'block' },
-  { category: '广告', word: '包治', level: 'block' },
-  { category: '广告', word: '永不复发', level: 'block' },
-  { category: '广告', word: '史无前例', level: 'block' },
-  { category: '广告', word: '国家级', level: 'warn' },
-  { category: '广告', word: '世界级', level: 'warn' },
-  { category: '广告', word: '纯天然', level: 'warn' },
-  { category: '广告', word: '行业领先', level: 'warn' },
-  { category: '医疗', word: '无效退款', level: 'block' },
-  { category: '医疗', word: '药到病除', level: 'block' },
-  { category: '医疗', word: '立竿见影', level: 'warn' },
+  { category: '广告', word: '最便宜', level: 'block', maxCount: 0 },
+  { category: '广告', word: '最佳', level: 'block', maxCount: 0 },
+  { category: '广告', word: '最好', level: 'block', maxCount: 0 },
+  { category: '广告', word: '最优', level: 'block', maxCount: 0 },
+  { category: '广告', word: '第一', level: 'block', maxCount: 0 },
+  { category: '广告', word: '首选', level: 'block', maxCount: 0 },
+  { category: '广告', word: '绝对', level: 'block', maxCount: 0 },
+  { category: '广告', word: '极致', level: 'block', maxCount: 0 },
+  { category: '广告', word: '顶尖', level: 'block', maxCount: 0 },
+  { category: '广告', word: '顶级', level: 'block', maxCount: 0 },
+  { category: '广告', word: '独家', level: 'block', maxCount: 0 },
+  { category: '广告', word: '唯一', level: 'block', maxCount: 0 },
+  { category: '广告', word: '万能', level: 'block', maxCount: 0 },
+  { category: '广告', word: '100%', level: 'block', maxCount: 0 },
+  { category: '广告', word: '百分百', level: 'block', maxCount: 0 },
+  { category: '广告', word: '无副作用', level: 'block', maxCount: 0 },
+  { category: '广告', word: '根治', level: 'block', maxCount: 0 },
+  { category: '广告', word: '包治', level: 'block', maxCount: 0 },
+  { category: '广告', word: '永不复发', level: 'block', maxCount: 0 },
+  { category: '广告', word: '史无前例', level: 'block', maxCount: 0 },
+  { category: '广告', word: '国家级', level: 'warn', maxCount: 0 },
+  { category: '广告', word: '世界级', level: 'warn', maxCount: 0 },
+  { category: '广告', word: '纯天然', level: 'warn', maxCount: 0 },
+  { category: '广告', word: '行业领先', level: 'warn', maxCount: 0 },
+  { category: '医疗', word: '无效退款', level: 'block', maxCount: 0 },
+  { category: '医疗', word: '药到病除', level: 'block', maxCount: 0 },
+  { category: '医疗', word: '立竿见影', level: 'warn', maxCount: 0 },
 ]
 
 export interface ComplianceHit {
@@ -62,6 +64,8 @@ export interface ComplianceHit {
   category: string
   level: 'block' | 'warn'
   count: number
+  /** 该词的放行配额（0 = 出现即违规）；出现次数 > 配额才成为命中 */
+  maxCount: number
 }
 
 /** 归一化：小写 + 全角转半角（防全角绕过）；连续空白压合不做（词库词本身不含空白的基准假设） */
@@ -76,7 +80,7 @@ export function normalizeText(s: string): string {
   return out
 }
 
-/** 词库文本 → 规则（坏行跳过：缺词段/级别非法 → warn 兜底；词重复保留首见） */
+/** 词库文本 → 规则（坏行跳过：缺词段/级别非法 → warn 兜底，配额非非负整数 → 0；词重复保留首见） */
 export function parseRules(text: string): ComplianceRule[] {
   const rules: ComplianceRule[] = []
   const seen = new Set<string>()
@@ -88,10 +92,12 @@ export function parseRules(text: string): ComplianceRule[] {
     const word = parts[1] ?? ''
     if (!word) continue
     const level = parts[2] === 'block' ? 'block' : 'warn'
+    const quota = Number(parts[3])
+    const maxCount = Number.isInteger(quota) && quota >= 0 ? quota : 0
     const key = `${category}\u0000${word.toLowerCase()}`
     if (seen.has(key)) continue
     seen.add(key)
-    rules.push({ category, word, level })
+    rules.push({ category, word, level, maxCount })
   }
   return rules
 }
@@ -111,7 +117,7 @@ export function loadRules(dir: string = COMPLIANCE_DIR): { rules: ComplianceRule
   }
 }
 
-/** 文本扫描：归一化后 includes 命中计数；稳定序 = block 先、按 word 字典序（探针可确定性断言） */
+/** 文本扫描：归一化后 includes 计数，出现次数超过该词配额才算命中（配额 0 = 出现即命中）；稳定序 = block 先、按 word 字典序 */
 export function scanText(text: string, rules: ComplianceRule[]): ComplianceHit[] {
   const hay = normalizeText(text)
   const hits: ComplianceHit[] = []
@@ -124,7 +130,7 @@ export function scanText(text: string, rules: ComplianceRule[]): ComplianceHit[]
       count += 1
       idx = hay.indexOf(needle, idx + needle.length)
     }
-    if (count > 0) hits.push({ word: r.word, category: r.category, level: r.level, count })
+    if (count > r.maxCount) hits.push({ word: r.word, category: r.category, level: r.level, count, maxCount: r.maxCount })
   }
   hits.sort((a, b) => (a.level === b.level ? a.word.localeCompare(b.word, 'zh') : a.level === 'block' ? -1 : 1))
   return hits
@@ -189,7 +195,7 @@ export function renderComplianceReport(textChars: number, mark: ComplianceMark):
   ]
   if (mark.hits.length > 0) {
     lines.push(``, `| 词 | 类别 | 级别 | 次数 |`, `|---|---|---|---|`)
-    for (const h of mark.hits) lines.push(`| ${h.word} | ${h.category} | ${h.level} | ${h.count} |`)
+    for (const h of mark.hits) lines.push(`| ${h.word} | ${h.category} | ${h.level} | ${h.count}${h.maxCount > 0 ? `（配额≤${h.maxCount}）` : ''} |`)
   }
   if (mark.llm) {
     lines.push(``, `## LLM 复审：${mark.llm.verdict}`)
