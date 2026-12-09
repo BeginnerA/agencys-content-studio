@@ -97,7 +97,7 @@ const router = useRouter()
           <button
             v-if="!currentBuiltin"
             class="btn sm danger"
-            title="删除模板文件（不可撤销）"
+            title="删除这份模板（不可恢复）"
             @click="removeTemplate(selected, detail?.name ?? selected)"
           >
             <Icon name="trash" :size="12" /> 删除

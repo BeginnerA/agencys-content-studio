@@ -33,10 +33,10 @@ const ORIGIN_FILTERS: {
 </script>
 
 <template>
-  <aside class="panel list" aria-label="模板文件列表">
+  <aside class="panel list" aria-label="模板列表">
     <div class="lhead">
       <span
-        >模板文件（{{
+        >模板（{{
           originFilter === 'all' ? metas.length : `${metas.length} / ${total}`
         }}）</span
       >
@@ -63,7 +63,7 @@ const ORIGIN_FILTERS: {
         <div>该筛选下暂无模板</div>
         <button class="btn sm" @click="setOriginFilter('all')">查看全部</button>
       </template>
-      <template v-else>workspace/templates 下暂无模板</template>
+      <template v-else>暂无模板</template>
     </div>
     <button
       v-for="m in metas"

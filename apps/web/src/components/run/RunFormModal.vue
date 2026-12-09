@@ -5,6 +5,7 @@ import TemplatePicker from '../template/TemplatePicker.vue'
 import TemplateInputFields from '../template/TemplateInputFields.vue'
 import ProvenanceBadge from '../common/ProvenanceBadge.vue'
 import ContinuityPreview from './ContinuityPreview.vue'
+import { inputVisible } from '../../lib/template-visible'
 import { manualTarget, submitManualRun } from '../../lib/continuity-entry'
 import { useCreationContinuity } from '../../views/easy-create/use-creation-continuity'
 import type {
@@ -261,6 +262,8 @@ function buildInput(): Record<string, unknown> | null {
   const input: Record<string, unknown> = {}
   for (const inp of tpl.value.inputs) {
     if (RESERVED_INPUTS.includes(inp.key)) continue
+    // 隐藏字段不参与必填与提交（与服务端剔除规则同源；切模式后的残留值不回传）
+    if (!inputVisible(inp, form.value)) continue
     const v = form.value[inp.key]
     if (
       inp.required &&

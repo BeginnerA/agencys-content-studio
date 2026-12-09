@@ -82,8 +82,7 @@ const peek = ref<string | null>(null)
     </ol>
 
     <div class="vfile">
-      模板文件：workspace/templates/{{ selected }}.yaml ·
-      保存后下一个新运行立即生效
+      模板标识：{{ selected }} · 保存后下一个新运行立即生效
     </div>
   </template>
 

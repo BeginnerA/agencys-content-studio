@@ -42,6 +42,7 @@ export const ACTION_TEXT: Record<string, string> = {
   character_sync: '角色建档',
   entity_sync: '场景道具建档',
   compliance_check: '合规检查',
+  research: '材料准备',
   adapt_audit: '改编忠实度回查',
 }
 
@@ -73,6 +74,8 @@ const ACTION_DESC: Record<string, string> = {
   entity_sync: '场景 / 道具档案与参考图入库，供出图时锚定',
   compliance_check:
     '先扫本地违禁词库，再（可选）让模型复审，产出合规报告并标记产物',
+  research:
+    '双模式备料：手动把上传素材合并成一份汇编，或按赛事联网检索并逐条标注来源',
   adapt_audit: '对照章节原文回查改编有没有漏掉、改掉、多加，产出忠实度报告',
 }
 

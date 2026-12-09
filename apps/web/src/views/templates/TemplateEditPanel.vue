@@ -30,7 +30,7 @@ const {
       <div class="lh">校验</div>
       <div v-if="validating" class="muted">校验中…</div>
       <div v-else-if="!dirty" class="lk ok">
-        <Icon name="check" :size="13" :stroke-width="2.4" /> 与文件一致
+        <Icon name="check" :size="13" :stroke-width="2.4" /> 没有未保存的改动
       </div>
       <template v-else-if="validation">
         <div v-if="validation.ok" class="lk ok">
@@ -55,7 +55,8 @@ const {
   </div>
   <div class="ebar">
     <span class="muted"
-      >tab = 2 空格 · 保存由服务端二次校验（原子写，失败保留原文件）</span
+      >缩进用 2 个空格 ·
+      保存时服务端会再校验一次，校验不过不会改动已保存的内容</span
     >
     <button
       class="btn primary"

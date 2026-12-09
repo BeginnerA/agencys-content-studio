@@ -60,7 +60,7 @@ const ORIGIN_FILTERS: {
         <div>该筛选下暂无文件</div>
         <button class="btn sm" @click="setOriginFilter('all')">查看全部</button>
       </template>
-      <template v-else>workspace/prompts 下暂无文件</template>
+      <template v-else>暂无提示词文件</template>
     </div>
     <button
       v-for="p in prompts"

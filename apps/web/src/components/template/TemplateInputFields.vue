@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type {
   Asset,
   PrefillSource,
@@ -7,9 +7,11 @@ import type {
   TemplateDetail,
   TemplateInputDef,
 } from '../../lib/types'
+import { inputVisible } from '../../lib/template-visible'
 import { fmtTime, PLATFORM_TEXT, purposeText } from '../../lib/format'
 import { uploadFiles } from '../../lib/api'
 import AssetPreviewer from '../asset/previewer/index.vue'
+import DatePicker from '../common/DatePicker.vue'
 import Icon from '../common/Icon.vue'
 import ProvenanceBadge from '../common/ProvenanceBadge.vue'
 
@@ -36,6 +38,11 @@ const emit = defineEmits<{
   /** 上传失败/提示（父层可选展示） */
   notice: [message: string]
 }>()
+
+/** 按当前值过滤可见字段：与服务端启动校验同一套 visible_when 规则（隐藏字段不渲染、不提交） */
+const visibleInputs = computed(() =>
+  (props.tpl?.inputs ?? []).filter((d) => inputVisible(d, props.values)),
+)
 
 /** dense 模式下展开的 files 字段 key */
 const openKey = ref('')
@@ -237,7 +244,7 @@ function srcChip(k: string): string {
       class="tif-file-input"
       @change="onFilesChosen"
     />
-    <template v-for="inp in tpl?.inputs ?? []" :key="inp.key">
+    <template v-for="inp in visibleInputs" :key="inp.key">
       <label v-if="inp.kind === 'text'" class="fld">
         {{ inp.label }} <span v-if="inp.required" class="req">*</span>
         <ProvenanceBadge
@@ -271,6 +278,7 @@ function srcChip(k: string): string {
         <input
           type="number"
           :value="numOf(inp.key)"
+          :placeholder="inp.auto ? '留空自动生成' : undefined"
           @input="onNum(inp.key, $event)"
         />
       </label>
@@ -346,10 +354,11 @@ function srcChip(k: string): string {
           :text="srcChip(inp.key)"
           title="系统自动预填，可直接修改"
         />
-        <input
-          type="date"
-          :value="selOf(inp.key)"
-          @input="onNum(inp.key, $event)"
+        <DatePicker
+          :model-value="selOf(inp.key)"
+          :aria-label="inp.label ?? '选择日期'"
+          placeholder="选择日期"
+          @update:model-value="(v: string) => emit('change', inp.key, v)"
         />
       </label>
 

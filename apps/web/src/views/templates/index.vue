@@ -20,6 +20,7 @@ const {
   newDlg,
   newKey,
   newErr,
+  newSample,
   creating,
   copyDlg,
   copyKey,
@@ -48,7 +49,7 @@ onMounted(() => {
   <div>
     <div class="page-h">
       <h1>模板</h1>
-      <span class="sub">workspace 文件即事实源 · 保存后下一 run 即时生效</span>
+      <span class="sub">在线编辑模板与提示词 · 保存后下一个新运行立即生效</span>
       <div class="tabs" role="tablist" aria-label="模板与提示词切换">
         <button
           class="tab"
@@ -91,7 +92,7 @@ onMounted(() => {
     <!-- 新建模板 -->
     <Modal v-if="newDlg" title="新建模板" :width="500" @close="newDlg = false">
       <label class="fld">
-        key（文件名，仅字母/数字/下划线/中划线）
+        模板标识（仅字母、数字、下划线或中划线）
         <input
           v-model="newKey"
           type="text"
@@ -100,7 +101,16 @@ onMounted(() => {
         />
       </label>
       <div class="muted" style="margin-bottom: 10px">
-        key 就是文件名 workspace/templates/&lt;key&gt;.yaml，创建后不可改。
+        模板的固定标识，列表里显示在名字上方那行小字。工作流和「下一步建议」按它找到模板，因此创建后不能修改；要换标识请用「另存为副本」。
+      </div>
+
+      <label class="sample-row">
+        <input v-model="newSample" type="checkbox" />
+        起始内容用一份完整示例（推荐）
+      </label>
+      <div class="muted" style="margin-bottom: 10px">
+        示例把启动表单的常用字段、写稿 /
+        出图步骤和审阅闸门都配好，并注明每一处是什么；照着改成自己的流程即可。不勾则从空白骨架开始。
       </div>
 
       <div class="caps">
@@ -150,11 +160,11 @@ onMounted(() => {
       @close="copyDlg = false"
     >
       <label class="fld">
-        新 key
+        新标识
         <input v-model="copyKey" type="text" @keydown.enter="doCopy" />
       </label>
       <div class="muted" style="margin-bottom: 8px">
-        当前编辑器内容将存为新模板（yaml 内 key 同步替换）
+        当前内容会另存成一份新模板，标识换成上面填的这个名字。
       </div>
       <div v-if="copyErr" class="err-text">{{ copyErr }}</div>
       <template #footer>
@@ -247,6 +257,15 @@ onMounted(() => {
   display: flex;
   gap: 14px;
   align-items: flex-start;
+}
+
+/* 新建弹窗：起始内容勾选行 */
+.sample-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  cursor: pointer;
 }
 
 /* ---------- [说明书改造] 新建弹窗能力清单 ---------- */

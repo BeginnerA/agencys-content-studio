@@ -18,6 +18,10 @@ export interface TemplateInputDef {
   /** 候选项显示名（与 options 逐位对齐，仅供展示中文含义；取值仍用 options 原值） */
   option_labels?: string[]
   default?: string | number | boolean | string[]
+  /** 条件显隐（与服务端启动校验同一套 input.* 表达式；求值为假时不渲染、不提交、不参与必填） */
+  visible_when?: string
+  /** 启动时自动取值（用户留空时生效）：date_compact 取发布日期紧凑值、timestamp 取 epoch 秒 */
+  auto?: 'date_compact' | 'timestamp'
 }
 
 export interface TemplateGate {

@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { templateApi } from '../../lib/api'
 import { confirmDialog } from '../../lib/confirm'
 import { msg, skeleton, withKey } from './internals'
+import { sampleTemplateYaml } from '../../lib/template-sample'
 import type {
   TemplateDetail,
   TemplateMeta,
@@ -195,6 +196,13 @@ export function useTemplates() {
   const newKey = ref('')
   const newErr = ref('')
   const creating = ref(false)
+  /** 新建时勾选「带示例」则起始内容用全字段示范模板，否则用最小骨架 */
+  const newSample = ref(true)
+
+  const starterFor = () =>
+    newSample.value
+      ? sampleTemplateYaml(newKey.value.trim())
+      : skeleton(newKey.value.trim())
 
   const copyDlg = ref(false)
   const copyKey = ref('')
@@ -205,24 +213,26 @@ export function useTemplates() {
     newDlg.value = true
     newKey.value = ''
     newErr.value = ''
+    newSample.value = true
   }
 
   async function doCreate() {
     const key = newKey.value.trim()
     if (!/^[\w-]+$/.test(key)) {
-      newErr.value = 'key 仅允许字母/数字/下划线/中划线'
+      newErr.value = '标识只能用字母、数字、下划线或中划线'
       return
     }
     const clash = metas.value.find((m) => m.key === key)
     if (clash?.builtin) {
-      newErr.value = `「${key}」是系统内置模板，不可覆盖；请改用其他 key`
+      newErr.value = `「${key}」是系统内置模板，不能覆盖；请换一个标识`
       return
     }
     if (clash) {
-      newErr.value = `已存在同名模板「${key}」，继续会把它重置为最小骨架`
+      const starterLabel = newSample.value ? '示例模板' : '最小骨架'
+      newErr.value = `已存在同名模板「${key}」，继续会把它重置为${starterLabel}`
       const ok = await confirmDialog({
         title: '覆盖同名模板',
-        message: `模板「${key}」已存在。继续会用最小骨架覆盖现有 YAML，原有步骤找不回来。确定覆盖吗？`,
+        message: `模板「${key}」已存在。继续会把现有内容换成${starterLabel}，原有步骤找不回来。确定覆盖吗？`,
         confirmText: '重置并覆盖',
         danger: true,
       })
@@ -230,8 +240,8 @@ export function useTemplates() {
     }
     creating.value = true
     try {
-      if (clash) await templateApi.update(key, skeleton(key))
-      else await templateApi.create(key, skeleton(key))
+      if (clash) await templateApi.update(key, starterFor())
+      else await templateApi.create(key, starterFor())
       newDlg.value = false
       await refreshMetas()
       await openTemplate(key)
@@ -254,7 +264,7 @@ export function useTemplates() {
   async function doCopy() {
     const key = copyKey.value.trim()
     if (!/^[\w-]+$/.test(key)) {
-      copyErr.value = 'key 仅允许字母/数字/下划线/中划线'
+      copyErr.value = '标识只能用字母、数字、下划线或中划线'
       return
     }
     copying.value = true
@@ -280,7 +290,7 @@ export function useTemplates() {
     }
     const ok = await confirmDialog({
       title: '删除模板',
-      message: `删除模板「${name}」（${key}）？\n文件将从 workspace/templates 移除，且不可撤销。`,
+      message: `删除模板「${name}」（${key}）？\n删除后不可恢复。`,
       confirmText: '删除',
       danger: true,
     })
@@ -344,6 +354,7 @@ export function useTemplates() {
     newDlg,
     newKey,
     newErr,
+    newSample,
     creating,
     copyDlg,
     copyKey,
