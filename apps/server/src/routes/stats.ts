@@ -155,30 +155,31 @@ statsRoutes.get('/stats/csv/usage', h(async (c) => {
 
 // ---------- B7 趋势对比基线 ----------
 
-/** GET /stats/compare?days=&project_id= —— 当前周期 vs 上一周期对比 */
+/** GET /stats/compare?days=&project_id= —— 当前周期 vs 上一周期对比（两期各按自己的时间窗统计） */
 statsRoutes.get('/stats/compare', h(async (c) => {
   const days = Math.min(365, Math.max(7, Number(c.req.query('days') ?? '30')))
   const pid = c.req.query('project_id') ? Number(c.req.query('project_id')) : undefined
   const now = Date.now()
   const currentFrom = now - days * 86_400_000
   const prevFrom = now - 2 * days * 86_400_000
-  const prevTo = currentFrom
+  // 两期都交给同一个窗口口径：本期 [now-days, now)，上期 [now-2d, now-days)
   const [current, prev] = await Promise.all([
-    buildOverview({ projectId: pid, days }),
-    buildOverview({ projectId: pid, days }),
-  ])
-  // prev 用精确时间窗口重算（buildOverview 内部用 days 推算 from，此处用 usageSummary 精确）
-  const [prevUsage, currUsage] = await Promise.all([
-    usageSummary({ projectId: pid, from: prevFrom, to: prevTo, groupBy: 'kind' }),
-    usageSummary({ projectId: pid, from: currentFrom, groupBy: 'kind' }),
+    buildOverview({ projectId: pid, days, window: { from: currentFrom, to: now } }),
+    buildOverview({ projectId: pid, days, window: { from: prevFrom, to: currentFrom } }),
   ])
   return c.json({
     days,
     current: { runs: current.runs, cost: current.cost, publications: current.publications },
-    previous: { runs: prev.runs, cost: { total: prevUsage.totals.cost, last30d: prevUsage.totals.cost }, publications: prev.publications },
+    previous: {
+      runs: prev.runs,
+      // 上期窗口本身不是 30 天口径，没有独立的 last30d 可算，字段按上期全额回填；
+      // 界面只读 previous.cost.total，把 last30d 当成另一份统计读会拿到同一个全额。
+      cost: { total: prev.cost.total, last30d: prev.cost.total },
+      publications: prev.publications,
+    },
     delta: {
       runsTotal: current.runs.total - prev.runs.total,
-      costTotal: current.cost.total - prevUsage.totals.cost,
+      costTotal: current.cost.total - prev.cost.total,
       successRate: current.runs.successRate - prev.runs.successRate,
     },
   })
