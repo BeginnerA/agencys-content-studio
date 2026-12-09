@@ -18,12 +18,35 @@ import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib
 
 const { cleanup } = isolatedEnv('overlaytl')
 
-const SECTIONS = ['pure', 'live'] as const
+const SECTIONS = ['pure', 'derived', 'live'] as const
 
 const { createLogger } = await import('../src/logger')
 const log = createLogger('probe-overlay-timeline')
 const checker: Checker = makeChecker(log)
 const check = checker.check
+
+/** 合成入参基线（pure 与 derived 两节共用，避免两份清单漂移） */
+const composeBase = {
+  width: 1080,
+  height: 1920,
+  fps: 25,
+  xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [2], offsets: [], totalDur: 2 },
+  voicePaths: [],
+  lineIds: [],
+  alignPlan: null,
+  srtAbs: null,
+  style: '',
+  bgmPath: null,
+  bgmVolume: 1,
+  bgmFade: 0,
+  watermark: null,
+  intro: null,
+  outro: null,
+  compliance: null,
+  metadataJson: null,
+  outAbs: 'out.mp4',
+}
+const composeSegments = [{ id: 1, path: 'v.mp4', kind: 'video' as const, durSec: 2 }]
 
 await runSections({
   log,
@@ -111,32 +134,56 @@ await runSections({
 
       // —— 接线面：贴片片段进主路链；未接时不引入 drawtext（零 diff）——
       const { buildComposeArgs } = await import('../src/pipeline/actions/ffmpeg-merge/args')
-      const composeBase = {
-        width: 1080,
-        height: 1920,
-        fps: 25,
-        xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [2], offsets: [], totalDur: 2 },
-        voicePaths: [],
-        lineIds: [],
-        alignPlan: null,
-        srtAbs: null,
-        style: '',
-        bgmPath: null,
-        bgmVolume: 1,
-        bgmFade: 0,
-        watermark: null,
-        intro: null,
-        outro: null,
-        compliance: null,
-        metadataJson: null,
-        outAbs: 'out.mp4',
-      }
-      const segments = [{ id: 1, path: 'v.mp4', kind: 'video' as const, durSec: 2 }]
-      const frag = "drawtext=text='A':x=1:y=1:enable='between(t,0,1)'"
-      const withOvl = buildComposeArgs({ ...composeBase, segments, total: 2, overlayFilters: [frag] })
+      const tsSpec = parseOverlayPlan(
+        JSON.stringify({ overlays: [{ start: 0, end: 1, text: 'A', position: 'top', size: 50 }] }),
+        { totalSec: 2, defaultSize: 50 },
+      )
+      const plan = { overlays: tsSpec.overlays, fontAbs: 'C:/fonts/a.ttf' }
+      const frag = buildOverlayFilters(plan.overlays, { fontAbs: plan.fontAbs, width: 1080, height: 1920 })[0]!
+      const withOvl = buildComposeArgs({ ...composeBase, segments: composeSegments, total: 2, overlayPlan: plan })
       check(withOvl.args.join('|').includes(`[basev]${frag}[outv]`), '无字幕无水印时贴片接在拼接流之后输出')
-      const noOvl = buildComposeArgs({ ...composeBase, segments, total: 2 })
+      const noOvl = buildComposeArgs({ ...composeBase, segments: composeSegments, total: 2 })
       check(!noOvl.args.join('|').includes('drawtext'), '未接贴片 → 链里不出现 drawtext（零 diff）')
+    },
+    derived: async () => {
+      const { buildComposeArgs } = await import('../src/pipeline/actions/ffmpeg-merge/args')
+      const { parseOverlayPlan, buildOverlayFilters } = await import('../src/pipeline/actions/ffmpeg-merge/overlay')
+      const specs = parseOverlayPlan(
+        JSON.stringify({ overlays: [{ start: 1, end: 3, text: '同框', position: 'top', size: 50 }] }),
+        { totalSec: 4, defaultSize: 50 },
+      )
+      const plan = { overlays: specs.overlays, fontAbs: 'C:/fonts/a.ttf' }
+      const mainFrag = buildOverlayFilters(plan.overlays, { fontAbs: plan.fontAbs, width: 1080, height: 1920 })[0]!
+      const dFrag = buildOverlayFilters(plan.overlays, { fontAbs: plan.fontAbs, width: 1080, height: 1080 })[0]!
+      const withPlan = buildComposeArgs({
+        ...composeBase,
+        segments: composeSegments,
+        total: 4,
+        overlayPlan: plan,
+        watermark: { path: 'wm.png', position: 'br', opacity: 0.8, width_pct: 0.2, margin_px: 24 },
+        multiAspect: { strategy: 'crop', targets: [{ aspect: '1:1', outAbs: 'd1.mp4' }] },
+      })
+      const chain = withPlan.args.join('|')
+      check(chain.includes(`[bm]${mainFrag}[ovlv]`), '多画幅下主路贴片照旧（拼接分流后第一路）')
+      check(chain.includes(`[dv0]${dFrag}[dov0]`), '派生路贴片接在几何之后')
+      check(chain.includes('[dov0][wm1]overlay='), '派生路贴片在水印之前（与主路叠加顺序一致）')
+      check(dFrag.includes('fontsize=28') && mainFrag.includes('fontsize=50'), '字号按各自输出高度换算（派生 1080 高 → 28）')
+      check(withPlan.args.join('|').includes('-map|[dwm0]'), '派生输出映射取自叠加链末端（水印之后）')
+      const noWm = buildComposeArgs({
+        ...composeBase,
+        segments: composeSegments,
+        total: 4,
+        overlayPlan: plan,
+        multiAspect: { strategy: 'crop', targets: [{ aspect: '1:1', outAbs: 'd1.mp4' }] },
+      })
+      check(noWm.args.join('|').includes('-map|[dov0]'), '无水印时派生输出直接映射贴片标签')
+      const noPlan = buildComposeArgs({
+        ...composeBase,
+        segments: composeSegments,
+        total: 4,
+        multiAspect: { strategy: 'crop', targets: [{ aspect: '1:1', outAbs: 'd1.mp4' }] },
+      })
+      check(!noPlan.args.join('|').includes('drawtext'), '未接贴片 → 派生链也不出现 drawtext（零 diff）')
     },
     live: async () => {
       const { resolveFfmpeg, probeMediaDuration } = await import('../src/services/ffmpeg')
