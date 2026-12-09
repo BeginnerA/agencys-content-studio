@@ -1,25 +1,69 @@
 <script setup lang="ts">
 import Icon from '../../components/common/Icon.vue'
 import { fmtTime } from '../../lib/format'
-import type { TemplatesApi } from './use-templates'
+import type { TemplatesApi, TemplateOriginFilter } from './use-templates'
 
 const props = defineProps<{ t: TemplatesApi }>()
-const { metas, metasLoading, listErr, selected, openTemplate, openNew } =
-  props.t
+const {
+  metas,
+  metasLoading,
+  listErr,
+  selected,
+  openTemplate,
+  openNew,
+  originFilter,
+  total,
+  setOriginFilter,
+} = props.t
+
+const ORIGIN_FILTERS: {
+  value: TemplateOriginFilter
+  label: string
+  title: string
+}[] = [
+  { value: 'all', label: '全部', title: '全部模板' },
+  { value: 'builtin', label: '内置', title: '系统出厂内置模板（只读）' },
+  { value: 'custom', label: '自定义', title: '用户创建或另存副本的模板' },
+  {
+    value: 'conversation',
+    label: '轻松创作',
+    title: '轻松创作对话自动使用的内部模板（只读）',
+  },
+]
 </script>
 
 <template>
   <aside class="panel list" aria-label="模板文件列表">
     <div class="lhead">
-      <span>模板文件（{{ metas.length }}）</span>
+      <span
+        >模板文件（{{
+          originFilter === 'all' ? metas.length : `${metas.length} / ${total}`
+        }}）</span
+      >
       <button class="btn sm" @click="openNew">
         <Icon name="plus" :size="12" :stroke-width="2.2" /> 新建
+      </button>
+    </div>
+    <div class="seg" role="group" aria-label="按来源筛选模板">
+      <button
+        v-for="f in ORIGIN_FILTERS"
+        :key="f.value"
+        class="segbtn"
+        :class="{ on: originFilter === f.value }"
+        :title="f.title"
+        @click="setOriginFilter(f.value)"
+      >
+        {{ f.label }}
       </button>
     </div>
     <div v-if="listErr" class="err-text">{{ listErr }}</div>
     <div v-if="metasLoading" class="empty">加载中…</div>
     <div v-else-if="!metas.length" class="empty">
-      workspace/templates 下暂无模板
+      <template v-if="originFilter !== 'all'">
+        <div>该筛选下暂无模板</div>
+        <button class="btn sm" @click="setOriginFilter('all')">查看全部</button>
+      </template>
+      <template v-else>workspace/templates 下暂无模板</template>
     </div>
     <button
       v-for="m in metas"
@@ -40,10 +84,22 @@ const { metas, metasLoading, listErr, selected, openTemplate, openNew } =
       <div class="nm">{{ m.name }}</div>
       <div class="r2">
         <span
-          v-if="m.builtin"
+          v-if="m.origin === 'builtin'"
           class="chip builtin"
           title="系统内置模板·只读，可另存为副本自定义"
           >内置</span
+        >
+        <span
+          v-else-if="m.origin === 'custom'"
+          class="chip"
+          title="自定义模板·可修改/删除"
+          >自定义</span
+        >
+        <span
+          v-else-if="m.origin === 'conversation'"
+          class="chip builtin"
+          title="轻松创作对话自动使用的内部模板·只读"
+          >轻松创作</span
         >
         <span class="chip">{{ m.genre }}</span>
         <span class="chip">v{{ m.version }}</span>
@@ -74,6 +130,45 @@ const { metas, metasLoading, listErr, selected, openTemplate, openNew } =
   font-weight: 500;
   border-bottom: 1px solid var(--border);
   margin-bottom: 8px;
+}
+
+.seg {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  margin-bottom: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.segbtn {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+  padding: 4px 2px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+
+.segbtn:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.segbtn.on {
+  background: rgb(99 102 241 / 18%);
+  color: var(--text);
+}
+
+.empty .btn {
+  margin-top: 8px;
 }
 
 .item {

@@ -5,6 +5,8 @@ import { confirmDialog } from '../../lib/confirm'
 import { msg } from './internals'
 import type { PromptItem } from '../../lib/types'
 
+export type PromptOriginFilter = 'all' | 'builtin' | 'custom'
+
 export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
   const { refreshMetas } = deps
 
@@ -13,6 +15,10 @@ export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
   const pLoading = ref(true)
   const pListErr = ref('')
   const pSelected = ref<string | null>(null)
+  /** 来源筛选档：all 不传参（全量），其余透传服务端 ?origin= */
+  const originFilter = ref<PromptOriginFilter>('all')
+  /** 过滤前提示词总数（服务端 total），与当前档条数一起显示「X / Y」 */
+  const total = ref(0)
   const pText = ref('')
   const pBaseline = ref('')
   const pSaving = ref(false)
@@ -31,14 +37,42 @@ export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
   async function refreshPrompts() {
     pLoading.value = true
     try {
-      const r = await promptApi.list()
+      const r = await promptApi.list(
+        originFilter.value === 'all' ? '' : `?origin=${originFilter.value}`,
+      )
       prompts.value = r.items
+      total.value = r.total
       pListErr.value = ''
+      // 换档后选中项可能不在可见集合里：清空选中与草稿，避免编辑器停留在列表外文件上
+      if (
+        pSelected.value &&
+        !prompts.value.some((x) => x.name === pSelected.value)
+      ) {
+        pSelected.value = null
+        pText.value = ''
+        pBaseline.value = ''
+      }
     } catch (e) {
       pListErr.value = msg(e)
     } finally {
       pLoading.value = false
     }
+  }
+
+  /** 切换来源档 → 重拉当前档；重复点同一档不触发网络 */
+  async function setOriginFilter(v: PromptOriginFilter) {
+    if (originFilter.value === v) return
+    // 换档可能把当前编辑项筛出可见集合并清空选中：有未保存草稿时先确认
+    if (pDirty.value) {
+      const ok = await confirmDialog({
+        title: '放弃未保存修改',
+        message: '当前提示词修改尚未保存，切换筛选会离开它，确定放弃？',
+        confirmText: '放弃并切换',
+      })
+      if (!ok) return
+    }
+    originFilter.value = v
+    await refreshPrompts()
   }
 
   async function openPrompt(name: string) {
@@ -127,9 +161,25 @@ export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
         '请输入文件相对路径（如 cover-talking.md 或 sub/dir/name.md）'
       return
     }
+    const clash = prompts.value.find((p) => p.name === name)
+    if (clash?.builtin) {
+      newPromptErr.value = `「${name}」是系统内置提示词，不可覆盖；请改用其他名字`
+      return
+    }
+    if (clash) {
+      newPromptErr.value = `已存在同名提示词「${name}」，继续会清空它的内容`
+      const ok = await confirmDialog({
+        title: '覆盖同名提示词',
+        message: `提示词「${name}」已存在。继续会把它清成空文件，原有内容找不回来。确定覆盖吗？`,
+        confirmText: '清空并覆盖',
+        danger: true,
+      })
+      if (!ok) return
+    }
     newPromptCreating.value = true
     try {
-      await promptApi.put(name, '')
+      if (clash) await promptApi.put(name, '')
+      else await promptApi.create(name)
       newPromptDlg.value = false
       await refreshPrompts()
       await openPrompt(name)
@@ -145,6 +195,9 @@ export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
     pLoading,
     pListErr,
     pSelected,
+    originFilter,
+    total,
+    setOriginFilter,
     pText,
     pBaseline,
     pSaving,

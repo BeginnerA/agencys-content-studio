@@ -100,7 +100,7 @@ onMounted(() => {
         />
       </label>
       <div class="muted" style="margin-bottom: 10px">
-        将以最小骨架创建（从素材导入起步），创建后直接进入编辑器。
+        key 就是文件名 workspace/templates/&lt;key&gt;.yaml，创建后不可改。
       </div>
 
       <div class="caps">
@@ -182,7 +182,7 @@ onMounted(() => {
         />
       </label>
       <div class="muted" style="margin-bottom: 8px">
-        将在 workspace/prompts 下创建空文件（限定目录内，防越界）
+        模板按这个名字原样引用（含 .md），对不上会在运行时失败。
       </div>
       <div v-if="newPromptErr" class="err-text">{{ newPromptErr }}</div>
       <template #footer>

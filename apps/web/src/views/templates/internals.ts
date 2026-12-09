@@ -51,6 +51,12 @@ export interface FlowBadge {
   tip: string
 }
 
+/** 步骤引用的提示词文件（params.prompt_tpl 指向 workspace/prompts 内相对路径；无引用/非字符串 → null） */
+export function promptTplOf(s: TemplateStepDef): string | null {
+  const v = s.params['prompt_tpl']
+  return typeof v === 'string' && v.trim() ? v.trim() : null
+}
+
 /** [说明书改造] 步骤徽标生成：svg 流程图与说明书步骤列表共用 */
 export function stepBadgesOf(s: TemplateStepDef): FlowBadge[] {
   const badges: FlowBadge[] = []

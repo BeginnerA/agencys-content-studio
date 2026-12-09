@@ -9,12 +9,18 @@ import type {
   TemplateValidation,
 } from '../../lib/types'
 
+export type TemplateOriginFilter = 'all' | 'builtin' | 'custom' | 'conversation'
+
 export function useTemplates() {
   // ===== 模板区状态 =====
   const metas = ref<TemplateMeta[]>([])
   const metasLoading = ref(true)
   const listErr = ref('')
   const selected = ref<string | null>(null)
+  /** 来源筛选档：all 不传参（全量），其余透传服务端 ?origin= */
+  const originFilter = ref<TemplateOriginFilter>('all')
+  /** 过滤前模板总数（服务端 total），与当前档条数一起显示「X / Y」 */
+  const total = ref(0)
   /** [说明书改造] 视图模式：guide=说明书视图（默认，普通使用者视角）；edit=YAML 高级编辑 */
   const mode = ref<'guide' | 'edit'>('guide')
   /** [说明书改造] 字段速查弹层 */
@@ -46,9 +52,19 @@ export function useTemplates() {
   async function refreshMetas(autoOpen = false) {
     metasLoading.value = true
     try {
-      const r = await templateApi.list()
+      const r = await templateApi.list(
+        originFilter.value === 'all' ? '' : `?origin=${originFilter.value}`,
+      )
       metas.value = r.items
+      total.value = r.total
       listErr.value = ''
+      // 换档后选中项可能不在可见集合里：清空选中，避免编辑器停留在列表外模板上
+      if (
+        selected.value &&
+        !metas.value.some((m) => m.key === selected.value)
+      ) {
+        selected.value = null
+      }
       if (autoOpen && !selected.value && metas.value.length)
         await openTemplate(metas.value[0]!.key)
     } catch (e) {
@@ -56,6 +72,22 @@ export function useTemplates() {
     } finally {
       metasLoading.value = false
     }
+  }
+
+  /** 切换来源档 → 重拉当前档；重复点同一档不触发网络 */
+  async function setOriginFilter(v: TemplateOriginFilter) {
+    if (originFilter.value === v) return
+    // 换档可能把当前编辑项筛出可见集合并清空选中：有未保存草稿时先确认
+    if (dirty.value) {
+      const ok = await confirmDialog({
+        title: '放弃未保存修改',
+        message: '当前模板修改尚未保存，切换筛选会离开它，确定放弃？',
+        confirmText: '放弃并切换',
+      })
+      if (!ok) return
+    }
+    originFilter.value = v
+    await refreshMetas()
   }
 
   let openSeq = 0
@@ -181,9 +213,25 @@ export function useTemplates() {
       newErr.value = 'key 仅允许字母/数字/下划线/中划线'
       return
     }
+    const clash = metas.value.find((m) => m.key === key)
+    if (clash?.builtin) {
+      newErr.value = `「${key}」是系统内置模板，不可覆盖；请改用其他 key`
+      return
+    }
+    if (clash) {
+      newErr.value = `已存在同名模板「${key}」，继续会把它重置为最小骨架`
+      const ok = await confirmDialog({
+        title: '覆盖同名模板',
+        message: `模板「${key}」已存在。继续会用最小骨架覆盖现有 YAML，原有步骤找不回来。确定覆盖吗？`,
+        confirmText: '重置并覆盖',
+        danger: true,
+      })
+      if (!ok) return
+    }
     creating.value = true
     try {
-      await templateApi.create(key, skeleton(key))
+      if (clash) await templateApi.update(key, skeleton(key))
+      else await templateApi.create(key, skeleton(key))
       newDlg.value = false
       await refreshMetas()
       await openTemplate(key)
@@ -270,6 +318,9 @@ export function useTemplates() {
     metasLoading,
     listErr,
     selected,
+    originFilter,
+    total,
+    setOriginFilter,
     mode,
     helpDlg,
     yamlText,

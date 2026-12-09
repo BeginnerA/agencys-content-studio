@@ -11,7 +11,22 @@ const PREFIX = '/prompts/'
 /** 单文件内容上限（提示词文本，512KB 足够） */
 const MAX_BYTES = 512 * 1024
 
-/** 请求路径 → PROMPTS_DIR 内安全绝对路径（防目录穿越；支持子目录与中文名） */
+/** 相对路径 → PROMPTS_DIR 内安全绝对路径（防目录穿越；支持子目录与中文名） */
+function safeJoin(relRaw: string): { abs: string; rel: string } {
+  if (!relRaw.trim()) throw new HttpError(400, 'bad_path', '缺少文件路径')
+  if (relRaw.includes('\0')) throw new HttpError(400, 'bad_path', '路径非法')
+  const root = resolve(PROMPTS_DIR)
+  const abs = resolve(root, relRaw)
+  if (abs !== root && !abs.startsWith(root + sep)) {
+    throw new HttpError(400, 'bad_path', '路径越界（限定在 prompts 目录内）')
+  }
+  // 以真实落点 abs 反推规范相对路径作为内置身份：消除 foo/../x.md 、./x.md 等冗余段对字符串比对的绕过
+  const canonRel = relative(root, abs).replace(/\\/g, '/')
+  if (!canonRel || canonRel === '.') throw new HttpError(400, 'bad_path', '缺少文件路径')
+  return { abs, rel: canonRel }
+}
+
+/** 请求路径 → PROMPTS_DIR 内安全绝对路径 */
 function resolvePromptPath(reqPath: string): { abs: string; rel: string } {
   const idx = reqPath.indexOf(PREFIX)
   const raw = idx >= 0 ? reqPath.slice(idx + PREFIX.length) : ''
@@ -21,16 +36,7 @@ function resolvePromptPath(reqPath: string): { abs: string; rel: string } {
   } catch {
     throw new HttpError(400, 'bad_path', '路径编码非法')
   }
-  if (!rel.trim()) throw new HttpError(400, 'bad_path', '缺少文件路径')
-  if (rel.includes('\0')) throw new HttpError(400, 'bad_path', '路径非法')
-  const root = resolve(PROMPTS_DIR)
-  const abs = resolve(root, rel)
-  if (abs !== root && !abs.startsWith(root + sep)) {
-    throw new HttpError(400, 'bad_path', '路径越界（限定在 prompts 目录内）')
-  }
-  // 以真实落点 abs 反推规范相对路径作为内置身份：消除 foo/../x.md 、./x.md 等冗余段对字符串比对的绕过
-  const canonRel = relative(root, abs).replace(/\\/g, '/')
-  return { abs, rel: canonRel }
+  return safeJoin(rel)
 }
 
 interface PromptItem {
@@ -57,12 +63,19 @@ function walk(dir: string, base = ''): PromptItem[] {
 }
 
 // GET /prompts —— 提示词文件清单（相对路径）
+// ?origin=builtin|custom 按来源过滤；缺省与未知值一律视为全量（与模板列表同一归一语义），
+// total 恒为过滤前条数，供列表头显示「当前档 / 全部」。
+const PROMPT_ORIGINS = ['builtin', 'custom'] as const
+
 promptsRoutes.get('/prompts', h((c) => {
-  if (!existsSync(PROMPTS_DIR)) return c.json({ items: [] })
-  const items = walk(PROMPTS_DIR)
+  if (!existsSync(PROMPTS_DIR)) return c.json({ items: [], total: 0 })
+  const rawOrigin = c.req.query('origin')
+  const originFilter = (PROMPT_ORIGINS as readonly string[]).includes(rawOrigin ?? '') ? rawOrigin : 'all'
+  const all = walk(PROMPTS_DIR)
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((it) => ({ ...it, builtin: isBuiltinPrompt(it.name) }))
-  return c.json({ items })
+  const items = originFilter === 'all' ? all : all.filter((it) => it.builtin === (originFilter === 'builtin'))
+  return c.json({ items, total: all.length })
 }))
 
 // GET /prompts/* —— 读取文本内容
@@ -76,10 +89,26 @@ promptsRoutes.get('/prompts/*', h((c) => {
   }
   if (!isFile) throw new HttpError(404, 'prompt_not_found', `提示词「${rel}」不存在`)
   const content = readFileSync(abs, 'utf8')
-  return c.json({ name: rel, content })
+  // 单项读取同时给出内置身份：模板页的提示词弹窗据此决定是否只读，不依赖列表筛选后的内存状态
+  return c.json({ name: rel, content, builtin: isBuiltinPrompt(rel) })
 }))
 
-// PUT /prompts/* —— 新建/覆盖写 {content}（父目录自动创建）
+// POST /prompts —— 仅创建空文件 {path}；同名已存在 → 409（覆盖走 PUT，由调用方确认后发起）
+promptsRoutes.post('/prompts', h(async (c) => {
+  const body = await c.req.json().catch(() => {
+    throw new HttpError(400, 'bad_json', '请求体非合法 JSON')
+  })
+  const raw = body['path']
+  if (typeof raw !== 'string') throw new HttpError(400, 'bad_path', 'path 需为字符串')
+  const { abs, rel } = safeJoin(raw)
+  if (isBuiltinPrompt(rel)) throw new HttpError(409, 'prompt_builtin', `提示词「${rel}」是系统内置提示词，不可修改；如需定制请新建自定义文件并在模板中改引用`)
+  if (existsSync(abs)) throw new HttpError(409, 'prompt_exists', `提示词「${rel}」已存在`)
+  mkdirSync(dirname(abs), { recursive: true })
+  writeFileSync(abs, '', 'utf8')
+  return c.json({ ok: true, name: rel, size: 0 }, 201)
+}))
+
+// PUT /prompts/* —— 覆盖写 {content}（父目录自动创建；新建请用 POST，避免静默清空已有内容）
 promptsRoutes.put('/prompts/*', h(async (c) => {
   const { abs, rel } = resolvePromptPath(c.req.path)
   if (isBuiltinPrompt(rel)) throw new HttpError(409, 'prompt_builtin', `提示词「${rel}」是系统内置提示词，不可修改；如需定制请新建自定义文件并在模板中改引用`)

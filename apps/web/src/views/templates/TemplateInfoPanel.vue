@@ -1,6 +1,14 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { kindText, fmtDefault, BOX, BADGE_SLOT, computeFlow } from './internals'
+import { computed, ref } from 'vue'
+import {
+  kindText,
+  fmtDefault,
+  BOX,
+  BADGE_SLOT,
+  computeFlow,
+  promptTplOf,
+} from './internals'
+import PromptRefModal from './PromptRefModal.vue'
 import type { TemplatesApi } from './use-templates'
 
 const props = defineProps<{ t: TemplatesApi }>()
@@ -8,6 +16,17 @@ const { liveTpl } = props.t
 
 /** 流程图（由 internals.computeFlow 计算；viewBox 宽 560 固定）。 */
 const flow = computed(() => computeFlow(liveTpl.value?.steps ?? []))
+
+/** 步骤 → 提示词引用（跟随 YAML 实时编辑的结果） */
+const promptRows = computed(() =>
+  (liveTpl.value?.steps ?? []).flatMap((s) => {
+    const prompt = promptTplOf(s)
+    return prompt ? [{ step: s.key, title: s.title, prompt }] : []
+  }),
+)
+
+/** 正在查看/编辑的提示词（null = 弹窗关闭） */
+const peek = ref<string | null>(null)
 </script>
 
 <template>
@@ -112,6 +131,25 @@ const flow = computed(() => computeFlow(liveTpl.value?.steps ?? []))
       <span class="lg"><i class="dot when" />条件 when</span>
       <span class="lg"><i class="dot any" />OR 组 when_any</span>
     </div>
+
+    <template v-if="promptRows.length">
+      <div class="ih">步骤提示词（点开查看/编辑）</div>
+      <div class="refs">
+        <div v-for="r in promptRows" :key="r.step" class="refrow">
+          <span class="rk mono">{{ r.step }}</span>
+          <span class="rt">{{ r.title }}</span>
+          <button
+            class="rchip"
+            :title="`查看提示词 ${r.prompt}（自定义可编辑，内置只读）`"
+            @click="peek = r.prompt"
+          >
+            提示词 · {{ r.prompt }}
+          </button>
+        </div>
+      </div>
+    </template>
+
+    <PromptRefModal v-if="peek" :name="peek" @close="peek = null" />
   </div>
 </template>
 
@@ -212,6 +250,49 @@ const flow = computed(() => computeFlow(liveTpl.value?.steps ?? []))
   gap: 14px;
   margin-top: 8px;
   flex-wrap: wrap;
+}
+
+.refs {
+  display: grid;
+  gap: 6px;
+}
+
+.refrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+}
+
+.rk {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.rt {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.rchip {
+  margin-left: auto;
+  font-size: 10.5px;
+  line-height: 1.7;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgb(99 102 241 / 40%);
+  background: rgb(99 102 241 / 12%);
+  color: #a5b4fc;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.rchip:hover {
+  background: rgb(99 102 241 / 24%);
 }
 
 .lg {

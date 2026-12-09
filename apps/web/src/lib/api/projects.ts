@@ -73,8 +73,12 @@ export const projectApi = {
 }
 
 export const templateApi = {
-  /** 模板清单（全量，含 conversationOnly 标记；选择器自行过滤，展示方直接用） */
-  list: () => api.get<Items<TemplateMeta>>('/api/v1/templates'),
+  /** 模板清单（全量，含 conversationOnly 标记；选择器自行过滤，展示方直接用）
+   *  params 透传 `?origin=builtin|custom|conversation`；total 为过滤前条数 */
+  list: (params = '') =>
+    api.get<Items<TemplateMeta> & { total: number }>(
+      `/api/v1/templates${params}`,
+    ),
   detail: (key: string) =>
     api.get<{ template: TemplateDetail; yaml: string }>(
       `/api/v1/templates/${encodeURIComponent(key)}`,
@@ -125,11 +129,19 @@ export const templateApi = {
 
 /** 提示词文件（workspace/prompts 内相对路径，子目录用 / 分隔） */
 export const promptApi = {
-  list: () => api.get<Items<PromptItem>>('/api/v1/prompts'),
+  /** 提示词清单；params 透传 `?origin=builtin|custom`，total 为过滤前条数 */
+  list: (params = '') =>
+    api.get<Items<PromptItem> & { total: number }>(`/api/v1/prompts${params}`),
+  /** 单项读取：builtin 为服务端内置身份，编辑器据此锁定只读 */
   get: (name: string) =>
-    api.get<{ name: string; content: string }>(
+    api.get<{ name: string; content: string; builtin: boolean }>(
       `/api/v1/prompts/${encodePromptPath(name)}`,
     ),
+  /** 仅创建空文件：同名已存在 → 409 prompt_exists（覆盖走 put） */
+  create: (name: string) =>
+    api.post<{ ok: boolean; name: string; size: number }>('/api/v1/prompts', {
+      path: name,
+    }),
   put: (name: string, content: string) =>
     api.put<{ ok: boolean; name: string; size: number }>(
       `/api/v1/prompts/${encodePromptPath(name)}`,

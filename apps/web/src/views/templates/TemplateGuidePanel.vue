@@ -1,16 +1,22 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import {
   kindText,
   fmtDefault,
   stepBadgesOf,
   GUIDE_BADGE_TEXT,
+  promptTplOf,
 } from './internals'
+import PromptRefModal from './PromptRefModal.vue'
 import { SCENE_LABELS, genreText } from '../../lib/scene'
 import { actionText } from '../../lib/template-dict'
 import type { TemplatesApi } from './use-templates'
 
 const props = defineProps<{ t: TemplatesApi }>()
 const { selected, detail } = props.t
+
+/** 正在查看/编辑的提示词（null = 弹窗关闭） */
+const peek = ref<string | null>(null)
 </script>
 
 <template>
@@ -63,6 +69,14 @@ const { selected, detail } = props.t
             :title="bd.tip"
             >{{ GUIDE_BADGE_TEXT[bd.cls] }}</span
           >
+          <button
+            v-if="promptTplOf(s)"
+            class="s-prompt"
+            :title="`查看提示词 ${promptTplOf(s)}（自定义可编辑，内置只读）`"
+            @click="peek = promptTplOf(s)"
+          >
+            提示词 · {{ promptTplOf(s) }}
+          </button>
         </div>
       </li>
     </ol>
@@ -72,6 +86,8 @@ const { selected, detail } = props.t
       保存后下一个新运行立即生效
     </div>
   </template>
+
+  <PromptRefModal v-if="peek" :name="peek" @close="peek = null" />
 </template>
 
 <style scoped>
@@ -174,6 +190,22 @@ const { selected, detail } = props.t
   color: #fcd34d;
   border-color: rgb(251 191 36 / 45%);
   background: rgb(245 158 11 / 14%);
+}
+
+.s-prompt {
+  font-size: 10.5px;
+  line-height: 1.7;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgb(99 102 241 / 40%);
+  background: rgb(99 102 241 / 12%);
+  color: #a5b4fc;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.s-prompt:hover {
+  background: rgb(99 102 241 / 24%);
 }
 
 .ih {

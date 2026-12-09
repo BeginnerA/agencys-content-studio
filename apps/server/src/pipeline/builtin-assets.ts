@@ -78,6 +78,21 @@ export function isBuiltinTemplate(key: string): boolean {
   return templateFlags(key).builtin
 }
 
+/** 模板来源三值分类：列表筛选、来源徽标与内置保护共用同一归类结果。 */
+export type TemplateOrigin = 'conversation' | 'builtin' | 'custom'
+
+/**
+ * 模板来源归类（单一真源）：对话内部优先——带 visibility: conversation 的模板由对话页调度，
+ * 不论是否出厂内置都先归「对话内部」；其余按出厂 builtin 标记二分为「内置 / 自定义」。
+ * 「自定义」包含根本不写 builtin 键的缺省形态；文件缺失或解析失败时 templateFlags 保守返回
+ * 全 false，归类为自定义，与展示面的宽松语义一致（真正的解析错误由 loadTemplate 另管）。
+ */
+export function templateOrigin(key: string): TemplateOrigin {
+  const flags = templateFlags(key)
+  if (flags.conversationOnly) return 'conversation'
+  return flags.builtin ? 'builtin' : 'custom'
+}
+
 /** 是否系统内置提示词（相对路径统一 POSIX 斜杠 + 去前缀 ./ + 小写后比对；用户不可改删）。
  *  注：调用方应传入由真实落点反推的规范相对路径，不含 . / .. 冗余段（见 routes 层 resolvePromptPath）。*/
 export function isBuiltinPrompt(relName: string): boolean {

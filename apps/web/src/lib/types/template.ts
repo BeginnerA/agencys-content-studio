@@ -67,7 +67,12 @@ export interface TemplateMeta {
   conversationOnly?: boolean
   /** [内置保护] 系统出厂内置模板：用户只读，不可修改/删除（服务端 isBuiltinTemplate 真源注入）；前端据此锁定编辑/删除 */
   builtin?: boolean
+  /** 来源归类（服务端 templateOrigin 单一真源注入）：列表筛选档与来源徽标共用，与上面两个布尔同源于各 YAML 顶层标记 */
+  origin?: TemplateOrigin
 }
+
+/** 模板来源：对话内部优先于内置；其余按出厂标记二分为内置/自定义 */
+export type TemplateOrigin = 'conversation' | 'builtin' | 'custom'
 
 /** POST /templates/validate 响应（纯校验不落盘） */
 export interface TemplateValidation {

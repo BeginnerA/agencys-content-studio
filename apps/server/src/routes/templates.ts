@@ -22,7 +22,7 @@ import type { Template } from '../pipeline/types'
 import { PrefillError, resolveRunPrefill } from '../services/run-prefill'
 import { recommendTemplates, refreshTemplateVectors } from '../services/template-recommend'
 import { isCreationTemplate } from '../services/creation-chat/recipe'
-import { isBuiltinTemplate } from '../pipeline/builtin-assets'
+import { isBuiltinTemplate, templateOrigin, type TemplateOrigin } from '../pipeline/builtin-assets'
 import { HttpError, h } from './helpers'
 
 export const templatesRoutes = new Hono()
@@ -30,13 +30,23 @@ export const templatesRoutes = new Hono()
 // GET /templates —— 模板清单（扫描 workspace/templates；promptsDirty=引用体检提示）
 // 全量返回（含 easy-*，供编辑器查改与按 key 反查名字）；每项依 isCreationTemplate 真源打 conversationOnly 标记，
 // 由各「选择器」消费方自行过滤（启动/批量/建项目/画布/排程），展示方忽略该标记即可。
+// ?origin=builtin|custom|conversation 按来源过滤；缺省与未知值一律视为全量（与项目列表 status 的白名单归一语义一致），
+// total 恒为过滤前条数，供列表头显示「当前档 / 全部」。
+const ORIGIN_FILTERS: readonly TemplateOrigin[] = ['builtin', 'custom', 'conversation']
+
 templatesRoutes.get('/templates', (c) => {
-  const items = listTemplates().map((t) => ({
+  const rawOrigin = c.req.query('origin')
+  const originFilter: TemplateOrigin | 'all' = (ORIGIN_FILTERS as readonly string[]).includes(rawOrigin ?? '')
+    ? (rawOrigin as TemplateOrigin)
+    : 'all'
+  const all = listTemplates().map((t) => ({
     ...t,
     conversationOnly: isCreationTemplate(t.key),
     builtin: isBuiltinTemplate(t.key),
+    origin: templateOrigin(t.key),
   }))
-  return c.json({ items })
+  const items = originFilter === 'all' ? all : all.filter((t) => t.origin === originFilter)
+  return c.json({ items, total: all.length })
 })
 
 // GET /templates/recommend?text=&top=3 —— 自然语言→模板推荐（embedding 零成本，失败回落关键词）
@@ -102,7 +112,7 @@ templatesRoutes.post('/templates', h(async (c) => {
   }
   if (typeof yaml !== 'string' || !yaml.trim()) throw new HttpError(400, 'bad_yaml', 'yaml 需为非空字符串')
   if (templateFileOf(key)) {
-    throw new HttpError(409, 'template_exists', `模板「${key}」已存在（更新请用 PUT /templates/${key}）`)
+    throw new HttpError(409, 'template_exists', `模板「${key}」已存在，请改用其他 key`)
   }
   const res = validateTemplateText(yaml, key)
   if (!res.ok || !res.template) throw new HttpError(400, 'template_invalid', res.errors.join('；'))
