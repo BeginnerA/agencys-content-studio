@@ -1,0 +1,152 @@
+/**
+ * 供应商错误归类台账探针 —— 手动执行：
+ *   cd apps/server && npx tsx scripts/probe-provider-error-ledger.ts [--section=behavior|ledger]
+ *
+ * 验的东西：
+ *   - behavior：mediaFailure 的四条真实分支——未钉配置恒等透出、钉配置保留状态码并剥掉 URL 查询串与
+ *     密钥赋值、无 HTTP 前缀的任务态余额错误也走充值文案、既非 HTTP 又非方括号的文本走通用兜底文案。
+ *     断言向量与 probe-arch 的 provider-error-ownership 节不重叠：那节测 402 路由与 Bearer 剥离，
+ *     本探针补「未钉即恒等」这条决定补点收益的前提，以及限速/审核类不得误判成充值。
+ *   - ledger：归类面台账——mediaFailure 的调用点数与消费文件数、原始错误文本直写 genTasks.errorMsg
+ *     的未归类余量清单（逐字钉死）、同族第二套 HTTP 文案拼装点余量数。新增漏挂或再写一套脱敏即判红。
+ *
+ * 纯静态读源 + 纯函数调用：不建库、不起服务、不发网络，因此不走 isolatedEnv（无临时目录可清）。
+ * 退出码：0 = 全绿；1 = 有失败断言。断言文案内不嵌三态词元。
+ */
+import { readFileSync, readdirSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { makeChecker, runSections, type Checker } from './probe-lib'
+import { mediaFailure } from '../src/services/provider-error'
+
+const SECTIONS = ['behavior', 'ledger'] as const
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const SRC_DIR = resolve(HERE, '..', 'src')
+const DEFINITION_FILE = 'services/provider-error.ts'
+
+/** 已挂归类器的调用点基线（ai-image 1 / ai-video 2 / strict-tts 1） */
+const CALL_SITE_BASELINE = 4
+const CALL_FILE_BASELINE = 3
+/** 同族第二套 HTTP 文案拼装点余量（net.ts / tts.ts / tts-clone.ts）——收敛后应下降 */
+const SECOND_IMPL_BASELINE = 3
+/** 原始错误文本直写用户可见错误字段的未归类清单（相对 src，正斜杠） */
+const UNCLASSIFIED_BASELINE = [
+  'pipeline/actions/ai-text.ts',
+  'pipeline/actions/tts.ts',
+  'pipeline/engine.ts',
+  'services/creation/gen/queue.ts',
+  'services/creation/ops.ts',
+  'services/entity-refgen.ts',
+].join(' ')
+
+/** 原始错误文本进 errorMsg 字段的两种写法 */
+const RAW_WRITE_RE = /errorMsg[^\n]*\(err as Error\)\.message|const msg = \(err as Error\)\.message/
+/** 自行拼 HTTP 状态码文案的同族实现点（定义模块除外） */
+const HTTP_TEMPLATE_RE = /`[^`]*HTTP \$\{/
+
+function walk(dir: string, out: string[] = []): string[] {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name)
+    if (e.isDirectory()) walk(p, out)
+    else if (e.name.endsWith('.ts')) out.push(p)
+  }
+  return out
+}
+
+/** 逐行取命中行（跳过整行注释，注释里的同形串不算数据） */
+function matchingLines(abs: string, re: RegExp): string[] {
+  return readFileSync(abs, 'utf8')
+    .split(/\r?\n/)
+    .filter((l) => {
+      const t = l.trim()
+      return !t.startsWith('//') && !t.startsWith('*') && re.test(l)
+    })
+}
+
+const main = async (): Promise<void> => {
+  const { createLogger } = await import('../src/logger')
+  const log = createLogger('probe-provider-error-ledger')
+  const checker: Checker = makeChecker(log)
+  const check = checker.check
+
+  const runBehavior = async (): Promise<void> => {
+    const rate = mediaFailure(new Error('HTTP 429: rate limited on https://x.test/v1/task?id=9&api_key=SECRETVALUE123'), true)
+    check(rate.includes('（HTTP 429）'), `钉配置限速失败保留状态码（实得 ${rate.slice(0, 40)}）`)
+    check(rate.includes('https://x.test/v1/task'), '钉配置文案保留无查询串的地址主机段')
+    check(!rate.includes('SECRETVALUE123'), '钉配置文案不回显 api_key 赋值值')
+    check(!rate.includes('id=9'), '钉配置文案剥掉 URL 查询参数')
+
+    const billing = mediaFailure(new Error('任务失败 [1008] insufficient balance'), true)
+    check(billing.includes('请充值') && billing.includes('[1008]'), `无 HTTP 前缀的任务态余额错误也走充值文案（实得 ${billing.slice(0, 44)}）`)
+    check(!billing.includes('请核验供应商任务状态'), '充值类失败不再引导去核验任务状态（该分支无产物可恢复）')
+
+    const plain = mediaFailure(new Error('socket hang up'), true)
+    check(
+      plain === '媒体请求未完成，请核验供应商任务状态后显式恢复；可能已计费',
+      `既非 HTTP 又非方括号的文本落通用兜底文案（实得 ${plain}）`,
+    )
+    check(!plain.includes('HTTP'), '兜底文案不虚构状态码')
+
+    check(!mediaFailure(new Error('HTTP 429: rate limit exceeded'), true).includes('请充值'), '限速不得误判成充值（处置方向不同）')
+    check(!mediaFailure(new Error('HTTP 451: content_policy_violation'), true).includes('请充值'), '内容审核拒绝不得误判成充值')
+
+    const unpinned = mediaFailure(new Error('HTTP 401: api_key=SECRETVALUE123'), false)
+    check(unpinned === 'HTTP 401: api_key=SECRETVALUE123', '未钉配置时恒等透出（不脱敏、不改写）')
+    check(
+      mediaFailure(new Error('HTTP 402: insufficient balance'), false) === 'HTTP 402: insufficient balance',
+      '未钉配置时余额错误也不路由到充值文案——给未钉通道补挂归类器是恒等变换',
+    )
+  }
+
+  const runLedger = async (): Promise<void> => {
+    const files = walk(SRC_DIR).map((abs) => ({ abs, rel: abs.slice(SRC_DIR.length + 1).replace(/\\/g, '/') }))
+    const callSites = files.filter((f) => f.rel !== DEFINITION_FILE).flatMap((f) => matchingLines(f.abs, /mediaFailure\(/g).map((l) => `${f.rel}: ${l.trim().slice(0, 60)}`))
+    const callFiles = new Set(callSites.map((s) => s.split(':')[0]))
+    const defs = files.filter((f) => matchingLines(f.abs, /export function mediaFailure/).length > 0).map((f) => f.rel)
+
+    check(callSites.length === CALL_SITE_BASELINE, `mediaFailure 调用点钉死基线（期望 ${CALL_SITE_BASELINE}，实得 ${callSites.length}：${callSites.map((s) => s.split(':')[0]).join(' ')}）`)
+    check(callFiles.size === CALL_FILE_BASELINE, `调用点分布在 ${CALL_FILE_BASELINE} 个文件（实得 ${callFiles.size}）`)
+    check(defs.length === 1 && defs[0] === DEFINITION_FILE, `归类器定义点唯一（实得 ${defs.join(' ') || '无'}）`)
+
+    const pinForms = files
+      .filter((f) => f.rel !== DEFINITION_FILE)
+      .flatMap((f) => matchingLines(f.abs, /mediaFailure\(err, cfg\.approved !== undefined\)/g))
+    check(pinForms.length === 2, `媒体动作的 pinned 取自配置批准态而非硬编码（实得 ${pinForms.length} 处）`)
+    const strictForm = files.filter((f) => f.rel.endsWith('strict-tts.ts')).flatMap((f) => matchingLines(f.abs, /mediaFailure\(error, true\)/g))
+    check(strictForm.length === 1, '严格配音通道显式按已钉配置归类（实得 1 处）')
+
+    const unclassified = files
+      .filter((f) => !/mediaFailure\(/.test(readFileSync(f.abs, 'utf8')))
+      .filter((f) => matchingLines(f.abs, RAW_WRITE_RE).length > 0)
+      .map((f) => f.rel)
+      .sort()
+    check(
+      unclassified.join(' ') === UNCLASSIFIED_BASELINE,
+      `未归类余量清单逐字钉死（实得 ${unclassified.length} 处：${unclassified.join(' ') || '无'}）`,
+    )
+
+    const secondImpl = files
+      .filter((f) => f.rel !== DEFINITION_FILE)
+      .filter((f) => matchingLines(f.abs, HTTP_TEMPLATE_RE).length > 0)
+      .map((f) => f.rel)
+      .sort()
+    check(
+      secondImpl.length === SECOND_IMPL_BASELINE,
+      `同族第二套 HTTP 文案拼装点余量钉死（期望 ${SECOND_IMPL_BASELINE}，实得 ${secondImpl.length}：${secondImpl.join(' ')}）`,
+    )
+
+    log.info(`归类面：调用点 ${callSites.length} / 消费文件 ${callFiles.size} / 未归类余量 ${unclassified.length} / 同族第二实现 ${secondImpl.length}`)
+    log.info(`未归类点位：${unclassified.join(' ')}`)
+  }
+
+  await runSections({
+    log,
+    title: 'Provider-Error-Ledger',
+    checker,
+    sections: SECTIONS,
+    runners: { behavior: runBehavior, ledger: runLedger },
+  })
+}
+
+void main()

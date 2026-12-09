@@ -1,6 +1,8 @@
-// 一次性 re-baseline 验证脚本（验证后删除）
-// 用法: npx tsx scripts/_verify_rebaseline.ts <fresh|upgrade> [dataDir]
-// 只在该 dataDir（临时副本）上跑 initDb，绝不触碰真实 data/studio.db。
+// 迁移基线取证脚本：在一次性临时目录里跑 initDb，验 fresh（空目录建库）与 upgrade（老库副本升库）两条路径。
+// 用法: npx tsx scripts/_verify_rebaseline.ts <fresh|upgrade> [backupDir]
+//   upgrade 传含 studio.db(+wal/shm) 的备份目录；脚本把它复制进临时目录后再初始化。
+// 只写临时目录，绝不触碰真实 data/studio.db；成功标志是末行 INITDB_OK 带耗时。
+// 保留理由：schema 基线或迁移文件变更后，需要一条可复跑的「老库还升得上吗」证据入口，因此它不是一次性件。
 import { mkdirSync, mkdtempSync, cpSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
