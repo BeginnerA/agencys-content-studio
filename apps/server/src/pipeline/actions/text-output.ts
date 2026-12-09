@@ -45,6 +45,24 @@ export function validateTextOutput(content: string, format: string): number {
     }
     return obj.lines.length
   }
+  if (format === 'overlay-json') {
+    const obj = JSON.parse(extractJson(content)) as { overlays?: unknown }
+    if (!Array.isArray(obj.overlays)) {
+      throw new Error(`贴片 JSON 不合法（缺 overlays 数组）。返回开头 200 字符：${content.slice(0, 200)}`)
+    }
+    for (const rec of obj.overlays as Array<Record<string, unknown>>) {
+      if (typeof rec['text'] !== 'string' || !rec['text'].trim()) {
+        throw new Error('贴片 JSON 不合法：存在缺 text 的条目')
+      }
+      for (const k of ['start', 'end']) {
+        const v = rec[k]
+        if (typeof v !== 'number' || !Number.isFinite(v)) {
+          throw new Error(`贴片 JSON 不合法：条目「${String(rec['text']).slice(0, 20)}」的 ${k} 需为数字秒`)
+        }
+      }
+    }
+    return obj.overlays.length
+  }
   if (format === 'characters-json') {
     const obj = JSON.parse(extractJson(content)) as { characters?: unknown }
     if (!Array.isArray(obj.characters) || obj.characters.length === 0) {
@@ -212,7 +230,7 @@ export function validateTextOutput(content: string, format: string): number {
 }
 
 /** LLM 偶尔输出 markdown 围栏：剥除后取首个 {...} */
-function extractJson(raw: string): string {
+export function extractJson(raw: string): string {
   const noFence = raw.replace(/```(?:json)?\s*/gi, '').replace(/```/g, '').trim()
   const start = noFence.indexOf('{')
   if (start < 0) throw new Error('LLM 返回中无 JSON 对象')

@@ -131,7 +131,8 @@ export async function runSubtitle(ctx: StepContext, strictPolicy?: SubtitleStric
       }
       durationsMs.push(dMs)
     }
-    timed = planMeasuredSrt(source.lines, durationsMs)
+    const lineBudget = resolveLineBudget(params)
+    timed = planMeasuredSrt(source.lines, durationsMs, { maxCharsPerLine: lineBudget })
     if (shifts) {
       timed = timed.map((cue) => {
         const lineId = cue.id.slice(0, cue.id.lastIndexOf('.'))
@@ -145,8 +146,16 @@ export async function runSubtitle(ctx: StepContext, strictPolicy?: SubtitleStric
     if (sumD > 0 && Math.abs(lastEnd - sumD) / sumD > 0.02) {
       ctx.log(`警告：字幕末行结束 ${lastEnd}ms 与实测累加 ${sumD}ms 偏差超 2%（防错位防线）`)
     }
-    ctx.log(`字幕 measured：${voiceIds.length} 句实测累加 ${sumD}ms${fallbackCount ? `（${fallbackCount} 句回退估时）` : ''}`)
-    assetParams = { mode, lines: timed.length, durationMs: lastEnd, sentenceCount: source.lines.length, voiceCount: voiceIds.length, ...(strict ? { timelineAligned: true } : {}) }
+    ctx.log(`字幕 measured：${voiceIds.length} 句实测累加 ${sumD}ms${fallbackCount ? `（${fallbackCount} 句回退估时）` : ''}，显示行预算 ${lineBudget} 字`)
+    assetParams = {
+      mode,
+      lines: timed.length,
+      durationMs: lastEnd,
+      sentenceCount: source.lines.length,
+      voiceCount: voiceIds.length,
+      ...(lineBudget !== DEFAULT_LINE_BUDGET ? { max_chars_per_line: lineBudget } : {}),
+      ...(strict ? { timelineAligned: true } : {}),
+    }
     promptSnapshot = `measured 实测对齐：voices=[${voiceIds.join(',')}] durations=[${durationsMs.join(',')}]ms`
   } else {
     ctx.log(`字幕 estimated：LLM 切句估时（提示词 ${tplFile}）`)
@@ -618,6 +627,21 @@ async function designStyleWithLlm(
   }
 }
 
+/** 缺省显示行预算（字）：历史值，保持既有字幕产物不变；竖屏窄画幅需按画幅显式收紧 */
+export const DEFAULT_LINE_BUDGET = 18
+
+/**
+ * 字幕显示行的宽度预算（单一决策点）：params.max_chars_per_line 可覆盖，缺省 DEFAULT_LINE_BUDGET
+ * （既有字幕产物逐字节不变）。数字与数字串均可（输入桥是直通串），越界钳进 [4,60]；
+ * 非数字 / 0 / 负数 → 回退缺省（0 不等于「关闭换行」，那需要显式大值）。
+ */
+export function resolveLineBudget(params: Record<string, unknown>): number {
+  const raw = params['max_chars_per_line']
+  const n = typeof raw === 'string' ? Number(raw.trim()) : typeof raw === 'number' ? raw : Number.NaN
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_LINE_BUDGET
+  return clamp(Math.round(n), 4, 60)
+}
+
 /** measured 时间轴：行时长按 code point 比例分配句时长（末行=余量）、句内短行合并、句间首尾相接 */
 export function planMeasuredSrt(
   lines: Array<{ id: string; text: string }>,
@@ -627,7 +651,7 @@ export function planMeasuredSrt(
   if (lines.length !== durationsMs.length) {
     throw new Error(`measured 字幕：句数 ${lines.length} 与时长数 ${durationsMs.length} 不一致（防错位）`)
   }
-  const maxChars = opts?.maxCharsPerLine ?? 18
+  const maxChars = opts?.maxCharsPerLine ?? DEFAULT_LINE_BUDGET
   const minMs = opts?.minMs ?? 800
   let cursor = Math.max(0, Math.round(opts?.leadInMs ?? 0))
   const out: TimingLine[] = []

@@ -76,6 +76,8 @@ export interface ComposeArgsInput {
   compliance?: { text: string; position: WatermarkPosition; margin_px: number; fontAbs: string } | null
   /** 隐式标识元数据 JSON（非空 → 每输出组追加 -metadata AIGC=<json>；null/缺省 → 逐字节不变） */
   metadataJson?: string | null
+  /** 贴片时间轴 drawtext 片段（成片绝对秒；空/缺省 → 链逐字节不变）。只作用于主路，派生画幅不带贴片 */
+  overlayFilters?: string[]
   outAbs: string
 }
 
@@ -150,12 +152,16 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
     if (seg.kind === 'image') {
       inputArgs.push('-loop', '1', '-t', String(segLen), '-i', seg.path)
     } else {
+      // 循环补齐：该输入无限循环，链上必须 trim 到目标时长（否则成片永不结束）
+      if (seg.loopFill) inputArgs.push('-stream_loop', '-1')
       inputArgs.push('-i', seg.path)
     }
     const strictTiming = nativeAudio
       ? `setpts=PTS-STARTPTS,trim=duration=${seg.durSec},`
       : input.strictDelivery
       ? `${seg.kind === 'video' ? 'tpad=stop_mode=clone:stop_duration=0.5,' : ''}trim=duration=${seg.durSec},setpts=PTS-STARTPTS,`
+      : seg.loopFill
+      ? `trim=duration=${segLen},setpts=PTS-STARTPTS,`
       : ''
     fcParts.push(
       `[${i}:v]${strictTiming}scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,fps=${fps},format=yuv420p${xfadePlan.enabled ? ',settb=AVTB' : ''}[v${i}]`,
@@ -319,21 +325,30 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
     const labels = ['bm', ...maTargets.map((_, k) => `b${k + 1}`)].map((l) => `[${l}]`).join('')
     fcParts.push(`[${concatBase}]split=${maTargets.length + 1}${labels}`)
   }
-  const subOut: string | null = srtAbs ? (watermark ? 'subv' : 'outv') : null
+  // 叠加顺序（自下而上）：字幕烧录 → 贴片时间轴 → 水印 → 合规角标；后三者缺失时链与旧实现逐字节一致
+  const overlayFilters = input.overlayFilters ?? []
+  let stageLabel = mainBase
   if (srtAbs) {
+    const subTarget = watermark || overlayFilters.length > 0 ? 'subv' : 'outv'
     fcParts.push(
       input.assLayered
-        ? `[${mainBase}]subtitles='${basename(subPathFor(0))}'[${subOut}]`
-        : `[${mainBase}]subtitles='${basename(subPathFor(0))}':force_style='${style}'[${subOut}]`,
+        ? `[${mainBase}]subtitles='${basename(subPathFor(0))}'[${subTarget}]`
+        : `[${mainBase}]subtitles='${basename(subPathFor(0))}':force_style='${style}'[${subTarget}]`,
     )
+    stageLabel = subTarget
   }
-  // 水印 overlay（最顶层；字幕烧录之后）；多路时取分流的唯一标签 wm0
+  if (overlayFilters.length > 0) {
+    const ovlTarget = watermark ? 'ovlv' : 'outv'
+    fcParts.push(`[${stageLabel}]${overlayFilters.join(',')}[${ovlTarget}]`)
+    stageLabel = ovlTarget
+  }
+  // 水印 overlay（字幕与贴片之后）；多路时取分流的唯一标签 wm0
   if (watermark) {
-    const wmIn = srtAbs && subOut ? subOut : mainBase
-    fcParts.push(`[${wmIn}][${wmPad(0)}]overlay=${watermarkOverlayXY(watermark.position, watermark.margin_px)}[outv]`)
+    fcParts.push(`[${stageLabel}][${wmPad(0)}]overlay=${watermarkOverlayXY(watermark.position, watermark.margin_px)}[outv]`)
+    stageLabel = 'outv'
   }
-  // 合规角标（最顶层；水印/字幕之后）：null → 链与 videoOut 逐字节不变
-  let videoOut = watermark || srtAbs ? 'outv' : mainBase
+  // 合规角标（最顶层；水印/贴片/字幕之后）：null → 链与 videoOut 逐字节不变
+  let videoOut = stageLabel
   if (complianceArg) {
     const cmIn = videoOut
     fcParts.push(`[${cmIn}]${complianceDrawtextFilter(complianceArg, height)}[cmv]`)

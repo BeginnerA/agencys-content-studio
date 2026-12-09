@@ -10,6 +10,7 @@ import { ContinuityError } from '../../services/continuity/contract'
 import { executeContinuityText } from '../../services/continuity/invocation'
 import { loadTargetPack } from '../../services/continuity/run-binding'
 import { isContinuityPurpose } from '../../services/continuity/reserved'
+import { logScriptSpec } from './script-spec'
 import type { StepContext } from '../context'
 import { interpolate } from '../refs'
 import { runCancelled } from '../cancel'
@@ -142,7 +143,10 @@ export async function aiText(ctx: StepContext): Promise<StepResult> {
     throw err
   }
   if (outputFormat === 'storyboard-json') ctx.log(`分镜解析通过：${items} 个镜头`)
-  if (outputFormat === 'lines-json') ctx.log(`台词解析通过：${items} 句`)
+  if (outputFormat === 'lines-json') {
+    ctx.log(`台词解析通过：${items} 句`)
+    logScriptSpec(ctx, content, params, outputFormat)
+  }
   if (outputFormat === 'characters-json') ctx.log(`角色档案解析通过：${items} 名`)
   if (outputFormat === 'set-json') ctx.log(`场景道具档案解析通过：${items} 项`)
 
@@ -541,6 +545,7 @@ async function runOneTextTask(
         }
         throw err
       }
+      logScriptSpec(ctx, res.content, p, outputFormat)
       const asset = await writeTextAsset(ctx.run.projectId, {
         name: parsed.name ?? defaultName(outputFormat, outputPurpose),
         content: res.content,

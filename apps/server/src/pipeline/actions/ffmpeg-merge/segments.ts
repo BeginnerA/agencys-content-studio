@@ -19,6 +19,8 @@ export interface Segment {
   paths?: string[]
   /** 标题字卡段（片首本地渲染 PNG）：phase-1 免 Ken Burns（防文字 zoompan 裁切出框），溯源 images 计数排除 */
   card?: boolean
+  /** 循环补齐：该镜配音总长超过 clip 实测 → 输入无限循环后 trim 到目标时长（缺省 false，args 逐字节不变） */
+  loopFill?: boolean
 }
 
 /**

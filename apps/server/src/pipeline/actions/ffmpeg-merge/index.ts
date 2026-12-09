@@ -12,7 +12,7 @@ import { parseM61SubtitleParams } from './title-card'
 import { maybeInsertTitleCard } from './title-card-compose'
 import { isSameAspect, resolveAspectSize } from './aspect'
 import { computeShotSegments, loadPerShotDurations, shotIdOfAsset, lineIdOfVoiceAsset, buildClipDurByShotId } from './segments'
-import { loadShotAlignShots, planBestEffortTimeline } from './align'
+import { loadShotAlignShots, planBestEffortTimeline, planAudioDrivenShotDurations } from './align'
 import { buildTransitionPlan } from './transition'
 import { buildEditTimeline, type EditTimelineSubtitle } from './timeline-snapshot'
 import { planEffectiveSubtitle } from './effective-subtitle'
@@ -21,6 +21,10 @@ import { loadManualDisplay, planDisplaySubtitle, tryNoBurnManualRecompose } from
 import { planSfxStarts } from './sfx'
 import { buildComposeArgs } from './args'
 import { numParam, clamp, round3 } from './util'
+import { resolveCoverPlan } from './cover'
+import { extractCoverAsset } from './cover-asset'
+import { planLoopFill, markLoopFilledSegments } from './loop-fill'
+import { prepareOverlayFilters } from './overlay-plan'
 import { runFfmpeg } from './exec'
 import { recordMergeProvenance } from './merge-provenance'
 import { mergeBrandProvenance, resolveMergeCompliance } from './compliance'
@@ -75,7 +79,7 @@ export async function runFfmpegMerge(
   // run 输入标量调参桥（混剪；智能增强扩 layout/bgm_mode/bgm_prompt/analyze_composition 4 键；标题编排扩 style_mode/title_card/title_card_bg 3 键）：
   // compose 步 inputs 映射了同名模板输入（int/text/bool/select 直通串）时参与解析，
   // 既有 params 同名键优先；资产数组/空值不入桥。存量模板 inputs 无这些键 → params 逐字节不变
-  for (const k of ['fps', 'resolution', 'duration_per_shot', 'transition', 'transition_duration', 'ken_burns', 'keep_clip_audio', 'layout', 'bgm_mode', 'bgm_prompt', 'analyze_composition', 'style_mode', 'title_card', 'title_card_bg']) {
+  for (const k of ['fps', 'resolution', 'duration_per_shot', 'transition', 'transition_duration', 'ken_burns', 'keep_clip_audio', 'layout', 'bgm_mode', 'bgm_prompt', 'analyze_composition', 'style_mode', 'title_card', 'title_card_bg', 'cover_at']) {
     if (params[k] !== undefined) continue
     const v = ctx.input[k]
     if (typeof v === 'number' && Number.isFinite(v)) params[k] = v
@@ -250,7 +254,11 @@ export async function runFfmpegMerge(
     }
     const voiceDur = new Map(voiceMetas.map((v) => [v.lineId!, v.durSec!]))
     const clipDurByShotId = planMode === 'motion' ? buildClipDurByShotId(segments, rows) : undefined
-    const plan = planBestEffortTimeline(alignShots, voiceDur, durationPerShot, { hasLinesField, mode: planMode, clipDurByShotId })
+    // 循环补齐：配音总长超过 clip 实测的镜改取配音时长（画面循环铺满），不超长的镜保持 clip 实测
+    const fill = clipDurByShotId
+      ? planLoopFill({ audioDriven: planAudioDrivenShotDurations(alignShots, voiceDur), clipDurByShotId })
+      : { durByShotId: clipDurByShotId, filled: new Set<string>() }
+    const plan = planBestEffortTimeline(alignShots, voiceDur, durationPerShot, { hasLinesField, mode: planMode, clipDurByShotId: fill.durByShotId })
     if (plan.aligned) {
       // 严格映射：实际段集合 == 分镜集合（任一镜缺段/无 shotId → 回退；先校验后赋值防半改）
       const shotIdByAssetId = new Map<number, string>()
@@ -274,6 +282,10 @@ export async function runFfmpegMerge(
       }
       if (ok && used.size === plan.segments.length) {
         for (const item of mapping) item.seg.durSec = item.durSec
+        if (fill.filled.size > 0) {
+          markLoopFilledSegments(segments, shotIdByAssetId, fill.filled)
+          ctx.log(`循环补齐 ${fill.filled.size} 镜：该镜配音总长超过 clip 实测，画面循环铺满到台词结束`)
+        }
         alignPlan = plan
         alignReason = planMode === 'motion' ? 'motion_aligned' : plan.partial ? 'partial_mapped' : 'aligned'
         const silentShots = plan.segments.filter((s) => s.lineIds.length === 0).length
@@ -430,6 +442,8 @@ export async function runFfmpegMerge(
   }
   if (introArg) ctx.log(`片头就绪：${round3(introArg.durSec)}s（来源 ${brand.intro!.source}），正片内容轴后移 +${round3(introArg.durSec)}s`)
   if (outroArg) ctx.log(`片尾就绪：${round3(outroArg.durSec)}s（来源 ${brand.outro!.source}）`)
+  // 贴片时间轴：overlay-json → drawtext（只作用于主路；无输入或无字体时跳过并留痕）
+  const overlayFilters = await prepareOverlayFilters(ctx, { totalSec: total + (introArg?.durSec ?? 0) + (outroArg?.durSec ?? 0), width, height, defaultSize: numParam(params['overlay_default_size'], 50) })
   // per-shot 音效解析（run 级直查；每镜 ≤1 条；起点 = Σ_{j<i} d_j + 片头位移；缺文件跳过 + log）
   const sfxVolume = clamp(composeCfg.sfx_volume ?? 1, 0, 2)
   const sfxMap = strict ? new Map<string, Asset>() : await loadSfxAssets(ctx.run.id)
@@ -476,8 +490,6 @@ export async function runFfmpegMerge(
           outAbs: absPathOf(relPathOf(ctx.run.projectId, 'final_video_derived', `ep${ep}-final-${a.replace(':', 'x')}-${Date.now()}.mp4`)),
         }))
     : []
-  // 封面抽取点：有片头/字卡 → 跳过片头与卡帧取正片首帧；否则 0.2s（现行为）
-  const coverAt = round3((introArg ? introArg.durSec : 0) + (m61CardOk ? m61CardDurSec : 0) + 0.2)
 
   // 显示字幕规划（接管至 manual-display：人工修订前置分支 + 原逐句/片头平移逻辑逐字节保持；
   // 烧录开关 _compose.subtitleBurn=false → 不喂字幕滤镜，srtRelPath 仍供对白/严格校验与快照使用）
@@ -574,8 +586,13 @@ export async function runFfmpegMerge(
         ? { strategy: multiAspect.strategy, targets: maTargets, subtitleCfg: styleCfg }
         : undefined,
     ...compose,
+    overlayFilters,
     outAbs,
   })
+  // 封面抽取点：params.cover_at 优先（成片内绝对秒，钳进片长），未给则跳过片头与字卡取正片首帧之后 0.2 秒
+  const coverPlan = resolveCoverPlan({ coverAtParam: params['cover_at'], introSec: introShift, cardSec: m61CardOk ? m61CardDurSec : 0, totalSec: totalAll })
+  const coverAt = coverPlan.atSec
+  if (coverPlan.note) ctx.log(coverPlan.note)
   if (derived.length > 0) {
     ctx.log(
       `多画幅原生渲染：主 ${width}x${height} + 派生 ${derived.map((d) => `${d.aspect}(${d.width}x${d.height})`).join('、')}`
@@ -710,25 +727,7 @@ export async function runFfmpegMerge(
 
   const assetIds = [videoAsset.id]
   if (wantCover) {
-    const coverName = `ep${ep}-cover-${Date.now()}.jpg`
-    const coverRel = relPathOf(ctx.run.projectId, 'thumbnail', coverName)
-    const coverAbs = absPathOf(coverRel)
-    await runFfmpeg(ctx, ffmpeg, ['-y', '-ss', String(coverAt), '-i', outAbs, '-frames:v', '1', '-q:v', '3', coverAbs])
-    const coverAsset = await registerAsset(ctx.run.projectId, {
-      runId: ctx.run.id,
-      name: coverName,
-      kind: 'image',
-      purpose: 'thumbnail',
-      relPath: coverRel,
-      mime: 'image/jpeg',
-      ext: 'jpg',
-      fileSize: statSync(coverAbs).size,
-      params: { sourceVideo: videoAsset.id },
-      tags: ['cover'],
-      stepId: ctx.step.id,
-    })
-    assetIds.push(coverAsset.id)
-    ctx.log(`封面提取完成 asset#${coverAsset.id}`)
+    assetIds.push(await extractCoverAsset(ctx, { ffmpeg, outAbs, ep, coverAt, videoAssetId: videoAsset.id }))
   }
   // 多画幅派生件落资产（单路异常仅 warn，不影响成片与封面结果）
   for (const d of derived) {

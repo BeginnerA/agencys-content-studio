@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { loadCharacterIndex } from '../../services/character'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sha256Hex } from '../../services/storage'
 import { labelGeneratedFile } from '../../services/compliance-label'
@@ -8,6 +8,8 @@ import { db } from '../../db'
 import { genTasks, type GenTask, type VoiceClone } from '../../db/schema'
 import type { AudioEndpoint } from '../../services/tts'
 import { resolveAudioEndpoint, resolveEmotionPayload, synthSpeech } from '../../services/tts'
+import { resolveFfmpeg } from '../../services/ffmpeg'
+import { planVoiceEffects, runVoiceFilter, type VoiceEffects } from './voice-effects'
 import { recordUsage } from '../../services/usage'
 import { runCancelled } from '../cancel'
 import type { StepContext } from '../context'
@@ -17,8 +19,8 @@ import { RunCancelledError } from '../types'
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 const nowMs = (): number => Date.now()
 
-/** 台词内容指纹（续跑幂等判定用）：文本/说话人/音色·情绪提示/语速/lang 任一变化 → 旧音频失效重合成 */
-function lineFingerprint(line: LineItem, speed?: number, lang?: string): string {
+/** 台词内容指纹（续跑幂等判定用）：文本/说话人/音色·情绪提示/语速/lang 与后处理参数任一变化 → 旧音频失效重合成 */
+function lineFingerprint(line: LineItem, speed?: number, lang?: string, fx?: VoiceEffects): string {
   return JSON.stringify({
     t: line.text,
     s: line.speaker ?? null,
@@ -26,6 +28,9 @@ function lineFingerprint(line: LineItem, speed?: number, lang?: string): string 
     e: line.emotionHint ?? null,
     sp: speed ?? null,
     l: lang ?? '',
+    // 后处理仅在启用时入指纹：未用该能力的 run 指纹与旧实现逐字节一致，续跑复用不被无谓失效
+    ...(fx?.atempo != null ? { at: fx.atempo } : {}),
+    ...(fx && fx.pauseMs > 0 ? { p: fx.pauseMs } : {}),
   })
 }
 
@@ -44,6 +49,8 @@ interface LineItem {
   voiceHint?: string
   emotionHint?: string
   estMs?: number
+  /** 段末句留白：该句音频尾部补静音，下游字幕与合成时间轴随之包含这段间隔 */
+  pauseAfterMs?: number
 }
 
 /**
@@ -58,6 +65,8 @@ interface LineItem {
  * 声线七级链（+ voice_map）：line.voice_hint → 角色库 voice → voice_map[lang] → params.voice → settings.audio.voice → 实例 extra.voice → alloy；
  * 情绪：emotion_hint → 实例声明 emotion_param 时透传（基调词命中 emotion_map → 枚举值；否则透传完整 emotion_hint 含六维细节）。
  * 任一级写 `clone:{id}` → 命中平台音色库：换 provider 端点 + 克隆绑定模型合成（溯源 voiceSource='clone'）。
+ * 后处理：params.atempo 本地变速（保音高，钳 0.5–2，取 1 视为关闭）；lines[].pause_after_ms 句尾补静音（钳 0–2000ms）。
+ * 二者都缺省时不跑 ffmpeg，产物与参数逐字节同旧实现；启用时写入资产 params 并计入续跑指纹。
  */
 export async function tts(ctx: StepContext): Promise<StepResult> {
   const params = (ctx.def.params ?? {}) as Record<string, unknown>
@@ -124,10 +133,12 @@ export async function tts(ctx: StepContext): Promise<StepResult> {
     }
   }
 
+  // 逐句后处理决策：atempo 本地变速 / 段末留白；未启用 → filter null，合成路径与既有行为一致
+  const fxByLine = new Map(lines.map((l) => [l.id, planVoiceEffects({ atempoParam: params['atempo'], pauseAfterMs: l.pauseAfterMs })]))
   // 逐句建行 / 内容变更失效（入队前统一，令复用判定与执行基于同一快照）
   const lineTasks: GenTask[] = []
   for (const line of lines) {
-    const fp = lineFingerprint(line, speed, lang)
+    const fp = lineFingerprint(line, speed, lang, fxByLine.get(line.id))
     const task = taskByLine.get(line.id)
     if (!task) {
       const t = nowMs()
@@ -246,9 +257,25 @@ export async function tts(ctx: StepContext): Promise<StepResult> {
       const fileName = `${Date.now()}-voice-${idx}-${sanitizeName(line.id)}.mp3`
       const relPath = relPathOf(ctx.run.projectId, 'voice', fileName)
       ensureProjectDirs(ctx.run.projectId)
-      writeFileSync(absPathOf(relPath), data)
-      // AI 生成语音恒打标（不可关；失败旁路 warn + tags，不阻断登记）
       const abs = absPathOf(relPath)
+      const fx = fxByLine.get(line.id)
+      if (fx?.filter) {
+        // 后处理：先落原始音频，再按滤镜重编码到目标路径（变速保音高 / 句尾补静音）
+        const ffmpeg = resolveFfmpeg()
+        if (!ffmpeg) throw new Error('配音后处理需要 ffmpeg：内置二进制与 PATH 均不可用')
+        const rawAbs = `${abs}.raw.mp3`
+        writeFileSync(rawAbs, data)
+        try {
+          const r = runVoiceFilter(ffmpeg, rawAbs, abs, fx.filter)
+          if (!r.ok) throw new Error(`配音后处理失败（${fx.filter}）：${r.error ?? 'ffmpeg 非零退出'}`)
+        } finally {
+          rmSync(rawAbs, { force: true })
+        }
+        ctx.log(`句 ${line.id} 后处理：${fx.filter}`)
+      } else {
+        writeFileSync(abs, data)
+      }
+      // AI 生成语音恒打标（不可关；失败旁路 warn + tags，不阻断登记）
       const label = await labelGeneratedFile(abs, 'mp3')
       const labeledBuf = readFileSync(abs)
       const aigc = label.ok && label.produceId ? { produceId: label.produceId, produceAt: Date.now() } : null
@@ -278,6 +305,8 @@ export async function tts(ctx: StepContext): Promise<StepResult> {
           emotionKey: emotionKey || null,
           emotionSent: emotionPayload?.value ?? null,
           speed: speed ?? null,
+          ...(fx?.atempo != null ? { atempo: fx.atempo } : {}),
+          ...(fx && fx.pauseMs > 0 ? { pauseMs: fx.pauseMs } : {}),
           model: lineEp.model,
           provider: lineEp.providerKey,
           chars: line.text.length,
@@ -363,7 +392,8 @@ function toLines(list: unknown[]): LineItem[] {
       return typeof v === 'string' && v.trim() ? v.trim() : undefined
     }
     const estMs = typeof rec['est_ms'] === 'number' && rec['est_ms'] > 0 ? rec['est_ms'] : undefined
-    out.push({ id, text, speaker: str('speaker'), voiceHint: str('voice_hint'), emotionHint: str('emotion_hint'), estMs })
+    const pauseAfterMs = typeof rec['pause_after_ms'] === 'number' && Number.isFinite(rec['pause_after_ms']) && rec['pause_after_ms'] > 0 ? rec['pause_after_ms'] : undefined
+    out.push({ id, text, speaker: str('speaker'), voiceHint: str('voice_hint'), emotionHint: str('emotion_hint'), estMs, pauseAfterMs })
   }
   return out
 }

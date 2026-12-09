@@ -1,0 +1,233 @@
+key: match-day-brief
+version: 1
+name: 赛事预测口播 · 一期一片
+description: 适合：足球等赛前预测类竖屏口播（一场一批，85–95 秒，单人出镜不换脸）。流程：生产单（人工审阅后才继续，先拦事实与禁令）→ 禁用词合规 → 分段台词 → 逐句配音 → 精确字幕 → 分镜提示词 → 首帧出图（人工审阅）→ 图生视频 → 合成成片。关闭图生视频时降级为静态底图逐镜出图。单段台词秒数受图生视频供应商单条时长上限约束，故按输入的分段秒数上限切段。
+genre: talking_head
+scene: produce
+next: [review-restock]
+inputs:
+  - key: episode_no
+    label: 期号（开场报号与批量去重取模依据）
+    kind: int
+    required: true
+  - key: publish_date
+    label: 发布日期
+    kind: date
+    required: true
+  - key: materials
+    label: 赛事素材表（每场 5–6 条可查证事实，md/txt）
+    kind: files
+    required: true
+    accept: [.md, .txt]
+  - key: prev_result
+    label: 上一条真实战绩（留空则整段省略背书，不得编造）
+    kind: text
+    required: false
+  - key: character_name
+    label: 出镜人物名（须与定妆照文件名一致，否则身份锚定不生效）
+    kind: text
+    required: false
+    default: 主播
+  - key: portrait
+    label: 本期底图／定妆照（同一系列复用同一张以锁定长相，png/jpg/jpeg/webp，文件名=出镜人物名）
+    kind: files
+    required: false
+    accept: [.png, .jpg, .jpeg, .webp]
+  - key: max_sec_per_segment
+    label: 单段台词秒数上限（须 ≤ 图生视频供应商单条时长上限，默认火山 Seedance 15 秒）
+    kind: int
+    required: false
+    default: 14
+  - key: target_seconds
+    label: 成片目标秒数
+    kind: int
+    required: false
+    default: 90
+  - key: cps
+    label: 目标语速（字/秒，用于把秒数折算成每段字数）
+    kind: float
+    required: false
+    default: 5.1
+  - key: cover_at
+    label: 封面取帧秒（成片内绝对时间；取顶部对阵条已出现、字幕未压满的那一帧）
+    kind: int
+    required: false
+    default: 2
+  - key: with_motion
+    label: 图生视频（false=静态底图逐镜出图，省额度但人物不动）
+    kind: bool
+    required: false
+    default: true
+  - key: with_compliance
+    label: 禁用词与合规审核（false=跳过；block 级命中拦截）
+    kind: bool
+    required: false
+    default: true
+  - key: with_subtitle_review
+    label: 字幕审阅（true=字幕生成后挂闸门，确认时间轴再出图）
+    kind: bool
+    required: false
+    default: false
+defaults:
+  llm: { temperature: 0.7, max_tokens: 24000 }
+  image: { provider: pollinations_image, size: "832x1248" }
+  # duration 仅作分镜未带时长时的兜底：接了 voices 输入后逐镜时长按配音实测覆盖
+  video: { provider: volcengine_video, duration: 14, resolution: "720p", aspect_ratio: "9:16" }
+  audio: { provider: pollinations_audio, voice: "Cherry" }
+steps:
+  - key: brief
+    action: ai_text
+    title: 生产单（总控表/逐字稿/字幕表/贴片表/发布包/自检）
+    inputs:
+      episode_no: input.episode_no
+      publish_date: input.publish_date
+      materials: input.materials
+      prev_result: input.prev_result
+      target_seconds: input.target_seconds
+      max_sec_per_segment: input.max_sec_per_segment
+      cps: input.cps
+    params:
+      prompt_tpl: match-brief.md
+      output_purpose: script
+      name_tpl: "生产单.md"
+    gate:
+      mode: required
+      message: 请核对生产单的字数、每段秒数与结论方向，并逐条回溯论据；批准后才开始配音与出图（驳回可附修改意见重跑，不产生媒体费用）
+  - key: overlays
+    action: ai_text
+    title: 贴片时间轴（顶部对阵条与比分）
+    after: [brief]
+    inputs:
+      brief: steps.brief.asset
+      target_seconds: input.target_seconds
+    params:
+      prompt_tpl: match-overlays.md
+      output_purpose: overlay
+      output_format: overlay-json
+      name_tpl: "贴片.json"
+  - key: compliance
+    action: compliance_check
+    title: 口播稿合规审核
+    when: input.with_compliance != false
+    after: [brief]
+    inputs:
+      content: steps.brief.asset
+    params: { llm_review: true, on_block: fail }
+  - key: cast_lines
+    action: ai_text
+    title: 分段台词（逐句，带段归属）
+    # 合规开关关掉时上一步被跳过，本步仍需执行，故不被「依赖全跳过」传播带走
+    after_skipped: continue
+    after: [compliance]
+    inputs:
+      brief: steps.brief.asset
+      cps: input.cps
+      max_sec_per_segment: input.max_sec_per_segment
+    params:
+      prompt_tpl: match-lines.md
+      output_purpose: lines
+      output_format: lines-json
+      name_tpl: "台词.json"
+      # 逐字稿规格（越界只写运行日志警告，不中断跑批）：5.1 字/秒 × 88 秒 ≈ 440–500 字；单行 ≤16 字对齐字幕显示行
+      min_total_chars: 440
+      max_total_chars: 500
+      max_line_chars: 16
+  - key: voice
+    action: tts
+    title: 逐句配音
+    after: [cast_lines]
+    inputs:
+      lines: steps.cast_lines.asset
+    params: { atempo: 1.08, retry: 1 }
+  - key: subtitle
+    action: subtitle
+    title: 字幕定时（按配音实测）
+    after: [voice, cast_lines]
+    inputs:
+      lines: steps.cast_lines.asset
+      voices: steps.voice.assets
+    params:
+      prompt_tpl: lines-timing.md
+      # 竖屏 1080 宽、字号 62 的每行显示预算 = 15 字（宽度预算公式实测值）；作者侧取同值，烧录时不会再把整行折成两行
+      max_chars_per_line: 15
+    gate:
+      mode: required
+      message: 请审阅字幕时间轴与显示行（行宽 8–16 字、无跨段串行）；批准后进入分镜与出图
+      when: input.with_subtitle_review == true
+      skip_label: 免审直接出图
+  - key: shots
+    action: ai_text
+    title: 分镜与首帧／动作提示词
+    after: [subtitle]
+    inputs:
+      brief: steps.brief.asset
+      lines: steps.cast_lines.asset
+      character_name: input.character_name
+      max_sec_per_segment: input.max_sec_per_segment
+    params:
+      prompt_tpl: match-shots.md
+      output_purpose: storyboard
+      output_format: storyboard-json
+      name_tpl: "分镜.json"
+  - key: frames
+    action: ai_image
+    title: 首帧出图（身份锚定同一张底图）
+    when: input.with_motion == true
+    after: [shots]
+    inputs:
+      shots: steps.shots.asset
+      ref_images: input.portrait
+    params:
+      output_purpose: first_frame
+    batch: { field: shots, max_concurrent: 2, retry: 1 }
+    gate:
+      mode: required
+      message: 首帧已生成，请逐张核对长相／服装／机位是否为同一人同一景；不满意可在镜头工作台只重出该镜。确认后才开始费用最高的图生视频（出图与视频双重计费）
+      skip_label: 免审直接动效
+  - key: stills
+    action: ai_image
+    title: 静态镜头出图（关闭图生视频时）
+    when: input.with_motion != true
+    after: [shots]
+    inputs:
+      shots: steps.shots.asset
+      ref_images: input.portrait
+    batch: { field: shots, max_concurrent: 2, retry: 1 }
+    gate:
+      mode: required
+      message: 镜头图已生成，请审阅人物一致性后进入合成
+      skip_label: 免审直接合成
+  - key: motion
+    action: ai_video
+    title: 逐镜图生视频（时长跟随配音实测）
+    when: input.with_motion == true
+    after: [frames, voice]
+    inputs:
+      shots: steps.shots.asset
+      first_frame: steps.frames.assets
+      voices: steps.voice.assets
+    params:
+      prompt_field: motion_prompt,image_prompt
+    batch: { field: shots, max_concurrent: 2, retry: 1 }
+  - key: compose
+    action: ffmpeg_merge
+    title: 合成成片与封面
+    after_skipped: continue
+    after: [subtitle, shots, frames, motion, stills, overlays]
+    inputs:
+      shots: steps.shots.asset
+      images: steps.stills.assets
+      motion_clips: steps.motion.assets
+      voices: steps.voice.assets
+      subtitle: steps.subtitle.assets
+      overlays: steps.overlays.asset
+      cover_at: input.cover_at
+    params:
+      fps: 25
+      resolution: "1080x1920"
+      duration_per_shot: 14
+      fit_voice: true
+      transition: none
+      cover: true
+    output:
+      purpose: final_video
