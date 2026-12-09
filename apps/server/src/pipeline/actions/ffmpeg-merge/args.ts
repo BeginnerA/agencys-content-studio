@@ -4,6 +4,7 @@ import { buildSubtitleStyle } from './subtitle-style'
 import { watermarkOverlayXY } from './watermark'
 import { round3 } from './util'
 import { complianceDrawtextFilter } from './compliance'
+import { buildOverlayFilters, type OverlaySpec } from './overlay'
 import { AIGC_META_KEY } from '../../../services/compliance-label'
 import type { Segment } from './segments'
 import type { AlignPlan } from './align'
@@ -76,8 +77,8 @@ export interface ComposeArgsInput {
   compliance?: { text: string; position: WatermarkPosition; margin_px: number; fontAbs: string } | null
   /** 隐式标识元数据 JSON（非空 → 每输出组追加 -metadata AIGC=<json>；null/缺省 → 逐字节不变） */
   metadataJson?: string | null
-  /** 贴片时间轴 drawtext 片段（成片绝对秒；空/缺省 → 链逐字节不变）。只作用于主路，派生画幅不带贴片 */
-  overlayFilters?: string[]
+  /** 贴片时间轴计划（成片绝对秒；空/缺省 → 链逐字节不变）。主路与各派生画幅各按自身高度发射字号 */
+  overlayPlan?: { overlays: OverlaySpec[]; fontAbs: string } | null
   outAbs: string
 }
 
@@ -326,7 +327,10 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
     fcParts.push(`[${concatBase}]split=${maTargets.length + 1}${labels}`)
   }
   // 叠加顺序（自下而上）：字幕烧录 → 贴片时间轴 → 水印 → 合规角标；后三者缺失时链与旧实现逐字节一致
-  const overlayFilters = input.overlayFilters ?? []
+  const overlayPlan = input.overlayPlan ?? null
+  const overlayFilters = overlayPlan
+    ? buildOverlayFilters(overlayPlan.overlays, { fontAbs: overlayPlan.fontAbs, width, height })
+    : []
   let stageLabel = mainBase
   if (srtAbs) {
     const subTarget = watermark || overlayFilters.length > 0 ? 'subv' : 'outv'
@@ -371,6 +375,13 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
           : `[${prev}]subtitles='${basename(subPathFor(k + 1))}':force_style='${st}'[dsub${k}]`,
       )
       prev = `dsub${k}`
+    }
+    if (overlayPlan) {
+      const dovf = buildOverlayFilters(overlayPlan.overlays, { fontAbs: overlayPlan.fontAbs, width: w, height: h })
+      if (dovf.length > 0) {
+        fcParts.push(`[${prev}]${dovf.join(',')}[dov${k}]`)
+        prev = `dov${k}`
+      }
     }
     if (watermark) {
       fcParts.push(`[${prev}][${wmPad(k + 1)}]overlay=${watermarkOverlayXY(watermark.position, watermark.margin_px)}[dwm${k}]`)

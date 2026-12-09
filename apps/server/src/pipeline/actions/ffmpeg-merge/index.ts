@@ -24,7 +24,7 @@ import { numParam, clamp, round3 } from './util'
 import { resolveCoverPlan } from './cover'
 import { extractCoverAsset } from './cover-asset'
 import { planLoopFill, markLoopFilledSegments } from './loop-fill'
-import { prepareOverlayFilters } from './overlay-plan'
+import { prepareOverlayPlan } from './overlay-plan'
 import { runFfmpeg } from './exec'
 import { recordMergeProvenance } from './merge-provenance'
 import { mergeBrandProvenance, resolveMergeCompliance } from './compliance'
@@ -443,7 +443,7 @@ export async function runFfmpegMerge(
   if (introArg) ctx.log(`片头就绪：${round3(introArg.durSec)}s（来源 ${brand.intro!.source}），正片内容轴后移 +${round3(introArg.durSec)}s`)
   if (outroArg) ctx.log(`片尾就绪：${round3(outroArg.durSec)}s（来源 ${brand.outro!.source}）`)
   // 贴片时间轴：overlay-json → drawtext（只作用于主路；无输入或无字体时跳过并留痕）
-  const overlayFilters = await prepareOverlayFilters(ctx, { totalSec: total + (introArg?.durSec ?? 0) + (outroArg?.durSec ?? 0), width, height, defaultSize: numParam(params['overlay_default_size'], 50) })
+  const overlayPlan = await prepareOverlayPlan(ctx, { totalSec: total + (introArg?.durSec ?? 0) + (outroArg?.durSec ?? 0), defaultSize: numParam(params['overlay_default_size'], 50) })
   // per-shot 音效解析（run 级直查；每镜 ≤1 条；起点 = Σ_{j<i} d_j + 片头位移；缺文件跳过 + log）
   const sfxVolume = clamp(composeCfg.sfx_volume ?? 1, 0, 2)
   const sfxMap = strict ? new Map<string, Asset>() : await loadSfxAssets(ctx.run.id)
@@ -586,7 +586,7 @@ export async function runFfmpegMerge(
         ? { strategy: multiAspect.strategy, targets: maTargets, subtitleCfg: styleCfg }
         : undefined,
     ...compose,
-    overlayFilters,
+    overlayPlan,
     outAbs,
   })
   // 封面抽取点：params.cover_at 优先（成片内绝对秒，钳进片长），未给则跳过片头与字卡取正片首帧之后 0.2 秒
