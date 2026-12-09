@@ -46,6 +46,13 @@
  *          判定类规则（绿态谓词、扫描面下限、退码噪声复跑的顶层与嵌套两层）喂合成输入做行为断言，
  *          并对已删除的旧判定形态做负向钉：文本存在性只证明代码在，证明不了判定成立。
  *
+ *   规则十一 base-dependency 基座溯源服务不得依赖创作画布产品目录：services/provenance.ts 的直接 import
+ *          与静态 import 图的传递闭包都不得出现 services/creation/ 段。节点规格契约（生成类型枚举、NodeSpec
+ *          类型、parseNodeSpec 与 safeParseSpec）的定义点必须住在中立模块 services/canvas-spec.ts，产品目录
+ *          侧只允许再导出同一实现——解析规则一旦有两份，建节点时的结构校验与溯源回读会对同一份 spec
+ *          给出不同结论。另以全仓 import 图的强连通分量集合做循环依赖棘轮：当前环必须逐项落在冻结基线内，
+ *          新增环即红。断言体住在 probes/arch/dependency.ts，基线数据住在 probes/arch/dependency-cycles.ts。
+ *
  * 全部规则都不维护手工豁免清单：违规集合由扫描/实跑断言算出，期望值是空集。
  * 退出码：0 = 全部通过；1 = 有 FAIL。
  */
@@ -479,9 +486,13 @@ async function main(): Promise<void> {
     // 规则十的断言体住在 probes/arch/gate-assembly.ts（按文件长度红线做的泄压拆分，判定与断言顺序零变更），
     // 入口保留同名 runner 注册：分节清单与单跑入口仍由本文件持有，读者在此能找到规则与实现的对应关系。
     'gate-assembly': async () => (await import('./probes/arch/gate-assembly')).runGateAssembly(checker),
+
+    // 规则十一的建图、闭包判定与环棘轮住在 probes/arch/dependency.ts（按文件长度红线做的泄压拆分），
+    // 入口保留同名 runner 注册，读者在此能找到规则与实现的对应关系。
+    'base-dependency': async () => (await import('./probes/arch/dependency')).runBaseDependency(checker),
   }
 
-  await runSections({ log, title: 'ARCH', checker, sections: ['dependency-direction', 'product-action-ownership', 'utility-ownership', 'provider-error-ownership', 'srt-ownership', 'frame-ownership', 'registry-inversion', 'canvas-chain-boundary', 'gate-derivation-single-source', 'gate-assembly'] as const, runners, cleanup })
+  await runSections({ log, title: 'ARCH', checker, sections: ['dependency-direction', 'product-action-ownership', 'utility-ownership', 'provider-error-ownership', 'srt-ownership', 'frame-ownership', 'registry-inversion', 'canvas-chain-boundary', 'gate-derivation-single-source', 'gate-assembly', 'base-dependency'] as const, runners, cleanup })
 }
 
 void main()

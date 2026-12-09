@@ -274,7 +274,7 @@ async function main(): Promise<void> {
       const { db } = await import('../src/db')
       const { canvasNodes } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { safeParseSpec } = await import('../src/services/creation/spec')
+      const { safeParseSpec } = await import('../src/services/canvas-spec')
 
       const canvas = await createCanvas(pid, '锁版探针画布')
       const gen = await addGenNode(canvas, { genKind: 'image', prompt: '生成图' }, 0, 0)

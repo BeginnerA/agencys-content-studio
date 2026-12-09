@@ -22,9 +22,9 @@ export interface M22Ctx {
   characters: typeof import('../../../src/db/schema').characters
   projects: typeof import('../../../src/db/schema').projects
   // ---- spec / trash / compose / subtitle ----
-  COMPOSE_FITS: typeof import('../../../src/services/creation/spec').COMPOSE_FITS
-  SUBTITLE_MODES: typeof import('../../../src/services/creation/spec').SUBTITLE_MODES
-  parseNodeSpec: typeof import('../../../src/services/creation/spec').parseNodeSpec
+  COMPOSE_FITS: typeof import('../../../src/services/canvas-spec').COMPOSE_FITS
+  SUBTITLE_MODES: typeof import('../../../src/services/canvas-spec').SUBTITLE_MODES
+  parseNodeSpec: typeof import('../../../src/services/canvas-spec').parseNodeSpec
   TRASH_DEFAULTS: typeof import('../../../src/services/trash-sweep').TRASH_DEFAULTS
   parseTrashPolicy: typeof import('../../../src/services/trash-sweep').parseTrashPolicy
   resolveTrashPolicy: typeof import('../../../src/services/trash-sweep').resolveTrashPolicy

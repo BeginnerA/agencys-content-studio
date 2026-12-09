@@ -61,7 +61,7 @@ async function main(): Promise<void> {
   const { db, initDb, sqlite } = await import('../src/db')
   const { createLogger } = await import('../src/logger')
   const { assets, canvasEdges, canvasGroups, canvasNodes, canvases, characters, projects } = await import('../src/db/schema')
-  const { COMPOSE_FITS, SUBTITLE_MODES, parseNodeSpec } = await import('../src/services/creation/spec')
+  const { COMPOSE_FITS, SUBTITLE_MODES, parseNodeSpec } = await import('../src/services/canvas-spec')
   const { TRASH_DEFAULTS, parseTrashPolicy, resolveTrashPolicy, selectExpiredCanvases } = await import('../src/services/trash-sweep')
   const { buildCanvasComposeArgs: buildComposeArgs, escapeSubtitlePath, planAlignedSegments } = await import('../src/services/creation/gen/compose-args')
   const { buildSegmentSrt, parseSrtCues, retimeSrtCues } = await import('../src/services/subtitle/srt')

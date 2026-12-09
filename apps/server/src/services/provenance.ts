@@ -26,7 +26,7 @@ import {
   type ExecInput,
 } from '../db/schema'
 import { absPathOf, projectAbsDir, sha256Hex } from './storage'
-import { parseNodeSpec, safeParseSpec } from './creation/spec'
+import { parseNodeSpec, safeParseSpec } from './canvas-spec'
 import { isContinuityPurpose } from './continuity/reserved'
 import { createLogger } from '../logger'
 
