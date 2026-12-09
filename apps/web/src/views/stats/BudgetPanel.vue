@@ -753,10 +753,13 @@ const warnCount = computed(
   outline: none;
   border-color: var(--accent);
 }
-/* 项目预算表格 */
+/* 项目预算表格：项目多时列表内部滚动，表头常驻不随滚动消失 */
 .edit-proj-grid {
   display: flex;
   flex-direction: column;
+  max-height: 270px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .ep-row {
   display: grid;
@@ -767,6 +770,10 @@ const warnCount = computed(
   border-top: 1px solid var(--border);
 }
 .ep-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
   border-top: none;
   padding: 0 0 6px;
 }

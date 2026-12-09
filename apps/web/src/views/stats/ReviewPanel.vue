@@ -63,11 +63,16 @@ const csvParams = computed(() => {
   return parts.length ? `?${parts.join('&')}` : ''
 })
 
-function deltaText(d: number, isPercent = false): string {
+type DeltaKind = 'count' | 'percent' | 'cost'
+
+/** 增量文案：零增量显示破折号，其余一律「符号 + 绝对值」，成本精度沿用 fmtCost 分级以免浮点尾巴外泄 */
+function deltaText(d: number, kind: DeltaKind = 'count'): string {
   if (d === 0) return '—'
-  const sign = d > 0 ? '+' : ''
-  if (isPercent) return `${sign}${(d * 100).toFixed(1)}%`
-  return `${sign}${d}`
+  const sign = d > 0 ? '+' : '-'
+  const mag = Math.abs(d)
+  if (kind === 'percent') return `${sign}${(mag * 100).toFixed(1)}%`
+  if (kind === 'cost') return `${sign}${fmtCost(mag)}`
+  return `${sign}${mag}`
 }
 
 function deltaColor(d: number, invert = false): string {
@@ -158,7 +163,7 @@ function deltaColor(d: number, invert = false): string {
             class="cc-delta mono"
             :style="{ color: deltaColor(compare.delta.successRate) }"
           >
-            {{ deltaText(compare.delta.successRate, true) }}
+            {{ deltaText(compare.delta.successRate, 'percent') }}
           </div>
         </div>
         <div class="compare-card panel">
@@ -173,7 +178,7 @@ function deltaColor(d: number, invert = false): string {
             class="cc-delta mono"
             :style="{ color: deltaColor(compare.delta.costTotal, true) }"
           >
-            {{ deltaText(compare.delta.costTotal) }}
+            {{ deltaText(compare.delta.costTotal, 'cost') }}
           </div>
         </div>
         <div class="compare-card panel">
