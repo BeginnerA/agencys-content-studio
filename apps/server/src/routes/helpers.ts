@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { WorkbenchError } from '../services/shot'
+import { jsonError } from '../services/http-error'
 
 /** 路径 :id 参数解析（非法/缺 → 400 或 404） */
 export function idParam(c: Context, name = 'id'): number {
@@ -26,16 +27,15 @@ export function ok<T extends Record<string, unknown>>(c: Context, data: T, statu
 
 export function fail(c: Context, err: unknown): Response {
   if (err instanceof HttpError) {
-    return c.json({ error: { code: err.code, message: err.message } }, err.status as ContentfulStatusCode)
+    return jsonError(c, err.status, err.code, err.message)
   }
   // 模板/引擎领域错误（引用解析、模板非法、缺配置等）统一 400 语义
-  const msg = (err as Error).message
-  return c.json({ error: { code: 'bad_request', message: msg } }, 400)
+  return jsonError(c, 400, 'bad_request', (err as Error).message)
 }
 
 /** 404 资源（校验行存在性用） */
 export function notFound(c: Context, what: string): Response {
-  return c.json({ error: { code: 'not_found', message: `${what} 不存在` } }, 404)
+  return jsonError(c, 404, 'not_found', `${what} 不存在`)
 }
 /** 路由包装：领域错误 → fail() JSON；避免落入 onError 500 */
 export function h(fn: (c: Context) => Promise<Response> | Response) {

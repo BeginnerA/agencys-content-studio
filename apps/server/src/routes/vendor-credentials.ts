@@ -5,6 +5,7 @@ import { apiConfigs, vendorCredentials } from '../db/schema'
 import { resolveApiKey, writeSecret, deleteSecret } from '../services/secrets'
 import { vendorPriorityRank, SEED_VENDOR_KEYS } from '../db/seed'
 import { HttpError, h, idParam, notFound } from './helpers'
+import { parseJsonColumn } from '../services/json-column'
 
 export const vendorRoutes = new Hono()
 
@@ -29,7 +30,7 @@ vendorRoutes.get('/vendor-credentials', h(async (c) => {
       baseUrl: r.baseUrl,
       apiKeyMasked: maskKey(resolveApiKey(r.apiKeyRef)),
       hasKey: !!resolveApiKey(r.apiKeyRef),
-      extra: safeJson(r.extra, {}),
+      extra: parseJsonColumn(r.extra, {}),
       isActive: r.isActive === 1,
       source: SEED_VENDOR_KEYS.has(r.vendor) ? 'seed' : 'user',
       configCount: countByCredential.get(r.id) ?? 0,
@@ -146,7 +147,7 @@ function formatCredential(r: typeof vendorCredentials.$inferSelect) {
     baseUrl: r.baseUrl,
     apiKeyMasked: maskKey(resolveApiKey(r.apiKeyRef)),
     hasKey: !!resolveApiKey(r.apiKeyRef),
-    extra: safeJson(r.extra, {}),
+    extra: parseJsonColumn(r.extra, {}),
     isActive: r.isActive === 1,
     source: SEED_VENDOR_KEYS.has(r.vendor) ? 'seed' : 'user',
     createdAt: r.createdAt,
@@ -160,7 +161,3 @@ function maskKey(key: string): string {
   return `****${key.slice(-4)}`
 }
 
-function safeJson(s: string | null, fallback: unknown): unknown {
-  if (!s) return fallback
-  try { return JSON.parse(s) } catch { return fallback }
-}

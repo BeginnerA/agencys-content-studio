@@ -13,6 +13,7 @@ import { InvalidRunInputError } from '../services/run-create'
 import { ContinuityError, type Approval } from '../services/continuity/contract'
 import { BudgetBlockedError } from '../services/budget'
 import { HttpError, h, idParam, notFound } from './helpers'
+import { parseJsonColumnOrText } from '../services/json-column'
 
 export const batchesRoutes = new Hono()
 
@@ -95,7 +96,7 @@ batchesRoutes.get('/batches/:id', h(async (c) => {
       batchSeq: r.batchSeq,
       status: r.status,
       error: r.error,
-      input: safeParse(r.input),
+      input: parseJsonColumnOrText(r.input),
       cost: r.cost,
       startedAt: r.startedAt,
       completedAt: r.completedAt,
@@ -132,12 +133,3 @@ batchesRoutes.delete('/batches/:id', h(async (c) => {
   return c.json({ ok: true, batchId, ...purged })
 }))
 
-/** input 快照解析（宽容：失败原样返回） */
-function safeParse(s: string | null): unknown {
-  if (!s) return null
-  try {
-    return JSON.parse(s)
-  } catch {
-    return s
-  }
-}

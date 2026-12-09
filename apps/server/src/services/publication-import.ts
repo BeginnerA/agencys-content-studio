@@ -5,6 +5,7 @@
  */
 import type { Publication } from '../db/schema'
 import type { ParsedTable } from './table-parse'
+import { parseJsonObjectColumn } from './json-column'
 
 export type MappingField =
   | 'title' | 'url' | 'publishedAt'
@@ -144,16 +145,17 @@ export function assembleRows(
 
 type Metrics = AssembledRow['metrics']
 
-function safeMetrics(raw: string | null): Metrics {
+/**
+ * 存量 metrics 列读数：坏 JSON / 非对象 / 缺字段一律全零。
+ * 解析核心走统一读法（parseJsonObjectColumn），本函数只留逐字段清洗：非正数与 NaN 归零、
+ * 小数向下取整，规则与迁移前逐位一致（数组、标量、'null' 这些形状在收窄下同样落全零）。
+ */
+function readMetrics(raw: string | null): Metrics {
   const out: Metrics = { views: 0, likes: 0, comments: 0, favorites: 0, shares: 0 }
-  try {
-    const m = JSON.parse(raw ?? '{}') as Record<string, unknown>
-    for (const k of METRIC_KEYS) {
-      const n = Number(m[k] ?? 0)
-      if (Number.isFinite(n) && n > 0) out[k] = Math.floor(n)
-    }
-  } catch {
-    /* 损坏 JSON 按全零 */
+  const m = parseJsonObjectColumn<Record<string, unknown>>(raw, {})
+  for (const k of METRIC_KEYS) {
+    const n = Number(m[k] ?? 0)
+    if (Number.isFinite(n) && n > 0) out[k] = Math.floor(n)
   }
   return out
 }
@@ -189,7 +191,7 @@ export function matchRows(rows: AssembledRow[], existing: Publication[]): Import
     }
     if (hit && !claimed.has(hit.id)) {
       claimed.add(hit.id)
-      const ex = safeMetrics(hit.metrics)
+      const ex = readMetrics(hit.metrics)
       const merged = {} as Metrics
       for (const k of METRIC_KEYS) merged[k] = r.metrics[k] > 0 ? r.metrics[k] : ex[k]
       const exUrl = (hit.url ?? '').trim()

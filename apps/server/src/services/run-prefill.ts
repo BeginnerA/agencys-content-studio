@@ -17,6 +17,7 @@ import { apiConfigs, pipelineRuns, projects } from '../db/schema'
 import { loadTemplate } from '../pipeline/loader'
 import type { Template, TemplateInputDef } from '../pipeline/types'
 import { resolveVideoCaps } from '../adapters/video-capabilities'
+import { parseJsonObjectColumn } from './json-column'
 
 export type PrefillSource = 'template_default' | 'last_run' | 'brief'
 
@@ -74,15 +75,6 @@ function isMediaInput(inp: TemplateInputDef): boolean {
   return inp.kind === 'files' || inp.kind === 'publications'
 }
 
-function safeJsonObject(raw: string | null): Record<string, unknown> | null {
-  if (!raw) return null
-  try {
-    const v = JSON.parse(raw)
-    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
-  } catch {
-    return null
-  }
-}
 
 /** 按输入 kind 归一标量值（int/float→number、bool→boolean、其余→string；multi_select 数组值由 usableScalar 拦在预填之外） */
 function coerce(v: unknown, inp: TemplateInputDef): string | number | boolean {
@@ -190,7 +182,7 @@ export async function resolveRunPrefill(projectId: number, templateKey: string):
     .orderBy(desc(pipelineRuns.updatedAt))
     .limit(10)
   for (const r of runRows) {
-    const parsed = safeJsonObject(r.input)
+    const parsed = parseJsonObjectColumn<Record<string, unknown> | null>(r.input, null)
     if (!parsed) continue
     lastRunId = r.id
     for (const inp of template.inputs) {
@@ -215,7 +207,7 @@ export async function resolveRunPrefill(projectId: number, templateKey: string):
   }
 
   // ④ G8 视频覆盖合法档位
-  const settingsJson = safeJsonObject(proj.settings)
+  const settingsJson = parseJsonObjectColumn<Record<string, unknown> | null>(proj.settings, null)
   const settingsVideo =
     settingsJson && settingsJson.video && typeof settingsJson.video === 'object' && !Array.isArray(settingsJson.video)
       ? (settingsJson.video as Record<string, unknown>)

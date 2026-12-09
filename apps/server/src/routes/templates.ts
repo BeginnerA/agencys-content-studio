@@ -24,6 +24,7 @@ import { recommendTemplates, refreshTemplateVectors } from '../services/template
 import { isCreationTemplate } from '../services/creation-chat/recipe'
 import { isBuiltinTemplate, templateOrigin, type TemplateOrigin } from '../pipeline/builtin-assets'
 import { HttpError, h } from './helpers'
+import { jsonError } from '../services/http-error'
 
 export const templatesRoutes = new Hono()
 
@@ -150,16 +151,9 @@ templatesRoutes.delete('/templates/:key', h(async (c) => {
     .from(projects)
     .where(and(eq(projects.templateKey, key), isNull(projects.deletedAt)))
   if (refs.length > 0) {
-    return c.json(
-      {
-        error: {
-          code: 'template_in_use',
-          message: `模板「${key}」被 ${refs.length} 个项目引用，无法删除：${refs.map((r) => r.name).join('、')}`,
-          projects: refs.map((r) => r.name),
-        },
-      },
-      409,
-    )
+    return jsonError(c, 409, 'template_in_use', `模板「${key}」被 ${refs.length} 个项目引用，无法删除：${refs.map((r) => r.name).join('、')}`, {
+      errorExtra: { projects: refs.map((r) => r.name) },
+    })
   }
   deleteTemplate(key)
   // 模板删除 → fire-and-forget refresh embedding 向量

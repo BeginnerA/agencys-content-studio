@@ -15,6 +15,7 @@ import { applyRework, planRework } from '../services/creation-chat/rework'
 import { deleteCreationSession } from '../services/creation-chat/session-delete'
 import { creationDetail, listCreationSessions } from '../services/creation-chat/store'
 import { applyReversePack, listReversePacks, saveReversePack } from '../services/creation-chat/reverse-pack-store'
+import { jsonError } from '../services/http-error'
 
 export const creationChatRoutes = new Hono()
 const path = '/creation-sessions'
@@ -32,14 +33,15 @@ function route(fn: (c: Context) => Promise<Response>) {
   return async (c: Context) => {
     try { return await fn(c) }
     catch (error) {
-      if (error instanceof CreationError) return c.json({ error: { code: error.code, message: error.message } }, error.status)
+      if (error instanceof CreationError) return jsonError(c, error.status, error.code, error.message)
       // 连续性错误在 CreationError 边界原样保留 404/409/413 与 operationId（绝不落默认 503）
       if (error instanceof ContinuityError) {
-        return c.json({ error: { code: error.code, message: error.message,
-          ...(error.operationId !== undefined ? { operationId: error.operationId } : {}) } }, error.status)
+        return jsonError(c, error.status, error.code, error.message, {
+          errorExtra: error.operationId === undefined ? undefined : { operationId: error.operationId },
+        })
       }
-      if (error instanceof ZodError) return c.json({ error: { code: 'invalid_request', message: '请求字段不符合契约，请刷新并检查输入长度' } }, 422)
-      return c.json({ error: { code: 'creation_failed', message: '创作请求未完成，请刷新核对状态；不会自动重复提交' } }, 503)
+      if (error instanceof ZodError) return jsonError(c, 422, 'invalid_request', '请求字段不符合契约，请刷新并检查输入长度')
+      return jsonError(c, 503, 'creation_failed', '创作请求未完成，请刷新核对状态；不会自动重复提交')
     }
   }
 }

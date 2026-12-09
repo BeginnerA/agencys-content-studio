@@ -43,6 +43,7 @@ import { rolesRoutes } from './routes/roles'
 import { repairsRoutes } from './routes/repairs'
 import { qualityGatesRoutes } from './routes/quality-gates'
 import { entityReferencesRoutes } from './routes/entity-references'
+import { jsonError } from './services/http-error'
 
 const log = createLogger('app')
 
@@ -106,7 +107,7 @@ if (existsSync(join(WEB_DIST, 'index.html'))) {
   app.get('*', (c) => {
     const pathname = c.req.path
     if (pathname === '/api' || pathname.startsWith('/api/')) {
-      return c.json({ error: { code: 'not_found', message: `${pathname} 不存在` } }, 404)
+      return jsonError(c, 404, 'not_found', `${pathname} 不存在`)
     }
     let decoded = pathname
     try {
@@ -121,12 +122,12 @@ if (existsSync(join(WEB_DIST, 'index.html'))) {
 }
 
 /** 404 兜底（JSON） */
-app.notFound((c) => c.json({ error: { code: 'not_found', message: `${c.req.path} 不存在` } }, 404))
+app.notFound((c) => jsonError(c, 404, 'not_found', `${c.req.path} 不存在`))
 
 /** 统一错误兜底 */
 app.onError((err, c) => {
   log.error('unhandled error', { path: c.req.path, message: (err as Error).message })
-  return c.json({ error: { code: 'internal', message: (err as Error).message } }, 500)
+  return jsonError(c, 500, 'internal', (err as Error).message)
 })
 
 /** 静态文件解析：路径安全归一化（剥离 '..' 等段）→ 仅 WEB_DIST 内真实文件命中 */

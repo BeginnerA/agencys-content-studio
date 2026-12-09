@@ -13,6 +13,7 @@ import { emitStudioEvent } from './events'
 import { createRunRow, loadTemplateOrThrow, prepareRunInput, InvalidRunInputError } from './run-create'
 import { ContinuityError, type Approval, type Executor } from './continuity/contract'
 import { assertRawContinuityIntent } from './continuity/run-binding'
+import { parseJsonColumnOrText } from './json-column'
 
 const log = createLogger('batch')
 
@@ -263,7 +264,7 @@ export function toBatchView(b: typeof batches.$inferSelect): Record<string, unkn
     templateKey: b.templateKey,
     name: b.name,
     status: b.status,
-    schedule: safeParse(b.schedule) ?? { max_concurrent: 1 },
+    schedule: parseJsonColumnOrText(b.schedule) ?? { max_concurrent: 1 },
     total: b.total,
     finished: b.finished,
     succeeded: b.succeeded,
@@ -273,14 +274,6 @@ export function toBatchView(b: typeof batches.$inferSelect): Record<string, unkn
   }
 }
 
-function safeParse(s: string | null): unknown {
-  if (!s) return null
-  try {
-    return JSON.parse(s)
-  } catch {
-    return s
-  }
-}
 
 /** 并发上限归一 1–3（REST 层已对超限 400；此处兜底非 REST 调用） */
 function clampConcurrent(v: number | undefined): number {

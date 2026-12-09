@@ -10,6 +10,7 @@ import { resolveFfmpeg } from '../services/ffmpeg'
 import { clearBrandAsset, getBrandAssetInfo, isBrandSlot, uploadBrandAsset, type BrandSlot } from '../services/brand-assets'
 import { createLogger } from '../logger'
 import { HttpError, h, wb } from './helpers'
+import { parseJsonColumn } from '../services/json-column'
 
 const log = createLogger('route:system')
 
@@ -48,7 +49,7 @@ systemRoutes.get('/system/status', async (c) => {
 systemRoutes.get('/settings', h(async (c) => {
   const rows = await db.select().from(settings)
   return c.json({
-    items: rows.map((r) => ({ key: r.key, value: safeParseJson(r.value), updatedAt: r.updatedAt })),
+    items: rows.map((r) => ({ key: r.key, value: parseJsonColumn<unknown>(r.value, '', { rawOnInvalid: true }), updatedAt: r.updatedAt })),
   })
 }))
 
@@ -78,13 +79,6 @@ systemRoutes.put('/settings/:key', h(async (c) => {
   return c.json({ ok: true, key, updatedAt: t })
 }))
 
-function safeParseJson(s: string): unknown {
-  try {
-    return JSON.parse(s)
-  } catch {
-    return s
-  }
-}
 
 // ---------- 平台品牌资产（BRAND_DIR；水印/片头/片尾，非项目资产） ----------
 

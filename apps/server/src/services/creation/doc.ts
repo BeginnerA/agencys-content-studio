@@ -5,6 +5,7 @@ import { assets, canvasEdges, canvasGroups, canvasNodes, characters, genTasks, p
 import { findCanvas, toAssetLite } from './canvas'
 import { pickDisplayTask, planNodeInputs } from './inputs'
 import { editCapabilityOf } from './ports'
+import { parseJsonColumn } from '../json-column'
 import {
   parseRefIds,
   parseViewport,
@@ -355,7 +356,7 @@ export async function buildCanvasDoc(canvasId: number): Promise<CanvasDoc | null
     })
   }
 
-  const viewport = parseViewport(safeJson(canvas.viewport)) ?? { x: 0, y: 0, zoom: 1 }
+  const viewport = parseViewport(parseJsonColumn<unknown>(canvas.viewport, null)) ?? { x: 0, y: 0, zoom: 1 }
   return {
     canvas: { id: canvas.id, projectId: canvas.projectId, name: canvas.name, viewport },
     nodes,
@@ -376,10 +377,4 @@ function defaultGenTitle(spec: NodeSpec | null, id: number): string {
 }
 
 
-function safeJson(s: string): unknown {
-  try {
-    return JSON.parse(s)
-  } catch {
-    return null
-  }
-}
+

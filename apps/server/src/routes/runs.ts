@@ -37,6 +37,7 @@ import {
 import { resetStepForRerun, describeChainRerun, resetChainForRerun } from '../services/shot'
 import { mapRunToEpisode } from '../services/series'
 import { scoreQuality } from '../services/eval-quality.js'
+import { parseJsonColumnOrText } from '../services/json-column'
 
 export const runsRoutes = new Hono()
 
@@ -185,8 +186,8 @@ runsRoutes.get('/runs/:id', h(async (c) => {
       title: s.title,
       status: s.status,
       attempts: s.attempts,
-      input: safeParse(s.input),
-      output: safeParse(s.output),
+      input: parseJsonColumnOrText(s.input),
+      output: parseJsonColumnOrText(s.output),
       error: s.error,
       startedAt: s.startedAt,
       completedAt: s.completedAt,
@@ -576,7 +577,7 @@ runsRoutes.get('/runs/:id/steps/:stepKey/revisions', h(async (c) => {
     .where(and(eq(assets.runId, runId), eq(assets.stepId, step.id), eq(assets.kind, 'text'), isNull(assets.deletedAt)))
     .orderBy(desc(assets.createdAt), desc(assets.id))
   // current = 步骤当前产物（output.asset_ids[0]）；无文本产物 → 空列表（非 404）
-  const output = safeParse(step.output) as { asset_ids?: number[] } | null
+  const output = parseJsonColumnOrText(step.output) as { asset_ids?: number[] } | null
   const currentId = output?.asset_ids?.[0]
   return c.json({
     items: rows.map((a) => ({ assetId: a.id, name: a.name, createdAt: a.createdAt, current: a.id === currentId })),
@@ -598,7 +599,7 @@ runsRoutes.patch('/runs/:id/params', h(async (c) => {
   const { params, errors } = validateRunParams(body['params'])
   if (errors.length > 0) throw new HttpError(400, 'bad_params', errors.join('；'))
   // 组内字段级深合并 + 变更清单（仅实际变化键入 changes；无变化 → 幂等返回，不写留痕）
-  const root = safeParse(run.input)
+  const root = parseJsonColumnOrText(run.input)
   const input = (root && typeof root === 'object' && !Array.isArray(root) ? { ...(root as Record<string, unknown>) } : {}) as Record<string, unknown>
   const oldParams = readRunParams(run.input)
   const merged: Record<string, Record<string, unknown>> = {}
@@ -719,10 +720,6 @@ async function linkEpisode(projectId: number, inputJson: string | null, runId: n
   }
 }
 
-function safeParse(s: string | null): unknown {
-  if (!s) return null
-  try { return JSON.parse(s) } catch { return s }
-}
 
 /** 读取文件尾部行（最多 tail 行；大文件仅读尾部 512KB，截断处丢弃残行） */
 function readTailLines(file: string, tail: number): string[] {
@@ -767,8 +764,8 @@ function toRunView(r: typeof pipelineRuns.$inferSelect): Record<string, unknown>
     chainKind: r.chainKind ?? null,
     status: r.status,
     currentStepKey: r.currentStepKey,
-    input: safeParse(r.input),
-    summary: safeParse(r.summary),
+    input: parseJsonColumnOrText(r.input),
+    summary: parseJsonColumnOrText(r.summary),
     error: r.error,
     startedAt: r.startedAt,
     completedAt: r.completedAt,

@@ -25,6 +25,7 @@ import { embed, embeddingStatus, resolveModelName } from './embedding'
 import { buildTrackMoodText, hasLicense, readBgmMeta, type BgmMeta } from './bgm-library'
 import { aggregateRunMood, type RunMood } from './bgm-mood'
 import type { EndpointSnapshot } from './creation-chat/recipe'
+import { parseJsonColumn } from './json-column'
 
 export interface SmartBgmResult { asset: Asset; autoSelected: true; source: 'library' | 'project' | 'generated' }
 
@@ -87,7 +88,7 @@ async function importLibraryTrack(projectId: number, abs: string, name: string):
     .where(and(eq(assets.projectId, projectId), eq(assets.name, name), eq(assets.purpose, 'source'), isNull(assets.deletedAt)))
   if (existing[0]) {
     // 幂等刷新：侧车内容变化（哈希不同）→ 重算情绪向量并回写 tags/params；无变化原样复用
-    const prev = safeParseParams(existing[0].params)
+    const prev = parseJsonColumn<Record<string, unknown>>(existing[0].params, {})
     if (sidecarHash && prev['bgm_sidecar_hash'] !== sidecarHash) {
       const emb = await computeMoodEmbedding(meta)
       const { tags, params } = bgmTagsAndParams(meta, name, sidecarHash, emb)
@@ -114,17 +115,11 @@ async function importLibraryTrack(projectId: number, abs: string, name: string):
   }
 }
 
-function safeParseParams(raw: string | null | undefined): Record<string, unknown> {
-  try {
-    return raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
-  } catch {
-    return {}
-  }
-}
+
 
 /** 资产 params.moodEmbedding → 情绪向量（非法/缺失 → null，该候选退化为纯时长） */
 function moodVecOfAsset(a: Asset): number[] | null {
-  const v = safeParseParams(a.params)['moodEmbedding']
+  const v = parseJsonColumn<Record<string, unknown>>(a.params, {})['moodEmbedding']
   return Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'number') ? (v as number[]) : null
 }
 
@@ -140,7 +135,7 @@ export async function countBgmCandidates(projectId: number, runId?: number): Pro
     .from(assets)
     .where(and(eq(assets.projectId, projectId), eq(assets.kind, 'audio'), isNull(assets.deletedAt)))
   const usable = rows.filter((a) => (a.runId === null || a.runId === runId) && a.relPath && existsSync(absPathOf(a.relPath)))
-  let unlicensed = usable.filter((a) => safeParseParams(a.params)['has_license'] === false).length
+  let unlicensed = usable.filter((a) => parseJsonColumn<Record<string, unknown>>(a.params, {})['has_license'] === false).length
   const libFiles = scanBgmLibrary(process.env.MONTAGE_BGM_DIR)
   for (const f of libFiles) {
     const { meta } = readBgmMeta(f.abs, f.name)

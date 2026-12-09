@@ -13,6 +13,7 @@ import { importFiles, kindByExt } from '../services/storage'
 import { recordLlmUsage } from '../services/usage'
 import { toAssetView } from './assets'
 import { HttpError, h, idParam, notFound, wb } from './helpers'
+import { parseJsonColumn } from '../services/json-column'
 
 /**
  * 实体素材库路由：/entities（kind=character|scene|prop）+ /characters 兼容路径。
@@ -315,8 +316,7 @@ function cleanStrArr(v: unknown[]): string[] {
 function toEntityView(r: CharacterRow, assetsById: Map<number, typeof assets.$inferSelect>): Record<string, unknown> {
   const refAssetIds = safeNums(r.refAssetIds)
   const aliases = safeStrArr(r.aliases)
-  let meta: unknown = {}
-  try { meta = JSON.parse(r.meta) } catch { meta = {} }
+  const meta: unknown = parseJsonColumn<unknown>(r.meta, {})
   const refAssets = refAssetIds
     .map((aid) => assetsById.get(aid))
     .filter((a) => a !== undefined)
@@ -346,21 +346,16 @@ function toEntityView(r: CharacterRow, assetsById: Map<number, typeof assets.$in
   }
 }
 
-/** JSON 字符串数组读取（坏 JSON/非数组 → []；aliases/states 同容错） */
+/**
+ * JSON 字符串数组读取（坏 JSON/非数组 → []；aliases/states 同容错）。
+ * 解析走统一读法，本函数只留数组形状判定与逐项清洗（与迁移前逐位一致）。
+ */
 function safeStrArr(s: string): string[] {
-  try {
-    const v = JSON.parse(s) as unknown
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
-  } catch {
-    return []
-  }
+  const v = parseJsonColumn<unknown>(s, null)
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
 }
 
 function safeNums(s: string): number[] {
-  try {
-    const v = JSON.parse(s) as unknown
-    return Array.isArray(v) ? v.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []
-  } catch {
-    return []
-  }
+  const v = parseJsonColumn<unknown>(s, null)
+  return Array.isArray(v) ? v.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []
 }

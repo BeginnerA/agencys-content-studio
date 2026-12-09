@@ -35,6 +35,7 @@ import { validateProjectSettings } from '../services/project-settings'
 import { resolveNextSteps } from '../services/next-steps'
 import { projectAbsDir } from '../services/storage'
 import { HttpError, h, idParam, notFound } from './helpers'
+import { parseJsonColumn } from '../services/json-column'
 
 const log = createLogger('projects')
 
@@ -78,7 +79,7 @@ projectsRoutes.get('/projects', h(async (c) => {
       templateKey: p.templateKey,
       status: p.status,
       coverAssetId: p.coverAssetId,
-      tags: safeJson(p.tags, []),
+      tags: parseJsonColumn(p.tags, []),
       assetCount: countByProject.get(p.id) ?? 0,
       recentRuns: (runsByProject.get(p.id) ?? []).map((r) => ({
         id: r.id,
@@ -148,8 +149,8 @@ projectsRoutes.get('/projects/:id', h(async (c) => {
     project: {
       ...p,
       assetCount,
-      settings: safeJson(p.settings, {}),
-      tags: safeJson(p.tags, []),
+      settings: parseJsonColumn(p.settings, {}),
+      tags: parseJsonColumn(p.tags, []),
       recentRuns: runs.map((r) => ({
         id: r.id,
         status: r.status,
@@ -293,10 +294,6 @@ projectsRoutes.delete('/projects/:id', h(async (c) => {
   return c.json({ ok: true, mode: 'purged', purged })
 }))
 
-function safeJson(s: string | null, fallback: unknown): unknown {
-  if (!s) return fallback
-  try { return JSON.parse(s) } catch { return fallback }
-}
 
 /**
  * 连续性 purge 守卫的错误面统一：ContinuityError（409 continuity_in_flight / 400）保真转成

@@ -14,6 +14,7 @@ import { checkAndRecordAsset, scheduleImageCheck } from '../services/image-check
 import { cleanupVersions, emptyTrash, restoreAsset, purgeAsset, CleanupError } from '../services/version-cleanup'
 import { excludeReservedPurpose, isContinuityPurpose } from '../services/continuity/reserved'
 import { HttpError, h, idParam, notFound } from './helpers'
+import { parseJsonColumn } from '../services/json-column'
 
 export const assetsRoutes = new Hono()
 
@@ -315,10 +316,8 @@ function exists(p: string): boolean {
 }
 
 export function toAssetView(a: typeof assets.$inferSelect): Record<string, unknown> {
-  let params: unknown = null
-  if (a.params) { try { params = JSON.parse(a.params) } catch { params = null } }
-  let tags: unknown = []
-  if (a.tags) { try { tags = JSON.parse(a.tags) } catch { tags = [] } }
+  const params: unknown = parseJsonColumn<unknown>(a.params, null)
+  const tags: unknown = parseJsonColumn<unknown>(a.tags, [])
   return {
     id: a.id,
     projectId: a.projectId,

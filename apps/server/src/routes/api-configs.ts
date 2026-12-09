@@ -11,6 +11,7 @@ import { resolveModelPricing, type PricingServiceType } from '../adapters/pricin
 import { fetchModelList, listMusicAdapterKeys, resolveExtraSchema, testConnection } from '@agencys/ai-provider-kit'
 import { defaultTtsModel, synthSpeech } from '../services/tts'
 import { HttpError, h, idParam, notFound } from './helpers'
+import { parseJsonColumn } from '../services/json-column'
 
 export const apiRoutes = new Hono()
 
@@ -56,8 +57,8 @@ function configView(r: ApiConfigRow, cred: VendorCredentialRow | null = null) {
     apiKeyRef: r.apiKeyRef,
     apiKeyMasked: maskKey(cred ? resolveApiKey(cred.apiKeyRef) : resolveApiKey(r.apiKeyRef)),
     model: r.model,
-    extra: safeJson(r.extra, {}),
-    pricing: safeJson(r.pricing, {}),
+    extra: parseJsonColumn(r.extra, {}),
+    pricing: parseJsonColumn(r.pricing, {}),
     priority: r.priority,
     isDefault: r.isDefault === 1,
     isActive: r.isActive === 1,
@@ -113,7 +114,7 @@ apiRoutes.get('/api-providers', h(async (c) => {
       vendor: p.vendor,
       description: p.description,
       defaultUrl: p.defaultUrl,
-      presetModels: safeJson(p.presetModels, []),
+      presetModels: parseJsonColumn(p.presetModels, []),
       isActive: p.isActive === 1,
       testable: isConfigTestable(p.serviceType, p.key),
       configs: (byProvider.get(p.key) ?? []).map((cfg) => ({
@@ -211,7 +212,7 @@ apiRoutes.post('/api-configs/fetch-models', h(async (c) => {
   const providerRows = await db.select().from(apiProviders).where(eq(apiProviders.key, providerKey)).limit(1)
   const provider = providerRows[0]
   if (!provider) throw new HttpError(400, 'bad_provider', `供应商 ${providerKey} 不存在`)
-  const preset = (safeJson(provider.presetModels, []) as unknown[]).filter(
+  const preset = (parseJsonColumn(provider.presetModels, []) as unknown[]).filter(
     (m): m is string => typeof m === 'string' && !!m,
   )
 
@@ -354,7 +355,7 @@ apiRoutes.post('/api-configs/:id/test', h(async (c) => {
   // 密钥/端点解析：credential 优先 fallback 实例级 apiKeyRef；baseUrl 实例 > 凭证 > 目录 defaultUrl
   const testApiKey = await resolveConfigApiKey(cfg)
   const testBaseUrl = await resolveConfigBaseUrl(cfg)
-  const extra = safeJson(cfg.extra, {}) as Record<string, unknown>
+  const extra = parseJsonColumn(cfg.extra, {}) as Record<string, unknown>
 
   if (cfg.serviceType === 'audio') {
     const voice = typeof extra['voice'] === 'string' && extra['voice'] ? extra['voice'] : undefined
@@ -390,7 +391,7 @@ apiRoutes.post('/api-configs/:id/test', h(async (c) => {
       .from(apiProviders)
       .where(eq(apiProviders.key, cfg.providerKey))
       .limit(1)
-    const presets = safeJson(provRows[0]?.preset ?? null, []) as unknown[]
+    const presets = parseJsonColumn(provRows[0]?.preset ?? null, []) as unknown[]
     presetModels = presets.filter((m): m is string => typeof m === 'string' && !!m)
   }
 
@@ -444,7 +445,3 @@ function maskKey(key: string): string {
   return `****${key.slice(-4)}`
 }
 
-function safeJson(s: string | null, fallback: unknown): unknown {
-  if (!s) return fallback
-  try { return JSON.parse(s) } catch { return fallback }
-}

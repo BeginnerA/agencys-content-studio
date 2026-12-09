@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { h, idParam } from './helpers'
 import { readQcCache, runQcCheck } from '../services/qc/report'
+import { jsonError } from '../services/http-error'
 
 /**
  * 统一 QC 面板 · 只读核验 API。
@@ -24,7 +25,7 @@ qcRoutes.get(
     if (res.outcome === 'blocked') {
       // 门禁不足（run 不存在 / 无成片）按 404 语义，no_final_video 与 not_found 分列，供前端区分文案
       const code = res.code === 'run_not_found' ? 'not_found' : res.code
-      return c.json({ error: { code, message: res.message } }, 404)
+      return jsonError(c, 404, code, res.message)
     }
     return c.json(res.report)
   }),

@@ -15,7 +15,6 @@
  */
 import { Hono } from 'hono'
 import type { Context } from 'hono'
-import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { z } from 'zod'
 import { BudgetBlockedError } from '../services/budget'
 import {
@@ -29,6 +28,7 @@ import { getImpact } from '../services/continuity/impact'
 import { withContinuityIO } from '../services/continuity/runtime'
 import { captureSource, listSources } from '../services/continuity/sources'
 import { HttpError, idParam } from './helpers'
+import { jsonError } from '../services/http-error'
 
 const SOURCE_PARAMS = ['sourceRunId', 'sourceStepId', 'sourceAssetId', 'sourceVersionId'] as const
 const id = z.number().int().positive()
@@ -89,18 +89,18 @@ function parseFreezeBody(raw: unknown): FreezeRequest {
 /** 错误映射：ContinuityError 保真；预算拦截透传既有 code；其余一律 400 bad_request（不泄露内部细节）。 */
 function fail(c: Context, err: unknown): Response {
   if (err instanceof HttpError) {
-    return c.json({ error: { code: err.code, message: err.message } }, err.status as ContentfulStatusCode)
+    return jsonError(c, err.status, err.code, err.message)
   }
   if (err instanceof ContinuityError) {
-    return c.json({
-      error: { code: err.code, message: err.message, ...(err.operationId === undefined ? {} : { operationId: err.operationId }) },
-    }, err.status)
+    return jsonError(c, err.status, err.code, err.message, {
+      errorExtra: err.operationId === undefined ? undefined : { operationId: err.operationId },
+    })
   }
   if (err instanceof BudgetBlockedError) {
-    return c.json({ error: { code: err.code, message: err.message } }, 409)
+    return jsonError(c, 409, err.code, err.message)
   }
   // 未识别异常不把内部错误文本（路径/SQL/供应商细节）回给客户端。
-  return c.json({ error: { code: 'bad_request', message: '请求处理失败' } }, 400)
+  return jsonError(c, 400, 'bad_request', '请求处理失败')
 }
 
 export function createContinuityRoutes(io?: ContinuityIO): Hono {

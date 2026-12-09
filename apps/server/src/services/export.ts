@@ -20,6 +20,7 @@ import { resolveFfmpeg } from './ffmpeg'
 import { absPathOf, ensureProjectDirs, registerAsset, sanitizeName } from './storage'
 import { complianceDrawtextFilter } from '../pipeline/actions/ffmpeg-merge/compliance'
 import { resolveCjkFont } from '../pipeline/actions/ffmpeg-merge/title-card'
+import { parseJsonColumnOrText } from './json-column'
 
 const log = createLogger('export')
 
@@ -216,7 +217,7 @@ export async function buildRunExport(p: { runId: number; name?: string; assetIds
       project: { id: run.projectId, name: project?.name ?? '' },
       run: {
         id: run.id, templateKey: run.templateKey, batchId: run.batchId, batchSeq: run.batchSeq,
-        input: safeParse(run.input) ?? {}, status: run.status,
+        input: parseJsonColumnOrText(run.input) ?? {}, status: run.status,
       },
       // 只增键（向后兼容）：开启态记录 compliance + 逐文件 aigc；关闭态 = null / 无 aigc 键
       compliance: compliance?.enabled ? { enabled: true, producer: compliance.producer } : null,
@@ -329,14 +330,6 @@ export async function listExports(q: { runId?: number; projectId?: number }): Pr
   return db.select().from(assets).where(and(...conds)).orderBy(desc(assets.createdAt)).limit(100)
 }
 
-function safeParse(s: string | null): unknown {
-  if (!s) return null
-  try {
-    return JSON.parse(s)
-  } catch {
-    return s
-  }
-}
 
 /** 从资产 params.aigc 读生成期 ProduceID（前旧资产/缺失/损坏/空白串 → null） */
 function readAigcProduceId(a: Asset): string | null {

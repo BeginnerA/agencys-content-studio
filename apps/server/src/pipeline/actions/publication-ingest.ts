@@ -2,6 +2,7 @@ import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, pipelineRuns, publications, type Publication } from '../../db/schema'
 import { readTextAsset, writeTextAsset } from '../../services/storage'
+import { parseJsonObjectColumn } from '../../services/json-column'
 import type { StepContext } from '../context'
 import type { StepResult } from '../types'
 
@@ -55,19 +56,18 @@ function esc(s: string): string {
   return s.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim()
 }
 
-function safeMetrics(raw: string | null): { views: number; likes: number; comments: number; favorites: number; shares: number } {
-  const zero = { views: 0, likes: 0, comments: 0, favorites: 0, shares: 0 }
-  if (!raw) return zero
-  try {
-    const m = JSON.parse(raw) as Record<string, unknown>
-    const num = (k: string): number => {
-      const n = Number(m[k] ?? 0)
-      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
-    }
-    return { views: num('views'), likes: num('likes'), comments: num('comments'), favorites: num('favorites'), shares: num('shares') }
-  } catch {
-    return zero
+/**
+ * 发布行 metrics 列读数（与导入装配侧同列同规则）：坏 JSON / 非对象 / 缺字段一律全零。
+ * 解析核心走统一读法（parseJsonObjectColumn），本函数只留逐字段清洗：非正数与 NaN 归零、
+ * 小数向下取整，规则与迁移前逐位一致。
+ */
+function readMetrics(raw: string | null): { views: number; likes: number; comments: number; favorites: number; shares: number } {
+  const m = parseJsonObjectColumn<Record<string, unknown>>(raw, {})
+  const num = (k: string): number => {
+    const n = Number(m[k] ?? 0)
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
   }
+  return { views: num('views'), likes: num('likes'), comments: num('comments'), favorites: num('favorites'), shares: num('shares') }
 }
 
 /** 从来源 run 的启动输入快照中提炼可读摘要（仅标量、跳过内部键与 id 数组），供 AI 回看创作意图 */
@@ -162,7 +162,7 @@ export async function publicationIngest(ctx: StepContext): Promise<StepResult> {
   lines.push('| 标题 | 平台 | 发布时间 | 曝光 | 点赞 | 评论 | 收藏 | 转发 | 互动率 | A/B组 | 创作来源 |')
   lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
   for (const r of ordered) {
-    const m = safeMetrics(r.metrics)
+    const m = readMetrics(r.metrics)
     const inter = m.views > 0 ? ((m.likes + m.comments + m.favorites + m.shares) / m.views).toFixed(3) : ''
     const src =
       r.runId && runMap.has(r.runId)

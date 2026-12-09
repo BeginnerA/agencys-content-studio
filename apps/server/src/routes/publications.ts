@@ -12,6 +12,7 @@ import { publicationTotals } from '../services/stats'
 import { parseTable, TableParseError, type ParsedTable } from '../services/table-parse'
 import { parseMapping, assembleRows, matchRows, ImportError, type ImportMapping } from '../services/publication-import'
 import { HttpError, h, idParam, notFound } from './helpers'
+import { parseJsonColumnOrText } from '../services/json-column'
 
 export const publicationsRoutes = new Hono()
 
@@ -133,7 +134,7 @@ function toView(r: typeof publications.$inferSelect): Record<string, unknown> {
     platform: r.platform,
     url: r.url,
     publishedAt: r.publishedAt,
-    metrics: safeParse(r.metrics),
+    metrics: parseJsonColumnOrText(r.metrics),
     title: r.title,
     abGroup: r.abGroup,
     note: r.note,
@@ -142,14 +143,6 @@ function toView(r: typeof publications.$inferSelect): Record<string, unknown> {
   }
 }
 
-function safeParse(s: string | null): unknown {
-  if (!s) return null
-  try {
-    return JSON.parse(s)
-  } catch {
-    return s
-  }
-}
 
 // ---------- 批量导入 ----------
 

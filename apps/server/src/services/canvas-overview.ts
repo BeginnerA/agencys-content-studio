@@ -11,6 +11,7 @@ import { db } from '../db'
 import { batches, pipelineRuns, projects, usageRecords, workflows } from '../db/schema'
 import { toBatchView } from './batch'
 import { loadTemplate } from '../pipeline/loader'
+import { parseJsonColumnOrText } from './json-column'
 
 /** 全景 run 摘要（批次组内与独立组同构） */
 export interface OverviewRunLite {
@@ -88,7 +89,7 @@ export async function buildCanvasOverview(projectId: number): Promise<CanvasOver
     templateVersion: snapshotVersion(r.templateSnapshot),
     status: r.status,
     error: r.error,
-    input: safeParse(r.input),
+    input: parseJsonColumnOrText(r.input),
     cost: costByRun.get(r.id) ?? null,
     startedAt: r.startedAt,
     completedAt: r.completedAt,
@@ -185,11 +186,3 @@ function snapshotVersion(snapshot: string | null): number | null {
   }
 }
 
-function safeParse(s: string | null): unknown {
-  if (!s) return null
-  try {
-    return JSON.parse(s)
-  } catch {
-    return s
-  }
-}

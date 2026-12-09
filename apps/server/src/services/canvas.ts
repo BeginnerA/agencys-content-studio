@@ -6,6 +6,7 @@ import { loadTemplate, templateForRun } from '../pipeline/loader'
 import { interpolate } from '../pipeline/refs'
 import { isAmbiguousSubmitted, isCreationTemplate } from './creation-chat/recipe'
 import type { Template, TemplateStepDef } from '../pipeline/types'
+import { parseJsonColumnOrText } from './json-column'
 
 /**
  * 流水线画布读模型（纯读零写）：
@@ -169,7 +170,7 @@ export async function buildRunCanvas(runId: number): Promise<RunCanvas | null> {
     tasksByStep.set(t.stepId, agg)
   }
 
-  const runInput = asRecord(safeParse(run.input))
+  const runInput = asRecord(parseJsonColumnOrText(run.input))
   const defs = template?.steps ?? []
   const orderByKey = new Map(defs.map((d, i) => [d.key, i]))
   const nodes: RunCanvasNode[] = []
@@ -268,7 +269,7 @@ function buildRunNode(ctx: {
   const { def, row, run, runInput, failedKeys, tasks, orderByKey } = ctx
   const key = row?.stepKey ?? def!.key
   const status = row?.status ?? 'pending'
-  const output = asRecord(safeParse(row?.output ?? null)) as StepOutputLite
+  const output = asRecord(parseJsonColumnOrText(row?.output ?? null)) as StepOutputLite
   const assetIds = Array.isArray(output.asset_ids)
     ? output.asset_ids.filter((v): v is number => typeof v === 'number')
     : []
@@ -306,7 +307,7 @@ function buildRunNode(ctx: {
     skippedReason,
     tasks,
     assetIds,
-    input: row ? safeParse(row.input) : null,
+    input: row ? parseJsonColumnOrText(row.input) : null,
     inputsRefs: def ? collectRefs(def.inputs) : [],
     actions: {
       gate:
@@ -507,14 +508,6 @@ function inputFieldsOf(inputs: Record<string, unknown>): InputFieldView[] {
 
 // ---------- 小工具 ----------
 
-function safeParse(s: string | null): unknown {
-  if (!s) return null
-  try {
-    return JSON.parse(s)
-  } catch {
-    return s
-  }
-}
 
 function asRecord(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}

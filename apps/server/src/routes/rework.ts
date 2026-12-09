@@ -12,6 +12,7 @@ import { applyComposeInputRework } from '../services/rework/compose-input-apply'
 import { subtitleReadModel } from '../services/rework/readmodel'
 import { getReworkRequest, ReworkLedgerError } from '../services/rework/ledger'
 import { HttpError, h, idParam, notFound } from './helpers'
+import { jsonError } from '../services/http-error'
 
 /**
  * 精确返修 · 统一运行级 API（precision-rework；成果版本投影）。
@@ -63,12 +64,12 @@ reworkRoutes.post('/runs/:id/rework/preview', h(async (c) => {
   const stepKey = typeof body['step_key'] === 'string' ? body['step_key'] : undefined
   const res = await buildSubtitlePreview({ runId, stepKey, requestKey, changes: body['changes'] })
   if (res.outcome === 'conflict') {
-    return c.json({ error: { code: res.code, message: res.message }, request_id: res.requestId }, 409)
+    return jsonError(c, 409, res.code, res.message, { extra: { request_id: res.requestId } })
   }
   if (res.outcome === 'blocked') {
     // 带 requestId 的 blocked 是载荷错误（可回放原因）；不带的是能力拦断（stale/付费链等按 409）
     const status = res.requestId ? 400 : 409
-    return c.json({ error: { code: res.code, message: res.message }, request_id: res.requestId, ...(res.errors ? { errors: res.errors } : {}) }, status as 400 | 409)
+    return jsonError(c, status, res.code, res.message, { extra: { request_id: res.requestId, ...(res.errors ? { errors: res.errors } : {}) } })
   }
   return c.json({ outcome: res.outcome, request_id: res.requestId, preview: res.preview })
 }))
@@ -98,11 +99,11 @@ reworkRoutes.post('/runs/:id/rework/compose-input/preview', h(async (c) => {
   const stepKey = typeof body['step_key'] === 'string' ? body['step_key'] : undefined
   const res = await buildComposeInputPreview({ runId, stepKey, requestKey, changes: body['changes'] })
   if (res.outcome === 'conflict') {
-    return c.json({ error: { code: res.code, message: res.message }, request_id: res.requestId }, 409)
+    return jsonError(c, 409, res.code, res.message, { extra: { request_id: res.requestId } })
   }
   if (res.outcome === 'blocked') {
     const status = res.requestId ? 400 : 409
-    return c.json({ error: { code: res.code, message: res.message }, request_id: res.requestId, ...(res.errors ? { errors: res.errors } : {}) }, status as 400 | 409)
+    return jsonError(c, status, res.code, res.message, { extra: { request_id: res.requestId, ...(res.errors ? { errors: res.errors } : {}) } })
   }
   return c.json({ outcome: res.outcome, request_id: res.requestId, preview: res.preview })
 }))
@@ -126,7 +127,7 @@ reworkRoutes.post('/runs/:id/rework/parse', h(async (c) => {
     return c.json({ outcome: res.outcome, code: 'unpriced', message: res.message, estimate: res.estimate }, 409)
   }
   if (res.outcome === 'conflict') {
-    return c.json({ error: { code: 'idempotency_conflict', message: res.message }, request_id: res.parseRequestId }, 409)
+    return jsonError(c, 409, 'idempotency_conflict', res.message, { extra: { request_id: res.parseRequestId } })
   }
   if (res.outcome === 'blocked') {
     const status = res.parseRequestId ? 400 : 409
@@ -176,7 +177,7 @@ reworkRoutes.post('/runs/:id/rework/:requestId/apply', h(async (c) => {
         /* not_found 由下方 code 映射 */
       }
     }
-    return c.json({ error: { code: res.code, message: res.message } }, reworkStatus(res.code) as 404)
+    return jsonError(c, reworkStatus(res.code), res.code, res.message)
   }
   return c.json({ outcome: res.outcome, request_id: res.requestId, result: res.result })
 }))
@@ -204,7 +205,7 @@ reworkRoutes.post('/runs/:id/rework/compose-input/:requestId/apply', h(async (c)
         /* not_found 由下方 code 映射 */
       }
     }
-    return c.json({ error: { code: res.code, message: res.message } }, reworkStatus(res.code) as 404)
+    return jsonError(c, reworkStatus(res.code), res.code, res.message)
   }
   return c.json({ outcome: res.outcome, request_id: res.requestId, result: res.result })
 }))

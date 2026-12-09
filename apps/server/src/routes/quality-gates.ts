@@ -23,6 +23,8 @@ import { orderByStage, pruneRetiredStageRows, visibleStagesOf } from '../service
 import { exemptIssue, unexemptIssue } from '../services/gate-eval.js'
 import { runConsistencyEval } from '../services/consistency-eval.js'
 import { HttpError, h, idParam, notFound } from './helpers.js'
+import { parseJsonColumn } from '../services/json-column'
+import { jsonError } from '../services/http-error'
 
 export const qualityGatesRoutes = new Hono()
 
@@ -124,7 +126,7 @@ qualityGatesRoutes.get('/runs/:id/quality-gates/:stage', h(async (c) => {
     .limit(1)
 
   if (gateRows.length === 0) {
-    return c.json({ error: { code: 'not_found', message: `Gate for stage '${stage}' not found` } }, 404)
+    return jsonError(c, 404, 'not_found', `Gate for stage '${stage}' not found`)
   }
 
   // 取关联问题，并把 evidence JSON 解析出来
@@ -141,7 +143,7 @@ qualityGatesRoutes.get('/runs/:id/quality-gates/:stage', h(async (c) => {
 
   const issues = issueRows.map((row) => ({
     ...row,
-    evidence: safeParseJson(row.evidence),
+    evidence: parseJsonColumn<unknown>(row.evidence, '', { rawOnInvalid: true }),
   }))
 
   return c.json({ gate: gateRows[0], issues })
@@ -280,11 +282,3 @@ qualityGatesRoutes.get('/runs/:id/character-consistency', h(async (c) => {
 
 // ─── 内部辅助 ────────────────────────────────────────────────────────────────
 
-/** 安全解析 JSON 字符串，失败时原样返回入参。 */
-function safeParseJson(s: string): unknown {
-  try {
-    return JSON.parse(s)
-  } catch {
-    return s
-  }
-}

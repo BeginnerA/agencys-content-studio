@@ -20,6 +20,7 @@ import { pipelineRuns, repairRuns, type RepairRun } from '../db/schema'
 import { proposeRepair } from '../services/repair-service'
 import { executeRepair } from '../services/repair-executor'
 import { HttpError, h, idParam, notFound } from './helpers'
+import { parseJsonColumn } from '../services/json-column'
 import { randomUUID } from 'node:crypto'
 
 export const repairsRoutes = new Hono()
@@ -241,8 +242,8 @@ function toRepairView(r: RepairRun): Record<string, unknown> {
     sourceRunId: r.sourceRunId,
     episodeIdx: r.episodeIdx,
     status: r.status,
-    issues: safeParseJson(r.issues),
-    impactScope: safeParseJson(r.impactScope),
+    issues: parseJsonColumn<unknown>(r.issues, '', { rawOnInvalid: true }),
+    impactScope: parseJsonColumn<unknown>(r.impactScope, '', { rawOnInvalid: true }),
     attemptCount: r.attemptCount,
     totalCost: r.totalCost,
     scoreBefore: r.scoreBefore,
@@ -253,11 +254,4 @@ function toRepairView(r: RepairRun): Record<string, unknown> {
   }
 }
 
-/** 安全解析 JSON 字符串，失败时返回原始字符串 */
-function safeParseJson(s: string): unknown {
-  try {
-    return JSON.parse(s)
-  } catch {
-    return s
-  }
-}
+

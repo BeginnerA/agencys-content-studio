@@ -4,6 +4,7 @@ import { characters, type CharacterRow } from '../db/schema'
 import { recordEntityVersion, type VersionSource } from './provenance'
 import { attachDerivedRefs, hasEntityRefRows } from './entity-references'
 import { lookupEntity } from './entity-name'
+import { parseJsonColumn } from './json-column'
 
 /**
  * 角色库服务（泛化为实体素材库：kind 多态 character|scene|prop）。
@@ -196,20 +197,17 @@ function putKeys(index: Map<string, CharacterRow>, r: CharacterRow): void {
   }
 }
 
+/**
+ * 实体别名字符串数组读取（坏 JSON/非数组 → []）。
+ * 解析走统一读法，本函数只留数组形状判定与逐项清洗（与迁移前逐位一致）。
+ */
 function safeArr(s: string): string[] {
-  try {
-    const v = JSON.parse(s) as unknown
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
-  } catch {
-    return []
-  }
+  const v = parseJsonColumn<unknown>(s, null)
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
 }
 
+/** 实体引用素材 id 数组读取（坏 JSON/非数组 → []；仅留正整数） */
 function safeArrNum(s: string): number[] {
-  try {
-    const v = JSON.parse(s) as unknown
-    return Array.isArray(v) ? v.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []
-  } catch {
-    return []
-  }
+  const v = parseJsonColumn<unknown>(s, null)
+  return Array.isArray(v) ? v.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []
 }

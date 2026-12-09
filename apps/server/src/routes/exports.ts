@@ -14,6 +14,7 @@ import { readCertCache, runDeliveryCert } from '../services/delivery-cert/certif
 import type { CertFormat } from '../services/delivery-cert/types'
 import { PLATFORM_CATALOG, seedMissing, type PlatformCatalogEntry } from '../services/platform-catalog'
 import { HttpError, h, idParam, notFound } from './helpers'
+import { parseJsonColumnOrText } from '../services/json-column'
 
 export const exportsRoutes = new Hono()
 
@@ -132,18 +133,10 @@ function toAssetLite(a: Asset): Record<string, unknown> {
     id: a.id, projectId: a.projectId, runId: a.runId, kind: a.kind, purpose: a.purpose,
     name: a.name, mime: a.mime, ext: a.ext, fileSize: a.fileSize,
     width: a.width, height: a.height, duration: a.duration,
-    tags: safeParse(a.tags), createdAt: a.createdAt, updatedAt: a.updatedAt,
+    tags: parseJsonColumnOrText(a.tags), createdAt: a.createdAt, updatedAt: a.updatedAt,
   }
 }
 
-function safeParse(s: string | null): unknown {
-  if (!s) return null
-  try {
-    return JSON.parse(s)
-  } catch {
-    return s
-  }
-}
 
 // ---------- B8 平台导出预设 ----------
 
