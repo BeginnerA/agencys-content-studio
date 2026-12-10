@@ -42,12 +42,19 @@ function parseNumArr(s: string): number[] {
 
 /**
  * 定妆照身份锚定映射（纯函数）：
- * 参考图资产名（去末段扩展名 → trim → 小写）与镜头 id（角色名，同源归一）匹配；
- * 返回「镜头 id → 身份参考图资产 id」映射（命中才收录；同名多资产取首个）。
+ * 参考图资产名（去末段扩展名 → trim → 小写）与镜头 id、镜头 characters 列表（角色名，同源归一）匹配；
+ * 返回「镜头 id → 身份参考图资产 id」映射（命中才收录；同镜同名多处命中取先命中的名称；同名多资产取首个）。
+ *
+ * 两条通道都要认：角色设定图的镜头 id 就是角色名，而口播/剧情分镜的镜头 id 是 S1 这类序号、
+ * 角色名写在 characters 里。只比镜头 id 会让「文件名=角色名」上传的定妆照在分镜类步骤永远挂不上。
+ *
+ * 名称全不命中时的单人物兜底：只有一张底图、且整批镜头里没有出现第二个角色名，这张图就是本期出镜人本身
+ * （手机/相机导出的原名如 ys.jpg 与分镜里的「主播」天然对不上，要求改名才生效等于让「上传底图」这个动作失效）。
+ * 多角色名或多多张底图时不兜底——那种情况下一张图绑到所有人会直接把两个角色画成同一张脸。
  */
 export function buildIdentityRefMap(
   refAssets: Array<{ id: number; name: string }>,
-  shots: Array<{ id: string }>,
+  shots: Array<{ id: string; characters?: string[] }>,
 ): Map<string, number> {
   const byChar = new Map<string, number>()
   for (const a of refAssets) {
@@ -56,9 +63,21 @@ export function buildIdentityRefMap(
   }
   const out = new Map<string, number>()
   for (const s of shots) {
-    const id = byChar.get(String(s.id).trim().toLowerCase())
-    if (id !== undefined) out.set(s.id, id)
+    const names = [String(s.id), ...(Array.isArray(s.characters) ? s.characters : [])]
+    for (const n of names) {
+      const id = byChar.get(String(n).trim().toLowerCase())
+      if (id !== undefined) {
+        out.set(s.id, id)
+        break
+      }
+    }
   }
+  if (out.size > 0 || refAssets.length !== 1 || shots.length === 0) return out
+  const characters = new Set(
+    shots.flatMap((s) => (Array.isArray(s.characters) ? s.characters : []).map((n) => String(n).trim()).filter(Boolean)),
+  )
+  if (characters.size > 1) return out
+  for (const s of shots) out.set(s.id, refAssets[0]!.id)
   return out
 }
 

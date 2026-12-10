@@ -219,6 +219,33 @@ async function main(): Promise<void> {
       )
       check(idMap.get('妈妈') === 11 && idMap.get('ava') === 12, 'buildIdentityRefMap：文件名去扩展=角色名命中（大小写不敏感，同名取首个）')
       check(!idMap.has('路人') && idMap.size === 2, 'buildIdentityRefMap：无同名参考图的镜头不入表（零注入、不越界）')
+      // 口播分镜口径：镜头号是 S1…，角色名在 characters 字段——文件名对角色名匹配，不再要求文件名=镜头号
+      const idMapChar = buildIdentityRefMap(
+        [{ id: 21, name: '主播.jpg' }],
+        [{ id: 'S1', characters: ['主播'] }, { id: 'S2', characters: ['主播'] }, { id: 'S3', characters: ['路人'] }],
+      )
+      check(idMapChar.get('S1') === 21 && idMapChar.get('S2') === 21, 'buildIdentityRefMap：characters 角色名命中定妆照（镜头号 S1… 不必等于文件名）')
+      check(!idMapChar.has('S3') && idMapChar.size === 2, 'buildIdentityRefMap：角色名不匹配的镜头零注入')
+      // 单人物期次兜底：底图文件名常是相机原名（ys.jpg），与分镜角色名（主播）天然对不上；
+      // 只有一张底图且整批只出现一个角色名时，这张图就是本期出镜人，直接绑定全部镜头（否则「上传底图」这一步形同失效）
+      const idMapSole = buildIdentityRefMap(
+        [{ id: 31, name: 'ys.jpg' }],
+        [{ id: 'S1', characters: ['主播'] }, { id: 'S2', characters: ['主播'] }],
+      )
+      check(idMapSole.size === 2 && idMapSole.get('S1') === 31 && idMapSole.get('S2') === 31, 'buildIdentityRefMap：单底图 + 单角色名 → 名称不匹配也绑定全部镜头')
+      const idMapNoChar = buildIdentityRefMap([{ id: 32, name: 'portrait.png' }], [{ id: 'S1' }, { id: 'S2' }])
+      check(idMapNoChar.size === 2, 'buildIdentityRefMap：单底图 + 分镜无 characters（无从判定多人）→ 同样兜底绑定')
+      // 多人歧义不兜底：一张图绑到两个角色 = 把两个人画成同一张脸，必须留给用户按角色名重命名
+      const idMapTwoChars = buildIdentityRefMap(
+        [{ id: 33, name: 'ys.jpg' }],
+        [{ id: 'S1', characters: ['主播'] }, { id: 'S2', characters: ['嘉宾'] }],
+      )
+      check(idMapTwoChars.size === 0, 'buildIdentityRefMap：单底图但出现两个角色名 → 零绑定（不自动把一人塞给两角）')
+      const idMapTwoAssets = buildIdentityRefMap(
+        [{ id: 34, name: 'a.jpg' }, { id: 35, name: 'b.jpg' }],
+        [{ id: 'S1', characters: ['主播'] }],
+      )
+      check(idMapTwoAssets.size === 0, 'buildIdentityRefMap：两张以上底图且名称全不命中 → 零绑定（歧义交回用户）')
       // [v7/v18] 智能复用纯函数：逐镜查库内实体已有参考图→命中复用、空 ref/未建档/未命中均不复用（照常生成）
       const idx = (rows: Array<{ name: string; ids: number[] }>): Map<string, unknown> => {
         const m = new Map<string, unknown>()

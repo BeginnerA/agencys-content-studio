@@ -12,14 +12,14 @@ import { shotDurationSec, reviewNoteOf } from '../../services/shot/helpers'
 import { recordUsage } from '../../services/usage'
 import { assetInput, entityInput, safeRecordExecSnapshot, type ExecInputSpec } from '../../services/provenance'
 import type { StepContext } from '../context'
-import { RunCancelledError, type StepResult } from '../types'
+import { RunCancelledError, StepError, type StepResult } from '../types'
 import { runCancelled } from '../cancel'
 import { mediaFailure } from '../../services/provider-error'
 import { pinOf } from '../../services/endpoint-pin'
 import { buildIdentityRefMap, pickExistingRefs } from './reference-reuse'
 import { collectRefAssetIds, collectRefSelection, mergeRefIds, MAX_REFS_PER_SHOT, type SelectedRef } from '../../services/ref-selection'
 import { loadRefIndex } from '../../services/entity-references'
-import { resolveImageCaps, capsResolutionFailure } from '../../services/image-caps'
+import { resolveImageCaps, capsResolutionFailure, promptLanguageIssue } from '../../services/image-caps'
 import {
   injectCharacterAnchors,
   injectSetAnchors,
@@ -39,6 +39,13 @@ export type { AiImageApprovedPolicy, AiImagePolicy, ShotSpec } from './ai-image/
 
 const nowMs = (): number => Date.now()
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * 身份参考图前置约束（英文）：放在提示词最前，让模型优先锁定参考图里的五官与发型。
+ * 必须用英文——该约束会拼进英文首帧提示词，若混入中文，只认英文的型号（如 FLUX）会连同整段提示词一起跑偏。
+ */
+const IDENTITY_LOCK_PREFIX =
+  'Strictly keep the face, hairstyle, face shape and all recognizable features of the person in the reference image identical; only change the viewpoint and pose. '
 
 /**
  * ai_image：批量镜头出图。
@@ -163,11 +170,29 @@ export async function runAiImage(
   // 定妆照身份锚定（identity-lock）：步级 inputs.ref_images 指向用户按「文件名=角色名」上传的参考图资产，
   // 命中的镜头以该图作身份锚定（复刻「严格参考图片1的五官/发型/脸型」的参考图发送生成），未命中镜头零影响。
   const refImageIds = ctx.assetIdsOf('ref_images')
+  const refAssets = refImageIds.length > 0 ? await ctx.assetsOf(refImageIds) : []
   const identityRefByShot = new Map<string, number>()
   if (useRefs && refImageIds.length > 0) {
-    const refAssets = await ctx.assetsOf(refImageIds)
     for (const [shotId, assetId] of buildIdentityRefMap(refAssets, refReadyShots)) identityRefByShot.set(shotId, assetId)
-    ctx.log(`定妆照身份参考图 ${refAssets.length} 张入料（按角色文件名匹配，命中 ${identityRefByShot.size}/${refReadyShots.length} 镜头）`)
+    ctx.log(
+      `定妆照身份参考图 ${refAssets.length} 张入料（按角色名/镜头号匹配文件名，单人物期次只有一张底图时直接绑定全部镜头），` +
+        `命中 ${identityRefByShot.size}/${refReadyShots.length} 镜头`,
+    )
+  }
+  // 能力缺口必须显式：命中定妆照但供应商不收参考图时，定妆照不会被发送。
+  // 前面的降级日志只在参考库实体命中时触发，身份参考图单独入料时不会触发——不补这条，用户会以为身份已锁定。
+  if (useRefs && refCap !== 'base64' && refImageIds.length > 0) {
+    if (identityRefByShot.size > 0) {
+      ctx.log(
+        `定妆照命中 ${identityRefByShot.size} 镜，但当前图片供应商不支持参考图：定妆照不会发送，人物长相仅由提示词文字约束` +
+        `（如需严格同一张脸，请改用支持参考图的图像实例）`,
+      )
+    } else {
+      ctx.log(
+        `定妆照文件名与角色名/镜头号均不匹配（${refAssets.map((a) => a.name).join('、')}），且当前图片供应商不支持参考图：` +
+        `定妆照不会生效（如需身份锁定，请把对应底图重命名为角色名后上传，并改用支持参考图的图像实例）`,
+      )
+    }
   }
   // 智能复用（auto）：定妆照 / 场景 / 道具参考图步在 params.reuse_existing_refs=true 且步级输入 ref_mode=auto 时，
   // 逐镜查角色/场景/道具库内已有参考图→命中即复用（不建任务、不计费），仅缺图的新对象才出图（与出图能力 refCap 解耦）。
@@ -189,6 +214,39 @@ export async function runAiImage(
       if (p.shotId) taskByShotId.set(p.shotId, t)
     } catch {
       // 参数损坏任务：跳过（不参与队列也不视为成功）
+    }
+  }
+
+  // 入队前两道拦截都只针对本轮真正会提交出图的镜头：已成功 / 库内复用的镜头沿用既有产物，不因新拦截作废一次已付费用的运行。
+  const pendingShots = refReadyShots.filter((s) => {
+    if (reuseByShot.has(s.id)) return false
+    const t = taskByShotId.get(s.id)
+    return !t || (t.status !== 'succeeded' && t.status !== 'cancelled')
+  })
+  // 身份锚定全未命中：用户传了定妆照却没有任何镜头挂得上，等于白传且成片人物完全不受控（换脸 / 画风跑偏）。
+  // 走到这里说明底图与角色对不上是「多对多」的歧义（多张底图对多个角色名，单张底图单人物的情形已在映射内兜底绑定），
+  // 拦下并点名文件名与期望角色名，避免再花一轮出图费用、到审片才发现。
+  if (useRefs && refCap === 'base64' && refImageIds.length > 0 && identityRefByShot.size === 0 && pendingShots.length > 0) {
+    const expected = [...new Set(pendingShots.flatMap((s) => (Array.isArray(s.characters) && s.characters.length > 0 ? s.characters : [s.id])))].slice(0, 6)
+    const first = pendingShots[0]!
+    const nameHint = first.characters?.[0] ?? first.id
+    throw new StepError(
+      `定妆照身份锚定未命中任何镜头：上传的 ${refAssets.length} 张参考图「${refAssets.map((a) => a.name).join('、')}」` +
+      `没有一张的文件名（去扩展名）匹配到分镜的角色名或镜头号（本镜期望：${expected.join('、')}）。` +
+      `请把每张底图重命名为它对应的角色名（如「${nameHint}」）后重跑，只留一张底图时会被视为本期唯一出镜人；` +
+      `否则人物长相完全不受控`,
+    )
+  }
+  // 提示词语言闸：只认英文的型号收到「中文为主」的作者提示词不会报错，只会静默产出与描述无关的画面（已实证）。
+  // 按作者写的 image_prompt 判定——锚定注入追加的中文外貌/负向词实测不影响出图，按最终整段判定会误杀正常链路。
+  // 入队前拦下并给出可执行错误，避免到审片才发现整批图跑偏、白付一次出图费用。
+  if (caps.promptLanguage === 'en-only' && pendingShots.length > 0) {
+    const authored = new Map(shots.map((s) => [s.id, s.image_prompt]))
+    const issues = pendingShots
+      .map((s) => ({ id: String(s.id), issue: promptLanguageIssue(authored.get(s.id) ?? s.image_prompt, caps) }))
+      .filter((v): v is { id: string; issue: string } => v.issue !== null)
+    if (issues.length > 0) {
+      throw new StepError(`${issues[0]!.issue}（受影响镜头：${issues.map((v) => v.id).join('、')}）`)
     }
   }
 
@@ -215,7 +273,7 @@ export async function runAiImage(
     const shotRefLimit = legacyRow ? MAX_REFS_PER_SHOT : effectiveRefLimit
     const identityId = identityRefByShot.get(shot.id)
     let promptText = policy.approved?.promptForShot(shot.id, shot.image_prompt.trim()) ?? shot.image_prompt.trim()
-    if (identityId !== undefined) promptText = `严格保持参考图中人物的五官、发型、脸型与所有识别特征完全一致，仅改变视角与姿态。${promptText}`
+    if (identityId !== undefined) promptText = `${IDENTITY_LOCK_PREFIX}${promptText}`
     promptText = review.apply(promptText, shot.id)
     // 分层参考选择：以登记索引 + 集上下文逐实体取用，产出入列 id 与逐镜语义快照。
     // shotRefLimit 必须进选择层（而不是只在合并处切片）：模型能力比宿主总量紧时，被能力砍掉的候选

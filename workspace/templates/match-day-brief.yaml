@@ -42,8 +42,10 @@ inputs:
     kind: text
     required: false
     default: 主播
+  # 底图按「文件名（去扩展名）= 分镜 characters 里的角色名」逐镜绑定；整批只有一个角色且只传一张时直接绑定全部镜头。
+  # 首帧步骤用支持参考图的协议出图，底图会真发给模型锁五官；不传底图时人物长相只由提示词文字约束（每期可能换脸）。
   - key: portrait
-    label: 本期底图／定妆照（同一系列复用同一张以锁定长相，png/jpg/jpeg/webp，文件名=出镜人物名）
+    label: 本期底图／定妆照（留空则不锁长相，每期人物可能换脸）
     kind: files
     required: false
     accept: [.png, .jpg, .jpeg, .webp]
@@ -84,10 +86,15 @@ inputs:
     default: false
 defaults:
   llm: { temperature: 0.7, max_tokens: 24000 }
-  image: { provider: pollinations_image, size: "832x1248" }
+  # 首帧走 Pollinations 网关的 OpenAI 兼容协议行（AI 配置里 provider_key=openai_image 的那条实例，base_url 就是 gen.pollinations.ai）：
+  # 只有这条协议把参考图发给 /images/edits，实测 google/gemini-nano-banana-2.1 会按上传的底图锁五官与发型；
+  # 旧键 pollinations_image 解析到同一条实例，但 kit 侧对它声明「不支持参考图」，定妆照发不出去（只剩提示词文字约束，人物每期换脸）。
+  # size 必须落在编辑端点白名单内（auto / 1024x1024 / 1024x1536 / 1536x1024），1024x1536 与原 832x1248 同为 2:3 竖档。
+  image: { provider: openai_image, model: google/gemini-nano-banana-2.1, size: "1024x1536" }
   # duration 仅作分镜未带时长时的兜底：接了 voices 输入后逐镜时长按配音实测覆盖
   video: { provider: volcengine_video, duration: 14, resolution: "720p", aspect_ratio: "9:16" }
-  audio: { provider: pollinations_audio, voice: "Cherry" }
+  # voice 不下发：音色令牌随端点而异（SiliconFlow 需「模型:音色」，阿里 CosyVoice 系为 longanhuan*），由实例 extra.voice 决定
+  audio: { provider: pollinations_audio }
 steps:
   - key: research
     action: research
@@ -100,8 +107,10 @@ steps:
       character_name: input.character_name
     params:
       prompt_tpl: match-research.md
-      # 缺省按 LLM 实例主机判方言；普通兼容网关需显式写 zhipu / dashscope / openai
+      # 联网方言由能力矩阵按 LLM 实例的 providerKey 自动判定；仅人工逃生时可显式覆盖
       search_vendor: auto
+      # 检索专用实例（如只有 deepseek-flash 支持联网工具）：填「AI 配置」里的实例 providerKey；留空用默认实例
+      # llm_provider: deepseek_llm
   - key: brief
     action: ai_text
     title: 生产单（总控表/逐字稿/字幕表/贴片表/发布包/自检）
@@ -199,7 +208,7 @@ steps:
       name_tpl: "分镜.json"
   - key: frames
     action: ai_image
-    title: 首帧出图（身份锚定同一张底图）
+    title: 首帧出图（有底图时按底图锁定同一张脸）
     when: input.with_motion == true
     after: [shots]
     inputs:

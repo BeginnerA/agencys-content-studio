@@ -14,12 +14,42 @@ export interface ImageCaps {
   maxRefs: number
   /** 是否走 kit extra 负向提示词通道（ComfyUI / Kling） */
   supportsNegativePrompt: boolean
+  /** 本轮实际出图型号：请求侧指定值优先，缺省取端点配置值（供提示词语言闸与快照溯源；两者皆空为 null） */
+  model: string | null
+  /** 提示词语言能力：en-only = 已实证只认英文（中文提示词会产出与描述无关的画面）；unknown = 未登记，不拦截 */
+  promptLanguage: 'en-only' | 'unknown'
   /** 面向日志与快照的能力说明（为何取该上限） */
   notes: string[]
 }
 
 /** 未登记模型的保守参考图上限（宿主总量之内收紧，避免越界发送被供应商拒绝） */
 export const DEFAULT_MAX_REFS = 4
+
+/**
+ * 已实证只认英文提示词的型号族。
+ * BLACK FOREST LABS FLUX（经 Pollinations 网关）对中文提示词（短到「一只红苹果放在白色桌面上」）
+ * 会产出与描述无关的古风插画——同端点同型号换英文提示词即恢复正常，故登记为 en-only。
+ * 只登记已实证的族；未登记一律放行，宁可漏拦也不误杀。
+ */
+const EN_ONLY_MODEL = /flux/i
+
+/** 中日韩文字判定：提示词里出现即视为含中文成分（标点与数字不触发） */
+const CJK_TEXT = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/g
+
+/**
+ * 中文占比阈值：中文字符数 / 字母数字总数。
+ * 只认英文的型号对「中文为主」的提示词会整段跑偏（已实证：中文场景描述出一张无关古风插画）；
+ * 但英文主提示词尾部混入中文锚定（角色外貌、负向词）仍能正确出图（已实证），
+ * 因此按占比而不是「出现即拦」，避免误杀英文分镜 + 中文锚定的正常链路。
+ */
+const CJK_DOMINANT_RATIO = 0.3
+
+function cjkRatio(text: string): number {
+  const cjk = text.match(CJK_TEXT)?.length ?? 0
+  if (cjk === 0) return 0
+  const letters = text.replace(/[^\p{L}\p{N}]/gu, '').length
+  return letters === 0 ? 0 : cjk / letters
+}
 
 interface CapEntry {
   provider: RegExp
@@ -75,19 +105,45 @@ export function capsForProvider(providerKey?: string, model?: string): { maxRefs
  * supportsRefs 走 kit：端点解析/适配器取值任一异常都降级为不支持（不阻断主线、不抛穿），
  * 并把清洗过的失败原因作为一条 notes 说明留在结果里（去凭据、限长度，供参数快照与运行日志区分「配置缺失」与「供应商能力不足」）；
  * providerKey 判定优先用入参，缺省回落到解析出的端点供应商键。
+ * model 优先用入参：ai-image 把同一个值原样发给 buildImageRequest，请求侧覆盖值就是本轮真正出图的型号；
+ * 端点配置值只在入参缺省时生效。语言能力与快照若跟着端点值走，会在「实例配 flux、模板指定别的型号」时
+ * 把闸挂到错误的型号上（既可能误拦中文提示词，也可能漏拦真正只认英文的型号）。
  */
 export async function resolveImageCaps(providerKey?: string, model?: string): Promise<ImageCaps> {
   let kitCap: 'none' | 'base64' = 'none'
   let capsProviderKey = providerKey
+  let resolvedModel: string | null = String(model || '').trim() || null
   let failureNote: string | null = null
   try {
     const endpoint = await resolveEndpoint('image', providerKey)
     kitCap = getImageAdapter(endpoint.providerKey).referenceImages ?? 'none'
     capsProviderKey = providerKey ?? endpoint.providerKey
+    resolvedModel = resolvedModel ?? endpoint.model ?? null
   } catch (err) {
     // 端点缺失/适配器未注册：视为不支持参考图，交由纯文本锚定降级，不影响入队；清洗过的原因进 notes 留痕
     failureNote = `${CAPS_FAILURE_NOTE_PREFIX}：${sanitizeErrorNote((err as Error).message)}，按不支持参考图处理`
   }
   const { maxRefs, supportsNegativePrompt, notes } = capsForProvider(capsProviderKey, model)
-  return { supportsRefs: kitCap === 'base64', maxRefs, supportsNegativePrompt, notes: failureNote ? [...notes, failureNote] : notes }
+  const promptLanguage: ImageCaps['promptLanguage'] = EN_ONLY_MODEL.test(String(resolvedModel ?? '')) ? 'en-only' : 'unknown'
+  return {
+    supportsRefs: kitCap === 'base64',
+    maxRefs,
+    supportsNegativePrompt,
+    model: resolvedModel,
+    promptLanguage,
+    notes: failureNote ? [...notes, failureNote] : notes,
+  }
+}
+
+/**
+ * 提示词语言闸：型号登记为 en-only 而提示词以中文为主（中文占比 ≥ 阈值）时返回可执行错误说明，否则 null。
+ * 不拦会造成静默失败——中文为主的提示词不会报错，只会产出一张与描述无关的画面，用户要到审片才发现跑偏。
+ */
+export function promptLanguageIssue(prompt: string, caps: ImageCaps): string | null {
+  if (caps.promptLanguage !== 'en-only') return null
+  if (cjkRatio(prompt) < CJK_DOMINANT_RATIO) return null
+  return (
+    `当前图像模型「${caps.model ?? '未配置'}」只接受英文提示词，中文为主的提示词会生成与描述无关的画面（已实证）。` +
+    `请改用支持中文的图像实例，或把 image_prompt 改写为英文后重跑`
+  )
 }

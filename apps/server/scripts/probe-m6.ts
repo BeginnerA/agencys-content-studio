@@ -199,6 +199,30 @@ async function main(): Promise<void> {
       `volcengine_video 首帧 ∈ {base64, as-reference}（实际 ${vid('volcengine_video')}；实弹对表后可收紧）`,
     )
     check(vid('pollinations_video') === 'none', '视频 none 组：pollinations')
+    // 提示词语言闸：只认英文的型号收到中文提示词必须给出可执行错误（否则静默产出无关画面）
+    const { promptLanguageIssue } = await import('../src/services/image-caps')
+    const enOnly = { supportsRefs: false, maxRefs: 4, supportsNegativePrompt: false, model: 'black-forest-labs/flux.1-schnell', promptLanguage: 'en-only' as const, notes: [] }
+    check(promptLanguageIssue('一只红苹果放在白色桌面上', enOnly) !== null, '语言闸：en-only 型号 + 中文提示词 → 拦截并给出可执行错误')
+    check(promptLanguageIssue('a red apple on a white table', enOnly) === null, '语言闸：en-only 型号 + 英文提示词 → 放行')
+    const unknownLang = { ...enOnly, model: 'qwen-image-3.0', promptLanguage: 'unknown' as const }
+    check(promptLanguageIssue('一只红苹果放在白色桌面上', unknownLang) === null, '语言闸：未登记型号 + 中文提示词 → 不拦截（宁可漏拦不误杀）')
+    check(
+      promptLanguageIssue('A woman in her early 30s sitting on a beige fabric sofa, warm indoor light.\n角色：主播，外貌：30岁亚洲女性，黑色长发，酒红色针织衫。', enOnly) === null,
+      '语言闸：英文为主 + 中文锚定尾巴 → 放行（实测混合提示词仍正确出图，不误杀锚定注入）',
+    )
+    // 语言闸跟着「本轮真正发出去的型号」走：ai-image 把同一个 model 交给 buildImageRequest，请求侧覆盖值优先于实例配置值。
+    // 若 caps 反过来读实例配置，实例配 flux + 模板指定别的型号时会误拦中文，反向组合时又会漏拦。
+    const { resolveImageCaps } = await import('../src/services/image-caps')
+    const capsOverride = await resolveImageCaps('aliyun_bailian_image', 'google/gemini-nano-banana-2.1')
+    check(
+      capsOverride.model === 'google/gemini-nano-banana-2.1' && capsOverride.promptLanguage === 'unknown',
+      `caps.model 取请求侧覆盖值（实际 model=${capsOverride.model}、语言档=${capsOverride.promptLanguage}）`,
+    )
+    const capsFluxOverride = await resolveImageCaps('aliyun_bailian_image', 'black-forest-labs/flux.2-pro')
+    check(
+      capsFluxOverride.model === 'black-forest-labs/flux.2-pro' && capsFluxOverride.promptLanguage === 'en-only',
+      `caps 语言闸按覆盖型号判定 flux 族（实际 model=${capsFluxOverride.model}、语言档=${capsFluxOverride.promptLanguage}）`,
+    )
   }
 
   const sectionMatch = async (): Promise<void> => {
