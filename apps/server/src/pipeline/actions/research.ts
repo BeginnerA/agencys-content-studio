@@ -10,6 +10,7 @@
  */
 import { chatCompleteWithSearch, loadPromptTemplate, resolveLlmEndpoint, type LlmEndpoint } from '../../services/llm'
 import { writeTextAsset } from '../../services/storage'
+import { LinkAssetError, registerLinkAsset } from '../../services/link-asset'
 import type { WebSearchCitation, WebSearchVendor } from '../../services/llm'
 import { recordLlmUsage } from '../../services/usage'
 import type { StepContext } from '../context'
@@ -192,7 +193,30 @@ export async function webResearch(ctx: StepContext, endpoint: LlmEndpoint): Prom
     runId: ctx.run.id,
     tags: ['research'],
   })
-  ctx.log(`素材准备（自动）：检索 ${res.citations.length} 条来源 → ${nameTpl}`)
+  // 来源逐条登记为网址资产（kind=link），供资产页与预览器直接核验出处。
+  // 刻意不进 assetIds：下游按 steps.<key>.asset 取本步首个产物当素材，网址资产没有正文可喂模型，
+  // 混进产物链会让引用解析把链接当素材读。单条 URL 非法（厂商回相对地址等）只跳过该条，
+  // 不废掉整次检索——检索正文已经拿到，来源登记是附赠的核验面。
+  let linkCount = 0
+  for (const cit of res.citations) {
+    try {
+      const r = await registerLinkAsset(ctx.run.projectId, {
+        url: cit.url,
+        title: cit.title ?? null,
+        stepId: ctx.step.id,
+        runId: ctx.run.id,
+        tags: ['research'],
+      })
+      if (r.created) linkCount += 1
+    } catch (err) {
+      if (err instanceof LinkAssetError) {
+        ctx.log(`来源链接无法登记为资产（${err.message}）→ 跳过该条`)
+        continue
+      }
+      throw err
+    }
+  }
+  ctx.log(`素材准备（自动）：检索 ${res.citations.length} 条来源 → ${nameTpl}（新增网址资产 ${linkCount} 条）`)
   return { assetIds: [doc.id, sources.id] }
 }
 
