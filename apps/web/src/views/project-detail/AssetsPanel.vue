@@ -43,6 +43,7 @@ const {
   onFavorite,
   onAssetChanged,
   onAssetRemoved,
+  onAssetAppended,
   doCleanupVersions,
   doEmptyTrash,
   showTrash,
@@ -167,6 +168,7 @@ const {
         @favorite="onFavorite"
         @changed="onAssetChanged"
         @removed="onAssetRemoved"
+        @appended="onAssetAppended"
       />
       <div v-if="assetTotal > assets.length" class="muted trunc">
         仅显示前 {{ assets.length }} 个资产（共 {{ assetTotal }} 个）

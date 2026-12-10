@@ -1,11 +1,11 @@
 <script setup lang="ts">
 /**
  * 资产预览器 · 舞台分支（自 previewer/index.vue 原样搬出，行为零变更）：
- * 图片（缩放/平移/复位）/ 视频 / 音频 / 文本类（markdown/json/纯文本 + 编辑态）/ 兜底。
+ * 图片（缩放/平移/复位）/ 视频 / 音频 / 网址（外部出处，零文件请求）/ 文本类（markdown/json/纯文本 + 编辑态）/ 兜底。
  * 状态真源仍在父级 use-asset-previewer composable：数据经 props 直传，
  * draft / imgErr 经 defineModel 双向；交互函数经函数 props 直传（stageEl 量测仍指父级 .stage）。
  */
-import type { Asset } from '../../../lib/types'
+import type { Asset, AssetLinkInfo } from '../../../lib/types'
 import { fmtDur, fmtSize } from '../../../lib/format'
 import Icon from '../../common/Icon.vue'
 import MarkdownPreview from '../../common/MarkdownPreview.vue'
@@ -28,6 +28,16 @@ defineProps<{
   dragging: boolean
   MIN_SCALE: number
   MAX_SCALE: number
+  /** 网址资产出处（非 link 资产为 null） */
+  linkInfo: AssetLinkInfo | null
+  /** 「新标签」目标：link 资产为外部 URL，其余为服务端文件端点 */
+  openHref: string
+  linkFetching: boolean
+  linkMsg: string
+  linkErr: string
+  copied: boolean
+  /** 只读宿主：网址舞台不开放抓正文入库（写资产的动作） */
+  readonly: boolean
   downloadHref: (a: Asset) => string
   onImgLoad: (e: Event) => void
   onWheel: (e: WheelEvent) => void
@@ -37,6 +47,8 @@ defineProps<{
   zoomBy: (f: number) => void
   toggleDouble: () => void
   resetImage: () => void
+  onCopyLink: () => void
+  onFetchLinkBody: () => void
 }>()
 
 /** 编辑草稿：真源在 composable 的 draft ref */
@@ -120,6 +132,49 @@ const imgErr = defineModel<boolean>('imgErr', { required: true })
     <div class="fname">{{ cur.name }}</div>
     <div class="muted mono">{{ fmtDur(cur.duration) }}</div>
     <audio :src="cur.urls.file" controls class="audio" />
+  </div>
+
+  <!-- 网址资产：外部出处（无本地文件，舞台零 /file 请求） -->
+  <div v-else-if="vkind === 'link'" class="linkwrap">
+    <Icon name="link" :size="42" class="big-ic" />
+    <div v-if="linkInfo?.title || cur.name" class="fname">
+      {{ linkInfo?.title || cur.name }}
+    </div>
+    <div v-if="linkInfo?.host" class="lhost mono">{{ linkInfo.host }}</div>
+    <p v-if="linkInfo" class="lurl mono">{{ linkInfo.url }}</p>
+    <div v-else class="muted">该网址资产缺少可解析的出处信息，无法打开</div>
+    <div class="fbtns">
+      <a
+        v-if="linkInfo"
+        class="btn primary"
+        :href="openHref"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <Icon name="external" :size="12" /> 新标签打开
+      </a>
+      <button
+        v-if="linkInfo"
+        class="btn"
+        :disabled="readonly"
+        @click="onCopyLink"
+      >
+        <Icon :name="copied ? 'check' : 'copy'" :size="12" />
+        {{ copied ? '已复制' : '复制地址' }}
+      </button>
+      <button
+        v-if="linkInfo"
+        class="btn"
+        :disabled="readonly || linkFetching"
+        title="抓取网页正文并入库为素材资产（本条网址资产保持原样）"
+        @click="onFetchLinkBody"
+      >
+        <Icon name="download" :size="12" />
+        {{ linkFetching ? '抓取中…' : '抓取正文入库' }}
+      </button>
+    </div>
+    <div v-if="linkMsg" class="lnote">{{ linkMsg }}</div>
+    <div v-if="linkErr" class="lnote bad">{{ linkErr }}</div>
   </div>
 
   <!-- 文本类：markdown / json / 纯文本 -->
@@ -267,6 +322,48 @@ const imgErr = defineModel<boolean>('imgErr', { required: true })
   display: flex;
   gap: 8px;
   margin-top: 6px;
+}
+
+/* ---------- 网址舞台 ---------- */
+.linkwrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: min(760px, 100%);
+  padding: 24px;
+  text-align: center;
+  color: var(--text-2);
+}
+
+.lhost {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+/* 完整地址：可换行可选中，长串不撑破舞台 */
+.lurl {
+  max-width: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #c7d3e6;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+
+.lnote {
+  font-size: 12px;
+  color: var(--ok);
+}
+
+.lnote.bad {
+  color: var(--bad);
 }
 
 .spin {

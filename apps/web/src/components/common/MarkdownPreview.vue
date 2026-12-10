@@ -5,6 +5,21 @@ import MarkdownIt from 'markdown-it'
 const props = defineProps<{ source: string; compact?: boolean }>()
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
+type LinkOpenRule = NonNullable<typeof md.renderer.rules.link_open>
+
+// 正文里的外部链接（如素材来源）指向站外页面，在同屏打开会把当前视图带走
+const defaultLinkOpen: LinkOpenRule =
+  md.renderer.rules.link_open ??
+  ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options))
+md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]
+  if (token && /^https?:\/\//i.test(String(token.attrGet('href') ?? ''))) {
+    token.attrSet('target', '_blank')
+    token.attrSet('rel', 'noopener noreferrer')
+  }
+  return defaultLinkOpen(tokens, idx, options, env, self)
+}
+
 const html = computed(() => {
   if (!props.source) return ''
   const body = md.render(props.source)

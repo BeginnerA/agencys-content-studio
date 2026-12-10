@@ -40,6 +40,8 @@ const emit = defineEmits<{
   favorite: [asset: Asset]
   changed: [asset: Asset]
   removed: [asset: Asset]
+  /** 预览器内新登记的派生产物（网址正文入库）；宿主把它并入资产列表 */
+  appended: [asset: Asset]
   toggleCheck: [asset: Asset]
 }>()
 
@@ -177,6 +179,7 @@ function qualityWarn(a: Asset): string | null {
       @close="previewIdx = null"
       @changed="(u) => emit('changed', u)"
       @removed="(u) => emit('removed', u)"
+      @appended="(u) => emit('appended', u)"
     />
   </div>
 </template>

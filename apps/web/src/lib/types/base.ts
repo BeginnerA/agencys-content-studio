@@ -172,6 +172,14 @@ export interface Asset {
   contentRevision?: number
 }
 
+/** 网址资产（kind=link）的出处信息：联网检索来源由服务端 link-asset 写入 params.link，无本地文件 */
+export interface AssetLinkInfo {
+  url: string
+  host: string
+  title: string | null
+  at: number
+}
+
 export interface TaskResultAsset {
   id: number
   name: string

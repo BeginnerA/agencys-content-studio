@@ -55,6 +55,14 @@ export function useProjectAssetOps(ctx: {
     assetNotice.value = `已删除资产「${a.name}」，可在「回收站」还原或彻底删除`
   }
 
+  /** 预览器内新产生的资产（网址正文入库）：追加到数组末尾。
+   *  统一预览器按索引取当前项，插到头部会让画面跳到别的资产；下次刷新恢复时间序。 */
+  function onAssetAppended(a: Asset) {
+    if (assets.value.some((x) => x.id === a.id)) return
+    assets.value.push(a)
+    assetTotal.value = assetTotal.value + 1
+  }
+
   /** 项目级版本组批量清理（保留最新 / 收藏 / 在用；其余移入回收站） */
   async function doCleanupVersions() {
     const ok = await confirmDialog({
@@ -296,6 +304,7 @@ export function useProjectAssetOps(ctx: {
     onAssetChanged,
     onAssetRemoved,
     doCleanupVersions,
+    onAssetAppended,
     doEmptyTrash,
     showTrash,
     trashLoading,

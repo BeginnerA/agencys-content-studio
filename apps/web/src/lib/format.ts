@@ -1,5 +1,6 @@
 import type {
   Asset,
+  AssetLinkInfo,
   ImageQuality,
   RunStatus,
   StepStatus,
@@ -123,6 +124,8 @@ export const PURPOSE_TEXT: Record<string, string> = {
   memory_log: '记忆日志',
   // 轻松创作反推复用：图片/视频反推结果归档成的可携带参考包
   reverse_pack: '反推参考包',
+  // 网址资产（kind=link）默认 purpose
+  link: '网址出处',
 }
 
 export function purposeText(p: string): string {
@@ -136,6 +139,7 @@ export const KIND_TEXT: Record<string, string> = {
   audio: '音频',
   file: '文件',
   archive: '归档',
+  link: '网址',
 }
 
 export const PLATFORM_TEXT: Record<string, string> = {
@@ -258,5 +262,31 @@ export function parseAssetCompliance(a: Asset): AssetCompliance | null {
     status: rec['status'] as AssetCompliance['status'],
     hits: Array.isArray(rec['hits']) ? rec['hits'].length : 0,
     checkedAt: typeof rec['checkedAt'] === 'number' ? rec['checkedAt'] : null,
+  }
+}
+
+// ===== 网址资产出处（kind=link：params.link → 预览舞台与缩略图域名角标） =====
+
+/** 取网址资产的 params.link（非 link 资产 / 脏数据 → null；url 缺失即视为不可用） */
+export function parseAssetLink(a: Asset): AssetLinkInfo | null {
+  if (a.kind !== 'link') return null
+  const raw = a.params?.['link']
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  if (typeof rec['url'] !== 'string' || !rec['url']) return null
+  return {
+    url: rec['url'],
+    host: typeof rec['host'] === 'string' ? rec['host'] : safeHost(rec['url']),
+    title: typeof rec['title'] === 'string' ? rec['title'] : null,
+    at: typeof rec['at'] === 'number' ? rec['at'] : 0,
+  }
+}
+
+/** params.host 缺失时的兜底解析；非法 URL 返回空串（调用方按无域名展示） */
+function safeHost(url: string): string {
+  try {
+    return new URL(url).hostname
+  } catch {
+    return ''
   }
 }

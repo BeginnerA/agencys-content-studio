@@ -11,6 +11,7 @@ import {
   fmtSize,
   fmtTime,
   parseAssetCompliance,
+  parseAssetLink,
   parseAssetQuality,
   purposeText,
   qualityText,
@@ -32,6 +33,8 @@ export interface PreviewerEmits {
   close: []
   changed: [asset: Asset]
   removed: [asset: Asset]
+  /** 预览期间在项目内新增了别的资产（网址资产抓正文）；宿主监听后刷新列表，不监听不影响既有行为 */
+  appended: [asset: Asset]
 }
 
 /** emit 签名（与 defineEmits<PreviewerEmits>() 返回结构一致；供状态 composable 参数注入） */
@@ -63,7 +66,7 @@ export function useAssetPreviewer(
 
   // ===== 类型分派：ext 优先判文本子类型，其次按 kind =====
   type ViewKind =
-    'image' | 'video' | 'audio' | 'markdown' | 'json' | 'text' | 'file'
+    'image' | 'video' | 'audio' | 'markdown' | 'json' | 'text' | 'link' | 'file'
 
   function viewKindOf(a: Asset): ViewKind {
     const ext = (a.ext ?? '').toLowerCase()
@@ -71,6 +74,8 @@ export function useAssetPreviewer(
     if (ext === 'json') return 'json'
     if (['txt', 'yaml', 'yml', 'csv', 'log', 'ini', 'toml'].includes(ext))
       return 'text'
+    // 网址资产无 ext 也无本地文件，必须先于媒体分支判出（否则落到 file 兜底去请求 /file）
+    if (a.kind === 'link') return 'link'
     if (a.kind === 'image') return 'image'
     if (a.kind === 'video') return 'video'
     if (a.kind === 'audio') return 'audio'
@@ -86,6 +91,38 @@ export function useAssetPreviewer(
   )
   const tooBig = computed(() => (cur.value?.fileSize ?? 0) > MAX_TEXT)
 
+  // ===== 网址资产（kind=link）：出处信息 + 打开目标 + 抓正文入库 =====
+  const linkInfo = computed(() =>
+    cur.value ? parseAssetLink(cur.value) : null,
+  )
+  /** 「新标签」目标：网址资产指向外部 URL，其余仍指向服务端文件端点 */
+  const openHref = computed(() =>
+    linkInfo.value ? linkInfo.value.url : (cur.value?.urls.file ?? '#'),
+  )
+
+  const linkFetching = ref(false)
+  const linkMsg = ref('')
+  const linkErr = ref('')
+
+  /** 抓正文入库：产出的是另一条文本资产（网址资产保持无文件终态），故走 appended 通知宿主刷新列表 */
+  async function fetchLinkBody() {
+    const a = cur.value
+    const info = linkInfo.value
+    if (props.readonly || !a || !info || linkFetching.value) return
+    linkFetching.value = true
+    linkMsg.value = ''
+    linkErr.value = ''
+    try {
+      const r = await assetApi.fetchSource(a.projectId, info.url)
+      linkMsg.value = `正文已入库为素材资产「${r.asset.name}」`
+      emit('appended', r.asset)
+    } catch (e) {
+      linkErr.value = e instanceof Error ? e.message : String(e)
+    } finally {
+      linkFetching.value = false
+    }
+  }
+
   const TYPE_ICON: Record<ViewKind, string> = {
     image: 'photo',
     video: 'video',
@@ -93,6 +130,7 @@ export function useAssetPreviewer(
     markdown: 'doc',
     json: 'doc',
     text: 'doc',
+    link: 'link',
     file: 'doc',
   }
 
@@ -127,6 +165,12 @@ export function useAssetPreviewer(
     if (!a) return ''
     const parts: string[] = []
     if (a.purpose) parts.push(purposeText(a.purpose))
+    // 网址资产无文件：以域名替代大小与扩展名（这两项对它没有意义）
+    if (vkind.value === 'link') {
+      if (linkInfo.value?.host) parts.push(linkInfo.value.host)
+      parts.push(fmtTime(a.createdAt))
+      return parts.join(' · ')
+    }
     if (a.ext) parts.push(a.ext.toUpperCase())
     parts.push(fmtSize(a.fileSize))
     // 尺寸优先取资产元数据；缺失时用图片实测值补显
@@ -218,6 +262,20 @@ export function useAssetPreviewer(
       copyTimer = window.setTimeout(() => (copied.value = false), 2000)
     } catch {
       textErr.value = '复制失败，请手动选择文本复制'
+    }
+  }
+
+  /** 网址资产复制完整地址（复用顶栏「已复制」态） */
+  async function copyLink() {
+    const info = linkInfo.value
+    if (!info) return
+    try {
+      await navigator.clipboard.writeText(info.url)
+      copied.value = true
+      if (copyTimer) window.clearTimeout(copyTimer)
+      copyTimer = window.setTimeout(() => (copied.value = false), 2000)
+    } catch {
+      linkErr.value = '复制失败，请手动选择地址复制'
     }
   }
 
@@ -518,6 +576,8 @@ export function useAssetPreviewer(
     naturalSize.value = null
     copied.value = false
     checkMsg.value = ''
+    linkMsg.value = ''
+    linkErr.value = ''
     tagDraft.value = ''
     tagErr.value = ''
     removeErr.value = ''
@@ -554,6 +614,13 @@ export function useAssetPreviewer(
     vkind,
     isTextLike,
     tooBig,
+    linkInfo,
+    openHref,
+    linkFetching,
+    linkMsg,
+    linkErr,
+    fetchLinkBody,
+    copyLink,
     TYPE_ICON,
     kindLabel,
     compliance,

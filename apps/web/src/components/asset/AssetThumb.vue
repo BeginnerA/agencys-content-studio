@@ -1,12 +1,12 @@
 <script setup lang="ts">
 // 资产缩略图（统一网格卡片的媒体层）
 // 设计要点（与「榫卯拼块」logo 台面同源 token）：
-// - 类型感知：图片/视频/音频/文档各有专属占位，杜绝空白与破损图
+// - 类型感知：图片/视频/音频/文档/网址各有专属占位，杜绝空白与破损图
 // - 视频：服务端 WebP 封面优先；缺失/失败时进入视口惰性抽首帧（file 端点支持 Range）
 // - 任何媒体加载失败都回退到占位，绝不把 alt 文本暴露成「多行文件名」
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Asset } from '../../lib/types'
-import { fmtDur, purposeText } from '../../lib/format'
+import { fmtDur, parseAssetLink, purposeText } from '../../lib/format'
 import Icon from '../common/Icon.vue'
 
 const props = defineProps<{ asset: Asset; pickable?: boolean }>()
@@ -30,10 +30,12 @@ const DOC_EXTS = new Set([
   'html',
 ])
 
-type Media = 'image' | 'video' | 'audio' | 'doc' | 'file'
+type Media = 'image' | 'video' | 'audio' | 'doc' | 'file' | 'link'
 
 const media = computed<Media>(() => {
   const a = props.asset
+  // 网址资产无本地文件，必须先于文件类判定，否则落 file 占位并去请求 /file
+  if (a.kind === 'link') return 'link'
   if (a.kind === 'image' || a.kind === 'video' || a.kind === 'audio')
     return a.kind
   if (a.kind === 'text' || DOC_EXTS.has((a.ext || '').toLowerCase()))
@@ -47,11 +49,18 @@ const PH_ICON: Record<Media, string> = {
   audio: 'speaker-wave',
   doc: 'doc',
   file: 'doc',
+  link: 'link',
 }
 
-const extLabel = computed(() =>
-  (props.asset.ext || 'FILE').toUpperCase().slice(0, 4),
-)
+/** 文档类角标显示扩展名；网址类显示域名（无扩展名可言） */
+const extLabel = computed(() => {
+  const a = props.asset
+  if (a.kind === 'link') {
+    const host = parseAssetLink(a)?.host ?? ''
+    return host.replace(/^www\./, '') || 'LINK'
+  }
+  return (a.ext || 'FILE').toUpperCase().slice(0, 4)
+})
 const phIcon = computed(() => PH_ICON[media.value])
 
 // ===== 图片：thumb 优先，回退原图；失败即占位 =====
@@ -319,6 +328,14 @@ const corner = computed(() => {
 .ph-doc,
 .ph-file {
   color: var(--text-2);
+}
+
+/* 域名角标长度不可控（子域可达 30+ 字符），单行省略 */
+.ph-link .ph-ext {
+  max-width: 86%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* 视频中央播放圆钮（毛玻璃） */

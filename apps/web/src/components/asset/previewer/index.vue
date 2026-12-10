@@ -19,6 +19,7 @@ const emit = defineEmits<{
   close: []
   changed: [asset: Asset]
   removed: [asset: Asset]
+  appended: [asset: Asset]
 }>()
 
 // ---- 装配：状态/操作经 composable；模板标识符解构直用 ----
@@ -32,6 +33,13 @@ const {
   vkind,
   isTextLike,
   tooBig,
+  linkInfo,
+  openHref,
+  linkFetching,
+  linkMsg,
+  linkErr,
+  fetchLinkBody,
+  copyLink,
   TYPE_ICON,
   kindLabel,
   compliance,
@@ -168,15 +176,25 @@ const {
                 {{ editDirty ? '放弃修改' : '取消' }}
               </button>
             </template>
-            <a class="btn sm" :href="downloadHref(cur)" :download="cur.name">
+            <!-- 网址资产无本地文件：下载端点恒 404，只保留新标签打开外部地址 -->
+            <a
+              v-if="vkind !== 'link'"
+              class="btn sm"
+              :href="downloadHref(cur)"
+              :download="cur.name"
+            >
               <Icon name="download" :size="12" /> 下载
             </a>
             <a
               class="btn sm"
-              :href="cur.urls.file"
+              :href="openHref"
               target="_blank"
-              rel="noopener"
-              title="浏览器新标签打开原文"
+              rel="noopener noreferrer"
+              :title="
+                vkind === 'link'
+                  ? '浏览器新标签打开原网址'
+                  : '浏览器新标签打开原文'
+              "
             >
               <Icon name="external" :size="12" /> 新标签
             </a>
@@ -220,6 +238,13 @@ const {
               :dragging="dragging"
               :MIN_SCALE="MIN_SCALE"
               :MAX_SCALE="MAX_SCALE"
+              :link-info="linkInfo"
+              :open-href="openHref"
+              :link-fetching="linkFetching"
+              :link-msg="linkMsg"
+              :link-err="linkErr"
+              :copied="copied"
+              :readonly="!!readonly"
               :download-href="downloadHref"
               :on-img-load="onImgLoad"
               :on-wheel="onWheel"
@@ -229,6 +254,8 @@ const {
               :zoom-by="zoomBy"
               :toggle-double="toggleDouble"
               :reset-image="resetImage"
+              :on-copy-link="copyLink"
+              :on-fetch-link-body="fetchLinkBody"
             />
           </div>
 
