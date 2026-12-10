@@ -2,9 +2,10 @@
 /**
  * 集级参数热调面板（C7）：
  * - 生效值：run.input._params（run 覆盖 > 项目设置 > 模板默认；仅未执行步骤读取新值）
- * - 编辑：白名单字段（image/video/audio/llm）→ PATCH /runs/:id/params → 刷新 run
+ * - 编辑：白名单字段（image/video/audio/llm）+ 合规检查开关 → PATCH /runs/:id/params → 刷新 run
+ * - 合规检查三态：跟随品牌设置（清除覆盖）/ 启用 / 关闭（本 run 跳过词库扫描与拦截）
  * - 留痕：run.input._params_log 倒序（时间 + group.key: from → to）
- * - 仅 queued/running/waiting_input 可编辑；终态只读
+ * - queued/running/waiting_input 可编辑；failed 可调后重跑；completed/cancelled 只读
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { runApi } from '../../lib/api'
@@ -66,8 +67,26 @@ const GROUPS: Array<{ key: string; label: string; fields: FieldDef[] }> = [
 ]
 
 const canEdit = computed(() =>
-  ['queued', 'running', 'waiting_input'].includes(props.run.status),
+  ['queued', 'running', 'waiting_input', 'failed'].includes(props.run.status),
 )
+
+/** 合规检查开关只对含 compliance_check 步骤的 run 有意义 */
+const showCompliance = computed(() =>
+  (props.actionKeys ?? []).includes('compliance_check'),
+)
+
+/** 当前 run 的合规检查覆盖（null = 未覆盖，跟随品牌设置） */
+const complianceOverride = computed<boolean | null>(() => {
+  const v = curParams.value.compliance?.['enabled']
+  return typeof v === 'boolean' ? v : null
+})
+
+const COMPLIANCE_OPTIONS = [
+  { v: '', t: '跟随品牌设置' },
+  { v: 'true', t: '启用（词库扫描与拦截）' },
+  { v: 'false', t: '关闭（跳过扫描与拦截）' },
+] as const
+const complianceSel = ref<'' | 'true' | 'false'>('')
 
 /**
  * 参数组可见性：只暴露「本 run 步骤实际会读取」的组。
@@ -129,6 +148,10 @@ function fillForm(): void {
       form[fk(g.key, f.key)] = v === undefined || v === null ? '' : String(v)
     }
   }
+  complianceSel.value =
+    complianceOverride.value === null
+      ? ''
+      : (String(complianceOverride.value) as '' | 'true' | 'false')
 }
 onMounted(fillForm)
 // run 切换时重填（运行中 socket 刷新不覆盖正在编辑的内容）
@@ -157,6 +180,15 @@ function buildParams(): Record<string, Record<string, unknown>> | null {
       }
     }
   }
+  if (showCompliance.value) {
+    const cur = complianceOverride.value
+    if (complianceSel.value === 'true')
+      (out['compliance'] ??= {})['enabled'] = true
+    else if (complianceSel.value === 'false')
+      (out['compliance'] ??= {})['enabled'] = false
+    // 选「跟随品牌设置」且已有覆盖 → 传 null 清除该键（无覆盖时无需提交）
+    else if (cur !== null) (out['compliance'] ??= {})['enabled'] = null
+  }
   return out
 }
 
@@ -177,7 +209,9 @@ async function save(): Promise<void> {
     hint.value =
       n === 0
         ? '无变化（未产生留痕）'
-        : `已生效 ${n} 项（后续未执行步骤读取新值）`
+        : props.run.status === 'failed'
+          ? `已保存 ${n} 项（重跑后生效）`
+          : `已生效 ${n} 项（后续未执行步骤读取新值）`
     emit('changed')
   } catch (e) {
     errMsg.value = e instanceof Error && e.message ? e.message : '提交失败'
@@ -220,6 +254,15 @@ onBeforeUnmount(() => {
         </template>
         <span v-else class="pp-none">未覆盖</span>
       </div>
+      <div v-if="showCompliance" class="pp-row">
+        <span class="pp-gt">合规</span>
+        <span v-if="complianceOverride === null" class="pp-none"
+          >跟随品牌设置</span
+        >
+        <span v-else class="pp-kv mono"
+          >compliance.enabled: {{ complianceOverride ? '启用' : '关闭' }}</span
+        >
+      </div>
     </div>
 
     <!-- 编辑（终态只读） -->
@@ -238,6 +281,19 @@ onBeforeUnmount(() => {
           </label>
         </div>
       </div>
+      <div v-if="showCompliance" class="pp-grp">
+        <div class="pp-gl">合规检查</div>
+        <label class="pp-field pp-field-wide">
+          <span class="pp-fl"
+            >关闭后本 run 跳过词库扫描与拦截，后续步骤照常执行</span
+          >
+          <select v-model="complianceSel">
+            <option v-for="o in COMPLIANCE_OPTIONS" :key="o.v" :value="o.v">
+              {{ o.t }}
+            </option>
+          </select>
+        </label>
+      </div>
       <div class="pp-actions">
         <button
           class="btn primary"
@@ -251,7 +307,9 @@ onBeforeUnmount(() => {
         <span v-else-if="hint" class="pp-hint ok">{{ hint }}</span>
       </div>
     </template>
-    <div v-else class="pp-ro">run 已终态，参数不可再调（历史留痕见下）</div>
+    <div v-else class="pp-ro">
+      run 已完成或取消，参数不可再调（历史留痕见下）
+    </div>
 
     <!-- 留痕时间线 -->
     <div v-if="paramLog.length" class="pp-log">
@@ -356,7 +414,12 @@ onBeforeUnmount(() => {
   color: var(--text-3);
 }
 
-.pp-field input {
+.pp-field-wide {
+  grid-column: 1 / -1;
+}
+
+.pp-field input,
+.pp-field select {
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -367,7 +430,13 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.pp-field input:focus {
+.pp-field select {
+  appearance: none;
+  cursor: pointer;
+}
+
+.pp-field input:focus,
+.pp-field select:focus {
   outline: none;
   border-color: var(--accent);
 }

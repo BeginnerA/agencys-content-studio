@@ -8,60 +8,55 @@
  * 方言判定：步骤参数 search_vendor 缺省 auto 时按 LLM 实例 baseUrl 主机判定；
  * 判不出的网关端点必须显式指定（普通 OpenAI 兼容网关没有联网参数，猜测只会发出必然 400 的请求）。
  */
-import { chatCompleteWithSearch, loadPromptTemplate, resolveLlmEndpoint, type LlmEndpoint } from '../../services/llm'
+import {
+  chatCompleteWithSearch,
+  listWebSearchCapabilities,
+  loadPromptTemplate,
+  resolveLlmEndpoint,
+  webSearchCapabilities,
+  type LlmEndpoint,
+  type WebSearchVendor,
+} from '../../services/llm'
 import { writeTextAsset } from '../../services/storage'
 import { LinkAssetError, registerLinkAsset } from '../../services/link-asset'
-import type { WebSearchCitation, WebSearchVendor } from '../../services/llm'
+import type { WebSearchCitation } from '../../services/llm'
 import { recordLlmUsage } from '../../services/usage'
 import type { StepContext } from '../context'
 import type { StepResult } from '../types'
 
-/** 主机后缀 → 方言（顺序敏感：先具体后宽泛） */
-const VENDOR_HOSTS: ReadonlyArray<readonly [string, WebSearchVendor]> = [
-  ['bigmodel.cn', 'zhipu'],
-  ['dashscope.aliyuncs.com', 'dashscope'],
-  ['api.openai.com', 'openai'],
-]
-
-const VENDORS: readonly WebSearchVendor[] = ['zhipu', 'dashscope', 'openai']
-
-/** LLM 实例主机 → 联网方言；普通兼容网关返回 null */
-export function detectSearchVendor(baseUrl: string): WebSearchVendor | null {
-  let host: string
-  try {
-    host = new URL(baseUrl).hostname.toLowerCase()
-  } catch {
-    return null
-  }
-  for (const [suffix, vendor] of VENDOR_HOSTS) {
-    if (host === suffix || host.endsWith(`.${suffix}`)) return vendor
-  }
-  return null
+/** 矩阵中「已实现且有可核验引用」的方言——显式覆盖只允许这些值 */
+function explicitVendors(): Array<{ vendor: WebSearchVendor; notes: string }> {
+  return listWebSearchCapabilities()
+    .filter((row) => row.kitVendor && row.implemented && row.citationCoverage !== 'none')
+    .map((row) => ({ vendor: row.kitVendor as WebSearchVendor, notes: row.notes }))
 }
 
-/** 步骤参数 search_vendor（auto/显式三方言）→ 实际方言；判不出或非法即抛错并列出可选值 */
-export function resolveSearchVendor(param: unknown, baseUrl: string): WebSearchVendor {
+/**
+ * 联网方言解析（能力矩阵驱动，不再按 baseUrl 域名猜）：
+ * - search_vendor=auto（缺省）：按实例 providerKey 查矩阵；厂商不支持 / 本版未实现 / 无来源覆盖 → 抛可行动错误；
+ * - 显式方言：必须在「已实现且有来源」的集合内（auto 之外的人工逃生口）。
+ */
+export function resolveSearchVendor(
+  param: unknown,
+  endpoint: { providerKey: string; baseUrl: string },
+): { vendor: WebSearchVendor; notes: string } {
   const raw = typeof param === 'string' ? param.trim() : ''
+  const opts = explicitVendors()
   if (raw && raw !== 'auto') {
-    if (!(VENDORS as readonly string[]).includes(raw)) {
-      throw new Error(`research 的 search_vendor 非法（${raw}）：可选 auto / zhipu / dashscope / openai`)
+    const hit = opts.find((o) => o.vendor === raw)
+    if (!hit) {
+      const list = [...new Set(opts.map((o) => o.vendor))].join(' / ')
+      throw new Error(`research 的 search_vendor 非法（${raw}）：可选 auto / ${list}`)
     }
-    return raw as WebSearchVendor
+    return hit
   }
-  const detected = detectSearchVendor(baseUrl)
-  if (!detected) {
-    const host = (() => {
-      try {
-        return new URL(baseUrl).host
-      } catch {
-        return baseUrl
-      }
-    })()
+  const cap = webSearchCapabilities(endpoint.providerKey)
+  if (!cap.supported || !cap.implemented || !cap.kitVendor || cap.citationCoverage === 'none') {
     throw new Error(
-      `research 无法判定联网检索方言（baseUrl 主机 ${host}）：请在步骤 params.search_vendor 显式指定 zhipu / dashscope / openai`,
+      `research 无法为当前 LLM 实例（providerKey=${endpoint.providerKey}）启用可核验的联网检索：${cap.notes}`,
     )
   }
-  return detected
+  return { vendor: cap.kitVendor as WebSearchVendor, notes: cap.notes }
 }
 
 /** 多份素材 → 汇编 markdown（文件名作来源标注；零素材属于调用方应先拦截的输入错误） */
@@ -137,7 +132,7 @@ export async function webResearch(ctx: StepContext, endpoint: LlmEndpoint): Prom
   if (!match) {
     throw new Error('research 缺赛事信息（input.match）：自动联网模式需要「赛事（联赛 主队 vs 客队）」才能检索')
   }
-  const vendor = resolveSearchVendor(params['search_vendor'], endpoint.baseUrl)
+  const { vendor, notes } = resolveSearchVendor(params['search_vendor'], endpoint)
   const tplFile = typeof params['prompt_tpl'] === 'string' && params['prompt_tpl'] ? (params['prompt_tpl'] as string) : 'match-research.md'
   const tpl = loadPromptTemplate(tplFile)
   const userPrompt = buildResearchUserPrompt(tpl, {
@@ -149,7 +144,7 @@ export async function webResearch(ctx: StepContext, endpoint: LlmEndpoint): Prom
   const maxTokens = typeof llm['max_tokens'] === 'number' ? (llm['max_tokens'] as number) : 24_000
   const forced = params['forced_search'] === true ? true : undefined
 
-  ctx.log(`联网检索（${vendor}）：${endpoint.model} · ${match}…`)
+  ctx.log(`联网检索（${vendor}${notes ? `｜${notes}` : ''}）：${endpoint.model} · ${match}…`)
   const res = await chatCompleteWithSearch(
     [
       { role: 'system', content: '你是赛事资料检索员：先用联网检索核实，再只输出带来源链接的事实清单。' },
@@ -167,8 +162,13 @@ export async function webResearch(ctx: StepContext, endpoint: LlmEndpoint): Prom
     usage: res.usage,
   })
   if (res.citations.length === 0) {
+    // 带出响应顶层字段：各家引用字段位置不同（annotations/web_search/search_info），
+    // 缺来源时先把"这次到底回了什么"给出，免得下一次只能靠换厂商试错。
+    const raw = res.raw && typeof res.raw === 'object' ? (res.raw as Record<string, unknown>) : null
+    const keys = raw ? Object.keys(raw).slice(0, 8).join(',') : ''
     throw new Error(
-      'research 未取得任何来源引用（citations 为空）：拒绝产出无出处的事实材料——请确认该模型/方言支持返回检索来源，或改用手动素材模式',
+      `research 未取得任何来源引用（citations 为空）：拒绝产出无出处的事实材料——请确认该模型/方言支持返回检索来源，或改用手动素材模式`
+        + (keys ? `（响应顶层字段：${keys}）` : ''),
     )
   }
 
@@ -230,6 +230,9 @@ export async function research(ctx: StepContext, deps?: { endpointOverride?: Llm
   if (mode !== 'auto') {
     throw new Error(`research 未知 data_mode「${mode}」：仅支持 manual / auto`)
   }
-  const endpoint = deps?.endpointOverride ?? (await resolveLlmEndpoint())
+  const params = (ctx.def.params ?? {}) as Record<string, unknown>
+  const llmProvider =
+    typeof params['llm_provider'] === 'string' && params['llm_provider'].trim() ? params['llm_provider'].trim() : undefined
+  const endpoint = deps?.endpointOverride ?? (await resolveLlmEndpoint(llmProvider ? { providerKey: llmProvider } : undefined))
   return webResearch(ctx, endpoint)
 }

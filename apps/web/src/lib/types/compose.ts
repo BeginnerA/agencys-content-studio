@@ -41,9 +41,10 @@ export interface SubtitleStyleConfig {
   bold?: boolean
 }
 
-/** 合规角标配置（显式「AI生成」角标；缺省 enabled=true） */
+/** 合规配置（角标 + 内容合规检查；两项均缺省 true，仅显式 false 关闭） */
 export interface ComplianceConfig {
-  enabled?: boolean // 缺省 true；仅显式 false 关闭
+  enabled?: boolean // 角标开关：缺省 true
+  check_enabled?: boolean // 内容合规检查（词库扫描与拦截）开关：缺省 true
 }
 
 /** 品牌配置（run 级 _compose.brand 同构；PUT 槽位传 null = 清除该槽覆盖回落继承） */

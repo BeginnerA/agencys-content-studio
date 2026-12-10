@@ -169,6 +169,7 @@ await runSections({
       // 缺省即开（用户决策）
       const d = bc.sanitizeCompliance(undefined)
       check(d.enabled === true, 'compliance 缺省 enabled=true')
+      check(d.checkEnabled === true, 'compliance 缺省 checkEnabled=true（合规检查缺省开）')
       check(d.text === 'AI生成', '角标文案缺省「AI生成」')
       check(d.position === 'br', '角标位置缺省 br')
       check(d.margin_px === 24, '角标边距缺省 24')
@@ -190,6 +191,11 @@ await runSections({
       check(off.enabled === false, '显式 enabled:false 才关闭')
       check(off.text === 'AI生成' && off.position === 'br' && off.producer === '个人创作者' && off.margin_px === 200, '非法字段回落默认值；越界 margin_px clamp 至 200')
 
+      // 合规检查开关与角标独立：显式 check_enabled:false 只关检查，不动 enabled
+      const checkOff = bc.sanitizeCompliance({ check_enabled: false })
+      check(checkOff.checkEnabled === false && checkOff.enabled === true, 'check_enabled:false 关闭检查但不影响角标')
+      check(bc.sanitizeCompliance({ check_enabled: 'no' as never }).checkEnabled === true, 'check_enabled 类型非法 → 回落开')
+
       // clamp 与截断
       const c1 = bc.sanitizeCompliance({ margin_px: -5, text: 'x'.repeat(50), producer: 'y'.repeat(99) })
       check(c1.margin_px === 0, 'margin_px clamp 至 0–200')
@@ -206,12 +212,18 @@ await runSections({
       check(merged.compliance?.enabled === false && merged.compliance?.text === '项目文案', '项目层字段覆盖')
       check(merged.compliance?.margin_px === 48, 'run 层字段覆盖')
       check(merged.watermark?.position === 'tl', '既有槽 merge 行为零变化')
+      const mergeCheck = bc.mergeBrand({ compliance: { check_enabled: false } }, { compliance: { enabled: false } })
+      check(
+        mergeCheck.compliance?.check_enabled === false && mergeCheck.compliance?.enabled === false,
+        'mergeBrand 字段合并：check_enabled 与 enabled 互不覆盖',
+      )
 
       // resolveBrandConfig 恒填 compliance（隔离库：平台无配置 → 全缺省）
       const { createProject } = await import('./fixtures-m66')
       const projectId = await createProject()
       const resolved = await bc.resolveBrandConfig(projectId, null)
       check(resolved.compliance?.enabled === true && resolved.compliance?.producer === '个人创作者', 'resolveBrandConfig 恒填 compliance（缺省开）')
+      check(resolved.compliance?.checkEnabled === true, 'resolveBrandConfig 恒填 checkEnabled（缺省开）')
 
       // normalizeCompliancePatch / normalizeBrandPatch compliance 槽（写路径逐级可关）
       const nc = bc.normalizeCompliancePatch({ enabled: false, text: '  自定义  ', margin_px: 999, position: 'tl' as never, producer: '' })
@@ -220,8 +232,12 @@ await runSections({
         'normalizeCompliancePatch 仅保留显式合法字段（trim/越界 clamp 至 200）',
       )
       check(!('producer' in nc), 'normalizeCompliancePatch 空 producer 键不保留')
+      const nck = bc.normalizeCompliancePatch({ check_enabled: false })
+      check(nck.check_enabled === false && Object.keys(nck).length === 1, 'normalizeCompliancePatch 保留显式 check_enabled')
       const p1 = bc.normalizeBrandPatch({ compliance: { enabled: false } })
       check(p1.compliance?.enabled === false && Object.keys(p1.compliance!).length === 1, 'normalizeBrandPatch 携带 compliance 槽且仅保留显式字段')
+      const pck = bc.normalizeBrandPatch({ compliance: { check_enabled: false } })
+      check(pck.compliance?.check_enabled === false && Object.keys(pck.compliance!).length === 1, 'normalizeBrandPatch 保留 check_enabled 槽（关闭检查可落库）')
       let p2Threw = false
       try {
         bc.normalizeBrandPatch({ compliance: { bogus: 1 } })

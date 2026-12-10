@@ -6,7 +6,7 @@
  * 必须先于任何 src 动态 import。零网络、零付费、零计费：
  *   - G12.1 静态目录 + settings 表读写（app.request 内存执行）
  *   - G12.2 loadRules 显式临时目录（空 → builtin 兜底；有文件 → 仅文件规则，回归关键）
- *   - G12.3 suggestRules 读 assets.params（不触发 LLM）；appendRules 写临时 COMPLIANCE_DIR
+ *   - G12.3 suggestRules 读 assets.params（不触发 LLM）；词库编辑层 addRules 写临时 COMPLIANCE_DIR
  *   - G12.4 expandCadence 纯日期数学 + createSchedule 逐条落库（不触发调度）
  *
  * 注意：isolated workspace 不含 compliance/words.txt → 全程 COMPLIANCE_DIR 初始为空，G12.2 兜底与
@@ -189,7 +189,8 @@ async function main(): Promise<void> {
 
     // ================= G12.3：合规词库补充建议 + 采纳写入 =================
     'g12-suggest': async () => {
-      const { suggestRules, appendRules } = await import('../src/services/compliance-suggest')
+      const { suggestRules } = await import('../src/services/compliance-suggest')
+      const { addRules: appendRules } = await import('../src/services/compliance-rules')
       await clearAll()
       const pid = await insertProject('g12-suggest')
       // '最好' 在内置 BASE_RULES 中 → 建议应被去重剔除；仅 '全网最低价' / '限量抢购' 为候选
@@ -207,7 +208,7 @@ async function main(): Promise<void> {
       const global = await suggestRules(null)
       check(global.length >= sug.length, '全域建议 ⊇ 项目建议')
 
-      // appendRules：建文件 + 去重 + 坏行容错（空词跳过、含 | 清洗）
+      // 采纳写入（词库编辑层 addRules）：建文件 + 去重 + 坏词跳过 + | 与换行清洗
       const ap1 = await appendRules([
         { category: '测试', word: '限量抢购', level: 'warn' },
         { category: '测试', word: '   ', level: 'warn' }, // 空词 → 跳过

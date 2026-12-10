@@ -249,8 +249,8 @@ export const HELP_GROUPS: HelpGroup[] = [
       },
       {
         name: 'audio',
-        desc: '配音的默认供应商与声线',
-        example: 'provider: pollinations_audio, voice: "Cherry"',
+        desc: '配音的默认供应商（声线跟随音频实例配置）',
+        example: 'provider: pollinations_audio',
       },
       {
         name: 'video',

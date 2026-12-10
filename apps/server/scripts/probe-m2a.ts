@@ -116,6 +116,26 @@ const EXTRA_STEP = `  - key: s8_extra
 `
 const TPL_V2 = `${TPL_V1}${EXTRA_STEP}`
 
+// 动作内判定跳过（action_skip）：合规检查在 run 参数里被关闭时应整步跳过，run 正常完成
+const TPL_SKIP = `key: probe-m2a-skip
+version: 1
+name: 动作判定跳过探针
+genre: other
+inputs:
+  - key: text
+    label: 待检文本
+    kind: text
+    required: true
+steps:
+  - key: s1_cc
+    action: compliance_check
+    title: 合规检查
+    inputs:
+      content: input.text
+    params:
+      llm_review: false
+`
+
 const TPL_FILE = join(TMP, 'workspace', 'templates', 'probe-m2a.yaml')
 
 async function main(): Promise<void> {
@@ -148,7 +168,7 @@ async function main(): Promise<void> {
 
   interface OutputDoc {
     asset_ids?: number[]
-    skipped?: { reason?: string }
+    skipped?: { reason?: string; note?: string }
     gate?: { decision?: string }
   }
 
@@ -299,6 +319,35 @@ async function main(): Promise<void> {
     const snap2 = await runOf(run2Id)
     const snap2Tpl = JSON.parse(snap2.templateSnapshot!) as { steps: Array<{ key: string }> }
     check(snap2Tpl.steps.some((s) => s.key === 's8_extra'), 'run2 快照含热改后步骤')
+
+    // ================= run3：动作内判定跳过（合规检查关闭 → action_skip） =================
+    log.info('── run3 动作内判定跳过（action_skip）实弹 ──')
+    writeFileSync(TPL_FILE.replace('probe-m2a.yaml', 'probe-m2a-skip.yaml'), TPL_SKIP, 'utf8')
+    const skipTpl = loadTemplate('probe-m2a-skip')
+    const t3 = Date.now()
+    const run3 = (
+      await db
+        .insert(pipelineRuns)
+        .values({
+          projectId: proj.id,
+          templateKey: 'probe-m2a-skip',
+          chainKind: 'route',
+          status: 'queued',
+          input: JSON.stringify({ text: '今天天气不错', _params: { compliance: { enabled: false } } }),
+          templateSnapshot: JSON.stringify(skipTpl),
+          createdAt: t3,
+          updatedAt: t3,
+        })
+        .returning()
+    )[0]!
+    engine.startRun(run3.id)
+    await waitRunIdle(run3.id, 'completed')
+    const run3Steps = await stepRowsOf(run3.id)
+    const s1cc = run3Steps.find((s) => s.stepKey === 's1_cc')!
+    const s1cco = parseOut(s1cc)
+    check(s1cc.status === 'skipped' && s1cco.skipped?.reason === 'action_skip', '开关关闭 → 步骤 skipped(action_skip)')
+    check((s1cco.skipped?.note ?? '').includes('已关闭'), '跳过痕迹保留关闭原因（note）')
+    check((await runOf(run3.id)).status === 'completed', '整步跳过不阻断：run 正常完成')
   } catch (err) {
     failed += 1
     console.error(`\n探针异常终止: ${(err as Error).stack ?? err}`)

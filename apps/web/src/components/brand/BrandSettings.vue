@@ -6,7 +6,7 @@
  * - scope='run'：run 级覆盖（_compose.brand）——水印/片头尾三态（继承/禁用/自定义）+ 显示继承值与来源
  * 全部操作不触发执行（提示「重新合成后生效」）；成功后 emit changed。
  */
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { brandAssetApi } from '../../lib/api'
 import type { BrandConfig } from '../../lib/types'
 import Icon from '../common/Icon.vue'
@@ -60,6 +60,7 @@ const {
   introEnabled,
   outroEnabled,
   complianceEnabled,
+  complianceCheckEnabled,
   subOn,
   subFont,
   subSize,
@@ -74,6 +75,11 @@ const {
   collectSub,
   fillCommon,
 } = form
+
+// 角标以合规检查为前提：关掉检查时角标同步取消勾选（存量「检查关 + 角标开」的配置载入后也归一为未启用）
+watch(complianceCheckEnabled, (on) => {
+  if (!on) complianceEnabled.value = false
+})
 
 // ---------- 项目素材资产（拆至：./use-brand-assets） ----------
 const assets = useBrandAssets(props)
@@ -710,12 +716,23 @@ const {
         <div class="bs-row">
           <label class="bs-ck">
             <input
-              v-model="complianceEnabled"
+              v-model="complianceCheckEnabled"
               type="checkbox"
               :disabled="busy"
             />
+            <span class="muted">启用合规检查（词库扫描与拦截）</span>
+          </label>
+          <label class="bs-ck">
+            <input
+              v-model="complianceEnabled"
+              type="checkbox"
+              :disabled="busy || !complianceCheckEnabled"
+            />
             <span class="muted">启用合规角标（AI生成）</span>
           </label>
+          <span v-if="!complianceCheckEnabled" class="muted bs-tip">
+            角标需先启用合规检查
+          </span>
           <span class="grow" />
           <button
             v-if="scope === 'platform'"
@@ -723,7 +740,7 @@ const {
             :disabled="busy"
             @click="savePlatformCompliance()"
           >
-            <Icon name="check" :size="12" /> 保存合规角标设置
+            <Icon name="check" :size="12" /> 保存合规设置
           </button>
           <button
             v-else
@@ -731,10 +748,13 @@ const {
             :disabled="busy"
             @click="saveProjectCompliance()"
           >
-            <Icon name="check" :size="12" /> 保存项目合规角标
+            <Icon name="check" :size="12" /> 保存项目合规设置
           </button>
         </div>
-        <div class="muted bs-tip">保存后重新合成生效</div>
+        <div class="muted bs-tip">
+          角标保存后重新合成生效；角标以合规检查为前提，关闭合规检查会同时取消角标勾选。合规检查关闭后，后续运行跳过词库扫描与拦截（运行详情「参数」页可对单个
+          run 覆盖）
+        </div>
       </section>
 
       <input

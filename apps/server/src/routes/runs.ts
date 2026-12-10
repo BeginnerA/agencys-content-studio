@@ -585,15 +585,17 @@ runsRoutes.get('/runs/:id/steps/:stepKey/revisions', h(async (c) => {
 }))
 
 // PATCH /runs/:id/params —— 集级参数热调（受限 + 留痕）
-// 状态门：queued|running|waiting_input；组内字段级深合并（改 image.model 不影响既有 image.size）；不可删键
+// 状态门：queued|running|waiting_input|failed（失败 run 可先调参再重跑）；组内字段级深合并（改 image.model 不影响既有 image.size）
+// 可空字段传 null = 清除该键覆盖（如 compliance.enabled 回落品牌设置）；其余键不可删
 // 生效：未执行步骤经 createStepContext 每步重读 run.input（已开始步骤与 in-flight 任务不受影响）
 // 留痕：run.input._params_log 追加 { at, changes:[{group,key,from,to}], source:'user' }
+const HOT_TUNABLE_STATUSES = ['queued', 'running', 'waiting_input', 'failed'] as const
 runsRoutes.patch('/runs/:id/params', h(async (c) => {
   const runId = idParam(c)
   const run = await findRun(runId)
   if (!run) return notFound(c, `run ${runId}`)
-  if (!['queued', 'running', 'waiting_input'].includes(run.status)) {
-    throw new HttpError(409, 'run_settled', `run 已终态（${run.status}）：参数热调仅限排队/运行/等待审阅中的 run`)
+  if (!(HOT_TUNABLE_STATUSES as readonly string[]).includes(run.status)) {
+    throw new HttpError(409, 'run_settled', `run 已终态（${run.status}）：参数热调仅限排队/运行/等待审阅/失败待重跑的 run`)
   }
   const body = await c.req.json().catch(() => { throw new HttpError(400, 'bad_json', '请求体非合法 JSON') })
   const { params, errors } = validateRunParams(body['params'])
@@ -611,10 +613,17 @@ runsRoutes.patch('/runs/:id/params', h(async (c) => {
   for (const [g, fields] of Object.entries(params)) {
     const group = (merged[g] ??= {})
     for (const [k, v] of Object.entries(fields ?? {})) {
+      if (v === null) {
+        // 清除覆盖：键上有实际值才留痕；无覆盖（缺键或已是 null）时幂等跳过
+        if (group[k] !== undefined && group[k] !== null) changes.push({ group: g, key: k, from: group[k], to: null })
+        delete group[k]
+        continue
+      }
       if (group[k] === v) continue
       changes.push({ group: g, key: k, from: group[k] ?? null, to: v })
       group[k] = v
     }
+    if (Object.keys(group).length === 0) delete merged[g]
   }
   if (changes.length === 0) return c.json({ run: toRunView(run), applied: [] })
   const plog = Array.isArray(input['_params_log']) ? [...(input['_params_log'] as unknown[])] : []
@@ -625,7 +634,7 @@ runsRoutes.patch('/runs/:id/params', h(async (c) => {
   const upd = await db
     .update(pipelineRuns)
     .set({ input: JSON.stringify(input), updatedAt: Date.now() })
-    .where(and(eq(pipelineRuns.id, runId), inArray(pipelineRuns.status, ['queued', 'running', 'waiting_input'])))
+    .where(and(eq(pipelineRuns.id, runId), inArray(pipelineRuns.status, [...HOT_TUNABLE_STATUSES])))
   if (upd.rowsAffected === 0) throw new HttpError(409, 'run_settled', 'run 已终态：本次参数未写入（与终态并发）')
   const fresh = await findRun(runId)
   return c.json({ run: toRunView(fresh!), applied: changes })

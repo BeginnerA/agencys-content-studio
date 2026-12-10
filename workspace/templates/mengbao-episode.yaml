@@ -106,7 +106,8 @@ defaults:
   # ai_video 兜底参数（provider 可在项目 settings 覆盖；火山 Seedance 支持 480p，480p 单价更低；v14 起网关视频行已移除）
   video: { provider: volcengine_video, duration: 5, resolution: "480p", aspect_ratio: "9:16" }
   # tts 兜底参数（provider 可在项目 settings 覆盖；声线六级链见 tts action）
-  audio: { provider: pollinations_audio, voice: "Cherry" }
+  # voice 不下发：音色令牌随端点而异（SiliconFlow 需「模型:音色」，阿里 CosyVoice 系为 longanhuan*），由实例 extra.voice 决定
+  audio: { provider: pollinations_audio }
   # ── 开关 × 步骤依赖矩阵（11 输入开关 → 步骤触发；改任一开关前先查此表，避免静默跳步）──
   # 【互斥主分支】motion=false → gen_images（静态图合成，when: motion!=true）；
   #                motion=true  → gen_motion（ai_video 动效出片，when: motion==true）

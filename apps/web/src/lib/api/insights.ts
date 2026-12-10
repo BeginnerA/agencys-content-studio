@@ -288,24 +288,66 @@ export const scheduleApi = {
     }>(`/api/v1/projects/${projectId}/schedules/cadence`, body),
 }
 
-// ===== G12.2/G12.3 合规词库视图 + 补充建议 =====
+// ===== G12.2/G12.3 合规词库增删改查 + 补充建议 =====
 
 export const complianceApi = {
-  // 词库只读视图（source='file' 在位 / 'builtin' 缺失兜底）
-  rules: () =>
-    api.get<import('../types').ComplianceRulesView>('/api/v1/compliance/rules'),
+  // 规则明细（带磁盘行号，供改删定位）；q/category/level 过滤，total 恒为过滤前条数
+  listRules: (
+    filters: { q?: string; category?: string; level?: string } = {},
+  ) => {
+    const qs = Object.entries(filters)
+      .filter(([, v]) => v !== undefined && v !== '')
+      .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
+      .join('&')
+    return api.get<import('../types').ComplianceRulesList>(
+      `/api/v1/compliance/rules/list${qs ? `?${qs}` : ''}`,
+    )
+  },
   // 从既有复审结论聚合候选新词（Tier B 零新计费；projectId 缺省 = 全域）
   suggest: (projectId?: number) =>
     api.get<{ items: import('../types').SuggestedRule[] }>(
       `/api/v1/compliance/suggest${projectId ? `?project_id=${projectId}` : ''}`,
     ),
-  // 采纳建议：将规则追加进词库（去重、追加不覆盖、自动建文件）
-  appendRules: (
-    rules: Array<{ category: string; word: string; level: string }>,
+  // 新增规则（手工录入与建议采纳共用）：重复/清洗后为空计入 skipped
+  addRules: (
+    rules: Array<{
+      category: string
+      word: string
+      level: string
+      maxCount?: number
+    }>,
   ) =>
-    api.post<{ added: number; total: number }>('/api/v1/compliance/rules', {
-      rules,
-    }),
+    api.post<import('../types').ComplianceAddResult>(
+      '/api/v1/compliance/rules',
+      {
+        rules,
+      },
+    ),
+  // 改那一行；expect 回传该行当前的类别与词，与磁盘不符服务端判 409（词库被手改过就不按位置硬写）
+  updateRule: (
+    lineNo: number,
+    patch: {
+      category: string
+      word: string
+      level: 'block' | 'warn'
+      maxCount: number
+    },
+    expect: { category: string; word: string },
+  ) =>
+    api.put<import('../types').ComplianceMutateResult>(
+      `/api/v1/compliance/rules/${lineNo}`,
+      { ...patch, expect },
+    ),
+  deleteRule: (lineNo: number, expect: { category: string; word: string }) =>
+    api.del<import('../types').ComplianceMutateResult>(
+      `/api/v1/compliance/rules/${lineNo}`,
+      { expect },
+    ),
+  // 词库被删空/改乱时的收口出口：用代码内置基准地板重建文件
+  resetBuiltin: () =>
+    api.post<import('../types').ComplianceAddResult>(
+      '/api/v1/compliance/rules/reset-builtin',
+    ),
 }
 
 export const budgetApi = {

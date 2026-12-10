@@ -49,7 +49,7 @@ async function main(): Promise<void> {
     const openai = resolveExtraSchema('openai_audio', 'audio').find((f) => f.key === 'voice')
     check(!!openai && openai.type === 'select' && openai.default === 'alloy', 'openai voice：select + 默认 alloy')
     const poll = resolveExtraSchema('pollinations_audio', 'audio').find((f) => f.key === 'voice')
-    check(!!poll && (poll.options ?? []).some((o) => o.value === 'Cherry') && poll.default === 'alloy', 'pollinations voice：含 Cherry（Qwen 原生）+ 默认 alloy')
+    check(!!poll && (poll.options ?? []).some((o) => o.value === 'alloy') && !(poll.options ?? []).some((o) => o.value === 'Cherry') && poll.default === 'alloy', 'pollinations voice：OpenAI 系音色（网关目录 voices 内无 Cherry，混入会被网关拒）+ 默认 alloy')
     const sfVoice = resolveExtraSchema('siliconflow_audio', 'audio').find((f) => f.key === 'voice')
     check(!!sfVoice && sfVoice.type === 'text' && sfVoice.default === undefined, 'siliconflow voice：text 无默认（模型:音色 格式，不猜）')
 

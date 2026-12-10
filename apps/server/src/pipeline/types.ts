@@ -127,6 +127,8 @@ export interface StepResult {
   assetIds: number[]
   /** 智能复用溯源：镜头 → 对象库既有资产（无本步任务），落 output 供工作台在改选后仍能列回候选 */
   reuseByShot?: Record<string, number>
+  /** 动作内部判定本步不执行（如合规检查被关闭）：engine 置 skipped，reason 写入 output 痕迹 */
+  skipped?: { reason: string }
 }
 
 /** 步骤级错误：engine 捕获 → step failed + run failed */

@@ -486,9 +486,9 @@ async function main(): Promise<void> {
     check(m2p['quality'] != null && m2c?.status === 'block' && m2c?.llm?.verdict === 'block', '二次写覆盖 compliance（不累积历史）')
     check((await recordCompliance(999999, { status: 'pass', hits: [], llm: null, checkedAt: T0 })) === null, '不存在资产 → null')
     // compliance_check action（mock ctx；当前隔离词库：最好=block / 行业领先=warn）
-    const mkCtx = (params: Record<string, unknown>, contentIds: number[], input: Record<string, unknown> = {}) =>
+    const mkCtx = (params: Record<string, unknown>, contentIds: number[], input: Record<string, unknown> = {}, runInput = '{}') =>
       ({
-        run: { id: run!.id, projectId: pid },
+        run: { id: run!.id, projectId: pid, input: runInput },
         step: { id: step!.id },
         template: {},
         def: { key: 'cc', params },
@@ -521,11 +521,34 @@ async function main(): Promise<void> {
       serr = e
     }
     check(serr instanceof StepError, 'on_block 缺省 fail：block 命中 → StepError（拦截导出）')
+    const serrMsg = serr instanceof StepError ? serr.message : ''
+    check(serrMsg.includes('「最好」') && serrMsg.includes('整改'), '拦截信息列出命中词与整改方式（失败横幅可读）')
     const badMark = await readMark(bad.id)
     check(badMark?.status === 'block' && ((badMark?.hits as unknown[]) ?? []).length >= 1, '拦截同时标记仍写回 params.compliance')
+    // 详情面板按字段逐项渲染命中（词/类别/级别/次数/允许次数），字段改名会让界面静默显示错文案
+    const badHits = Array.isArray(badMark?.hits) ? (badMark.hits as Array<Record<string, unknown>>) : []
+    check(
+      badHits.length >= 1 &&
+        badHits.every(
+          (h) =>
+            typeof h.word === 'string' &&
+            typeof h.category === 'string' &&
+            (h.level === 'block' || h.level === 'warn') &&
+            typeof h.count === 'number' &&
+            typeof h.maxCount === 'number',
+        ),
+      '回写标记的命中项带 word/category/level/count/maxCount（面板逐字段渲染）',
+    )
     const rpts = await db.select().from(assetsTbl).where(deq(assetsTbl.purpose, 'compliance_report'))
     const rp = JSON.parse(rpts.at(-1)?.params ?? '{}') as Record<string, unknown>
     check(rp.overall === 'block' && rp.wordbook === 2 && rp.llmReview === false, `fail 前报告仍落库（${JSON.stringify(rp)}）`)
+    // 结构化明细供详情面板消费（失败步骤产物不进 run 资产列表，按 purpose + stepId 反查）
+    const rpDetails = Array.isArray(rp.details) ? (rp.details as Array<{ name?: string; status?: string }>) : []
+    check(
+      rpDetails.some((d) => d.name === 'bad.md' && d.status === 'block'),
+      '报告 params.details 含逐对象违规明细',
+    )
+    check(rpts.at(-1)?.runId === run!.id && rpts.at(-1)?.stepId === step!.id, '报告资产归属 run + step（失败后可按步反查）')
     const resMark = await complianceCheck(mkCtx({ llm_review: false, on_block: 'mark' }, [bad.id]))
     check(typeof resMark.assetIds[0] === 'number', 'on_block=mark：block 也只标记不失败')
     const good = await writeTextAsset(pid, { name: 'good.md', content: '今天天气不错，适合散步', purpose: 'text', stepId: step!.id, runId: run!.id })
@@ -533,6 +556,30 @@ async function main(): Promise<void> {
     check((await readMark(good.id))?.status === 'pass', '干净文本 → pass 标记且放行')
     const resLit = await complianceCheck(mkCtx({ llm_review: false }, [], { content: '一段普通文本' }))
     check(resLit.assetIds.length === 1, 'input.content 字面文本 → 仅入报告（无资产标记路径）')
+
+    // ---- 开关关闭：动作级 skipped（不扫描 / 不出报告 / 不拦截）----
+    const reportCount = async (): Promise<number> =>
+      (await db.select().from(assetsTbl).where(deq(assetsTbl.purpose, 'compliance_report'))).length
+    const reportsBeforeOff = await reportCount()
+    const off = await complianceCheck(mkCtx({ llm_review: false }, [bad.id], {}, JSON.stringify({ _params: { compliance: { enabled: false } } })))
+    check(
+      off.assetIds.length === 0 && !!off.skipped && (off.skipped?.reason ?? '').includes('已关闭'),
+      'run 参数关闭合规检查 → 动作级 skipped（不拦截）',
+    )
+    check((await reportCount()) === reportsBeforeOff, '关闭时零报告资产（不扫描不出报告）')
+
+    // 品牌层关闭 → 同样跳过；run 参数显式启用覆盖品牌关闭（优先级 run > 品牌）
+    await db
+      .update(projects)
+      .set({ settings: JSON.stringify({ brand: { compliance: { check_enabled: false } } }) })
+      .where(deq(projects.id, pid))
+    const brandOff = await complianceCheck(mkCtx({ llm_review: false }, [bad.id]))
+    check(!!brandOff.skipped, '品牌设置关闭合规检查 → skipped（无 run 覆盖时）')
+    const brandOffRunOn = await complianceCheck(
+      mkCtx({ llm_review: false, on_block: 'mark' }, [bad.id], {}, JSON.stringify({ _params: { compliance: { enabled: true } } })),
+    )
+    check(brandOffRunOn.assetIds.length >= 1, 'run 参数启用优先于品牌关闭（优先级 run > 品牌）')
+    await db.update(projects).set({ settings: '{}' }).where(deq(projects.id, pid))
   }
 
   const runners: Record<string, () => Promise<void>> = {

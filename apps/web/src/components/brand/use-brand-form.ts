@@ -26,6 +26,7 @@ export function useBrandForm() {
   const introEnabled = ref(true)
   const outroEnabled = ref(true)
   const complianceEnabled = ref(true) // 合规角标（AI生成）；缺省开
+  const complianceCheckEnabled = ref(true) // 内容合规检查（词库扫描与拦截）；缺省开
 
   const subOn = ref(false)
   const subFont = ref(SUB_DEFAULTS.font)
@@ -88,9 +89,12 @@ export function useBrandForm() {
     wmMargin.value = marginOf(b.watermark?.margin_px)
     introEnabled.value = b.intro ? b.intro.enabled !== false : true
     outroEnabled.value = b.outro ? b.outro.enabled !== false : true
-    // 合规角标：缺省 true（仅显式 false 关闭）
+    // 合规角标 / 内容合规检查：缺省 true（仅显式 false 关闭）
     complianceEnabled.value = b.compliance
       ? b.compliance.enabled !== false
+      : true
+    complianceCheckEnabled.value = b.compliance
+      ? b.compliance.check_enabled !== false
       : true
     fillSubForm(
       b.subtitle && typeof b.subtitle === 'object' ? b.subtitle : undefined,
@@ -106,6 +110,7 @@ export function useBrandForm() {
     introEnabled,
     outroEnabled,
     complianceEnabled,
+    complianceCheckEnabled,
     subOn,
     subFont,
     subSize,

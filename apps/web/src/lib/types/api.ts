@@ -293,13 +293,43 @@ export interface PlatformCatalogEntry {
 }
 
 /**
- * 合规词库只读视图（GET /compliance/rules）。
- * source='file' 用户词库在位；'builtin' = 文件缺失启用内置《广告法》基准地板兜底（不再返空静默）。
+ * 词库规则明细行（GET /compliance/rules/list）。
+ * lineNo = 该条在 workspace/compliance/words.txt 里的 0-based 行号，改删时作为定位身份回传；
+ * 词库文件缺失时列表回落内置基准地板，此时 editable=false（内置地板在代码里，按行改删不会生效）。
  */
-export interface ComplianceRulesView {
+export interface ComplianceRuleItem {
+  lineNo: number
+  category: string
+  word: string
+  level: 'block' | 'warn'
+  /** 放行配额：出现 ≤ 该次数不算违规（0 = 出现一次即命中） */
+  maxCount: number
+  editable: boolean
+}
+
+export interface ComplianceRulesList {
+  /** 过滤前生效条数 */
   total: number
+  /** 当前过滤条件命中的条数 */
+  matched: number
+  items: ComplianceRuleItem[]
   byCategory: Record<string, number>
+  byLevel: Record<string, number>
+  /** 'file' = 用户词库在位；'builtin' = 文件缺失，明细来自代码内置基准地板（不可按行改删） */
   source: 'file' | 'builtin'
+}
+
+/** 新增/采纳回执：skipped 区分「写进去了」与「因重复或清洗后为空被跳过」 */
+export interface ComplianceAddResult {
+  added: number
+  skipped: number
+  total: number
+}
+
+/** 改/删回执 */
+export interface ComplianceMutateResult {
+  ok: true
+  total: number
 }
 
 /**

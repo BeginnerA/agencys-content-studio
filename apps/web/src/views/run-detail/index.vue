@@ -4,6 +4,7 @@ import AspectDeriveModal from '../../components/run/AspectDeriveModal.vue'
 import GateDialog from '../../components/run/GateDialog.vue'
 import AssetPreviewer from '../../components/asset/previewer/index.vue'
 import Icon from '../../components/common/Icon.vue'
+import ComplianceBlockPanel from './ComplianceBlockPanel.vue'
 import ExportWizardModal from '../../components/run/ExportWizardModal.vue'
 import PublishModal from '../../components/run/PublishModal.vue'
 import RunFormModal from '../../components/run/RunFormModal.vue'
@@ -64,6 +65,7 @@ const {
   previewOpen,
   previewStart,
   openAssetPreview,
+  openRerun,
   rerunStep,
   rerunAllowSingle,
   rerunAllowCascade,
@@ -166,6 +168,30 @@ function openLog() {
   // 已在成本 Tab 时 watch 不会触发，这里补一次（showLog 同时是轮询开关）
   if (!showLog.value) toggleLog()
 }
+
+/** 合规拦截详情 → 打开完整报告 / 跳到参数页调开关 */
+function openComplianceReport(assetId: number) {
+  void openAssetPreview([assetId], assetId)
+}
+function goComplianceParams() {
+  tab.value = 'params'
+}
+function openComplianceAsset(assetId: number) {
+  void openAssetPreview([assetId], assetId)
+}
+function goComplianceWordbook() {
+  void router.push({ path: '/stats', query: { tab: 'compliance' } })
+}
+
+/**
+ * 失败原因是合规拦停时，横幅不再直接甩服务端报错原文（含 on_block、asset# 这类内部字段名），
+ * 换成一句结论 + 指向下方结构化清单；原文仍可在面板「查看原始报错」与步骤日志里取到。
+ */
+const complianceBlocked = computed(() =>
+  steps.value.some(
+    (s) => s.status === 'failed' && s.actionKey === 'compliance_check',
+  ),
+)
 
 // ===== 顶栏摘要（全部来自 run 实态，无值不占位） =====
 const headDuration = computed(() => {
@@ -296,8 +322,21 @@ const waitingCount = computed(
     </div>
     <div v-if="run?.error" class="errbar">
       <span class="eb-t"><Icon name="alert" :size="12" /> 失败原因</span>
-      <span class="eb-x">{{ run.error }}</span>
+      <span v-if="complianceBlocked" class="eb-x"
+        >内容合规检查未通过，本次运行已停在这一步。命中的词语、出现次数与整改入口见下方「合规拦截详情」。</span
+      >
+      <span v-else class="eb-x">{{ run.error }}</span>
     </div>
+    <ComplianceBlockPanel
+      v-if="run"
+      :run="run"
+      :steps="steps"
+      @open-report="openComplianceReport"
+      @open-asset="openComplianceAsset"
+      @go-params="goComplianceParams"
+      @go-wordbook="goComplianceWordbook"
+      @rerun="openRerun"
+    />
     <div v-if="parallelHint && !gateStep" class="phint">
       <Icon name="refresh" :size="13" /> {{ parallelHint }}（引擎并发上限 2）
     </div>

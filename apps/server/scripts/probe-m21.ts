@@ -567,6 +567,29 @@ async function main(): Promise<void> {
     check(h6.status === 409 && h6.body?.error?.code === 'run_settled', '终态 run → 409 run_settled')
     const h7 = await jreq('PATCH', '/api/v1/runs/999999/params', { params: { llm: { temperature: 1 } } })
     check(h7.status === 404, 'run 不存在 → 404')
+
+    // ---- failed run 可先调参再重跑；可空字段 null 清除覆盖并移除空组 ----
+    const hFail = await mkRun('failed', JSON.stringify({ template: 'x', _params: { compliance: { enabled: false }, image: { model: 'm1' } } }))
+    const f1 = await jreq('PATCH', `/api/v1/runs/${hFail}/params`, { params: { compliance: { enabled: true } } })
+    check(
+      f1.status === 200 && f1.body?.applied?.[0]?.group === 'compliance' && f1.body?.applied?.[0]?.to === true,
+      'failed run → PATCH 200（改合规开关后重跑生效）',
+    )
+    const f2 = await jreq('PATCH', `/api/v1/runs/${hFail}/params`, { params: { compliance: { enabled: null } } })
+    const fRow = JSON.parse((await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, hFail)))[0]!.input) as {
+      _params: Record<string, Record<string, unknown>>
+      _params_log: Array<{ changes: Array<{ to: unknown }> }>
+    }
+    check(
+      f2.status === 200 && f2.body?.applied?.[0]?.to === null && !('compliance' in fRow._params),
+      'enabled:null → 清除 run 覆盖并移除空组（回落品牌设置）',
+    )
+    check(fRow._params.image!.model === 'm1', '清除覆盖不影响其他组')
+    check(fRow._params_log.at(-1)?.changes[0]?.to === null, '清除覆盖同样留痕（to:null）')
+    const f3 = await jreq('PATCH', `/api/v1/runs/${hFail}/params`, { params: { compliance: { enabled: 'on' } } })
+    check(f3.status === 400 && f3.body?.error?.code === 'bad_params', 'compliance.enabled 非布尔 → 400 bad_params')
+    const f4 = await jreq('PATCH', `/api/v1/runs/${hFail}/params`, { params: { compliance: { enabled: null } } })
+    check(f4.status === 200 && (f4.body?.applied ?? []).length === 0, '已无覆盖时再次清除 → 幂等空 applied')
   }
 
   // ================= 5. tags-sql =================

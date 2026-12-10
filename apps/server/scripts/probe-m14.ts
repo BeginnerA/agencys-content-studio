@@ -191,6 +191,12 @@ async function main(): Promise<void> {
     check(validateRunParams({ llm: { max_tokens: '4096' } }).params.llm!.max_tokens === 4096, 'llm.max_tokens 数字字符串归一')
     check(validateRunParams({ audio: { voice: ' zh-CN-Xiaoxiao ' } }).params.audio!.voice === 'zh-CN-Xiaoxiao', 'audio.voice trim')
     check(Object.keys(validateRunParams({ audio: {} }).params).length === 0, '空组对象 → 不写入')
+    // compliance 组：布尔三态（true/false/null=清除覆盖）+ 白名单
+    check(validateRunParams({ compliance: { enabled: false } }).params.compliance?.['enabled'] === false, 'compliance.enabled false 透传')
+    check(validateRunParams({ compliance: { enabled: null } }).params.compliance?.['enabled'] === null, 'compliance.enabled null 保留（清除覆盖语义）')
+    const cBad = validateRunParams({ compliance: { enabled: 'off' } })
+    check(cBad.errors.length === 1 && Object.keys(cBad.params).length === 0, 'compliance.enabled 非布尔 → 错误且不写入')
+    check(validateRunParams({ compliance: { nope: true } }).errors.length === 1, 'compliance 未知键 → 错误（白名单）')
 
     // ---- normalizeRunParamsOrThrow / readRunParams ----
     check(JSON.stringify(normalizeRunParamsOrThrow({ llm: { temperature: 1.5 } })) === '{"llm":{"temperature":1.5}}', '严格模式：合法透传')
@@ -202,6 +208,10 @@ async function main(): Promise<void> {
     check(Object.keys(readRunParams('{}')).length === 0, 'readRunParams 缺键 → {}')
     check(Object.keys(readRunParams('{"_params":{"bad":{}}}')).length === 0, 'readRunParams 非法分组 → 静默 {}')
     check(readRunParams('{"_params":{"llm":{"temperature":3}}}').llm?.temperature === 2, 'readRunParams 读侧亦 clamp（不可信快照）')
+    check(
+      JSON.stringify(readRunParams('{"_params":{"compliance":{"enabled":false}}}')) === '{"compliance":{"enabled":false}}',
+      'readRunParams 读回 compliance 覆盖（关闭态保真）',
+    )
 
     // ---- prepareRunInput（手工最小模板）----
     const tpl = {
@@ -244,6 +254,9 @@ async function main(): Promise<void> {
     check(snap?.video?.duration === 30 && snap?.video?.resolution === '1080p' && snap?.llm?.temperature === 1.5, '快照为 clamp 后值')
     const runCountAfter = (await db.select().from(pipelineRuns)).length
     check(runCountAfter === runCountBefore + 1, `400 两连不建 run 行（${runCountBefore} → ${runCountAfter}，仅合法 +1）`)
+    // 合规检查开关随 run 快照落库（建 run 即可预先关闭，不必等失败后热调）
+    const hc = await jreq('POST', `/api/v1/projects/${pidP}/runs`, { template_key: 'video-plan', input: { genre: 'x', _params: { compliance: { enabled: false } } } })
+    check(hc.status === 202 && hc.body?.run?.input?._params?.compliance?.enabled === false, '合规检查关闭随 run 快照落库')
 
     // ---- createStepContext 三层叠加（run > 项目 > 模板）----
     const ctxTpl = {

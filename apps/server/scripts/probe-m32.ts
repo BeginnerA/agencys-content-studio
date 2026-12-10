@@ -86,7 +86,12 @@ async function main(): Promise<void> {
       const pollMinimax = resolveVideoCaps('pollinations_video', 'minimax/minimax-h3-max-turbo')
       check(!!pollMinimax && pollMinimax.modes.join() === 't2v' && pollMinimax.durations.join() === '5,10,15' && pollMinimax.resolutions.join() === '480p', 'pollinations·minimax：t2v-only / 5,10,15 / 480p（无首帧注入）')
       const pollOther = resolveVideoCaps('pollinations_video', 'google/veo-3.1-fast')
-      check(!!pollOther && pollOther.durations.join() === '5,10' && pollOther.resolutions.join() === '720p', 'pollinations·非 minimax：5,10 / 720p')
+      check(
+        !!pollOther && pollOther.durations.join() === '4,6,8' && pollOther.defaultDuration === 4 && pollOther.resolutions.join() === '720p',
+        'pollinations·veo-3.1-fast：网关目录核实档 4,6,8（默认取首档 4）/ 720p',
+      )
+      const pollUntiered = resolveVideoCaps('pollinations_video', 'minimax/other-model')
+      check(!!pollUntiered && pollUntiered.durations.join() === '5,10', 'pollinations·档位未核实的模型：沿用 5,10 保守档（不按目录臆测）')
       check(resolveVideoCaps('siliconflow_video', 'Wan2.2-I2V-A14B') === null, 'siliconflow 不自动背书（产出时长未文档化 → fail-closed 须显式声明）')
       check(resolveVideoCaps('unknown_video', 'x') === null, '未知供应商 → null（不猜）')
     },
@@ -137,7 +142,10 @@ async function main(): Promise<void> {
       check(clampDuration('volcengine_video', 'doubao-seedance-2', 8) === 8, 'volcengine 时长区间内透传')
       check(mapResolution('minimax_video', '1080p') === '2K' && mapResolution('minimax_video', '720p') === '768P' && mapResolution('minimax_video', undefined) === '768P', 'minimax 分辨率归一：1080p→2K，其余→768P')
       check(mapResolution('volcengine_video', '480p') === '480p' && mapResolution('volcengine_video', '1080p') === '720p', 'volcengine 分辨率归一：仅 480p 保留，其余→720p')
-      check(snapPollinationsDuration('minimax/x', 7) === 5 && snapPollinationsDuration('minimax/x', 8) === 10 && snapPollinationsDuration('minimax/x', 13) === 15 && snapPollinationsDuration('google/veo', 6) === 6, 'pollinations 取档：minimax ≤7→5/8–12→10/≥13→15，其余四舍五入透传')
+      check(snapPollinationsDuration('minimax/minimax-h3', 7) === 5 && snapPollinationsDuration('minimax/minimax-h3', 12) === 5, 'pollinations 取档：h3 只有 5s 一档，任何输入都收敛到 5（不拉伸）')
+      check(snapPollinationsDuration('minimax/minimax-h3-max', 7) === 5 && snapPollinationsDuration('minimax/minimax-h3-max', 8) === 10 && snapPollinationsDuration('minimax/minimax-h3-max', 13) === 15, 'pollinations 取档：h3-max 就近取 5/10/15（7→5、8→10、13→15）')
+      check(snapPollinationsDuration('google/veo-3.1-fast', 7) === 6 && snapPollinationsDuration('google/veo-3.1-fast', 5) === 4 && snapPollinationsDuration('google/veo-3.1-fast', 20) === 8, 'pollinations 取档：veo-3.1-fast 档 4/6/8，等距取较短档、超界收敛到末档')
+      check(snapPollinationsDuration('google/veo', 6.4) === 6, 'pollinations 取档：未登记档位的模型仍按四舍五入透传（不臆测档位）')
     },
   }
 

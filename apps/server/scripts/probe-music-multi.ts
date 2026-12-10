@@ -98,10 +98,16 @@ await runSections({
       check(sDiff.authorization !== s1.authorization, '火山签名对 SK 敏感（篡改即不同）')
 
       // —— 火山请求体与状态机 ——
+      // action 是官方完整 Action 名（后付费默认带 ForTime 后缀，extra.prepaid=true 切预付费档），
+      // 调用方不得再自行拼后缀——拼了就发出官方不存在的 GenBGMForTimeForTime。
       const v1 = kit.buildVolcMusicBody('', { prompt: '咖啡馆背景音乐' })
-      check(v1.action === 'GenBGM' && v1.body.Text === '咖啡馆背景音乐' && v1.body.Version === 'v5.0', '火山纯音乐体：GenBGM 族 + Text + 默认 v5.0')
+      check(v1.action === 'GenBGMForTime' && v1.body.Text === '咖啡馆背景音乐' && v1.body.Version === 'v5.0', '火山纯音乐体：后付费全名 GenBGMForTime + Text + 默认 v5.0')
+      const v1Pre = kit.buildVolcMusicBody('', { prompt: 'p' }, { prepaid: true })
+      check(v1Pre.action === 'GenBGM', '火山纯音乐体：extra.prepaid=true 切预付费全名 GenBGM（基名不再由调用方拼后缀）')
       const v2 = kit.buildVolcMusicBody('v4.3', { prompt: 'p', lyrics: '歌词', instrumental: false })
-      check(v2.action === 'GenSong' && v2.body.Lyrics === '歌词' && v2.body.ModelVersion === 'v4.3' && v2.body.VodFormat === 'mp3', '火山歌曲体：GenSong 族 lyrics 形态 + ModelVersion 透传')
+      check(v2.action === 'GenSongForTime' && v2.body.Lyrics === '歌词' && v2.body.ModelVersion === 'v4.3' && v2.body.VodFormat === 'mp3', '火山歌曲体：后付费全名 GenSongForTime + lyrics 形态 + ModelVersion 透传')
+      const v2Pre = kit.buildVolcMusicBody('v4.3', { prompt: 'p', lyrics: '歌词', instrumental: false }, { prepaid: true })
+      check(v2Pre.action === 'GenSongV4', '火山歌曲体：extra.prepaid=true 切预付费全名 GenSongV4')
       const v3 = kit.buildVolcMusicBody('', { prompt: 'p' }, { duration_seconds: 60.4 })
       check(v3.body.Duration === 60, '火山时长取整下发（60.4→60）')
       const v4 = kit.buildVolcMusicBody('', { prompt: 'p' }, { duration_seconds: 200 })

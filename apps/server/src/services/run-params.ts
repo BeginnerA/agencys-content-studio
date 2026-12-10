@@ -16,8 +16,8 @@ export class RunParamsError extends Error {
   }
 }
 
-/** 可覆盖的参数分组（与 settings 四组对齐） */
-export const PARAM_GROUPS = ['image', 'video', 'audio', 'llm'] as const
+/** 可覆盖的参数分组（与 settings 四组对齐；compliance 为动作开关，不进 settings） */
+export const PARAM_GROUPS = ['image', 'video', 'audio', 'llm', 'compliance'] as const
 export type ParamGroup = (typeof PARAM_GROUPS)[number]
 
 export interface RunParams {
@@ -25,6 +25,8 @@ export interface RunParams {
   video?: Record<string, unknown>
   audio?: Record<string, unknown>
   llm?: Record<string, unknown>
+  /** 合规检查开关覆盖：{ enabled: boolean | null }（null = 清除覆盖，回落品牌设置） */
+  compliance?: Record<string, unknown>
 }
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
@@ -32,6 +34,7 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.m
 type FieldRule =
   | { kind: 'string'; transform?: (s: string) => string; test?: (s: string) => boolean; hint?: string }
   | { kind: 'number'; lo: number; hi: number; int?: boolean }
+  | { kind: 'boolean'; nullable?: boolean }
 
 /** 键白名单（组 → 字段 → 规则）；未知键/非法值一律 400 */
 const RULES: Record<ParamGroup, Record<string, FieldRule>> = {
@@ -64,6 +67,10 @@ const RULES: Record<ParamGroup, Record<string, FieldRule>> = {
     temperature: { kind: 'number', lo: 0, hi: 2 },
     max_tokens: { kind: 'number', lo: 256, hi: 65536, int: true },
   },
+  compliance: {
+    // nullable：null 表示清除 run 覆盖（回落品牌设置），由路由层删除该键
+    enabled: { kind: 'boolean', nullable: true },
+  },
 }
 
 /** 校验结果（route 转 400 用）：错误列表（空 = 合法） */
@@ -71,7 +78,7 @@ export function validateRunParams(raw: unknown): { params: RunParams; errors: st
   const errors: string[] = []
   if (raw === undefined || raw === null) return { params: {}, errors }
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    return { params: {}, errors: ['_params 需为对象（{ image|video|audio|llm: {...} }）'] }
+    return { params: {}, errors: ['_params 需为对象（{ image|video|audio|llm|compliance: {...} }）'] }
   }
   const params: RunParams = {}
   const obj = raw as Record<string, unknown>
@@ -93,8 +100,18 @@ export function validateRunParams(raw: unknown): { params: RunParams; errors: st
         errors.push(`_params.${group}.${key} 不是可覆盖参数（允许：${Object.keys(rules).join('/')}）`)
         continue
       }
-      if (v === undefined || v === null || v === '') continue
-      if (rule.kind === 'string') {
+      if (v === undefined || v === '') continue
+      if (v === null) {
+        if (rule.kind === 'boolean' && rule.nullable) out[key] = null
+        continue
+      }
+      if (rule.kind === 'boolean') {
+        if (typeof v !== 'boolean') {
+          errors.push(`_params.${group}.${key} 需为布尔值`)
+          continue
+        }
+        out[key] = v
+      } else if (rule.kind === 'string') {
         if (typeof v !== 'string' && typeof v !== 'number') {
           errors.push(`_params.${group}.${key} 需为字符串`)
           continue

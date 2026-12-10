@@ -125,8 +125,8 @@ export const assets = sqliteTable(
     stepId: integer('step_id'),
     taskId: integer('task_id'),
     runId: integer('run_id'), // 所属 run（NULL = 非 run 产物；导出包归属查询用）
-    kind: text('kind').notNull(), // image|video|audio|text|archive
-    purpose: text('purpose'), // source|reference_*|sets|script|storyboard|shot_image|final_video|subtitle|thumbnail|export|chapters|events|graph|plan|regex|sfx
+    kind: text('kind').notNull(), // image|video|audio|text|archive|link（link 无本地文件）
+    purpose: text('purpose'), // source|reference_*|sets|script|storyboard|shot_image|final_video|subtitle|thumbnail|export|chapters|events|graph|plan|regex|sfx|link
     name: text('name').notNull(),
     mime: text('mime'),
     ext: text('ext'),

@@ -23,7 +23,7 @@
  * 退出码：0 = 全部断言通过；1 = 有 FAIL。
  */
 import { readdirSync, readFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { isolatedEnv, makeChecker, REPO_ROOT, runSections, type Checker } from './probe-lib'
 import { lexSource } from './lex-source'
 
@@ -357,15 +357,27 @@ async function main(): Promise<void> {
     const scope = vue.effectScope()
     try {
       const exportsObj: { default?: { setup: (props: unknown, ctx: unknown) => any } } = {}
-      new Function('require', 'exports', compiled)((id: string) => {
+      // 面板脚本已上提为同名 composable（≤800 行红线拆分），这里按同一套假依赖把它取回来，
+      // 否则 setup 只剩解构、轮询行为就钉不到实现上。
+      function fakeRequire(id: string): any {
         if (id === 'vue') {
           return { ...vue, onMounted: (fn: () => void) => mounted.push(fn), onBeforeUnmount: (fn: () => void) => disposed.push(fn) }
         }
         if (id.endsWith('.vue')) return { default: {} }
         if (id.endsWith('/api')) return { budgetApi, projectApi }
         if (id.endsWith('/format')) return { fmtCost: (n: number) => `${n}`, fmtTime: () => '' }
+        if (id.endsWith('/use-budget-panel')) {
+          const tsFile = join(dirname(file), 'use-budget-panel.ts')
+          const js = ts.transpileModule(readFileSync(tsFile, 'utf8'), {
+            compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+          }).outputText
+          const local: Record<string, unknown> = {}
+          new Function('require', 'exports', js)(fakeRequire, local)
+          return local
+        }
         throw new Error(`面板意外依赖：${id}`)
-      }, exportsObj)
+      }
+      new Function('require', 'exports', compiled)(fakeRequire, exportsObj)
       ui = scope.run(() => exportsObj.default!.setup({}, { expose: (): void => {} }))
       for (const fn of mounted) fn()
       await sleep(5)

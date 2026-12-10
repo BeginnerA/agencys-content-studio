@@ -1,142 +1,290 @@
 <script setup lang="ts">
 /**
- * 合规词库视图 + 补充建议采纳
- * - 词库只读视图：GET /compliance/rules（source='file' 在位 / 'builtin' 缺失兜底基准地板）
- * - 补充建议（Tier B）：从既有已付费复审结论聚合候选新词（零新 LLM 计费），勾选后一键追加进词库
- * 不猜测/保留人工：建议一律 warn 起步（升 block 属法务判断）；追加只增不覆盖、去重。
+ * 合规面板视图层：词库行级增删改 + 补充建议采纳两块面板的模板与样式。
+ * 状态与写面在 use-compliance-panel.ts（≤800 行红线拆分，行为零变更）。
  */
-import { computed, onMounted, ref } from 'vue'
-import Icon from '../../components/common/Icon.vue'
-import ProvenanceBadge from '../../components/common/ProvenanceBadge.vue'
-import { complianceApi, projectApi } from '../../lib/api'
-import type {
-  ComplianceRulesView,
-  Project,
-  SuggestedRule,
-} from '../../lib/types'
+import { useCompliancePanel } from './use-compliance-panel'
 
-const loading = ref(true)
-const err = ref('')
-const msg = ref('')
-
-const projects = ref<Project[]>([])
-const projectId = ref<number | ''>('')
-
-const view = ref<ComplianceRulesView | null>(null)
-const suggestions = ref<SuggestedRule[]>([])
-const selected = ref<Set<string>>(new Set())
-const loadingSuggest = ref(false)
-const adopting = ref(false)
-
-const catList = computed(() =>
-  view.value
-    ? Object.entries(view.value.byCategory).sort((a, b) => b[1] - a[1])
-    : [],
-)
-
-function keyOf(r: SuggestedRule): string {
-  return `${r.category}\u0000${r.word}`
-}
-
-async function loadRules() {
-  err.value = ''
-  try {
-    view.value = await complianceApi.rules()
-  } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e)
-  }
-}
-
-async function loadSuggest() {
-  loadingSuggest.value = true
-  err.value = ''
-  msg.value = ''
-  selected.value = new Set()
-  try {
-    const r = await complianceApi.suggest(
-      projectId.value === '' ? undefined : (projectId.value as number),
-    )
-    suggestions.value = r.items
-  } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    loadingSuggest.value = false
-  }
-}
-
-function toggle(r: SuggestedRule) {
-  const k = keyOf(r)
-  if (selected.value.has(k)) selected.value.delete(k)
-  else selected.value.add(k)
-}
-
-function toggleAll() {
-  if (selected.value.size === suggestions.value.length)
-    selected.value = new Set()
-  else selected.value = new Set(suggestions.value.map(keyOf))
-}
-
-async function adopt() {
-  const picked = suggestions.value.filter((r) => selected.value.has(keyOf(r)))
-  if (!picked.length) return
-  adopting.value = true
-  err.value = ''
-  msg.value = ''
-  try {
-    const r = await complianceApi.appendRules(
-      picked.map((p) => ({
-        category: p.category,
-        word: p.word,
-        level: p.level,
-      })),
-    )
-    msg.value = `已追加 ${r.added} 条新词进词库（当前词库 ${r.total} 条）`
-    await loadRules()
-    await loadSuggest()
-  } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    adopting.value = false
-  }
-}
-
-onMounted(async () => {
-  loading.value = true
-  try {
-    const [pr] = await Promise.all([projectApi.list(), loadRules()])
-    projects.value = pr.items
-  } finally {
-    loading.value = false
-  }
-})
+const {
+  loading,
+  err,
+  msg,
+  busy,
+  projects,
+  projectId,
+  list,
+  items,
+  suggestions,
+  selected,
+  loadingSuggest,
+  adopting,
+  filters,
+  adding,
+  draft,
+  editingLine,
+  editDraft,
+  catCustom,
+  catList,
+  catOptions,
+  catChoices,
+  filtering,
+  emptyLibrary,
+  LEVELS,
+  LEVEL_FILTERS,
+  NEW_CATEGORY,
+  onQuery,
+  toggleCategory,
+  clearFilters,
+  setLevel,
+  startAdd,
+  saveAdd,
+  startEdit,
+  cancelEdit,
+  onCatPick,
+  saveEdit,
+  removeRow,
+  resetBuiltin,
+  loadSuggest,
+  keyOf,
+  toggle,
+  toggleAll,
+  adopt,
+} = useCompliancePanel()
 </script>
-
 <template>
   <div class="compliance-panel">
     <div v-if="err" class="err-text">{{ err }}</div>
+    <!-- 写操作回执：一次动作一句结论，跟着错误位走，避免用户不确定「保存」到底成没成 -->
+    <div v-if="msg" class="cp-msg ok">{{ msg }}</div>
     <div v-if="loading" class="empty">加载中…</div>
 
     <template v-if="!loading">
-      <!-- 词库视图 -->
+      <!-- 词库维护 -->
       <div class="panel cp-view">
         <div class="cp-header">
           <h3><Icon name="check" :size="15" /> 合规词库</h3>
-          <!-- 统一徽标：仅兜底时提示（用户自有词库非「自动值」，不加噪） -->
-          <ProvenanceBadge
-            v-if="view?.source === 'builtin'"
-            kind="builtin"
-            text="基准词库兜底"
-            title="词库文件缺失，已启用内置《广告法》基准地板兜底（补齐后自动恢复用户词库）"
-          />
+          <div class="cp-tools">
+            <!-- 统一徽标：仅兜底时提示（用户自有词库非「自动值」，不加噪） -->
+            <ProvenanceBadge
+              v-if="list?.source === 'builtin'"
+              kind="builtin"
+              text="基准词库兜底"
+              title="词库文件缺失，当前生效的是内置《广告法》基准地板（新增或恢复出厂后自动切回用户词库）"
+            />
+            <button
+              class="btn primary sm"
+              :disabled="busy || adding"
+              @click="startAdd"
+            >
+              新增规则
+            </button>
+          </div>
         </div>
         <div class="cp-total">
-          共 <strong>{{ view?.total ?? 0 }}</strong> 条规则
+          共 <strong>{{ list?.total ?? 0 }}</strong> 条规则
+          <span v-if="filtering" class="muted">
+            · 当前筛选命中 {{ list?.matched ?? 0 }} 条</span
+          >
+        </div>
+        <div class="cp-tools cp-filter">
+          <input
+            v-model="filters.q"
+            type="search"
+            class="cp-q"
+            placeholder="搜索词 / 类别…"
+            @input="onQuery"
+          />
+          <div class="seg" role="group" aria-label="级别筛选">
+            <button
+              v-for="o in LEVEL_FILTERS"
+              :key="o.value"
+              type="button"
+              :class="[o.tint, { on: filters.level === o.value }]"
+              @click="setLevel(o.value)"
+            >
+              {{ o.label }}
+            </button>
+          </div>
+          <button v-if="filtering" class="btn sm" @click="clearFilters">
+            清除筛选
+          </button>
         </div>
         <div v-if="catList.length" class="cp-cats">
-          <span v-for="[c, n] in catList" :key="c" class="cat">
+          <button
+            v-for="[c, n] in catList"
+            :key="c"
+            class="cat"
+            :class="{ on: filters.category === c }"
+            @click="toggleCategory(c)"
+          >
             {{ c }} <b>{{ n }}</b>
-          </span>
+          </button>
         </div>
+        <div v-if="emptyLibrary" class="cp-warn">
+          <Icon name="alert" :size="13" />
+          <span>词库为空，合规扫描不生效（任何文案都会判为通过）。</span>
+          <button class="btn danger sm" :disabled="busy" @click="resetBuiltin">
+            恢复出厂基准词
+          </button>
+        </div>
+
+        <form v-if="adding" class="cp-add" @submit.prevent="saveAdd">
+          <SearchSelect
+            v-model="draft.category"
+            :options="catOptions"
+            class="cp-add-cat"
+            placeholder="类别（可选已有或新写）"
+            aria-label="类别"
+          />
+          <input
+            v-model="draft.word"
+            class="cp-add-word"
+            placeholder="词或短语"
+            aria-label="词"
+          />
+          <div class="seg" role="group" aria-label="级别">
+            <button
+              v-for="l in LEVELS"
+              :key="l"
+              type="button"
+              :class="['lv-' + l, { on: draft.level === l }]"
+              @click="draft.level = l"
+            >
+              {{ l }}
+            </button>
+          </div>
+          <input
+            v-model.number="draft.maxCount"
+            class="cp-quota"
+            type="number"
+            min="0"
+            step="1"
+            aria-label="允许次数"
+            title="放行配额：出现 ≤ 该次数不算违规；0 = 出现一次即命中"
+          />
+          <button
+            type="submit"
+            class="btn primary sm"
+            :disabled="busy || !draft.word.trim()"
+          >
+            保存
+          </button>
+          <button type="button" class="btn sm" @click="adding = false">
+            取消
+          </button>
+        </form>
+        <div v-if="items.length" class="cp-rules-scroll">
+          <table class="tbl cp-rules">
+            <thead>
+              <tr>
+                <th>类别</th>
+                <th>词</th>
+                <th>级别</th>
+                <th class="cp-quota">允许次数</th>
+                <th class="cp-op">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in items" :key="row.lineNo">
+                <template v-if="editingLine === row.lineNo">
+                  <td>
+                    <select
+                      v-if="!catCustom"
+                      v-model="editDraft.category"
+                      class="cp-cat"
+                      aria-label="类别"
+                      @change="onCatPick"
+                    >
+                      <option v-for="c in catChoices" :key="c" :value="c">
+                        {{ c }}
+                      </option>
+                      <option :value="NEW_CATEGORY">＋ 新类别…</option>
+                    </select>
+                    <input
+                      v-else
+                      v-model="editDraft.category"
+                      class="cp-cat"
+                      placeholder="新类别名"
+                      aria-label="新类别"
+                    />
+                  </td>
+                  <td>
+                    <input v-model="editDraft.word" aria-label="词" />
+                  </td>
+                  <td>
+                    <div class="seg" role="group" aria-label="级别">
+                      <button
+                        v-for="l in LEVELS"
+                        :key="l"
+                        type="button"
+                        :class="['lv-' + l, { on: editDraft.level === l }]"
+                        @click="editDraft.level = l"
+                      >
+                        {{ l }}
+                      </button>
+                    </div>
+                  </td>
+                  <td>
+                    <input
+                      v-model.number="editDraft.maxCount"
+                      class="cp-quota"
+                      type="number"
+                      min="0"
+                      step="1"
+                      aria-label="允许次数"
+                    />
+                  </td>
+                  <td class="cp-op">
+                    <button
+                      class="btn primary sm"
+                      :disabled="busy || !editDraft.word.trim()"
+                      @click="saveEdit(row)"
+                    >
+                      保存
+                    </button>
+                    <button class="btn sm" @click="cancelEdit">取消</button>
+                  </td>
+                </template>
+                <template v-else>
+                  <td class="muted">{{ row.category }}</td>
+                  <td>
+                    <strong>{{ row.word }}</strong>
+                  </td>
+                  <td>
+                    <span class="lv" :class="row.level">{{ row.level }}</span>
+                  </td>
+                  <td class="mono cp-quota">{{ row.maxCount }}</td>
+                  <td class="cp-op">
+                    <template v-if="row.editable">
+                      <button
+                        class="btn sm"
+                        :disabled="busy || adding"
+                        @click="startEdit(row)"
+                      >
+                        编辑
+                      </button>
+                      <button
+                        class="btn sm danger"
+                        :disabled="busy"
+                        @click="removeRow(row)"
+                      >
+                        删除
+                      </button>
+                    </template>
+                    <span
+                      v-else
+                      class="muted sm"
+                      title="词库文件缺失，当前生效的是代码内置基准地板"
+                    >
+                      内置地板 · 不可按行改删
+                    </span>
+                  </td>
+                </template>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else-if="filtering" class="empty sm">没有匹配的规则。</div>
       </div>
 
       <!-- 补充建议 -->
@@ -169,7 +317,8 @@ onMounted(async () => {
         </div>
         <p class="muted sm">
           从既有合规复审结论中聚合高频风险词（零新计费）。建议一律 warn
-          起步，是否升级为 block 属法务人工判断。
+          起步，是否升级为 block
+          属法务人工判断——采纳后可在上方词库表里改级别与放行配额。
         </p>
 
         <div v-if="suggestions.length" class="cp-sg-actions">
@@ -178,14 +327,13 @@ onMounted(async () => {
           </button>
           <button
             class="btn sm primary"
-            :disabled="adopting || !selected.size"
+            :disabled="adopting || busy || !selected.size"
             @click="adopt"
           >
             {{ adopting ? '追加中…' : `采纳选中 ${selected.size} 条` }}
           </button>
         </div>
-
-        <table v-if="suggestions.length" class="tbl">
+        <table v-if="suggestions.length" class="tbl cp-sg">
           <thead>
             <tr>
               <th style="width: 34px"></th>
@@ -222,13 +370,10 @@ onMounted(async () => {
         >
           暂无可聚合的新词建议（需先有合规复审产物）。点击「生成建议」聚合。
         </div>
-
-        <div v-if="msg" class="cp-msg ok">{{ msg }}</div>
       </div>
     </template>
   </div>
 </template>
-
 <style scoped>
 .compliance-panel {
   display: flex;
@@ -274,8 +419,15 @@ onMounted(async () => {
   background: var(--code-bg);
   border: 1px solid var(--border);
   color: var(--text-2);
+  cursor: pointer;
 }
 .cat b {
+  color: var(--text);
+}
+/* 类别 chip 即筛选器：选中态与清除筛选入口同色，一眼看出当前过滤条件 */
+.cat.on {
+  border-color: var(--accent);
+  background: var(--accent-weak);
   color: var(--text);
 }
 .cp-tools {
@@ -292,13 +444,148 @@ onMounted(async () => {
   color: var(--text);
   font-size: 12px;
 }
+.cp-filter {
+  margin-bottom: 8px;
+}
+/* 全局 input 是 width:100%，在工具条里会跟着弹性铺满整行，这里定宽与分段按钮组等高 */
+.cp-q {
+  flex: 0 0 260px;
+  width: 260px;
+  font-size: 12px;
+}
+/* 级别枚举用分段按钮（统计看板各面板同形），选中态走语义色与表内徽标呼应 */
+.seg {
+  display: inline-flex;
+  gap: 3px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 3px;
+}
+.seg button {
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font-size: 12px;
+  padding: 4px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    box-shadow 0.15s;
+}
+.seg button:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.seg button.on {
+  background: var(--accent-weak);
+  color: #a5b4fc;
+  box-shadow: inset 0 0 0 1px rgb(99 102 241 / 45%);
+}
+.seg button.on.lv-block {
+  background: var(--bad-weak);
+  color: var(--bad);
+  box-shadow: inset 0 0 0 1px var(--bad);
+}
+.seg button.on.lv-warn {
+  background: var(--warn-weak);
+  color: var(--warn);
+  box-shadow: inset 0 0 0 1px var(--warn);
+}
+/* 面板内录入控件同高：原生 select 与数字框的自然高度即 34，字号收窄的输入框和分段按钮组补齐 */
+.cp-q,
+.seg,
+.cp-rules td input {
+  height: 34px;
+}
+.cp-warn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--bad);
+  background: var(--bad-weak);
+  color: var(--bad);
+  font-size: 12px;
+}
+.cp-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  background: var(--code-bg);
+}
+.cp-add-cat {
+  width: 168px;
+}
+.cp-add-word {
+  flex: 1 1 150px;
+  min-width: 130px;
+}
+.cp-quota {
+  width: 74px;
+}
+.lv {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+}
+.lv.block {
+  color: var(--bad);
+  background: var(--bad-weak);
+}
+.lv.warn {
+  color: var(--warn);
+  background: var(--warn-weak);
+}
+.cp-op {
+  white-space: nowrap;
+}
+/* 操作列保持表格单元语义：改成 flex 会让 td 退出表格布局，按钮就不再随行居中了 */
+td.cp-op .btn + .btn {
+  margin-left: 6px;
+}
+.cp-rules td {
+  font-size: 12px;
+  /* 行内控件高度不一（下拉 / 数字框 / 按钮），顶端对齐会让按钮看着偏上 */
+  vertical-align: middle;
+}
+/* 词库可达数百条：卡片内滚动而不是把整页拉长（页面滚动真源仍是布局的 .main） */
+.cp-rules-scroll {
+  max-height: 360px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+/* 表头吸顶：滚动时列名与「操作」列保持可见；border-collapse 下吸顶边框会消失，改用内阴影补分隔线 */
+.cp-rules-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+/* 编辑行的控件铺满单元格：只留一个 40px 小框会让人以为该行不可编辑 */
+.cp-rules td input:not([type='number']),
+.cp-cat {
+  width: 100%;
+  max-width: 190px;
+  font-size: 12px;
+}
 .cp-sg-actions {
   display: flex;
   gap: 8px;
   margin-bottom: 10px;
 }
 .cp-msg.ok {
-  margin-top: 10px;
   font-size: 12px;
   color: var(--ok, #16a34a);
 }
@@ -306,7 +593,8 @@ onMounted(async () => {
   color: var(--bad);
   font-size: 12px;
 }
-.tbl td {
+/* 建议行的「依据」会折成多行，顶端对齐才不挤散前面的短列 */
+.cp-sg td {
   vertical-align: top;
 }
 </style>

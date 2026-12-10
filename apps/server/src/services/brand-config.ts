@@ -52,16 +52,18 @@ export interface SubtitleStyleConfig {
 
 /** 合规标识配置（三层同构；字段级浅合并） */
 export interface ComplianceConfig {
-  enabled?: boolean // 缺省 true（决策：默认开）；仅显式 false 关闭
+  enabled?: boolean // 角标开关：缺省 true；仅显式 false 关闭
+  check_enabled?: boolean // 内容合规检查（词库扫描与拦截）开关：缺省 true；仅显式 false 关闭
   text?: string // 角标文案（缺省 'AI生成'；截断 24）
   position?: WatermarkPosition // 缺省 'br'
   margin_px?: number // clamp 0–200（缺省 24）
   producer?: string // 创作主体名（隐式 ContentProducer；缺省 '个人创作者'；截断 60）
 }
 
-/** 合规参数解析结果（缺省值已应用；enabled 恒为布尔） */
+/** 合规参数解析结果（缺省值已应用；enabled / checkEnabled 恒为布尔） */
 export interface ResolvedCompliance {
   enabled: boolean
+  checkEnabled: boolean
   text: string
   position: WatermarkPosition
   margin_px: number
@@ -148,10 +150,11 @@ export function sanitizeWatermark(cfg: WatermarkConfig | undefined): ResolvedWat
 
 export const COMPLIANCE_TEXT_DEFAULT = 'AI生成'
 
-/** 合规配置清洗：enabled 缺省即开（仅显式 false 关）；文案/位置/边距/主体缺省值应用；纯函数探针直测 */
+/** 合规配置清洗：enabled / check_enabled 缺省即开（仅显式 false 关）；文案/位置/边距/主体缺省值应用；纯函数探针直测 */
 export function sanitizeCompliance(cfg: ComplianceConfig | undefined): ResolvedCompliance {
   return {
     enabled: !cfg || cfg.enabled !== false,
+    checkEnabled: !cfg || cfg.check_enabled !== false,
     text: cfg && typeof cfg.text === 'string' && cfg.text.trim() ? cfg.text.trim().slice(0, 24) : COMPLIANCE_TEXT_DEFAULT,
     position: cfg && WATERMARK_POSITIONS.includes(cfg.position as WatermarkPosition) ? (cfg.position as WatermarkPosition) : 'br',
     margin_px: cfg && typeof cfg.margin_px === 'number' && Number.isFinite(cfg.margin_px) ? Math.round(clamp(cfg.margin_px, 0, 200)) : 24,
@@ -185,6 +188,7 @@ export function normalizeMaterialSlot(slot: BrandMaterialSlot): BrandMaterialSlo
 export function normalizeCompliancePatch(cfg: ComplianceConfig): ComplianceConfig {
   const out: ComplianceConfig = {}
   if (typeof cfg.enabled === 'boolean') out.enabled = cfg.enabled
+  if (typeof cfg.check_enabled === 'boolean') out.check_enabled = cfg.check_enabled
   if (typeof cfg.text === 'string' && cfg.text.trim()) out.text = cfg.text.trim().slice(0, 24)
   if (WATERMARK_POSITIONS.includes(cfg.position as WatermarkPosition)) out.position = cfg.position
   if (typeof cfg.margin_px === 'number' && Number.isFinite(cfg.margin_px)) out.margin_px = Math.round(clamp(cfg.margin_px, 0, 200))

@@ -17,9 +17,12 @@ import { resolveApiKey } from './secrets'
 // 联网对话（厂商原生 web search）：宿主唯一引入口，业务层不直接依赖 kit
 export {
   chatCompleteWithSearch,
+  webSearchCapabilities,
+  listWebSearchCapabilities,
   type WebSearchVendor,
   type WebSearchCitation,
   type WebSearchChatResult,
+  type WebSearchCapability,
 } from '@agencys/ai-provider-kit'
 
 const log = createLogger('llm')
@@ -42,12 +45,16 @@ export async function providerDefaultUrl(providerKey: string): Promise<string> {
   return rows[0]?.url?.trim() ?? ''
 }
 
-/** 解析 llm 端点：api_configs（is_default 优先）→ env 兜底；密钥优先从 credential 解析 */
-export async function resolveLlmEndpoint(): Promise<LlmEndpoint> {
+/** 解析 llm 端点：api_configs（is_default 优先）→ env 兜底；密钥优先从 credential 解析。
+ *  selector.providerKey 指定实例（如只有 deepseek-flash 才支持联网工具、或检索走另一家供应商）。 */
+export async function resolveLlmEndpoint(selector?: { providerKey?: string }): Promise<LlmEndpoint> {
+  const where = selector?.providerKey
+    ? and(eq(apiConfigs.serviceType, 'llm'), eq(apiConfigs.isActive, 1), eq(apiConfigs.providerKey, selector.providerKey))
+    : and(eq(apiConfigs.serviceType, 'llm'), eq(apiConfigs.isActive, 1))
   const rows = await db
     .select()
     .from(apiConfigs)
-    .where(and(eq(apiConfigs.serviceType, 'llm'), eq(apiConfigs.isActive, 1)))
+    .where(where)
     .orderBy(desc(apiConfigs.isDefault), asc(apiConfigs.priority))
     .limit(1)
   const cfg = rows[0]
@@ -70,6 +77,16 @@ export async function resolveLlmEndpoint(): Promise<LlmEndpoint> {
     if (!apiKey) apiKey = resolveApiKey(cfg.apiKeyRef)
     const baseUrl = (cfg.baseUrl?.trim() || credBaseUrl || (await providerDefaultUrl(cfg.providerKey))).replace(/\/+$/, '')
     return { baseUrl, apiKey, model: cfg.model ?? env.llm.model, providerKey: cfg.providerKey }
+  }
+  if (selector?.providerKey) {
+    const avail = await db
+      .select({ key: apiConfigs.providerKey })
+      .from(apiConfigs)
+      .where(and(eq(apiConfigs.serviceType, 'llm'), eq(apiConfigs.isActive, 1)))
+    const keys = [...new Set(avail.map((r) => r.key))]
+    throw new Error(
+      `指定的 LLM 实例「${selector.providerKey}」不存在或未启用（可用：${keys.join(' / ') || '无'}）`,
+    )
   }
   return {
     baseUrl: env.llm.baseUrl.replace(/\/+$/, ''),

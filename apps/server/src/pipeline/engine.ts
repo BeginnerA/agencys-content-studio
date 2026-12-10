@@ -465,9 +465,13 @@ class PipelineEngine {
   }
 
   /** 步骤置 skipped（落库 + 事件；output 记原因痕迹） */
-  private async markStepSkipped(step: PipelineStep, reason: 'upstream_skipped' | 'when_condition'): Promise<void> {
+  private async markStepSkipped(
+    step: PipelineStep,
+    reason: 'upstream_skipped' | 'when_condition' | 'action_skip',
+    note?: string,
+  ): Promise<void> {
     const t = now()
-    const output: StepOutputDoc = { asset_ids: [], skipped: { reason, at: t } }
+    const output: StepOutputDoc = { asset_ids: [], skipped: { reason, ...(note ? { note } : {}), at: t } }
     await db
       .update(pipelineSteps)
       .set({ status: 'skipped', output: JSON.stringify(output), completedAt: t, updatedAt: t })
@@ -549,6 +553,13 @@ class PipelineEngine {
       // 动作执行期间可能收到取消（cancelRun 已置 run/steps 为 cancelled）：动作不可中断，
       // 但完成后不得盲写 succeeded/waiting_input 覆盖终态——否则 run 卡死非终态、批次不收敛
       if ((await this.requireRun(run.id)).status === 'cancelled') throw new RunCancelledError()
+
+      // 动作内部判定跳过（如治理门槛被关闭）：不写 succeeded，按 skipped 落库并继续调度
+      if (result.skipped) {
+        await this.markStepSkipped(step, 'action_skip', result.skipped.reason)
+        ctx.log(`步骤由动作判定跳过：${result.skipped.reason}`)
+        return 'skipped'
+      }
 
       ctx.log(`步骤完成，产物资产 ${result.assetIds.length} 个`)
 

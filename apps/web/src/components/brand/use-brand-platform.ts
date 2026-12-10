@@ -33,6 +33,7 @@ export function useBrandPlatform(deps: {
     introEnabled,
     outroEnabled,
     complianceEnabled,
+    complianceCheckEnabled,
     subOn,
     subPersisted,
     collectSub,
@@ -129,22 +130,27 @@ export function useBrandPlatform(deps: {
     )
   }
 
-  /** platform 合规角标保存 */
+  /** platform 合规设置保存（角标 + 内容合规检查；缺省开，仅显式关闭才写 false） */
   function savePlatformCompliance() {
     void wrap(
       async () => {
         const next = JSON.parse(
           JSON.stringify(platformBrand.value),
         ) as BrandConfig
-        if (complianceEnabled.value) {
-          delete next.compliance // 缺省 = 开，不写该键
-        } else {
-          next.compliance = { enabled: false }
-        }
+        const cur =
+          next.compliance && typeof next.compliance === 'object'
+            ? { ...next.compliance }
+            : {}
+        if (complianceEnabled.value) delete cur.enabled
+        else cur.enabled = false
+        if (complianceCheckEnabled.value) delete cur.check_enabled
+        else cur.check_enabled = false
+        if (Object.keys(cur).length) next.compliance = cur
+        else delete next.compliance
         await settingsApi.put('brand', next)
         platformBrand.value = next
       },
-      `合规角标已${complianceEnabled.value ? '启用' : '关闭'}（重新合成后生效）`,
+      `合规设置已保存（角标${complianceEnabled.value ? '启用' : '关闭'} · 检查${complianceCheckEnabled.value ? '启用' : '关闭'}）`,
     )
   }
 

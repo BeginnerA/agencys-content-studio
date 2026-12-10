@@ -17,8 +17,8 @@ export interface StepOutputDoc {
     shots?: string[]
     at: number
   }
-  /** 跳过痕迹：user_skip=免审放行（产物保留）/ upstream_skipped=依赖全跳过 / when_condition=条件不满足 */
-  skipped?: { reason: 'user_skip' | 'upstream_skipped' | 'when_condition'; note?: string; at: number }
+  /** 跳过痕迹：user_skip=免审放行（产物保留）/ upstream_skipped=依赖全跳过 / when_condition=条件不满足 / action_skip=动作内部判定不执行 */
+  skipped?: { reason: 'user_skip' | 'upstream_skipped' | 'when_condition' | 'action_skip'; note?: string; at: number }
 }
 
 export interface RejectGateOptions {

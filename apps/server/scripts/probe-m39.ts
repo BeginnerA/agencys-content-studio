@@ -63,7 +63,7 @@ async function main(): Promise<void> {
 
     // Pollinations 网关：qwen 系实测枚举；elevenlabs/kokoro 未核实 → text 无假默认（不注入 alloy 致运行时 400）
     const polQwen = voiceField('pollinations_audio', 'qwen/qwen3-tts-flash')
-    check(!!polQwen && polQwen.type === 'select' && (polQwen.options ?? []).some((o) => o.value === 'Cherry') && polQwen.default === 'alloy', 'pollinations qwen/：实测枚举（alloy/Cherry/echo/nova）+ 默认 alloy')
+    check(!!polQwen && polQwen.type === 'select' && (polQwen.options ?? []).some((o) => o.value === 'longanhuan_v3.6') && !(polQwen.options ?? []).some((o) => o.value === 'Cherry') && polQwen.default === 'longanhuan_v3.6', 'pollinations qwen/：候选取自网关模型目录 voices 的 CosyVoice 音色、默认 longanhuan_v3.6（Cherry 不在该目录内，不混入）')
     const polElv = voiceField('pollinations_audio', 'elevenlabs/eleven-flash-v2.5')
     check(!!polElv && polElv.type === 'text' && polElv.default === undefined, 'pollinations elevenlabs/：text 且无默认（枚举未核实，不猜 alloy 假默认）')
 

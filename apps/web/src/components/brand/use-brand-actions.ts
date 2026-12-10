@@ -75,6 +75,7 @@ export function useBrandActions(ctx: {
     introEnabled,
     outroEnabled,
     complianceEnabled,
+    complianceCheckEnabled,
   } = form
   const { refreshProjectAssets } = assets
   const { loadPlatform, applyPlatformBrand } = platform
@@ -233,7 +234,7 @@ export function useBrandActions(ctx: {
     )
   }
 
-  /** project 合规角标保存 */
+  /** project 合规设置保存（角标 + 内容合规检查；缺省开，仅显式关闭才写 false） */
   function saveProjectCompliance() {
     void wrap(
       async () => {
@@ -241,17 +242,22 @@ export function useBrandActions(ctx: {
         const next = JSON.parse(
           JSON.stringify(projectBrand.value),
         ) as BrandConfig
-        if (complianceEnabled.value) {
-          delete next.compliance // 缺省 = 开
-        } else {
-          next.compliance = { enabled: false }
-        }
+        const cur =
+          next.compliance && typeof next.compliance === 'object'
+            ? { ...next.compliance }
+            : {}
+        if (complianceEnabled.value) delete cur.enabled
+        else cur.enabled = false
+        if (complianceCheckEnabled.value) delete cur.check_enabled
+        else cur.check_enabled = false
+        if (Object.keys(cur).length) next.compliance = cur
+        else delete next.compliance
         const settings = { ...projectSettings.value, brand: next }
         await projectApi.update(pid, { settings })
         projectSettings.value = settings
         projectBrand.value = next
       },
-      `项目合规角标已${complianceEnabled.value ? '启用' : '关闭'}（重新合成后生效）`,
+      `项目合规设置已保存（角标${complianceEnabled.value ? '启用' : '关闭'} · 检查${complianceCheckEnabled.value ? '启用' : '关闭'}）`,
     )
   }
 

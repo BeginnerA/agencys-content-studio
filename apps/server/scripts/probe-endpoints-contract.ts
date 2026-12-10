@@ -39,12 +39,12 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 无探针引用端点余量基线（改动端点面或补覆盖后需同步此值；本探针自身请求也计入覆盖）。
  * 补覆盖后此值应下降；新增端点未带探针则上升并判红。
  */
-const GAP_BASELINE = 127
+const GAP_BASELINE = 124
 /**
  * 声明面总数基线：covered + gap === total 在扫描面漏项时仍能自洽（两侧同时少计），
  * 故总数另钉一条，路由文件读不到或声明形态变化都会判红。
  */
-const DECLARED_BASELINE = 331
+const DECLARED_BASELINE = 335
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const
 
