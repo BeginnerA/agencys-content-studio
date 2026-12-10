@@ -2,8 +2,9 @@
  * 模板配置字典：把 YAML 模板字段翻译成普通使用者能看懂的说明。
  * 纯展示层数据（不参与引擎执行），供「字段速查」弹层与说明书视图消费。
  * ACTION_TEXT/ACTION_DESC 的键集与 server `apps/server/src/pipeline/loader.ts` 的
- * KNOWN_ACTIONS、KIND_TEXT 的键集与同文件 inputs kind 合法集，由
- * `apps/server/scripts/probe-web-logic.ts` 的「模板字典对账」节逐位比对，
+ * KNOWN_ACTIONS、KIND_TEXT 的键集与同文件 inputs kind 合法集、「启动表单 inputs」组的
+ * 条目名与 `apps/server/src/pipeline/types.ts` 的 TemplateInputDef 字段名，由
+ * `apps/server/scripts/web-dict-audit.ts`（probe-web-logic 的「字典」分节）逐位比对，
  * 任一侧增删而未同步另一侧即判红（不再依赖手工提醒）。
  */
 
@@ -220,11 +221,21 @@ export const HELP_GROUPS: HelpGroup[] = [
         desc: '默认值，类型须与 kind 一致（multi_select 默认值为数组，需均在 options 内；date 需为合法日期；可选）',
         example: '抖音',
       },
+      {
+        name: 'visible_when',
+        desc: '条件显隐：表达式为假的字段在启动表单里直接隐藏，不参与必填与类型校验，切模式后残留的旧值也会在启动前被剔除。写法同「条件表达式」，但只能引用 input.*（引用步骤产物条数会报错）',
+        example: 'input.data_mode == auto',
+      },
+      {
+        name: 'auto',
+        desc: '使用者留空时启动自动取值（手填值优先）：date_compact = 优先取「发布日期」输入转成的紧凑数字（2026-12-09 → 20261209），没有则取当天；timestamp = 当前秒级时间戳。多用于期号与产物文件名',
+        example: 'auto: date_compact',
+      },
     ],
   },
   {
     title: '默认参数 defaults',
-    note: '只有 llm / image / audio / video 四个槽；预设供应商 / 模型 / 音色 / 尺寸等，项目设置与运行表单的「本集参数覆盖」可以覆盖它。',
+    note: '生成参数走 llm / image / audio / video 四个槽（另有 continuity 一个上限项）；预设供应商 / 模型 / 音色 / 尺寸等，项目设置与运行表单的「本集参数覆盖」可以覆盖它。',
     items: [
       {
         name: 'llm',
@@ -245,6 +256,11 @@ export const HELP_GROUPS: HelpGroup[] = [
         name: 'video',
         desc: '视频生成的默认供应商等',
         example: 'provider: volcengine_video',
+      },
+      {
+        name: 'continuity',
+        desc: '仅承接连续性的目标模板读取：max_render_chars 下调本模板提示词的渲染字数上限，只能低于系统硬上限 24000（写大了按硬上限收）',
+        example: 'max_render_chars: 12000',
       },
     ],
   },
@@ -369,8 +385,8 @@ export const HELP_GROUPS: HelpGroup[] = [
     ],
   },
   {
-    title: '条件表达式（when / when_any / gate.when 的写法）',
-    note: '只支持下面几种写法；写错形态模板加载即报错，不会静默当成真。数组形式的 when = 且关系，when_any = 或关系。',
+    title: '条件表达式（when / when_any / gate.when / visible_when 的写法）',
+    note: '步骤条件与输入项显隐共用这一套写法。只支持下面几种形式；写错形态模板加载即报错，不会静默当成真。数组形式的 when = 且关系，when_any = 或关系；输入项的 visible_when 只认 input.* 引用。',
     items: [
       {
         name: 'input.<key> exists',

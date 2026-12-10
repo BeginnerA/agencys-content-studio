@@ -2,13 +2,14 @@
  * 模板速查字典的回归判据（由 probe-web-logic 的「字典」分节调用，本身不是探针）。
  *
  * 要拦的两类改坏：
- * 1. 字典与服务端契约漂移——loader 加了动作或输入类型而字典没跟上时，页面照旧渲染、
- *    没有任何报错，只有使用者照字典写完模板后被加载器一句「未注册」挡回来；
- *    反向多出来的动作名同样判红（说明服务端删了动作而说明还留着）。
+ * 1. 字典与服务端契约漂移——loader 加了动作、输入类型，或类型契约加了输入项字段而字典没跟上时，
+ *    页面照旧渲染、没有任何报错：动作/类型漏配的使用者会被加载器一句「未注册」挡回来，
+ *    输入项字段漏配的使用者则根本不知道有这项能力（速查表搜不到条目）。
+ *    反向多出来的名字同样判红（说明服务端删了契约而说明还留着）。
  * 2. 弹层搜索筛选的判据被改宽或改窄——多关键词退化成并集、只命中分组标题时整组不放行、
  *    零命中仍把空分组渲染出来，这些在页面上都只表现为「搜不到」，人工回归难以稳定复现。
  *
- * 契约清单取自 loader 源码文本而不是 import 模块：本分节所在探针不起服务端运行时，
+ * 契约清单取自 loader / types 源码文本而不是 import 模块：本分节所在探针不起服务端运行时，
  * loader 连带 db 引用，导入就要拉数据库夹具。判据面走 lexSource 的代码视图，
  * 加载器注释里举例写的动作名不会被当成契约。
  */
@@ -54,6 +55,18 @@ export function serverTemplateContract(): { actions: string[]; kinds: string[] }
   return { actions: quoted(actionsBlock), kinds: quoted(kindsBlock) }
 }
 
+/**
+ * 从类型契约源码取「启动表单 inputs 列表项」的字段名清单。
+ * 只认 `export interface TemplateInputDef { … }` 块内行首的 `name:` / `name?:`；
+ * 文档串在代码视图里已被原位抹成空格，注释里出现的字段名不会被当成契约。
+ */
+export function serverInputFieldNames(): string[] {
+  const src = readFileSync(join(REPO_ROOT, 'apps/server/src/pipeline/types.ts'), 'utf8')
+  const code = lexSource(src).code
+  const body = /export interface TemplateInputDef \{([\s\S]*?)\n\}/.exec(code)?.[1] ?? ''
+  return [...body.matchAll(/^ {2}([A-Za-z_]\w*)\??:/gm)].map((m) => m[1]!)
+}
+
 /** 一条说明可被搜到的文本面（须与字典里的筛选判据一致） */
 function dictItemText(it: DictItem): string {
   return `${it.name} ${it.desc} ${it.example ?? ''}`.toLowerCase()
@@ -86,6 +99,21 @@ export function makeDictSection(check: Checker['check'], loadWebModule: WebModul
     check(
       missingKinds.length === 0 && extraKinds.length === 0,
       `速查表输入类型集与加载器 kind 合法集相等（字典缺：${missingKinds.join('/') || '无'}；字典多：${extraKinds.join('/') || '无'}）`,
+    )
+
+    /* 输入项字段对账：速查表「启动表单 inputs」组 = TemplateInputDef 的字段名集合 */
+    const inputFields = serverInputFieldNames()
+    const inputGroup = mod.HELP_GROUPS.find((g) => g.title.startsWith('启动表单 inputs'))
+    check(
+      inputFields.length >= 5 && !!inputGroup,
+      `从类型契约取到输入项字段清单（${inputFields.length} 个），且速查表存在「启动表单 inputs」分组`,
+    )
+    const dictInputNames = inputGroup?.items.map((i) => i.name) ?? []
+    const missingFields = inputFields.filter((f) => !dictInputNames.includes(f))
+    const extraFields = dictInputNames.filter((f) => !inputFields.includes(f))
+    check(
+      inputFields.length >= 5 && missingFields.length === 0 && extraFields.length === 0,
+      `速查表输入项字段集与 TemplateInputDef 字段集相等（字典缺：${missingFields.join('/') || '无'}；字典多：${extraFields.join('/') || '无'}）`,
     )
 
     /* 字典形状：说明不得拿中文名顶替，标题与字段名不得撞车 */
