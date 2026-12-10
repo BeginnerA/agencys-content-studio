@@ -59,6 +59,8 @@
 | `aliyun_wan_video` | — | ✅ base64（官方 base64 首帧） |
 | `pollinations_video` | — | ❌ none（GET 查询串不适合 data URI） |
 
+> 2026-12 注记（kit v1.1.0）：上表为 M6 当时口径。图像侧能力现改为「传输层上限 × 型号级目录事实」两层合成——`pollinations_image` 上限为 base64（网关对 61/92 个图像型号开放 `/v1/images/edits`），型号是否真收图由 kit 目录快照逐型号收窄；宿主读取点见 `apps/server/src/services/image-caps.ts`。
+
 验证：`pnpm --filter @acs/server probe:m6`（五 section：asset-ref / capability / match / degrade / contract，零网络零计费）。
 
 ## M7 能力速览（镜头级轻工作台 + 选镜拼接）

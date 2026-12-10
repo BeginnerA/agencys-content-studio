@@ -1,16 +1,28 @@
 /**
  * 宿主侧图像模型参考图能力表。
- * supportsRefs 基础值来自 kit adapter.referenceImages（'none'|'base64'，kit 为外部依赖不可改）；
- * maxRefs/负向通道为宿主登记策略：登记表保守起步为空 → 全部走缺省 4，
+ * 能力分两层：kit 适配器的 referenceImages 只是传输层上限（该协议线有没有参考图通道），
+ * 型号是否真的接收参考图由 kit 的型号级目录收窄（resolveImageModelCaps，按 baseUrl 网关主机生效；
+ * 网关别名迁移成 openai_image 后主机名仍在端点里，型号事实不随实例键名丢失）。
+ * 合成结果 unknown（通道存在、型号未核实）按通道尝试、由供应商显式拒绝，不静默丢图。
+ * maxRefs/负向通道为宿主登记策略：型号码未给上限时落保守缺省 4，
  * 真实供应商上限按官方文档校准后逐条登记（探针只断言缺省与登记行为，不锁死供应商数值）。
  */
-import { getImageAdapter, resolveEndpoint } from '../adapters/provider'
+import {
+  effectiveImageRefCap,
+  getImageAdapter,
+  resolveEndpoint,
+  resolveImageModelCaps,
+  type EndpointPin,
+  type ImageModelCaps,
+} from '../adapters/provider'
 import { sanitizeErrorNote } from './error-note'
 
 export interface ImageCaps {
-  /** 该模型能否实际接收参考图（kit 能力判定，绝不抛穿）；解析失败按不支持处理，失败原因另记入 notes 留痕 */
+  /** 两层合成后的能力：none=已证伪/传输层无通道；base64=型号已核实收图；unknown=未核实（按通道尝试） */
+  refStatus: 'none' | 'base64' | 'unknown'
+  /** 该模型能否实际接收参考图（refStatus !== 'none'，绝不抛穿）；解析失败按不支持处理，失败原因另记入 notes 留痕 */
   supportsRefs: boolean
-  /** 宿主登记/缺省的参考图上限（用于在总量内收紧取用） */
+  /** 参考图上限：型号级目录值优先，缺省落宿主登记策略/保守缺省（用于在总量内收紧取用） */
   maxRefs: number
   /** 是否走 kit extra 负向提示词通道（ComfyUI / Kling） */
   supportsNegativePrompt: boolean
@@ -83,17 +95,27 @@ export function capsResolutionFailure(caps: ImageCaps): string | null {
 }
 
 /**
- * 能力静态判定（纯同步，不触达端点/网络）：命中登记表用登记值，未命中取保守缺省。
+ * 能力静态判定（纯同步，不触达端点/网络）：型号码给了上限用目录值，否则命中登记表用登记值，未命中取保守缺省。
  * 负向通道仅由供应商键是否含白名单项决定。
  * notes 里必须写清负向词的生效通道（记录而非静默）：产品对两种供应商都把「必须剔除：」段注进提示词，
  * 差别只在供应商是否有原生字段可用——谎称已路由到供应商字段会让排查负向词失效时找错地方。
  */
-export function capsForProvider(providerKey?: string, model?: string): { maxRefs: number; supportsNegativePrompt: boolean; notes: string[] } {
+export function capsForProvider(
+  providerKey?: string,
+  model?: string,
+  modelCaps?: ImageModelCaps | null,
+): { maxRefs: number; supportsNegativePrompt: boolean; notes: string[] } {
   const key = (providerKey ?? '').toLowerCase()
   const supportsNegativePrompt = NEGATIVE_PROMPT_PROVIDERS.some((token) => key.includes(token))
   const negativeNote = supportsNegativePrompt
     ? '该供应商有原生负向提示词字段（kit extra 透传白名单），产品当前仍统一走提示词锚点通道下发负向词'
     : '该供应商无原生负向提示词字段，负向词经提示词锚点（必须剔除：）生效，非供应商字段'
+  if (modelCaps) {
+    const note = modelCaps.maxRefs != null
+      ? `型号参考图上限 ${modelCaps.maxRefs} 张：${modelCaps.evidence}`
+      : `型号参考图上限未公布：取宿主保守缺省 ${DEFAULT_MAX_REFS} 张`
+    return { maxRefs: modelCaps.maxRefs ?? DEFAULT_MAX_REFS, supportsNegativePrompt, notes: [note, negativeNote] }
+  }
   const entry = CAP_TABLE.find((e) => e.provider.test(key))
   if (entry) return { maxRefs: entry.maxRefs, supportsNegativePrompt, notes: [entry.note, negativeNote] }
   const label = providerKey ? `未登记模型：${providerKey}${model ? `/${model}` : ''}` : '未登记模型'
@@ -102,31 +124,42 @@ export function capsForProvider(providerKey?: string, model?: string): { maxRefs
 
 /**
  * 解析一次图像出图所用模型的真实参考图能力。
- * supportsRefs 走 kit：端点解析/适配器取值任一异常都降级为不支持（不阻断主线、不抛穿），
+ * 传输层上限走 kit 适配器，型号事实走 kit 目录（按端点 baseUrl 的网关主机生效），两层合成见 effectiveImageRefCap；
+ * 端点解析/适配器取值任一异常都降级为不支持（不阻断主线、不抛穿），
  * 并把清洗过的失败原因作为一条 notes 说明留在结果里（去凭据、限长度，供参数快照与运行日志区分「配置缺失」与「供应商能力不足」）；
- * providerKey 判定优先用入参，缺省回落到解析出的端点供应商键。
+ * providerKey 判定优先用入参，缺省回落到解析出的端点供应商键；pin 用于断点续跑时锁定同一实例（与出图请求共用同一份配置）。
  * model 优先用入参：ai-image 把同一个值原样发给 buildImageRequest，请求侧覆盖值就是本轮真正出图的型号；
  * 端点配置值只在入参缺省时生效。语言能力与快照若跟着端点值走，会在「实例配 flux、模板指定别的型号」时
  * 把闸挂到错误的型号上（既可能误拦中文提示词，也可能漏拦真正只认英文的型号）。
  */
-export async function resolveImageCaps(providerKey?: string, model?: string): Promise<ImageCaps> {
-  let kitCap: 'none' | 'base64' = 'none'
+export async function resolveImageCaps(providerKey?: string, model?: string, pin?: EndpointPin): Promise<ImageCaps> {
+  let ceiling: 'none' | 'base64' = 'none'
   let capsProviderKey = providerKey
   let resolvedModel: string | null = String(model || '').trim() || null
+  let modelCaps: ImageModelCaps | null = null
   let failureNote: string | null = null
   try {
-    const endpoint = await resolveEndpoint('image', providerKey)
-    kitCap = getImageAdapter(endpoint.providerKey).referenceImages ?? 'none'
+    const endpoint = await resolveEndpoint('image', providerKey, pin)
+    ceiling = getImageAdapter(endpoint.providerKey).referenceImages ?? 'none'
     capsProviderKey = providerKey ?? endpoint.providerKey
     resolvedModel = resolvedModel ?? endpoint.model ?? null
+    if (resolvedModel) modelCaps = resolveImageModelCaps(resolvedModel, endpoint.baseUrl)
   } catch (err) {
     // 端点缺失/适配器未注册：视为不支持参考图，交由纯文本锚定降级，不影响入队；清洗过的原因进 notes 留痕
     failureNote = `${CAPS_FAILURE_NOTE_PREFIX}：${sanitizeErrorNote((err as Error).message)}，按不支持参考图处理`
   }
-  const { maxRefs, supportsNegativePrompt, notes } = capsForProvider(capsProviderKey, model)
+  const refStatus = effectiveImageRefCap(ceiling, modelCaps)
+  const { maxRefs, supportsNegativePrompt, notes: policyNotes } = capsForProvider(capsProviderKey, model, modelCaps)
+  const notes = [...policyNotes]
+  if (refStatus === 'unknown') {
+    notes.push(`型号「${resolvedModel ?? '未配置'}」的参考图能力未核实：按传输层通道尝试，供应商拒绝时显式报错（不静默丢图）`)
+  } else if (refStatus === 'none' && modelCaps) {
+    notes.push(`型号「${resolvedModel ?? '未配置'}」不接收参考图：${modelCaps.evidence}`)
+  }
   const promptLanguage: ImageCaps['promptLanguage'] = EN_ONLY_MODEL.test(String(resolvedModel ?? '')) ? 'en-only' : 'unknown'
   return {
-    supportsRefs: kitCap === 'base64',
+    refStatus,
+    supportsRefs: refStatus !== 'none',
     maxRefs,
     supportsNegativePrompt,
     model: resolvedModel,

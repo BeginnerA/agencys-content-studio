@@ -64,7 +64,7 @@ pnpm dev
 pnpm build              # 双端构建
 pnpm typecheck          # 双端类型检查
 pnpm ci:check           # 一键门禁：typecheck → check:schema → web:build → check:comments → format:check → validate:templates → probe:ci
-pnpm probe:ci           # 全量探针（默认并发 4 且带 --strict-skip，101 枚 / 7991 项断言 / 跳过 19，墙钟约 3.5–8 分钟随负载）
+pnpm probe:ci           # 全量探针（默认并发 4 且带 --strict-skip，104 枚 / 8151 项断言 / 跳过 19，墙钟约 3.5–8 分钟随负载）
 pnpm validate:templates # 模板校验
 ```
 
@@ -73,7 +73,7 @@ pnpm validate:templates # 模板校验
 - **探针三态**：断言除通过/失败外还有跳过（`SKIP`），前置缺失（缺字体、缺 git、模型未就绪）走显式跳过登记，不再写成恒真断言冒充通过；一枚探针只跑出跳过项时，`pnpm probe:all` 默认只在汇总里单列警示不算红，`pnpm probe:ci` 带 `--strict-skip` 把它判红，零断言且零跳过始终判红。模板校验的出厂对账闸另打 `GATE1=ACTIVE` / `GATE1=SKIPPED(原因)` 供管道分辨「生效」与「跳过」。
 
 - **便携包**：`pnpm package:portable` 产出 `dist-portable/百工工作室-便携版/`（自带 Node 运行时与全部依赖），对方解压双击「启动.bat」即用；内置密钥 / 数据库防泄漏与冒烟自检。现成下载 → [GitHub Release v0.4.0](https://github.com/BeginnerA/agencys-content-studio/releases/tag/v0.4.0)
-- **协议适配层**：`@agencys/ai-provider-kit` 以 Git 标签依赖（当前 `#v0.7.0`）由 `pnpm install` 自动从 Gitee 拉取；升级 = 在 kit 仓库打新标签后改标签号重装，本地联调可临时改 `file:` 引用（勿提交本地路径）
+- **协议适配层**：`@agencys/ai-provider-kit` 以 Git 标签依赖（当前 `#v1.0.0`）由 `pnpm install` 自动从 Gitee 拉取；升级 = 在 kit 仓库打新标签后改标签号重装，本地联调可临时改 `file:` 引用（勿提交本地路径）
 
 ## 目录结构
 

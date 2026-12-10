@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm'
 import { db } from '../../db'
 import { genTasks, type CharacterRow, type GenTask } from '../../db/schema'
-import { buildImageRequest, getImageAdapter, resolveEndpoint } from '../../adapters/provider'
+import { buildImageRequest } from '../../adapters/provider'
 import { assetToDataUri } from '../../services/asset-ref'
 import { loadEntityIndex } from '../../services/character'
 import { combineStyleSnippets, resolveProjectStyleSnippets } from '../../services/style-preset'
@@ -149,10 +149,10 @@ export async function runAiImage(
   if (styleNegatives.length > 0) ctx.log(`风格负向锚定注入 ${styleNegatives.length} 条`)
   // 参考图能力判定：入队前 resolve 一次（失败视为 none，不阻断主线）；data URI 缓存 step 级（同图多镜只算一次）
   // 批准的参考图片（风格/主体/首帧）并入本镜参考图通道（确定性、可幂等：recipe 固定 → params 稳定）
-  const refCap = pinOf(imgCfg) ? getImageAdapter(provider!).referenceImages ?? 'none' : await imageRefCapability(provider)
+  // 能力 = 传输层上限 × 型号级目录事实（pin 与出图请求同源）；unknown（未核实）按通道尝试，仅已证伪才降级纯文本
+  const caps = await resolveImageCaps(provider, model, pinOf(imgCfg))
+  const refCap: 'none' | 'base64' = caps.supportsRefs ? 'base64' : 'none'
   policy.approved?.assertRefCapability(shots, refCap)
-  // 宿主侧模型能力并入：参考图上限在总量内按登记的 caps 收紧（能力判定容错，解析失败即缺省保守值，绝不抛穿）
-  const caps = await resolveImageCaps(provider, model)
   // 能力解析失败的留痕：端点未配置/适配器未注册 与 该模型确实不支持参考图 都会落到 supportsRefs:false，
   // 但只有前者会在 caps.notes 里带出失败原因——单独记一行日志，运行日志与参数快照才能区分两种成因
   const capsFailure = capsResolutionFailure(caps)
@@ -322,7 +322,7 @@ export async function runAiImage(
       ...(legacyRow
         ? {}
         : {
-            caps: { supportsRefs: caps.supportsRefs, maxRefs: caps.maxRefs, supportsNegativePrompt: caps.supportsNegativePrompt, notes: caps.notes },
+            caps: { supportsRefs: caps.supportsRefs, refStatus: caps.refStatus, maxRefs: caps.maxRefs, supportsNegativePrompt: caps.supportsNegativePrompt, notes: caps.notes },
             refSelection, // 逐实体 { entityId, name, refs:[{assetId, role, reason}] }——每镜参考分层语义可追溯
             ...(refDropped.length > 0 ? { refDropped } : {}),
             // 回退留痕（如「状态「第3场：受伤」无分层参考，回退基准」）只写 refDropped 时查不到
@@ -584,16 +584,6 @@ async function runOneTask(
       ctx.log(`shot ${shotId} 第 ${attempts}/${maxAttempts} 次失败，1.5s 后重试：${msg}`)
       await sleep(1500)
     }
-  }
-}
-
-/** 参考图能力判定（入队前 resolve 一次）：端点/适配器不可用 → 'none'（不阻断主线） */
-async function imageRefCapability(provider?: string): Promise<'none' | 'base64'> {
-  try {
-    const endpoint = await resolveEndpoint('image', provider)
-    return getImageAdapter(endpoint.providerKey).referenceImages ?? 'none'
-  } catch {
-    return 'none'
   }
 }
 

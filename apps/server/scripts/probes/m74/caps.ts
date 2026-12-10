@@ -22,6 +22,19 @@ export async function runCaps(checker: Checker) {
     assert.ok(caps.notes[0]!.includes('some_vendor/some-model'), '说明把供应商与模型名带上便于事后核对')
   })
 
+  await t('型号级目录上限优先于宿主保守缺省，并在说明里带出处', async () => {
+    const caps = capsForProvider('pollinations_image', 'black-forest-labs/flux.2-pro', {
+      refImages: 'base64',
+      maxRefs: 8,
+      evidence: '目录快照探针',
+    })
+    assert.equal(caps.maxRefs, 8, `型号目录值优先，实得 ${caps.maxRefs}`)
+    assert.ok(caps.notes[0]!.includes('8') && caps.notes[0]!.includes('目录快照探针'), `说明带上限与出处，实得 ${caps.notes[0]}`)
+    const noMax = capsForProvider('pollinations_image', 'x', { refImages: 'base64', maxRefs: null, evidence: 'y' })
+    assert.equal(noMax.maxRefs, DEFAULT_MAX_REFS, '目录未给上限时落宿主保守缺省')
+    assert.ok(noMax.notes[0]!.includes('未公布'), `说明如实标注未公布，实得 ${noMax.notes[0]}`)
+  })
+
   await t('负向词生效通道随供应商键如实入说明（有原生字段也不谎称已路由）', async () => {
     const plain = capsForProvider('some_vendor')
     assert.ok(
@@ -64,7 +77,7 @@ export async function runCaps(checker: Checker) {
     assert.equal(caps.supportsRefs, false, '配置缺失时不支持')
     const failure = capsResolutionFailure(caps)
     assert.ok(failure !== null && failure.startsWith(CAPS_FAILURE_NOTE_PREFIX), `失败降级判据命中，实得 ${String(failure)}`)
-    const okCaps = { supportsRefs: true, maxRefs: 4, supportsNegativePrompt: false, model: 'gpt-image-1', promptLanguage: 'unknown' as const, notes: [] }
+    const okCaps = { supportsRefs: true, refStatus: 'unknown' as const, maxRefs: 4, supportsNegativePrompt: false, model: 'gpt-image-1', promptLanguage: 'unknown' as const, notes: [] }
     assert.equal(capsResolutionFailure(okCaps), null, '真实支持时判据返回空（两种成因不混同）')
   })
 

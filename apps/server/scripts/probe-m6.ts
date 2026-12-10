@@ -186,9 +186,18 @@ async function main(): Promise<void> {
       `图片 base64 组：gemini / volcengine / aliyun_bailian / openai（${['gemini_image', 'volcengine_image', 'aliyun_bailian_image', 'openai_image'].map((k) => `${k}=${img(k)}`).join(' ')}）`,
     )
     check(
-      ['siliconflow_image', 'pollinations_image'].every((k) => img(k) === 'none'),
-      '图片 none 组：siliconflow / pollinations（openai_image 经 /images/edits 支持 base64 参考图，已移出）',
+      img('siliconflow_image') === 'none' && img('pollinations_image') === 'base64',
+      `图片通道上限：siliconflow none（未核实不猜）/ pollinations base64（网关有编辑端点；实得 ${img('siliconflow_image')} / ${img('pollinations_image')}）`,
     )
+    // 两层合成：型号级目录按 baseUrl 网关主机生效——同名型号在别的主机不借用额度；已证伪型号即使上限 base64 也不放行
+    const { effectiveImageRefCap, resolveImageModelCaps } = await import('@agencys/ai-provider-kit')
+    const gw = 'https://gen.pollinations.ai'
+    const schnell = resolveImageModelCaps('black-forest-labs/flux.1-schnell', gw)
+    check(schnell?.refImages === 'none', `目录：flux.1-schnell 在网关不收参考图（实得 ${schnell?.refImages ?? 'null'}）`)
+    check(resolveImageModelCaps('black-forest-labs/flux.2-pro', gw)?.maxRefs === 8, '目录：flux.2-pro 上限 8 张')
+    check(resolveImageModelCaps('black-forest-labs/flux.2-pro', 'https://api.openai.com/v1') === null, '目录事实不跨网关借用（同型号非网关主机 → 未核实）')
+    check(effectiveImageRefCap('base64', schnell ?? null) === 'none', '合成：已证伪型号 → none（上限 base64 也不放行）')
+    check(effectiveImageRefCap('base64', null) === 'unknown', '合成：型号未核实 → unknown（按通道尝试，不静默丢图）')
     const vid = (k: string): string => getVideoAdapter(k).firstFrame ?? 'none'
     check(
       ['minimax_video', 'siliconflow_video', 'aliyun_bailian_video'].every((k) => vid(k) === 'base64'),
@@ -201,7 +210,7 @@ async function main(): Promise<void> {
     check(vid('pollinations_video') === 'none', '视频 none 组：pollinations')
     // 提示词语言闸：只认英文的型号收到中文提示词必须给出可执行错误（否则静默产出无关画面）
     const { promptLanguageIssue } = await import('../src/services/image-caps')
-    const enOnly = { supportsRefs: false, maxRefs: 4, supportsNegativePrompt: false, model: 'black-forest-labs/flux.1-schnell', promptLanguage: 'en-only' as const, notes: [] }
+    const enOnly = { supportsRefs: false, refStatus: 'none' as const, maxRefs: 4, supportsNegativePrompt: false, model: 'black-forest-labs/flux.1-schnell', promptLanguage: 'en-only' as const, notes: [] }
     check(promptLanguageIssue('一只红苹果放在白色桌面上', enOnly) !== null, '语言闸：en-only 型号 + 中文提示词 → 拦截并给出可执行错误')
     check(promptLanguageIssue('a red apple on a white table', enOnly) === null, '语言闸：en-only 型号 + 英文提示词 → 放行')
     const unknownLang = { ...enOnly, model: 'qwen-image-3.0', promptLanguage: 'unknown' as const }
@@ -254,7 +263,7 @@ async function main(): Promise<void> {
   const sectionDegrade = async (): Promise<void> => {
     const { buildImageRequest, getImageAdapter } = await import('../src/adapters/provider')
     const { buildVideoRequest } = await import('../src/adapters/video')
-    check((getImageAdapter('pollinations_image').referenceImages ?? 'none') === 'none', 'none 家声明复核（pollinations_image 旧 key 仍在 kit 注册表，兼容老库直连）')
+    check((getImageAdapter('pollinations_image').referenceImages ?? 'none') === 'base64', 'pollinations_image 上限为 base64（网关有编辑端点；旧 key 仍在 kit 注册表，兼容老库直连）')
     const r1 = await buildImageRequest({ prompt: 'p', provider: 'pollinations_image' })
     check(r1.adapter.provider === 'openai_image', `旧网关 key 经别名归一至 OpenAI 协议行解析（实际 ${r1.adapter.provider}）`)
     check(r1.request.referenceImages === undefined, '未传参考图 → 请求面不带 referenceImages（降级请求面）')

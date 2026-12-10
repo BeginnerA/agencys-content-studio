@@ -1,7 +1,8 @@
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../db'
 import { characters, genTasks, projects, type CharacterRow, type GenTask } from '../db/schema'
-import { buildImageRequest, getImageAdapter, resolveEndpoint } from '../adapters/provider'
+import { buildImageRequest } from '../adapters/provider'
+import { resolveImageCaps, capsResolutionFailure } from './image-caps'
 import { createLogger } from '../logger'
 import { assetToDataUri } from './asset-ref'
 import { attachRefAssetsById } from './character'
@@ -346,21 +347,27 @@ async function executeOnce(
   const prompt = composeEntityRefPrompt({ appearance: entity.appearance, negative: entity.negative }, snippets)
   const cfg = await readImageConfig(task.projectId)
   const refIds = pickRefAssetIds(safeNums(entity.refAssetIds))
-  const endpoint = await resolveEndpoint('image', cfg.provider)
-  const adapter = getImageAdapter(endpoint.providerKey)
-  const canRefs = (adapter.referenceImages ?? 'none') === 'base64'
+  // 能力 = 传输层上限 × 型号级目录事实；上限取两者收紧后的值（目录值优先，缺省落宿主保守 4）
+  const caps = await resolveImageCaps(cfg.provider, cfg.model)
+  const canRefs = caps.supportsRefs
+  const refIdsUsed = refIds.slice(0, caps.maxRefs)
   const referenceImages: string[] = []
-  if (canRefs && refIds.length > 0) {
+  if (canRefs && refIdsUsed.length > 0) {
     const cache = new Map<number, string>()
-    for (const id of refIds) {
+    for (const id of refIdsUsed) {
       try {
         referenceImages.push(await assetToDataUri(id, task.projectId, cache))
       } catch (err) {
         log.warn(`参考图 asset#${id} 跳过（${(err as Error).message}）`)
       }
     }
+    if (refIds.length > refIdsUsed.length) {
+      log.info(`参考图上限 ${caps.maxRefs} 张：按登记顺序取前 ${refIdsUsed.length}/${refIds.length} 张（型号「${caps.model ?? '未配置'}」）`)
+    }
   } else if (refIds.length > 0) {
-    log.info(`供应商「${endpoint.providerKey}」不支持参考图注入，纯文本锚定出图（asset 候选 ${refIds.length} 张）`)
+    // 配置缺失（端点/适配器解析失败）与「供应商确实不收图」是两种成因，失败留痕原文优先
+    const failure = capsResolutionFailure(caps)
+    log.info(failure ?? `供应商「${cfg.provider ?? '默认'}」不支持参考图注入，纯文本锚定出图（asset 候选 ${refIds.length} 张）`)
   }
   const { adapter: used, request } = await buildImageRequest({
     prompt,

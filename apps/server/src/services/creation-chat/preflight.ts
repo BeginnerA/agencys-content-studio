@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { getImageAdapter, resolveEndpoint, type ResolvedEndpoint } from '../../adapters/provider'
+import { effectiveImageRefCap, getImageAdapter, resolveEndpoint, resolveImageModelCaps, type ResolvedEndpoint } from '../../adapters/provider'
 import { getVideoAdapter } from '../../adapters/video'
 import { mapResolution, resolveVideoCaps } from '../../adapters/video-capabilities'
 import { loadTemplate } from '../../pipeline/loader'
@@ -155,10 +155,14 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
     if (plan.mode === 'slideshow' || execution.videoMode === 'i2v') {
       const image = await requiredEndpoint('image')
       const adapter = getImageAdapter(image.providerKey)
+      // 能力 = 传输层上限 × 型号级目录事实（unknown 按通道尝试，只有已证伪/无通道才停机）
+      const imageModelCaps = image.model ? resolveImageModelCaps(image.model, image.baseUrl) : null
+      const imageRefCap = effectiveImageRefCap(adapter.referenceImages, imageModelCaps)
+      const perShotRefLimit = Math.min(6, imageModelCaps?.maxRefs ?? 6)
       if (dialogue && plan.shots.some((s) => {
         const count = plan.refs.filter((r) => r.kind === 'image' && ['style', 'subject', 'first_frame'].includes(r.role) && (!r.shotId || r.shotId === s.id)).length
-        return count > 6 || (count > 0 && adapter.referenceImages !== 'base64')
-      })) throw new CreationError('ref_image_unsupported', '批准参考图无法完整注入首帧，请减少每镜参考到 6 张以内或配置支持参考图的实例', 422)
+        return count > perShotRefLimit || (count > 0 && imageRefCap === 'none')
+      })) throw new CreationError('ref_image_unsupported', `批准参考图无法完整注入首帧，请减少每镜参考到 ${perShotRefLimit} 张以内或配置支持参考图的实例`, 422)
       execution.endpoints.image = await snapshot(image, 'image', 'image')
       // 尺寸合法性扩展官方档位形态 [1-4]K（万相 2.7 系）；未配置/非法时兜底改逐模型默认（qwen-image-max/plus 仅固定 5 档，1024x1024 对其非法）
       const rawSize = typeof image.extra.size === 'string' ? image.extra.size.trim() : ''

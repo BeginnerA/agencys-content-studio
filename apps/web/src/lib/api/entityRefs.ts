@@ -57,6 +57,8 @@ export interface SelectionPreview {
 /** 图像模型参考图能力（GET /image-caps）；notes 含能力解析失败留痕原文 */
 export interface ImageCaps {
   supportsRefs: boolean
+  /** 两层合成结果（新版本服务端提供）：unknown = 型号未核实、按通道尝试 */
+  refStatus?: 'none' | 'base64' | 'unknown'
   maxRefs: number
   supportsNegativePrompt: boolean
   notes: string[]

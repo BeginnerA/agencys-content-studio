@@ -9,6 +9,7 @@ import { buildVideoRequest } from '../../../adapters/video'
 import { resolveVoiceChain } from '../../../pipeline/actions/tts'
 import { createLogger } from '../../../logger'
 import { assetToDataUri } from '../../asset-ref'
+import { capsResolutionFailure, resolveImageCaps } from '../../image-caps'
 import type { InputPlan, NodeSpec } from '../spec'
 import { chatCompleteDetailed, resolveLlmEndpoint, type ChatContentPart } from '../../llm'
 import { probeMediaDuration, resolveFfmpeg, resolveFfprobe } from '../../ffmpeg'
@@ -99,9 +100,21 @@ export async function executeOnce(
     height = img.height
   } else if (spec.genKind === 'image') {
     finalPrompt = styleSnippet ? appendStyleSnippet(finalPrompt, styleSnippet) : finalPrompt
+    // 参考图能力闸（画布路径原先无门）：能力 = 传输层上限 × 型号级目录事实。
+    // 已证伪/无通道 → 提交前显式失败（参考图连线是用户显式输入，静默丢弃不可接受）；未核实（unknown）按通道尝试。
+    const caps = await resolveImageCaps(spec.provider, spec.model)
+    const refIds = plan.referenceAssetIds.slice(0, caps.maxRefs)
+    if (plan.referenceAssetIds.length > 0 && !caps.supportsRefs) {
+      // 配置缺失（端点/适配器解析失败）与「型号确实不收图」是两种成因，交给失败留痕原文区分
+      const failure = capsResolutionFailure(caps)
+      throw new Error(
+        failure ??
+          `当前图像型号「${caps.model ?? spec.model ?? '未配置'}」不接收参考图：请改用支持参考图的型号，或移除参考图连线`,
+      )
+    }
     const refUris: string[] = []
     let ordinal = 0
-    for (const id of plan.referenceAssetIds) {
+    for (const id of refIds) {
       try {
         refUris.push(await assetToDataUri(id, canvas.projectId, uriCache))
         execInputs.push(await assetInput('reference', id, { port: 'reference', ordinal: ordinal++ }))

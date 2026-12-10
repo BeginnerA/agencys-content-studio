@@ -144,10 +144,12 @@ export const buildVideoRequest = provider.buildVideoRequest
 export const defaultTtsModel = provider.defaultTtsModel
 
 // 注册表与适配器契约从包直接透传（宿主调用点保持 adapters/ 入口不变）
-export { getImageAdapter, ProviderNotReadyError } from '@agencys/ai-provider-kit'
+export { effectiveImageRefCap, getImageAdapter, ProviderNotReadyError, resolveImageModelCaps } from '@agencys/ai-provider-kit'
 export type {
+  EffectiveRefCap,
   EndpointPin,
   ImageAdapter,
   ImageGenRequest,
+  ImageModelCaps,
   ResolvedEndpoint,
 } from '@agencys/ai-provider-kit'
