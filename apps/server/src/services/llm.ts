@@ -126,6 +126,36 @@ export class LlmNotConfiguredError extends Error {
 }
 
 /**
+ * 推理模型的安全兜底档：deepseek 系 reasoning_content 实测独占 18-19K token，
+ * 低于此档时思维链会在正文写出之前耗尽输出预算。所有「未显式配置预算」的入口共用这一档，
+ * 调用点不得再各写一份数字（含分镜等长输出档之外的默认值）。
+ */
+export const LLM_SAFE_MAX_TOKENS = 24_000
+
+/**
+ * 截断闸：正文被 max_tokens 掐断时立即抛错，别让残片以成功产物的形态落库、进闸门或进下游。
+ *
+ * Why 前置而不是「解析失败后补一句诊断」：只有带 schema 的输出（各类 JSON）会在解析失败时
+ * 走到诊断分支；markdown 等正文无 schema 的通道解析恒成功，截断就被静默接受——
+ * 闸门会端出一屏残片等人批准。判据必须在内容被消费之前跑一次，覆盖所有输出形态。
+ *
+ * finish_reason 缺失不拦：部分供应商不回该字段，缺字段不等于截断。
+ *
+ * @param what 是哪一路输出（步骤标题、节点名），供报错直接定位到调用点
+ */
+export function assertNotTruncated(
+  res: Pick<LlmResult, 'content' | 'finishReason'>,
+  maxTokens: number,
+  what: string,
+): void {
+  if (res.finishReason !== 'length') return
+  throw new Error(
+    `LLM 输出被 max_tokens=${maxTokens} 截断（${what} 实得 ${res.content.length} 字符）：` +
+      `推理模型的思维链可能占满输出预算，需调大 max_tokens 或改用非推理模型`,
+  )
+}
+
+/**
  * 非流式 chat 补全（详细版）：内容 + usage + 来源（用量记录用）。
  * 协议层 POST 委派给 kit（openai-compatible chat）；
  * 宿主保留 resolveLlmEndpoint 兑底与 LlmNotConfiguredError 文案，并将结果映射为携带 provider/model 的 LlmResult。
@@ -140,12 +170,12 @@ export async function chatCompleteDetailed(
     throw new LlmNotConfiguredError('端点缺失：实例未填 base_url 且供应商目录无默认端点（或 .env 未设置 AGENT_LLM_BASE_URL）')
   if (!ep.apiKey) throw new LlmNotConfiguredError('API Key 缺失：请在 Settings → AI 配置检查实例密钥，或 .env 设置 AGENT_LLM_API_KEY')
 
-  // 推理模型安全兜底：deepseek 系 reasoning_content 实测独占 18-19K token（kit 默认 12000 会在正文产出前耗尽，
-  // 报「模型仅输出推理未产出正文」）；未显式传参的入口统一 24000 + 10 分钟超时，显式传参优先（分镜/方案的 64000 档不受影响）
+  // 推理模型安全兜底：未显式传参的入口统一取 LLM_SAFE_MAX_TOKENS + 10 分钟超时，显式传参优先
+  // （分镜/方案的 64000 长输出档不受影响）；kit 自带默认值会在正文产出前耗尽，报「模型仅输出推理未产出正文」
   const r = await kitChatCompleteDetailed(
     messages,
     { baseUrl: ep.baseUrl, apiKey: ep.apiKey, model: ep.model },
-    { maxTokens: 24_000, timeoutMs: 600_000, ...opts },
+    { maxTokens: LLM_SAFE_MAX_TOKENS, timeoutMs: 600_000, ...opts },
   )
   return { content: r.content, usage: r.usage, provider: ep.providerKey, model: ep.model, finishReason: r.finishReason }
 }

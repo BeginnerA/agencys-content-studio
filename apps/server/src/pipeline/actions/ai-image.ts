@@ -157,6 +157,9 @@ export async function runAiImage(
   // 但只有前者会在 caps.notes 里带出失败原因——单独记一行日志，运行日志与参数快照才能区分两种成因
   const capsFailure = capsResolutionFailure(caps)
   if (capsFailure) ctx.log(`图像模型参考图能力未能判定（属宿主配置问题，非供应商声明不支持）：${capsFailure}`)
+  // 路由一致性闸：目录型号找不到声明它的实例时直接失败——继续执行只会把型号发给不认它的网关，
+  // 到供应商侧才 400，白跑一轮任务入队
+  if (caps.routingError) throw new StepError(caps.routingError)
   const effectiveRefLimit = Math.min(MAX_REFS_PER_SHOT, caps.maxRefs)
   if (caps.supportsRefs && caps.maxRefs < MAX_REFS_PER_SHOT) {
     ctx.log(`模型参考图上限 ${caps.maxRefs}（宿主总量 ${MAX_REFS_PER_SHOT} 内收紧），超出部分按分层优先级裁剪`)

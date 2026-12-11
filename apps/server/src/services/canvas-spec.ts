@@ -72,7 +72,7 @@ export interface NodeSpec {
   model?: string
   /** LLM 温度（仅 llm，0-2，默认 0.8） */
   temperature?: number
-  /** LLM 输出预算 tokens（仅 llm，1-128000，默认 12000） */
+  /** LLM 输出预算 tokens（仅 llm，1-128000，未配时取 LLM 出口兜底档 24000） */
   maxTokens?: number
   useStylePreset?: boolean
   edit?: NodeSpecEdit

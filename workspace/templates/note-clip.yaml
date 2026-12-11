@@ -43,7 +43,7 @@ inputs:
     default: true
 defaults:
   llm: { temperature: 0.7, max_tokens: 24000 }
-  image: { provider: pollinations_image, size: "768x1024" }
+  image: { provider: openai_image, size: "768x1024" }
 steps:
   - key: recall
     action: memory_recall

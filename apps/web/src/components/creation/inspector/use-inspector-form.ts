@@ -242,7 +242,7 @@ export function useInspectorForm(props: InspectorProps, emit: InspectorEmitFn) {
       )
         spec.speed = speed
     } else if (gk === 'llm') {
-      // LLM：温度 0-2（默认 0.7）、maxTokens 1-32000（默认 2048），为空不落库走服务端默认
+      // LLM：温度 0-2、maxTokens 1-32000；为空不落库，服务端按 0.8 / 兜底档 24000 取值
       const tm = Number(fTemperature.value)
       if (
         fTemperature.value.trim() &&

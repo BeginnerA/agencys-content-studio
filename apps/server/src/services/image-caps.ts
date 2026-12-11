@@ -10,10 +10,11 @@
 import {
   effectiveImageRefCap,
   getImageAdapter,
-  resolveEndpoint,
   resolveImageModelCaps,
+  resolveImageRoute,
   type EndpointPin,
   type ImageModelCaps,
+  type ImageRoute,
 } from '../adapters/provider'
 import { sanitizeErrorNote } from './error-note'
 
@@ -32,6 +33,11 @@ export interface ImageCaps {
   promptLanguage: 'en-only' | 'unknown'
   /** 面向日志与快照的能力说明（为何取该上限） */
   notes: string[]
+  /**
+   * 路由一致性判定：非 null 即应拒绝执行——目录已登记的型号没有任何活跃实例声明它。
+   * 表外型号（中转站自定型号）为 null：未核实不拦。
+   */
+  routingError: string | null
 }
 
 /** 未登记模型的保守参考图上限（宿主总量之内收紧，避免越界发送被供应商拒绝） */
@@ -138,8 +144,10 @@ export async function resolveImageCaps(providerKey?: string, model?: string, pin
   let resolvedModel: string | null = String(model || '').trim() || null
   let modelCaps: ImageModelCaps | null = null
   let failureNote: string | null = null
+  let route: ImageRoute | null = null
   try {
-    const endpoint = await resolveEndpoint('image', providerKey, pin)
+    route = await resolveImageRoute(providerKey, model, pin)
+    const endpoint = route.endpoint
     ceiling = getImageAdapter(endpoint.providerKey).referenceImages ?? 'none'
     capsProviderKey = providerKey ?? endpoint.providerKey
     resolvedModel = resolvedModel ?? endpoint.model ?? null
@@ -156,6 +164,10 @@ export async function resolveImageCaps(providerKey?: string, model?: string, pin
   } else if (refStatus === 'none' && modelCaps) {
     notes.push(`型号「${resolvedModel ?? '未配置'}」不接收参考图：${modelCaps.evidence}`)
   }
+  if (route && (route.matchedBy === 'config-model' || route.matchedBy === 'catalog-host')) {
+    const by = route.matchedBy === 'config-model' ? '实例配置型号' : '网关目录声明'
+    notes.push(`显式型号「${resolvedModel ?? ''}」按${by}路由到实例 #${route.endpoint.configId}`)
+  }
   const promptLanguage: ImageCaps['promptLanguage'] = EN_ONLY_MODEL.test(String(resolvedModel ?? '')) ? 'en-only' : 'unknown'
   return {
     refStatus,
@@ -165,7 +177,33 @@ export async function resolveImageCaps(providerKey?: string, model?: string, pin
     model: resolvedModel,
     promptLanguage,
     notes: failureNote ? [...notes, failureNote] : notes,
+    routingError: routingIssueOf(route, model),
   }
+}
+
+/** kit 未导出目录主机集合，只能拿一个已知主机向 kit 问一次「该型号是否登记在目录里」，不按型号名猜厂商 */
+const GATEWAY_CATALOG_HOST = 'gen.pollinations.ai'
+
+function hostOf(baseUrl?: string): string {
+  const raw = String(baseUrl || '').trim()
+  if (!raw) return ''
+  try {
+    return new URL(raw.includes('://') ? raw : `https://${raw}`).hostname.toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+/** 路由一致性闸：型号已登记却没有任何活跃实例声明它时返回可执行错误；未显式指定型号与表外型号都不拦 */
+function routingIssueOf(route: ImageRoute | null, model?: string): string | null {
+  const wanted = String(model ?? '').trim()
+  if (!route || !wanted || route.matchedBy !== 'none') return null
+  if (resolveImageModelCaps(wanted, `https://${GATEWAY_CATALOG_HOST}`) === null) return null
+  const landed = `${route.endpoint.providerKey} @ ${hostOf(route.endpoint.baseUrl) || '未知主机'}`
+  return (
+    `型号「${wanted}」只在网关目录（${GATEWAY_CATALOG_HOST}）登记，当前解析到的图像实例（${landed}）不声明该型号，` +
+    `请求已在提交前拦截；请在 AI 配置中启用 base_url 指向 ${GATEWAY_CATALOG_HOST} 的图像实例，或改用当前实例可用的型号`
+  )
 }
 
 /**

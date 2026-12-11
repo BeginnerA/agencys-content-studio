@@ -85,16 +85,14 @@ inputs:
     required: false
     default: false
 defaults:
-  llm: { temperature: 0.7, max_tokens: 24000 }
-  # 首帧走 Pollinations 网关的 OpenAI 兼容协议行（AI 配置里 provider_key=openai_image 的那条实例，base_url 就是 gen.pollinations.ai）：
-  # 只有这条协议把参考图发给 /images/edits，实测 google/gemini-nano-banana-2.1 会按上传的底图锁五官与发型；
-  # 旧键 pollinations_image 解析到同一条实例，但 kit 侧对它声明「不支持参考图」，定妆照发不出去（只剩提示词文字约束，人物每期换脸）。
-  # size 必须落在编辑端点白名单内（auto / 1024x1024 / 1024x1536 / 1536x1024），1024x1536 与原 832x1248 同为 2:3 竖档。
-  image: { provider: openai_image, model: google/gemini-nano-banana-2.1, size: "1024x1536" }
+  # max_tokens 取长输出档：生产单一步要写满六张表，deepseek 系推理模型的 reasoning_content 实测独占 18-19K token，
+  # 24000 上限会在正文写出前就 finish_reason=length（正文只剩开头的几个字）。计费按实际产出 token，抬高上限本身不加钱。
+  llm: { temperature: 0.7, max_tokens: 64000 }
+  # 只钉协议行与画幅，不钉型号：模板级 model 会盖过实例配置，型号统一由「AI 配置」图片通道的默认实例决定。
+  image: { provider: openai_image, size: "1024x1536" }
   # duration 仅作分镜未带时长时的兜底：接了 voices 输入后逐镜时长按配音实测覆盖
   video: { provider: volcengine_video, duration: 14, resolution: "720p", aspect_ratio: "9:16" }
-  # voice 不下发：音色令牌随端点而异（SiliconFlow 需「模型:音色」，阿里 CosyVoice 系为 longanhuan*），由实例 extra.voice 决定
-  audio: { provider: pollinations_audio }
+  # 配音不钉端点、不下发音色：音色令牌随实例而异，交给「AI 配置」音频通道默认实例的 extra.voice 决定
 steps:
   - key: research
     action: research

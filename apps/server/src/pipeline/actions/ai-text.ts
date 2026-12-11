@@ -2,7 +2,14 @@ import { and, eq } from 'drizzle-orm'
 import { db } from '../../db'
 import { genTasks, type GenTask } from '../../db/schema'
 import { emitStudioEvent } from '../../services/events'
-import { loadPromptTemplate, chatCompleteDetailed, resolveLlmEndpoint, type ChatMessage } from '../../services/llm'
+import {
+  assertNotTruncated,
+  chatCompleteDetailed,
+  LLM_SAFE_MAX_TOKENS,
+  loadPromptTemplate,
+  resolveLlmEndpoint,
+  type ChatMessage,
+} from '../../services/llm'
 import { isJsonTextFormat, readTextAsset, writeTextAsset } from '../../services/storage'
 import { assetInput, safeRecordExecSnapshot, type ExecInputSpec } from '../../services/provenance'
 import { recordLlmUsage } from '../../services/usage'
@@ -17,6 +24,21 @@ import { runCancelled } from '../cancel'
 import type { StepResult } from '../types'
 import { validateTextOutput } from './text-output'
 import { RunCancelledError } from '../types'
+
+/** 分镜 JSON 的长输出档：20 镜分镜实测 reasoning 18-19K + 正文 5-6K，兜底档会在 JSON 中途截断 */
+const STORYBOARD_MAX_TOKENS = 64_000
+
+/**
+ * 文本步生效预算（单一决策点，主路径与逐任务重跑路径共用）。
+ *
+ * 未配或配了非法值（非整数、非正数）时取 LLM 出口的安全兜底档，而不是各调用点自填的小额度：
+ * 低于兜底档时推理模型的思维链会先占满预算，正文直接为空，且 0 之类的值原样送出去只会被供应商拒单。
+ */
+export function resolveTextMaxTokens(outputFormat: string, llmCfg: Record<string, unknown>): number {
+  if (outputFormat === 'storyboard-json') return STORYBOARD_MAX_TOKENS
+  const cfg = llmCfg['max_tokens']
+  return typeof cfg === 'number' && Number.isInteger(cfg) && cfg > 0 ? cfg : LLM_SAFE_MAX_TOKENS
+}
 
 /**
  * ai_text：LLM 文本生成。
@@ -94,15 +116,7 @@ export async function aiText(ctx: StepContext): Promise<StepResult> {
   const ep = await resolveLlmEndpoint()
   ctx.log(`调用 LLM：${ep.model}（${ep.baseUrl}）…`)
   const llmCfg = (ctx.settings.llm ?? {}) as Record<string, unknown>
-  // 默认 12000（deepseek 推理模型 reasoning 占预算）；分镜 JSON 输出长，固定 64000 兜底——
-  // 实测 deepseek-flash 生成 20 镜分镜：reasoning 18-19K + 正文 5-6K tokens，24000 上限会在 JSON 中途
-  // finish_reason=length 截断；64000 为其可用上限，生成自然收尾
-  const maxTokens =
-    outputFormat === 'storyboard-json'
-      ? 64000
-      : typeof llmCfg['max_tokens'] === 'number'
-        ? llmCfg['max_tokens']
-        : 12000
+  const maxTokens = resolveTextMaxTokens(outputFormat, llmCfg)
   // 推理模型长思维链 + 长 JSON 输出：默认 10 分钟超时（2 分钟在 64000 预算下会被 abort）；
   // params.timeout_ms → settings.llm.timeout_ms（模板 defaults / 项目设置）→ 600000 依次取
   const timeoutMs =
@@ -126,22 +140,13 @@ export async function aiText(ctx: StepContext): Promise<StepResult> {
   // 用量记录（LLM 单次调用 → tokens_in/out 两行；失败不影响流水线）
   await recordLlmUsage({ projectId: ctx.run.projectId, runId: ctx.run.id, stepId: ctx.step.id,
     provider: res.provider, model: res.model, usage: res.usage })
+  // 费用先留痕再判截断：这一步的钱已经花掉了，失败也要留下用量记录
+  assertNotTruncated(res, maxTokens, ctx.step.title ?? ctx.step.stepKey)
   const content = res.content
   ctx.log(`LLM 返回 ${content.length} 字符`)
 
   // 输出契约校验（storyboard-json / lines-json / characters-json；返回条目数供日志）
-  let items: number
-  try {
-    items = validateTextOutput(content, outputFormat)
-  } catch (err) {
-    // 截断诊断：finish_reason=length（推理模型 reasoning 挤占预算）时，报错聚焦「预算不足」而非表层 JSON 语法
-    if (res.finishReason === 'length') {
-      throw new Error(
-        `LLM 输出被 max_tokens=${maxTokens} 截断（输出 ${content.length} 字符；reasoning 可能占满预算，分镜过长需调大预算）：${(err as Error).message}`,
-      )
-    }
-    throw err
-  }
+  const items = validateTextOutput(content, outputFormat)
   if (outputFormat === 'storyboard-json') ctx.log(`分镜解析通过：${items} 个镜头`)
   if (outputFormat === 'lines-json') {
     ctx.log(`台词解析通过：${items} 句`)
@@ -500,12 +505,7 @@ async function runOneTextTask(
     try {
       const ep = await resolveLlmEndpoint()
       const llmCfg = (ctx.settings.llm ?? {}) as Record<string, unknown>
-      const maxTokens =
-        outputFormat === 'storyboard-json'
-          ? 64000
-          : typeof llmCfg['max_tokens'] === 'number'
-            ? (llmCfg['max_tokens'] as number)
-            : 12000
+      const maxTokens = resolveTextMaxTokens(outputFormat, llmCfg)
       const timeoutMs =
         typeof p['timeout_ms'] === 'number'
           ? (p['timeout_ms'] as number)
@@ -535,16 +535,8 @@ async function runOneTextTask(
         model: res.model,
         usage: res.usage,
       })
-      try {
-        validateTextOutput(res.content, outputFormat)
-      } catch (err) {
-        if (res.finishReason === 'length') {
-          throw new Error(
-            `LLM 输出被 max_tokens=${maxTokens} 截断（输出 ${res.content.length} 字符）：${(err as Error).message}`,
-          )
-        }
-        throw err
-      }
+      assertNotTruncated(res, maxTokens, ctx.step.title ?? ctx.step.stepKey)
+      validateTextOutput(res.content, outputFormat)
       logScriptSpec(ctx, res.content, p, outputFormat)
       const asset = await writeTextAsset(ctx.run.projectId, {
         name: parsed.name ?? defaultName(outputFormat, outputPurpose),

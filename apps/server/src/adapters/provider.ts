@@ -10,9 +10,12 @@
 import { and, asc, desc, eq } from 'drizzle-orm'
 import {
   createProvider,
+  resolveImageModelCaps,
   type ConfigSource,
+  type EndpointPin,
   type ProviderCatalogRow,
   type ProviderConfigRow,
+  type ResolvedEndpoint,
   type SecretStore,
 } from '@agencys/ai-provider-kit'
 import { db } from '../db'
@@ -139,9 +142,73 @@ const provider = createProvider({
 })
 
 export const resolveEndpoint = provider.resolveEndpoint
-export const buildImageRequest = provider.buildImageRequest
 export const buildVideoRequest = provider.buildVideoRequest
 export const defaultTtsModel = provider.defaultTtsModel
+
+/** 显式型号的择优命中方式：实例自身配置的型号优先，其次才是网关目录声明 */
+export type ImageModelMatch = 'config-model' | 'catalog-host'
+
+/** 实例有效 baseUrl：实例值 → 凭证 → 目录缺省（与 kit 端点解析同口径，择优时不能换一把尺） */
+async function effectiveBaseUrlOf(cfg: ProviderConfigRow): Promise<string> {
+  const own = cfg.baseUrl?.trim()
+  if (own) return own
+  if (cfg.credentialId != null) {
+    const cred = await source.getCredential(cfg.credentialId)
+    if (cred?.baseUrl?.trim()) return cred.baseUrl.trim()
+  }
+  const catalog = await source.getProviderByKey(cfg.providerKey)
+  return catalog?.defaultUrl?.trim() ?? ''
+}
+
+/**
+ * 显式图像型号的实例择优。同一协议行可挂多个网关实例，而默认档不看型号，会把型号发给不声明它的实例。
+ * 命中顺序：实例自身配置的型号 → kit 目录声明该型号的实例（目录按 baseUrl 主机生效，同一型号码不跨网关借用）。
+ * 无命中返回 null，回落 kit 默认档（未核实不猜）。
+ */
+async function pickImageConfigByModel(
+  providerKey: string | undefined,
+  model: string | undefined,
+): Promise<{ row: ProviderConfigRow; matchedBy: ImageModelMatch } | null> {
+  const wanted = String(model ?? '').trim()
+  if (!wanted) return null
+  const rows = await source.listConfigs('image', providerKey ? normalizeProviderKey(providerKey) : undefined)
+  const byConfiguredModel = rows.find((row) => String(row.model ?? '').trim().toLowerCase() === wanted.toLowerCase())
+  if (byConfiguredModel) return { row: byConfiguredModel, matchedBy: 'config-model' }
+  for (const row of rows) {
+    if (resolveImageModelCaps(wanted, await effectiveBaseUrlOf(row)) !== null) return { row, matchedBy: 'catalog-host' }
+  }
+  return null
+}
+
+export interface ImageRoute {
+  endpoint: ResolvedEndpoint
+  /** 命中方式；none = 显式型号没有任何实例声明（已按默认档回落）；pinned = 调用方锁定了实例 */
+  matchedBy: ImageModelMatch | 'none' | 'pinned'
+}
+
+/**
+ * 图像端点解析（能力判定与请求构造共用同一条择优）：
+ * 显式型号有声明实例时以实例钉交给 kit，其余保持 kit 默认档择优。
+ */
+export async function resolveImageRoute(
+  providerKey?: string,
+  model?: string,
+  pin?: EndpointPin,
+): Promise<ImageRoute> {
+  if (pin) return { endpoint: await provider.resolveEndpoint('image', providerKey, pin), matchedBy: 'pinned' }
+  const hit = await pickImageConfigByModel(providerKey, model)
+  const endpoint = await provider.resolveEndpoint('image', providerKey, hit ? { configId: hit.row.id } : undefined)
+  return { endpoint, matchedBy: hit?.matchedBy ?? 'none' }
+}
+
+/** 与 kit buildImageRequest 同签名：显式型号时钉到声明该型号的实例（调用方已钉则原样透传） */
+export async function buildImageRequest(
+  params: Parameters<typeof provider.buildImageRequest>[0],
+): ReturnType<typeof provider.buildImageRequest> {
+  if (params.pin) return provider.buildImageRequest(params)
+  const hit = await pickImageConfigByModel(params.provider, params.model)
+  return provider.buildImageRequest(hit ? { ...params, pin: { configId: hit.row.id } } : params)
+}
 
 // 注册表与适配器契约从包直接透传（宿主调用点保持 adapters/ 入口不变）
 export { effectiveImageRefCap, getImageAdapter, ProviderNotReadyError, resolveImageModelCaps } from '@agencys/ai-provider-kit'

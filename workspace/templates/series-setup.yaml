@@ -47,7 +47,7 @@ inputs:
     default: true
 defaults:
   llm: { temperature: 0.8, max_tokens: 24000 }
-  image: { provider: pollinations_image, size: "832x1248" }
+  image: { provider: openai_image, size: "1024x1536" }
 steps:
   - key: recall
     action: memory_recall
@@ -133,8 +133,8 @@ steps:
       output_purpose: reference_character
       # auto 智能复用：命中角色库已有定妆照则直接复用、不为该角色重画计费（仅 on 全量重画）
       reuse_existing_refs: true
-      # 定妆照为 16:9 横画幅多视角角色设定图（半身胸像 + 三视图），覆盖项目竖幅默认
-      image_size: "1536x864"
+      # 定妆照为横画幅多视角设定图（半身胸像 + 三视图）；1536x1024 是带参考图时仍会随请求发出的横档
+      image_size: "1536x1024"
     batch: { field: shots, max_concurrent: 1, retry: 1 }
     gate:
       mode: required

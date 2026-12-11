@@ -357,7 +357,8 @@ async function runRunBindingBody(checker: Checker) {
       const result = await aiText(ctx)
       assert.equal(stub.bodies.length, 1)
       assert.equal(stub.bodies[0]!['temperature'], 0.8)
-      assert.equal(stub.bodies[0]!['max_tokens'], 12000)
+      // 模板未配 max_tokens 时取 LLM 出口的兜底档：低于此档推理模型的思维链会先占满预算、正文为空
+      assert.equal(stub.bodies[0]!['max_tokens'], 24000)
       assert.equal(result.assetIds.length, 1)
       const [asset] = await db.select().from(assets).where(eq(assets.id, result.assetIds[0]!))
       assert.equal(asset!.purpose, 'script')

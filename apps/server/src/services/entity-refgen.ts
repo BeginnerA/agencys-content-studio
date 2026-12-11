@@ -349,6 +349,7 @@ async function executeOnce(
   const refIds = pickRefAssetIds(safeNums(entity.refAssetIds))
   // 能力 = 传输层上限 × 型号级目录事实；上限取两者收紧后的值（目录值优先，缺省落宿主保守 4）
   const caps = await resolveImageCaps(cfg.provider, cfg.model)
+  if (caps.routingError) throw new Error(caps.routingError)
   const canRefs = caps.supportsRefs
   const refIdsUsed = refIds.slice(0, caps.maxRefs)
   const referenceImages: string[] = []

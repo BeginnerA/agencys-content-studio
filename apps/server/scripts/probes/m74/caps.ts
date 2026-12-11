@@ -77,7 +77,7 @@ export async function runCaps(checker: Checker) {
     assert.equal(caps.supportsRefs, false, '配置缺失时不支持')
     const failure = capsResolutionFailure(caps)
     assert.ok(failure !== null && failure.startsWith(CAPS_FAILURE_NOTE_PREFIX), `失败降级判据命中，实得 ${String(failure)}`)
-    const okCaps = { supportsRefs: true, refStatus: 'unknown' as const, maxRefs: 4, supportsNegativePrompt: false, model: 'gpt-image-1', promptLanguage: 'unknown' as const, notes: [] }
+    const okCaps = { supportsRefs: true, refStatus: 'unknown' as const, maxRefs: 4, supportsNegativePrompt: false, model: 'gpt-image-1', promptLanguage: 'unknown' as const, notes: [], routingError: null }
     assert.equal(capsResolutionFailure(okCaps), null, '真实支持时判据返回空（两种成因不混同）')
   })
 

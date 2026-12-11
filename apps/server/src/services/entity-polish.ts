@@ -1,5 +1,11 @@
 import type { CharacterRow } from '../db/schema'
-import { chatCompleteDetailed, loadPromptTemplate, type LlmUsage } from './llm'
+import {
+  assertNotTruncated,
+  chatCompleteDetailed,
+  LLM_SAFE_MAX_TOKENS,
+  loadPromptTemplate,
+  type LlmUsage,
+} from './llm'
 
 /**
  * 素材档案批量润色服务（对齐 Toonflow polishAssetsPrompt 语义）：
@@ -41,9 +47,11 @@ export async function polishAppearance(
       { role: 'user', content: user },
     ],
     undefined,
-    // [推理预算修复] 推理模型 reasoning_content 独占 18-19K token（原 800/60s 会正文为空或被超时中断）→ 24000 + 10 分钟
-    { temperature: 0.5, maxTokens: 24_000, timeoutMs: 600_000 },
+    // 推理模型 reasoning_content 独占 18-19K token，低于兜底档时正文为空或被超时中断
+    { temperature: 0.5, maxTokens: LLM_SAFE_MAX_TOKENS, timeoutMs: 600_000 },
   )
+  // 润色结果没有 schema，解析恒成功：截断残片会被当成一段合法外观直接写进素材档案
+  assertNotTruncated(result, LLM_SAFE_MAX_TOKENS, `实体「${row.name}」外观润色`)
   return { appearance: parsePolishOutput(result.content), provider: result.provider, model: result.model, usage: result.usage }
 }
 

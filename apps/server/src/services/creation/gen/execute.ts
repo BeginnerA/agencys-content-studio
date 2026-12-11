@@ -4,14 +4,20 @@ import { eq, inArray } from 'drizzle-orm'
 import { db } from '../../../db'
 import { assets, genTasks, projects } from '../../../db/schema'
 import type { Canvas, CanvasNode, GenTask } from '../../../db/schema'
-import { buildImageRequest, getImageAdapter, resolveEndpoint } from '../../../adapters/provider'
+import { buildImageRequest, getImageAdapter, resolveImageRoute } from '../../../adapters/provider'
 import { buildVideoRequest } from '../../../adapters/video'
 import { resolveVoiceChain } from '../../../pipeline/actions/tts'
 import { createLogger } from '../../../logger'
 import { assetToDataUri } from '../../asset-ref'
 import { capsResolutionFailure, resolveImageCaps } from '../../image-caps'
 import type { InputPlan, NodeSpec } from '../spec'
-import { chatCompleteDetailed, resolveLlmEndpoint, type ChatContentPart } from '../../llm'
+import {
+  assertNotTruncated,
+  chatCompleteDetailed,
+  LLM_SAFE_MAX_TOKENS,
+  resolveLlmEndpoint,
+  type ChatContentPart,
+} from '../../llm'
 import { probeMediaDuration, resolveFfmpeg, resolveFfprobe } from '../../ffmpeg'
 import { scheduleImageCheck } from '../../image-check'
 import { saveGeneratedMedia } from '../../net'
@@ -78,7 +84,7 @@ export async function executeOnce(
       if (!maskUri) throw new Error('缺少蒙版资产')
       if (spec.edit.maskAssetId != null) execInputs.push(await assetInput('mask', spec.edit.maskAssetId))
     }
-    const endpoint = await resolveEndpoint('image', spec.provider)
+    const endpoint = (await resolveImageRoute(spec.provider, spec.model)).endpoint
     const adapter = getImageAdapter(endpoint.providerKey)
     if (!adapter.edit) throw new Error(`供应商「${endpoint.providerKey}」未实现图像编辑能力`)
     const editParams = buildEditParams(spec, { baseImage: sourceUri, mask: maskUri })
@@ -103,6 +109,7 @@ export async function executeOnce(
     // 参考图能力闸（画布路径原先无门）：能力 = 传输层上限 × 型号级目录事实。
     // 已证伪/无通道 → 提交前显式失败（参考图连线是用户显式输入，静默丢弃不可接受）；未核实（unknown）按通道尝试。
     const caps = await resolveImageCaps(spec.provider, spec.model)
+    if (caps.routingError) throw new Error(caps.routingError)
     const refIds = plan.referenceAssetIds.slice(0, caps.maxRefs)
     if (plan.referenceAssetIds.length > 0 && !caps.supportsRefs) {
       // 配置缺失（端点/适配器解析失败）与「型号确实不收图」是两种成因，交给失败留痕原文区分
@@ -488,6 +495,7 @@ async function executeLlmOnce(taskId: number, canvas: Canvas, node: CanvasNode, 
   log.info(
     `canvas node #${node.id} LLM 开始：${endpoint.providerKey}/${endpoint.model}（素材 ${plan.textInputs.length} 段，参考图 ${imageParts.length} 张）`,
   )
+  const maxTokens = spec.maxTokens ?? LLM_SAFE_MAX_TOKENS
   const res = await chatCompleteDetailed(
     [
       {
@@ -499,10 +507,11 @@ async function executeLlmOnce(taskId: number, canvas: Canvas, node: CanvasNode, 
       { role: 'user', content: imageParts.length > 0 ? [{ type: 'text', text: body }, ...imageParts] : body },
     ],
     endpoint,
-    // [推理预算修复] 节点未配 maxTokens 时的兜底：推理模型 reasoning_content 独占 18-19K token（原 12000 会正文为空）→ 24000
-    { temperature: spec.temperature ?? 0.8, maxTokens: spec.maxTokens ?? 24_000, timeoutMs: 600_000 },
+    // 节点未配 maxTokens 时取 LLM 出口的安全兜底档：推理模型 reasoning_content 独占 18-19K token，低档会正文为空
+    { temperature: spec.temperature ?? 0.8, maxTokens, timeoutMs: 600_000 },
   )
   if (await taskCancelled(taskId)) return // 生成不可中断——完成后若已取消 → 弃存
+  assertNotTruncated(res, maxTokens, `画布 LLM 节点 #${node.id}`)
   const text = res.content.trim()
   if (!text) throw new Error('LLM 返回为空')
   const asset = await writeTextAsset(canvas.projectId, {

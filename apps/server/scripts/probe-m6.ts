@@ -210,7 +210,7 @@ async function main(): Promise<void> {
     check(vid('pollinations_video') === 'none', '视频 none 组：pollinations')
     // 提示词语言闸：只认英文的型号收到中文提示词必须给出可执行错误（否则静默产出无关画面）
     const { promptLanguageIssue } = await import('../src/services/image-caps')
-    const enOnly = { supportsRefs: false, refStatus: 'none' as const, maxRefs: 4, supportsNegativePrompt: false, model: 'black-forest-labs/flux.1-schnell', promptLanguage: 'en-only' as const, notes: [] }
+    const enOnly = { supportsRefs: false, refStatus: 'none' as const, maxRefs: 4, supportsNegativePrompt: false, model: 'black-forest-labs/flux.1-schnell', promptLanguage: 'en-only' as const, notes: [], routingError: null }
     check(promptLanguageIssue('一只红苹果放在白色桌面上', enOnly) !== null, '语言闸：en-only 型号 + 中文提示词 → 拦截并给出可执行错误')
     check(promptLanguageIssue('a red apple on a white table', enOnly) === null, '语言闸：en-only 型号 + 英文提示词 → 放行')
     const unknownLang = { ...enOnly, model: 'qwen-image-3.0', promptLanguage: 'unknown' as const }

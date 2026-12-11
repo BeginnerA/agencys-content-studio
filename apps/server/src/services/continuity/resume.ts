@@ -15,8 +15,8 @@
  *     bool=true 不得一次性放行全部未知；
  *   - 携带的批准绝不静默忽略：off/inherit 决策遇批准 → 409 continuity_conflict。
  *
- * llm 双链分工不在本模块（调用链在 ai_text/invocation：目标步 llmOptions 0/24000，非目标步 ctx.settings.llm
- * 0.8/12000）；本模块只决定派生 run 的输入槽位与台账绑定，rerun 后的目标步执行仍走既有连续性调用链。
+ * llm 双链分工不在本模块（调用链在 ai_text/invocation：目标步走连续性 llmOptions 0/24000，非目标步走 ctx.settings.llm
+ * 三层叠加，模板未配 max_tokens 时取 LLM 出口兜底档 24000）；本模块只决定派生 run 的输入槽位与台账绑定，rerun 后的目标步执行仍走既有连续性调用链。
  */
 import { and, asc, desc, eq, inArray } from 'drizzle-orm'
 import { assets, contentContinuityRecords as records, pipelineRuns, pipelineSteps,

@@ -54,9 +54,9 @@ inputs:
     default: true
 defaults:
   llm: { temperature: 0.7, max_tokens: 24000 }
-  image: { provider: pollinations_image, size: "1536x1024" }
+  image: { provider: openai_image, size: "1536x1024" }
   # voice 不下发：音色令牌随端点而异（SiliconFlow 需「模型:音色」，阿里 CosyVoice 系为 longanhuan*），由实例 extra.voice 决定
-  audio: { provider: pollinations_audio }
+  audio: { provider: openai_audio }
 steps:
   - key: recall
     action: memory_recall
