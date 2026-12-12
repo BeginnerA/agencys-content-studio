@@ -232,13 +232,64 @@ export interface VideoOverride {
   source: 'caps_suggest'
 }
 
+/**
+ * 配音声线候选（服务端从供应商目录真源带出；gender 为目录明确标注，未标注 null）。
+ * 无枚举的供应商 → candidates 空数组，前端回退自由文本输入。
+ */
+export interface VoiceCandidate {
+  value: string
+  label: string
+  gender: 'female' | 'male' | null
+}
+
+/** 生效声线来源：本集覆盖 / 模板（步骤参数或模板默认）/ 项目设置 / 全局实例 / 未设置 */
+export type VoiceSourceId =
+  'template' | 'run' | 'settings' | 'instance' | 'unset'
+
+/** 配音声线预填块（仅含配音步骤的模板非 null；与服务端 PrefillVoice 对齐） */
+export interface VoiceOverride {
+  hasTts: boolean
+  providerKey: string | null
+  model: string | null
+  /** 全局默认实例的 extra.voice（source='instance' 时即本集将用的声音） */
+  instanceVoice: string | null
+  candidates: VoiceCandidate[]
+  /** 生效声线（source='unset' 时 null） */
+  voice: string | null
+  source: VoiceSourceId
+  /** run input 命中人设的性别（无命中 null） */
+  gender: 'female' | 'male' | null
+  /** 性别来源角色名（「为何是这个值」追溯） */
+  genderCharacter: string | null
+  /** 按人设性别从候选推导的同性别声线（无法推导 null） */
+  genderVoice: string | null
+  /** true = 将静默落全局实例/未设置且无法按性别推导 → 启动前需显式确认 */
+  needsAck: boolean
+  /** 生效声线为 clone: 令牌时按音色库核验的结论（非克隆引用 null）；ready 之外的值启动闸不放行，确认也不行 */
+  cloneIssue: 'ok' | 'missing' | 'not_ready' | 'malformed' | null
+  /** 上次 run 的集级覆盖声线（仅候选提示，不自动回填） */
+  lastRunVoice: string | null
+  /** 非 null = 音频实例池经能力判定后无可用配音实例（逐行成因：asr=转写用途，unknown=用途判不出）；闸绝对拒绝，确认不放行 */
+  audioBlocked?: {
+    provider: string | null
+    instances: Array<{
+      id: number
+      name: string
+      model: string | null
+      reason?: 'asr' | 'unknown'
+    }>
+  } | null
+  /** 人设性别已识别但声线注入被拦的成因（needsAck 场景解释位；可注入或不涉及 undefined/null） */
+  genderBlocked?: 'no_catalog' | 'unaligned' | 'no_gendered' | null
+}
+
 /** GET /templates/:key/prefill 响应 */
 export interface PrefillResult {
   projectId: number
   templateKey: string
   inputs: Record<string, PrefillInputValue>
   lastRunId: number | null
-  overrides: { video: VideoOverride | null }
+  overrides: { video: VideoOverride | null; voice?: VoiceOverride | null }
 }
 
 // ===== G7 自然语言→模板推荐 + G11 下一步建议 =====
@@ -272,6 +323,76 @@ export interface NextStep {
   templateKey?: string
   /** true = 纯状态提示（不显按钮） */
   auto?: boolean
+}
+
+// ===== 「一句话任务」自然语言启动入口（POST /projects/:id/one-liner）=====
+
+/**
+ * 解析终态。业务态一律走 200 + outcome，前端按此分派界面：
+ * ready=可直接带去启动表单；clarify=等人一次（选型或补必填）；
+ * no_match=没认出任何模板；manual=澄清额度已用尽仍需人补；failed=模型层没读懂这句话。
+ */
+export type OneLinerOutcome =
+  'ready' | 'clarify' | 'no_match' | 'manual' | 'failed'
+/** clarify 的两种成因 */
+export type OneLinerReason = 'multi_match' | 'missing_required'
+/** 取值来源：inherit=模板默认/上次 run/项目简介承接，derived=句式抽取，model=模型补全，user=人补的澄清答案 */
+export type OneLinerValueSource = 'inherit' | 'derived' | 'model' | 'user'
+/** 第二轮澄清回传：人选模板 + 补的字段值（服务端键名与模板声明一致） */
+export interface OneLinerClarifyBody {
+  template_key?: string
+  answers?: Record<string, unknown>
+}
+/** 候选模板（多匹配时供人挑一条） */
+export interface OneLinerCandidate {
+  key: string
+  name: string
+  description: string
+  score: number
+}
+/** 待补字段（按模板声明渲染控件；options/option_labels 仅选择类字段有） */
+export interface OneLinerField {
+  key: string
+  label: string
+  kind:
+    | 'text'
+    | 'int'
+    | 'float'
+    | 'bool'
+    | 'date'
+    | 'select'
+    | 'multi_select'
+    | 'files'
+    | 'publications'
+  required: boolean
+  options?: string[]
+  option_labels?: string[]
+}
+/** 结构化 run 输入候选（交回既有启动表单与既有启动闸，本入口不建 run） */
+export interface OneLinerParsed {
+  templateKey: string
+  templateName: string
+  version: number
+  input: Record<string, unknown>
+  sources: Record<string, OneLinerValueSource>
+  /** 一句话无法承接的字段（素材手选、声线决定等），逐条留痕不静默 */
+  unmapped: string[]
+}
+/** POST /projects/:id/one-liner 响应 */
+export interface OneLinerResult {
+  outcome: OneLinerOutcome
+  reason?: OneLinerReason
+  question?: string
+  candidates?: OneLinerCandidate[]
+  fields?: OneLinerField[]
+  parsed?: OneLinerParsed | null
+  /** 声线只读回显（与服务端 VoiceInfo 同形）；本入口不代做声线决定 */
+  voice?: VoiceOverride | null
+  invalid?: Array<{ key: string; value: unknown; why: string }>
+  notes: string[]
+  clarify_used: boolean
+  source?: RecommendSource
+  llm: { used: boolean; model?: string; error?: string }
 }
 
 // ===== G12 运营配置自动化 =====

@@ -92,7 +92,9 @@ async function main(): Promise<void> {
       engine.engine.startRun = ((runId: number): 'started' => { started += 1; void runId; return 'started' }) as typeof engine.engine.startRun
       try {
         const t = Date.now()
-        const [p] = await db.insert(projects).values({ name: '小镖客的最后一程', genre: 'drama_short', templateKey: 'mengbao-episode', status: 'active', brief: '萌宝镖客最后一次护送的连载短剧', tags: JSON.stringify(['轻松创作']), createdAt: t, updatedAt: t }).returning()
+        // 声线闸门凭证：mengbao-episode 含配音步骤，毕业建 run 走统一启动闸。本探针验毕业锚定/幂等契约，
+        // 与声线取值无关 → 项目携音频默认声线（显式档命中；不改 run.input，断言形状零变化）。
+        const [p] = await db.insert(projects).values({ name: '小镖客的最后一程', genre: 'drama_short', templateKey: 'mengbao-episode', status: 'active', brief: '萌宝镖客最后一次护送的连载短剧', settings: JSON.stringify({ audio: { voice: 'Cherry' } }), tags: JSON.stringify(['轻松创作']), createdAt: t, updatedAt: t }).returning()
         const [er] = await db.insert(pipelineRuns).values({ projectId: p!.id, templateKey: 'easy-video', status: 'completed', input: '{}', templateSnapshot: '{}', createdAt: t, updatedAt: t } as never).returning()
         const plan = creationPlanSchema.parse(makePlan('dynamic'))
         const key = `m56ep${t}${Math.random().toString(36).slice(2, 6)}`
@@ -188,7 +190,8 @@ async function main(): Promise<void> {
       check(fieldOf(e1, 'code') === 'not_confirmed' && fieldOf(e1, 'status') === 409, '未确认会话 → not_confirmed 409（先开始制作再升级）')
 
       // ② 已确认但无批准剧本资产 → 仍建 run，但 setting_docs 锚定缺席（不崩、不硬造）
-      const [p2] = await db.insert(projects).values({ name: '已批准但无剧本资产', genre: 'drama_short', templateKey: 'mengbao-episode', status: 'active', brief: '有 run 但没落剧本资产', tags: JSON.stringify(['轻松创作']), createdAt: t, updatedAt: t }).returning()
+      // 同单集升级段：mengbao-episode 过启动闸需声线凭证，走项目设置显式档（本段断言不涉声线）
+      const [p2] = await db.insert(projects).values({ name: '已批准但无剧本资产', genre: 'drama_short', templateKey: 'mengbao-episode', status: 'active', brief: '有 run 但没落剧本资产', settings: JSON.stringify({ audio: { voice: 'Cherry' } }), tags: JSON.stringify(['轻松创作']), createdAt: t, updatedAt: t }).returning()
       const [er2] = await db.insert(pipelineRuns).values({ projectId: p2!.id, templateKey: 'easy-video', status: 'completed', input: '{}', templateSnapshot: '{}', createdAt: t, updatedAt: t } as never).returning()
       const key2 = `m56g2${t}${Math.random().toString(36).slice(2, 6)}`
       await db.insert(creationSessions).values({ projectId: p2!.id, requestKey: key2, status: 'started', plan: null, planRevision: 1, planHash: 'e'.repeat(64), preflight: '{}', runHistory: '[]', runId: er2!.id, createdAt: t, updatedAt: t })

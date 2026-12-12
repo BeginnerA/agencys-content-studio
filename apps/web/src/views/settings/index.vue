@@ -18,6 +18,7 @@ const {
   loading,
   editing,
   editingCred,
+  providers,
   showCredForm,
   tabOf,
   cntOf,
@@ -34,25 +35,22 @@ async function onCredSaved() {
 
 <template>
   <div class="ai-config">
-    <div class="ai-bar">
-      <span class="ai-hint">密钥仅存本地 data/secrets.json（不入库）</span>
-      <div class="tabs" role="tablist" aria-label="按能力分类">
-        <button
-          v-for="t in TABS"
-          :key="t.key"
-          class="tab"
-          role="tab"
-          :aria-selected="activeTab === t.key"
-          :class="{ on: activeTab === t.key }"
-          @click="activeTab = t.key"
-        >
-          <Icon :name="t.icon" :size="13" :stroke-width="1.8" />
-          {{ t.label }}
-          <span v-if="t.types.length || t.key === 'creds'" class="cnt">{{
-            cntOf(t.key)
-          }}</span>
-        </button>
-      </div>
+    <div class="tabs" role="tablist" aria-label="按能力分类">
+      <button
+        v-for="t in TABS"
+        :key="t.key"
+        class="tab"
+        role="tab"
+        :aria-selected="activeTab === t.key"
+        :class="{ on: activeTab === t.key }"
+        @click="activeTab = t.key"
+      >
+        <Icon :name="t.icon" :size="13" :stroke-width="1.8" />
+        {{ t.label }}
+        <span v-if="t.types.length || t.key === 'creds'" class="cnt">{{
+          cntOf(t.key)
+        }}</span>
+      </button>
     </div>
 
     <div v-if="err" class="err-text">{{ err }}</div>
@@ -96,6 +94,7 @@ async function onCredSaved() {
     <VendorCredentialForm
       v-if="showCredForm"
       :credential="editingCred"
+      :providers="providers"
       @saved="onCredSaved()"
       @close="showCredForm = false"
     />
@@ -103,22 +102,9 @@ async function onCredSaved() {
 </template>
 
 <style scoped>
-/* ---------- 嵌入「设置」页的能力子 Tab 栏（不再自带页头 h1） ---------- */
-.ai-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 0 0 14px;
-}
-
-.ai-hint {
-  color: var(--text-3);
-  font-size: 12px;
-}
-
 /* ---------- 页头内嵌 tabs（与模板页同源：品牌渐变激活态） ---------- */
 .tabs {
-  margin-left: auto;
+  margin: 0 0 14px;
   display: inline-flex;
   gap: 3px;
   background: var(--panel);

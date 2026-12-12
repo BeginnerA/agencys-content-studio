@@ -5,14 +5,16 @@ import { genTasks, pipelineRuns, pipelineSteps, projects, assets, creationSessio
 import { engine, recoverInterruptedState, refreshGlobalConcurrency } from '../pipeline/engine'
 import { isEasyChainRun } from '../pipeline/chain'
 import { templateForRun } from '../pipeline/loader'
-import { createRunRow, InvalidRunInputError } from '../services/run-create'
+import { createRunRow, InvalidRunInputError, loadTemplateOrThrow } from '../services/run-create'
+import { assertLaunchVoice, applyGateVoiceInjection } from '../services/voice-effective'
 import { ContinuityError, type Approval } from '../services/continuity/contract'
+import { rawContinuityEnabled } from '../services/continuity/run-binding'
 import { prepareContinuityResume, previewContinuityResume,
   type ResumeContinuityRequest, type ResumePreflight } from '../services/continuity/resume'
 import { checkBudget } from '../services/budget'
 import { loadBgmAsset } from '../services/compose-config'
 import { randomUUID } from 'node:crypto'
-import { describeRunConfigDrift, isAmbiguousSubmitted, recipeOf, remainingUnpriced } from '../services/creation-chat/recipe'
+import { describeRunConfigDrift, isAmbiguousSubmitted, isCreationTemplate, recipeOf, remainingUnpriced } from '../services/creation-chat/recipe'
 import { activatePausedWorkflow, adoptDerivedRun, findAdoptableOrphan, findCreationSessionForRun,
   isCreationChatRun, rebindCreationSession } from '../services/creation-chat/run-link'
 import { retryCreation } from '../services/creation-chat/execution'
@@ -35,7 +37,7 @@ import {
   startResumedRunInPlace,
 } from '../services/run-resume'
 import { resetStepForRerun, describeChainRerun, resetChainForRerun } from '../services/shot'
-import { mapRunToEpisode } from '../services/series'
+import { linkEpisode, toRunView } from '../services/run-view'
 import { scoreQuality } from '../services/eval-quality.js'
 import { parseJsonColumnOrText } from '../services/json-column'
 
@@ -73,6 +75,23 @@ runsRoutes.post('/projects/:id/runs', h(async (c) => {
   // 预算闸门：与 creation-chat / workflow advance 同源，超阈即拦截（避免普通运行入口绕过熔断）
   const budgetHit = await checkBudget({ projectId })
   if (budgetHit) throw new HttpError(409, budgetHit.code, budgetHit.message)
+  // 声线闸门：含配音步骤的新 run 禁止静默使用平台默认声线（显式声线 / 人设性别推导注入 / 用户确认凭证，三选一）。
+  // 与批量入口（services/batch createBatch）同源同闸；轻松创作批准链跳过预闸——其方案契约本就拒绝直启
+  // （须从确认方案后启动，声线在方案预检时冻结），闸若先报错会把契约拒绝错位成声线缺失。
+  // 启用跨集连续性的 input 同样跳过预闸：承接包认领按冻结时刻的输入规范化散列比对，
+  // 预闸在 _params 上注入/补写会改变散列 → 误报 continuity_context_changed；
+  // 判定交回公共咽喉（run-create）——其豁免链已含该形态，不误拦也不漏拦。
+  try {
+    if (!isCreationTemplate(templateKey ?? '') && !rawContinuityEnabled(input as Record<string, unknown>)) {
+      const gateTemplate = loadTemplateOrThrow(templateKey ?? '')
+      const verdict = await assertLaunchVoice(projectId, gateTemplate, input as Record<string, unknown>)
+      if (verdict.injectVoice) applyGateVoiceInjection(input as Record<string, unknown>, verdict.injectVoice)
+      if (verdict.error) throw new HttpError(400, 'voice_required', verdict.error)
+    }
+  } catch (err) {
+    if (err instanceof HttpError) throw err
+    // 模板名非法等解析噪音交回 createRunRow 统一口径报错，闸门不拦截
+  }
   // 可选 continuity_approval（已冻结承接包批准句柄；启用 with_continuity 时必传）
   const approvalRaw = body['continuity_approval']
   try {
@@ -719,17 +738,6 @@ async function findRun(id: number) {
   return rows[0] ?? null
 }
 
-/** 剧集联动（后置回写；宽容降级：任何异常不阻断 run 启动） */
-async function linkEpisode(projectId: number, inputJson: string | null, runId: number): Promise<void> {
-  try {
-    const epNum = (JSON.parse(inputJson ?? '{}') as { episode_number?: unknown }).episode_number
-    await mapRunToEpisode(projectId, epNum, runId)
-  } catch {
-    /* 宽容跳过 */
-  }
-}
-
-
 /** 读取文件尾部行（最多 tail 行；大文件仅读尾部 512KB，截断处丢弃残行） */
 function readTailLines(file: string, tail: number): string[] {
   const MAX_BYTES = 512 * 1024
@@ -747,38 +755,5 @@ function readTailLines(file: string, tail: number): string[] {
     return text.split(/\r?\n/).filter(Boolean).slice(-tail)
   } finally {
     closeSync(fd)
-  }
-}
-
-function toRunView(r: typeof pipelineRuns.$inferSelect): Record<string, unknown> {
-  let templateVersion: number | undefined
-  if (r.templateSnapshot) {
-    try {
-      templateVersion = (JSON.parse(r.templateSnapshot) as { version?: number }).version
-    } catch {
-      templateVersion = undefined
-    }
-  }
-  return {
-    id: r.id,
-    projectId: r.projectId,
-    templateKey: r.templateKey,
-    templateVersion,
-    batchId: r.batchId,
-    batchSeq: r.batchSeq,
-    resumedFromRunId: r.resumedFromRunId,
-    // 链归属：专业端据此判断该 run 属于哪条编排链、哪一段，并在续跑后随会话互认
-    workflowId: r.workflowId ?? null,
-    workflowSeq: r.workflowSeq ?? null,
-    chainKind: r.chainKind ?? null,
-    status: r.status,
-    currentStepKey: r.currentStepKey,
-    input: parseJsonColumnOrText(r.input),
-    summary: parseJsonColumnOrText(r.summary),
-    error: r.error,
-    startedAt: r.startedAt,
-    completedAt: r.completedAt,
-    createdAt: r.createdAt,
-    updatedAt: r.updatedAt,
   }
 }

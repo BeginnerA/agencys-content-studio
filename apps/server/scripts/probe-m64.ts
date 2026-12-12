@@ -61,10 +61,11 @@ async function main(): Promise<void> {
   let started = 0
   engine.engine.startRun = ((runId: number): 'started' => { started += 1; void runId; return 'started' }) as typeof engine.engine.startRun
 
-  /** 直插 draft 影子项目 */
+  /** 直插 draft 影子项目。声线闸门凭证挂项目音频默认声线：quick-video 与 synth 链含配音步骤，
+   *  本探针验路由确认状态机/幂等/可见性，与声线取值无关 → 显式档命中即放行（不改 run.input，断言形状零变化） */
   const seedProject = async (name: string): Promise<number> => {
     const t = Date.now()
-    const [p] = await db.insert(projects).values({ name, genre: 'other', templateKey: QUICK, status: 'draft', brief: name, tags: JSON.stringify(['智能创作']), createdAt: t, updatedAt: t }).returning()
+    const [p] = await db.insert(projects).values({ name, genre: 'other', templateKey: QUICK, status: 'draft', brief: name, settings: JSON.stringify({ audio: { voice: 'Cherry' } }), tags: JSON.stringify(['智能创作']), createdAt: t, updatedAt: t }).returning()
     return p!.id
   }
   /** 直插 agent 待确认会话：先建 draft 拿 id（synth key 命名依赖 sessionId），再归一决策、回填 ready 态 */

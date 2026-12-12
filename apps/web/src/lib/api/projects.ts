@@ -5,6 +5,8 @@ import type {
   BatchDetail,
   Episode,
   NextStep,
+  OneLinerClarifyBody,
+  OneLinerResult,
   Project,
   ProjectDetail,
   PromptItem,
@@ -70,6 +72,15 @@ export const projectApi = {
   /** 下一步建议（规则引擎，零 LLM、零计费，≤ 3 条） */
   nextSteps: (id: number) =>
     api.get<{ items: NextStep[] }>(`/api/v1/projects/${id}/next-steps`),
+  /**
+   * 「一句话任务」解析：自然语言 → 结构化 run 输入候选（至多一次文本模型补全，零执行、不建 run）。
+   * 业务态在返回的 outcome 里；启动仍由调用方拿 parsed.input 走既有启动表单与既有启动闸。
+   */
+  oneLiner: (id: number, text: string, clarify?: OneLinerClarifyBody) =>
+    api.post<OneLinerResult>(`/api/v1/projects/${id}/one-liner`, {
+      text,
+      ...(clarify ? { clarify } : {}),
+    }),
 }
 
 export const templateApi = {
@@ -83,10 +94,15 @@ export const templateApi = {
     api.get<{ template: TemplateDetail; yaml: string }>(
       `/api/v1/templates/${encodeURIComponent(key)}`,
     ),
-  /** 运行入参预填候选（G6 历史 run/brief + G8 视频合法档位；只读、零计费） */
-  prefill: (projectId: number, key: string) =>
+  /** 运行入参预填候选（G6 历史 run/brief + G8 视频合法档位；只读、零计费）；
+   *  draft=当前表单草稿标量，仅影响声线块的人设试算（手播出镜人物即得推荐，不等历史 run） */
+  prefill: (projectId: number, key: string, draft?: Record<string, unknown>) =>
     api.get<PrefillResult>(
-      `/api/v1/templates/${encodeURIComponent(key)}/prefill?project_id=${projectId}`,
+      `/api/v1/templates/${encodeURIComponent(key)}/prefill?project_id=${projectId}${
+        draft && Object.keys(draft).length
+          ? `&draft=${encodeURIComponent(JSON.stringify(draft))}`
+          : ''
+      }`,
     ),
   /** 自然语言→模板推荐（embedding 零成本，失败回落关键词；只读、零计费） */
   recommend: (text: string, top = 3) =>

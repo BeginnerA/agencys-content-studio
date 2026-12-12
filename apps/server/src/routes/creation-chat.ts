@@ -15,6 +15,7 @@ import { applyRework, planRework } from '../services/creation-chat/rework'
 import { deleteCreationSession } from '../services/creation-chat/session-delete'
 import { creationDetail, listCreationSessions } from '../services/creation-chat/store'
 import { applyReversePack, listReversePacks, saveReversePack } from '../services/creation-chat/reverse-pack-store'
+import { InvalidRunInputError } from '../services/run-create'
 import { jsonError } from '../services/http-error'
 
 export const creationChatRoutes = new Hono()
@@ -41,6 +42,9 @@ function route(fn: (c: Context) => Promise<Response>) {
         })
       }
       if (error instanceof ZodError) return jsonError(c, 422, 'invalid_request', '请求字段不符合契约，请刷新并检查输入长度')
+      // 建 run 契约的输入类拒绝（含声线闸 voice_required）保留领域码与指引原样透出——
+      // 与直启/批量入口同口径；落进默认 503 会把「缺声线凭证」伪装成服务不可用，用户无从补救
+      if (error instanceof InvalidRunInputError) return jsonError(c, 400, error.code, error.message)
       return jsonError(c, 503, 'creation_failed', '创作请求未完成，请刷新核对状态；不会自动重复提交')
     }
   }

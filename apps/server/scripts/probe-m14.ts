@@ -435,9 +435,11 @@ async function main(): Promise<void> {
     check(v1.latestRunId === 555001 && v1.runStatus === null && v1.status === 'planning', '悬挂 runId（join 未命中）→ 派生回落行值 planning')
 
     // ---- HTTP 建 run 联动（engine 已置空，只验创建/快照/回写）----
+    // mengbao-episode 含配音步骤，启动闸要求声线凭证：本段验的是集号联动与 _params 快照契约，
+    // 与声线无关 → 输入携 ack_default（视同用户在表单确认默认声线），既有断言逐条不变。
     const runO = await jreq('POST', `/api/v1/projects/${pidA}/runs`, {
       template_key: 'mengbao-episode',
-      input: { brief: '探针联动', episode_number: 2, _params: { video: { resolution: '720p', duration: 8 } } },
+      input: { brief: '探针联动', episode_number: 2, _params: { video: { resolution: '720p', duration: 8 }, audio: { ack_default: true } } },
     })
     check(runO.status === 202, `HTTP 建 run 202（${runO.status}：${runO.body?.error?.message ?? ''}）`)
     const runId = runO.body?.run?.id as number
@@ -447,9 +449,9 @@ async function main(): Promise<void> {
     const v2 = epOf(ls2.body, 2)
     check(v2.latestRunId === runId, 'HTTP 联动：episode 2 latest_run_id 回写')
     check(v2.runStatus === 'queued' && v2.status === 'queued' && v2.rowStatus === 'locked', '派生 status=queued（run 优先，行值不变）')
-    const noRow = await jreq('POST', `/api/v1/projects/${pidA}/runs`, { template_key: 'mengbao-episode', input: { brief: 'x', episode_number: 99 } })
+    const noRow = await jreq('POST', `/api/v1/projects/${pidA}/runs`, { template_key: 'mengbao-episode', input: { brief: 'x', episode_number: 99, _params: { audio: { ack_default: true } } } })
     check(noRow.status === 202, `集号无对应集行 → 202（联动宽容降级：no_episode_row 不阻断，${noRow.status}）`)
-    const noSeries = await jreq('POST', `/api/v1/projects/${pidC}/runs`, { template_key: 'mengbao-episode', input: { brief: 'x', episode_number: 1 } })
+    const noSeries = await jreq('POST', `/api/v1/projects/${pidC}/runs`, { template_key: 'mengbao-episode', input: { brief: 'x', episode_number: 1, _params: { audio: { ack_default: true } } } })
     check(noSeries.status === 202, `项目无剧建 run（有集号）→ 202（宽容降级：no_series 不阻断，${noSeries.status}）`)
     const pidCList = await jreq('GET', `/api/v1/projects/${pidC}/series`)
     check(pidCList.body?.series === null, '无剧项目仍无剧（联动未误建）')

@@ -23,12 +23,7 @@ const {
 <template>
   <section v-if="selectedProvider" class="panel detail">
     <div class="dhead">
-      <div class="dtl">
-        <span class="pname">{{ selectedProvider.name }}</span>
-        <span class="pk mono" :title="`供应商 key：${selectedProvider.key}`">{{
-          selectedProvider.key
-        }}</span>
-      </div>
+      <span class="pname">{{ selectedProvider.name }}</span>
       <button class="btn sm primary" @click="openNew">
         <Icon name="plus" :size="13" :stroke-width="2.2" /> 新建实例
       </button>
@@ -159,22 +154,9 @@ const {
   gap: 10px;
 }
 
-.dtl {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-
 .pname {
   font-weight: 600;
   font-size: 14.5px;
-}
-
-.pk {
-  font-size: 11.5px;
-  color: var(--text-3);
-  cursor: help;
 }
 
 .pdesc {

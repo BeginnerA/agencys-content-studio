@@ -5,6 +5,7 @@ import TemplatePicker from '../template/TemplatePicker.vue'
 import TemplateInputFields from '../template/TemplateInputFields.vue'
 import ProvenanceBadge from '../common/ProvenanceBadge.vue'
 import ContinuityPreview from './ContinuityPreview.vue'
+import RunVoicePanel from './RunVoicePanel.vue'
 import { inputVisible } from '../../lib/template-visible'
 import { manualTarget, submitManualRun } from '../../lib/continuity-entry'
 import { useCreationContinuity } from '../../views/easy-create/use-creation-continuity'
@@ -16,6 +17,7 @@ import type {
   TemplateDetail,
   TemplateMeta,
   VideoOverride,
+  VoiceOverride,
 } from '../../lib/types'
 import {
   imageCapsApi,
@@ -98,6 +100,15 @@ const durationMax = computed(() => {
   const d = videoOverride.value?.durations
   return d?.length ? d[d.length - 1] : 30
 })
+// ===== 配音声线：面板拆至 RunVoicePanel（展示与「设为项目默认」）；父级保留闸判定所需的三份状态：
+// voiceOverride（服务端预填真源）、voiceAck（确认凭证）、VOICE_GATE_MSG（提交预检文案单一真源） =====
+/** 服务端声线块（仅含配音步骤模板；null = 预填失败/无信息 → 回退自由文本手填） */
+const voiceOverride = ref<VoiceOverride | null>(null)
+/** 「确认使用平台默认声线」勾选（提交为 _params.audio.ack_default，服务端启动闸放行凭证） */
+const voiceAck = ref(false)
+/** 声线闸前端预检文案（提交拦截与解除残留共用同一真源） */
+const VOICE_GATE_MSG =
+  '本模板的配音将使用平台默认声线，且无法按人设性别推导：请显式选择配音声线，或勾选「确认使用平台默认声线」后再启动'
 /** 集级参数覆盖（run.input._params；全空 = 不覆盖，继承项目 settings / 模板 defaults） */
 const adv = ref({
   imageSize: '',
@@ -162,6 +173,11 @@ const busy = ref(false)
 const loading = ref(false)
 const loadingDetail = ref(false)
 
+// 补齐选择后即时清除预检残留：手输声线或勾选确认后，旧的声线闸拦截提示不应继续挂在表单上
+watch([() => adv.value.voice, voiceAck], ([v, a]) => {
+  if (err.value === VOICE_GATE_MSG && (String(v).trim() || a)) err.value = ''
+})
+
 /** 用户编辑任一预填字段 → 写入值并剔除该 key 的来源 chip（接管后不再标自动） */
 function onFieldChange(k: string, v: unknown): void {
   form.value[k] = v
@@ -183,6 +199,8 @@ async function selectTemplate(key: string) {
   form.value = {}
   sourceMap.value = {}
   videoOverride.value = null
+  voiceOverride.value = null
+  voiceAck.value = false
   resetAdv()
   err.value = ''
   loadingDetail.value = true
@@ -210,8 +228,10 @@ async function selectTemplate(key: string) {
           sourceMap.value[k] = iv.source
       }
       videoOverride.value = pf.overrides?.video ?? null
+      voiceOverride.value = pf.overrides?.voice ?? null
     } catch {
       videoOverride.value = null
+      voiceOverride.value = null
     }
     // 起作预填（如 episode_number）：覆盖模板默认值 / 预填（仅模板声明的键，用户上下文非自动）
     if (props.prefillInput) {
@@ -244,6 +264,8 @@ function backToPicker() {
   form.value = {}
   sourceMap.value = {}
   videoOverride.value = null
+  voiceOverride.value = null
+  voiceAck.value = false
   resetAdv()
   err.value = ''
 }
@@ -297,8 +319,15 @@ function buildInput(): Record<string, unknown> | null {
         p.video.duration = duration
     }
   }
-  if (showAudio.value && adv.value.voice.trim())
-    p.audio = { voice: adv.value.voice.trim() }
+  if (showAudio.value) {
+    const voice = adv.value.voice.trim()
+    const audio: Record<string, unknown> = {}
+    if (voice) audio.voice = voice
+    // 未选声线但用户已确认用平台默认 → 携带放行凭证（服务端启动闸据此不拦）
+    else if (voiceAck.value && voiceOverride.value?.needsAck)
+      audio.ack_default = true
+    if (Object.keys(audio).length > 0) p.audio = audio
+  }
   if (showLlm.value) {
     const temperature = adv.value.temperature.trim()
       ? Number(adv.value.temperature)
@@ -373,6 +402,27 @@ async function submit() {
   if (!input) return
   err.value = ''
   notice.value = ''
+  // 平台默认实例现配音色是无效克隆引用：确认凭证在服务端同样被拒（确认对象无效），
+  // 预检先于「选声线或确认」通用提示给出修正指引，避免用户勾了确认还吃一次启动失败
+  if (
+    voiceOverride.value?.source === 'instance' &&
+    voiceOverride.value.cloneIssue &&
+    voiceOverride.value.cloneIssue !== 'ok' &&
+    !adv.value.voice.trim()
+  ) {
+    err.value =
+      '平台默认实例的当前配音声线是无效克隆引用，确认使用也无法启动；请先到系统设置 → API 实例修正该声线，或在本集显式选择配音声线。'
+    return
+  }
+  // 声线闸门（前端预检，服务端另有权威判定）：将静默使用平台默认声线时必须显式选择或确认
+  if (
+    voiceOverride.value?.needsAck &&
+    !adv.value.voice.trim() &&
+    !voiceAck.value
+  ) {
+    err.value = VOICE_GATE_MSG
+    return
+  }
   // 连续性启用：必须有当前目标的批准，否则不发请求（打开预览引导确认）
   if (continuityOn.value && !continuity.approval.value) {
     openContinuity()
@@ -479,6 +529,20 @@ init()
               {{ n }}
             </p>
           </div>
+          <!-- 配音声线：置于输入字段之前保证首屏可见；面板见 RunVoicePanel，状态真源仍在父级 -->
+          <RunVoicePanel
+            v-if="showAudio"
+            v-model:voice="adv.voice"
+            v-model:ack="voiceAck"
+            :project-id="projectId"
+            :template-key="tplKey"
+            :info="voiceOverride"
+            :busy="busy"
+            :draft="form"
+            @notice="notice = $event"
+            @error="err = $event"
+            @info="voiceOverride = $event"
+          />
           <TemplateInputFields
             v-if="displayTpl"
             :tpl="displayTpl"
@@ -581,13 +645,6 @@ init()
                   >推荐 {{ videoOverride.defaultDuration }}s（本模型
                   {{ durationMin }}–{{ durationMax }}s）</span
                 >
-              </label>
-              <label v-if="showAudio" class="fld"
-                >配音音色
-                <input
-                  v-model="adv.voice"
-                  placeholder="如 Cherry（默认用项目设置）"
-                />
               </label>
               <label v-if="showLlm" class="fld"
                 >LLM 温度

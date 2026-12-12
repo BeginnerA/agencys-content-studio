@@ -6,6 +6,7 @@ import BatchFormModal from '../../components/project/BatchFormModal.vue'
 import ProjectFormModal from '../../components/project/ProjectFormModal.vue'
 import ProjectDangerModal from '../../components/project/ProjectDangerModal.vue'
 import NextStepsBar from '../../components/project/NextStepsBar.vue'
+import OneLinerPanel from '../../components/project/OneLinerPanel.vue'
 import { fmtQty } from '../../lib/format'
 import { useProjectDetailPage } from './use-project-detail'
 import RunsPanel from './RunsPanel.vue'
@@ -39,6 +40,7 @@ const {
   showBatch,
   runFormTplKey,
   runFormPrefill,
+  onOneLinerSeed,
   closeRunForm,
   onRunCreated,
   onBatchCreated,
@@ -161,6 +163,9 @@ const {
       <!-- 下一步建议（服务端规则引擎，≤3 条；run 终态自动重拉） -->
       <NextStepsBar :project-id="projectId" />
 
+      <!-- 一句话任务：自然语言 → 结构化 run 输入候选（只解析，启动仍走下方既有表单与闸） -->
+      <OneLinerPanel :project-id="projectId" @seed="onOneLinerSeed" />
+
       <!-- 页内 Tab（?tab= 深链接） -->
       <div class="tabs" role="tablist" aria-label="项目分区">
         <button
@@ -195,7 +200,7 @@ const {
       <CreationPanel :s="s" />
     </template>
 
-    <!-- 启动 run（ 起作入口预选项目模板 + 预填 episode_number） -->
+    <!-- 启动 run（剧集「起作」预选项目模板 + 预填 episode_number；一句话任务带模板与解析输入） -->
     <RunFormModal
       v-if="showRunForm"
       :project-id="projectId"

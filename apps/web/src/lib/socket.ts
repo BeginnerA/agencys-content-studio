@@ -42,6 +42,42 @@ export interface StudioEventMap {
     status: string
     error?: string
   }
+  /** 编排链推进面（与 server services/events.ts 同名分支逐字段对齐；消费方接入时再订阅） */
+  'workflow.segment_done': {
+    workflowId: number
+    projectId: number
+    runId: number
+    seq: number
+  }
+  'workflow.advanced': {
+    workflowId: number
+    projectId: number
+    fromRunId: number
+    toRunId: number
+    seq: number
+  }
+  'workflow.blocked': {
+    workflowId: number
+    projectId: number
+    runId: number | null
+    reason: 'failed' | 'budget' | 'input'
+  }
+  'workflow.completed': { workflowId: number; projectId: number }
+  /** 排产触发/失败（schedule.failed 携带域码与定位文案供排产页直读） */
+  'schedule.triggered': {
+    runId: number | null
+    scheduleId: number
+    projectId: number
+    batchId: number
+  }
+  'schedule.failed': {
+    runId: number | null
+    scheduleId: number
+    projectId: number
+    name: string
+    code: string
+    message: string
+  }
 }
 
 export type StudioEventName = keyof StudioEventMap

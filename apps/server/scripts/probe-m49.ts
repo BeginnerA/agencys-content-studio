@@ -56,7 +56,13 @@ async function buildRunScene(name: string, runStatus: string) {
   const { projects, pipelineRuns, pipelineSteps, genTasks } = await import('../src/db/schema')
   const { loadTemplate } = await import('../src/pipeline/loader')
   const now = Date.now()
-  const [project] = await db.insert(projects).values({ name, createdAt: now, updatedAt: now }).returning()
+  // 声线闸门凭证（入口契约新增，本探针验的是 CAS/resume/预算契约，与声线取值无关）：
+  // 项目携音频默认声线 = 显式档命中（isolatedEnv 无音频实例 → 无候选枚举可对照，放行）；
+  // 选项目设置而非 _params 注入，run.input 形状保持探针既有断言口径不变。
+  const [project] = await db
+    .insert(projects)
+    .values({ name, settings: JSON.stringify({ audio: { voice: 'Cherry' } }), createdAt: now, updatedAt: now })
+    .returning()
   const [run] = await db.insert(pipelineRuns).values({
     projectId: project!.id, templateKey: 'quick-video', chainKind: 'route', input: JSON.stringify({ idea: '探针创意' }),
     status: runStatus, templateSnapshot: JSON.stringify(loadTemplate('quick-video')), createdAt: now, updatedAt: now,
@@ -84,7 +90,7 @@ await runSections({ log, title: 'M49', checker, cleanup, sections: SECTIONS, reg
   // ============ G1：排产触发 CAS（并发单赢家，不双建批次） ============
   claim: async () => {
     const { db } = await import('../src/db')
-    const { schedules, batches, pipelineRuns } = await import('../src/db/schema')
+    const { schedules, batches, pipelineRuns, projects } = await import('../src/db/schema')
     const { eq } = await import('drizzle-orm')
     const { triggerSchedule } = await import('../src/services/schedule')
     const scene = await buildRunScene('m49-claim', 'completed')
@@ -98,10 +104,12 @@ await runSections({ log, title: 'M49', checker, cleanup, sections: SECTIONS, reg
     await Promise.all([triggerSchedule(sched!.id), triggerSchedule(sched!.id)])
     const bs = await db.select().from(batches)
     check(bs.length === 1, `G1 排产 CAS：并发双触发仅建 1 批（实际 ${bs.length}）`)
-    const runs = await db.select().from(pipelineRuns).where(eq(pipelineRuns.batchId, bs[0]!.id))
+    // 0 批时不再解引用崩溃（TypeError 会掐掉后续 section）：哨兵 -1 让下面断言按失败计
+    const batchId = bs[0]?.id ?? -1
+    const runs = await db.select().from(pipelineRuns).where(eq(pipelineRuns.batchId, batchId))
     check(runs.length === 2, `G1 排产 CAS：批内 2 条 run 原子落库（实际 ${runs.length}）`)
     const [fresh] = await db.select().from(schedules).where(eq(schedules.id, sched!.id))
-    check(fresh!.status === 'triggered' && fresh!.lastBatchId === bs[0]!.id, 'G1 排产 CAS：计划终态 triggered 且指向唯一批')
+    check(fresh!.status === 'triggered' && fresh!.lastBatchId === batchId, 'G1 排产 CAS：计划终态 triggered 且指向唯一批')
     // 再触发一次：非 pending → claim 失败 → 零新建（幂等）
     await triggerSchedule(sched!.id)
     check((await db.select().from(batches)).length === 1, 'G1 排产 CAS：triggered 后重复触发零新建批')
@@ -113,6 +121,19 @@ await runSections({ log, title: 'M49', checker, cleanup, sections: SECTIONS, reg
     await triggerSchedule(empty!.id)
     const [emptyFresh] = await db.select().from(schedules).where(eq(schedules.id, empty!.id))
     check(emptyFresh!.status === 'failed', `G1 排产附带：空输入数组定终态 failed（实际 ${emptyFresh!.status}）`)
+    // 无凭证排产语义钉（声线闸与 CAS 收口链路的组合判据）：声线闸在 createBatch 阶段 A 拒绝 →
+    // 零建批、排程置 failed——排产页经 schedule.failed 事件拿到 voice_required 码与定位文案，属有意拦截。
+    const [bareProject] = await db.insert(projects).values({ name: 'm49-bare', createdAt: now, updatedAt: now }).returning()
+    const [bare] = await db.insert(schedules).values({
+      projectId: bareProject!.id, name: '无声线凭证排产', templateKey: 'quick-video', cronExpr: 'once',
+      scheduledAt: now - 1000, status: 'pending', isActive: 1,
+      inputTemplate: JSON.stringify([{ idea: '无声线凭证' }]), createdAt: now, updatedAt: now,
+    } as never).returning()
+    const bsBefore = (await db.select().from(batches)).length
+    await triggerSchedule(bare!.id)
+    check((await db.select().from(batches)).length === bsBefore, '声线闸排产语义：无凭证触发零建批（闸先于一切写入）')
+    const [bareFresh] = await db.select().from(schedules).where(eq(schedules.id, bare!.id))
+    check(bareFresh!.status === 'failed', `声线闸排产语义：拒绝后排程定 failed 不悬重试（实际 ${bareFresh!.status}）`)
   },
 
   // ============ G2+G4：resume 去重 + 原子迁移（route 级全栈验证） ============

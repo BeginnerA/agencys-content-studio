@@ -492,8 +492,9 @@ const PINS: Array<[string, string]> = [
   ['src/routes/runs.ts', 'output: parseJsonColumnOrText(s.output)'],
   ['src/routes/runs.ts', 'const output = parseJsonColumnOrText(step.output)'],
   ['src/routes/runs.ts', 'const root = parseJsonColumnOrText(run.input)'],
-  ['src/routes/runs.ts', 'input: parseJsonColumnOrText(r.input)'],
-  ['src/routes/runs.ts', 'summary: parseJsonColumnOrText(r.summary)'],
+  // run 视图投影（input/summary 两列）随 toRunView 迁至 services/run-view.ts，字面锚同址跟移、读法不变
+  ['src/services/run-view.ts', 'input: parseJsonColumnOrText(r.input)'],
+  ['src/services/run-view.ts', 'summary: parseJsonColumnOrText(r.summary)'],
   ['src/routes/system.ts', "parseJsonColumn<unknown>(r.value, '', { rawOnInvalid: true })"],
   ['src/routes/vendor-credentials.ts', 'extra: parseJsonColumn(r.extra, {})'],
   ['src/services/batch.ts', 'schedule: parseJsonColumnOrText(b.schedule) ?? { max_concurrent: 1 }'],

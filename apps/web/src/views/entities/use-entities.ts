@@ -12,7 +12,6 @@ import {
   globalAssetApi,
   projectApi,
   uploadEntityRefImage,
-  voiceCloneApi,
 } from '../../lib/api'
 import { ApiError } from '../../lib/api'
 import { confirmDialog } from '../../lib/confirm'
@@ -24,8 +23,8 @@ import type {
   EntityKind,
   EntityRefGenTask,
   Project,
-  VoiceCloneItem,
 } from '../../lib/types'
+import { useEntityCloneVoice } from './use-entity-clone-voice'
 import { KINDS } from './entity-kinds'
 
 export function useEntitiesPage() {
@@ -58,6 +57,8 @@ export function useEntitiesPage() {
     voice: '',
     /** [B③] 自然语言声线描述（仅角色；展示/审计，与机器令牌 voice 分列） */
     voiceDesc: '',
+    /** 人设性别（仅角色；存 meta.gender，配音启动闸据此自动选用同性别声线；'' = 未设定） */
+    gender: '',
     /** 状态变体（每行一条；仅角色保存） */
     states: '',
     projectId: 0,
@@ -91,43 +92,15 @@ export function useEntitiesPage() {
   const poolUploadEl = ref<HTMLInputElement | null>(null)
   const poolUploading = ref(false)
 
-  // 克隆音色（角色声线写 clone:{id}；下拉选中即回填，可清除）
-  const clones = ref<VoiceCloneItem[]>([])
-  const cloneSel = ref('')
-
-  /** 音色库拉取（失败静默：不阻断其余字段编辑） */
-  async function loadClones() {
-    try {
-      clones.value = (await voiceCloneApi.list()).items
-    } catch {
-      clones.value = []
-    }
-  }
-
-  /** voice → 下拉选中态（仅 clone:{id} 且音色仍在库中时回显） */
-  function syncCloneSel() {
-    const id = /^clone:(\d+)$/.exec(form.voice.trim())?.[1] ?? ''
-    cloneSel.value =
-      id && clones.value.some((c) => c.id === Number(id)) ? id : ''
-  }
-
-  /** 下拉变更：选中 → voice 填 clone:{id}；清除 → 仅移除克隆令牌（手工声线文本不动） */
-  function onCloneSelChange() {
-    if (!cloneSel.value) {
-      if (/^clone:\d+$/.test(form.voice.trim())) form.voice = ''
-      return
-    }
-    form.voice = `clone:${cloneSel.value}`
-  }
-
-  /** 声线展示：clone:{id} → 「音色名（克隆）」；库中无此行 → 标注失效（运行时该级自动降级） */
-  function voiceLabel(v: string | null | undefined): string {
-    const s = (v ?? '').trim()
-    const m = /^clone:(\d+)$/.exec(s)
-    if (!m) return s
-    const c = clones.value.find((x) => x.id === Number(m[1]))
-    return c ? `${c.name}（克隆）` : `${s}（音色库无此条目，运行时降级）`
-  }
+  // 克隆音色选择片段（见 use-entity-clone-voice）：绑定同一 form.voice，行为与原内联实现一致
+  const {
+    clones,
+    cloneSel,
+    loadClones,
+    syncCloneSel,
+    onCloneSelChange,
+    voiceLabel,
+  } = useEntityCloneVoice(form)
 
   async function load() {
     loading.value = true
@@ -207,6 +180,7 @@ export function useEntitiesPage() {
     form.negative = ''
     form.voice = ''
     form.voiceDesc = ''
+    form.gender = ''
     form.states = ''
     form.projectId =
       projectFilter.value && projectFilter.value !== 'global'
@@ -231,6 +205,19 @@ export function useEntitiesPage() {
     form.negative = it.negative ?? ''
     form.voice = it.voice ?? ''
     form.voiceDesc = it.voiceDesc ?? ''
+    // 历史 meta.gender 兼容中英文写法回显；识别不了视同未设定（不猜）
+    {
+      const g =
+        typeof it.meta?.gender === 'string'
+          ? it.meta.gender.trim().toLowerCase()
+          : ''
+      form.gender =
+        g === 'female' || g === 'f' || g === '女' || g === '女声'
+          ? 'female'
+          : g === 'male' || g === 'm' || g === '男' || g === '男声'
+            ? 'male'
+            : ''
+    }
     form.states = (it.states ?? []).join('\n')
     form.projectId = it.projectId ?? 0
     form.refIds = [...it.refAssetIds]
@@ -280,6 +267,8 @@ export function useEntitiesPage() {
         body.voice = form.voice.trim() || null
         // [B③] 声线描述（snake body 键）：与机器令牌 voice 分列，仅展示/审计
         body.voice_desc = form.voiceDesc.trim() || null
+        // 人设性别：写入 meta.gender（服务端并入 JSON 列，无新DB列）；未选 = null 清除标注
+        body.gender = form.gender || null
         // 状态变体：每行一条（空数组 = 清空；scene/prop 不传）
         body.states = form.states
           .split('\n')

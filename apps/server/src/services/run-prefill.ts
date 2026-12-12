@@ -1,12 +1,13 @@
 /**
- * 运行入参预填服务（G6 输入预填 + G8 视频覆盖合法档位）。
+ * 运行入参预填服务（输入预填 + 视频覆盖合法档位）。
  *
  * 治理「选模板 → 填 inputs → 覆盖参数」里系统本已知/可确定推导却逼用户手填的缺口：
- *   - G6：按「上次同模板 run 真实入参（Tier A 精确复用）+ 项目 brief（Tier B 白名单放置）」预填；
- *   - G8：视频清晰度/时长覆盖项按能力真源表给合法档位（时长边界为主，域对齐防 400）。
+ *   - 输入预填：按「上次同模板 run 真实入参（Tier A 精确复用）+ 项目 brief（Tier B 白名单放置）」预填；
+ *   - 视频覆盖：清晰度/时长覆盖项按能力真源表给合法档位（时长边界为主，域对齐防 400）。
  *
  * 纪律（对齐既有真源，不降级）：
- *   - **零成本**：纯 DB 读取 + 静态真源表推导，不发起任何 LLM / 网络调用（区别于 G7）。
+ *   - **零成本**：纯 DB 读取 + 静态真源表推导，不发起任何 LLM / 网络调用
+ *     （区别于「一句话任务」解析链——那条至多走一次文本模型补全，本服务不走）。
  *   - **不猜测 / 不误填**：媒体类（files/publications）输入不从历史 run 复用；brief 仅放置原文、不改写。
  *   - **可追溯**：每个自动值携 `source`（template_default / last_run / brief / caps_suggest），前端标注来源。
  *   - **不改执行契约**：仅产出建 run 前表单候选值；`_params` 三层叠加语义零触碰。
@@ -17,7 +18,12 @@ import { apiConfigs, pipelineRuns, projects } from '../db/schema'
 import { loadTemplate } from '../pipeline/loader'
 import type { Template, TemplateInputDef } from '../pipeline/types'
 import { resolveVideoCaps } from '../adapters/video-capabilities'
+import { createLogger } from '../logger'
 import { parseJsonObjectColumn } from './json-column'
+import { validateRunParams } from './run-params'
+import { resolveEffectiveVoice, templateHasTts, type VoiceInfo } from './voice-effective'
+
+const log = createLogger('run-prefill')
 
 export type PrefillSource = 'template_default' | 'last_run' | 'brief'
 
@@ -26,7 +32,7 @@ export interface PrefillInputValue {
   source: PrefillSource
 }
 
-/** G8 视频覆盖候选（域对齐：可选下拉 = caps ∩ 输入白名单，防 validateRunParams 400） */
+/** 视频覆盖候选（域对齐：可选下拉 = caps ∩ 输入白名单，防 validateRunParams 400） */
 export interface VideoOverride {
   providerKey: string
   model: string
@@ -42,12 +48,21 @@ export interface VideoOverride {
   source: 'caps_suggest'
 }
 
+/**
+ * 配音声线预填块：生效声线 + 来源 + 候选 + 人设性别推导（见 voice-effective 服务），
+ * 并附带上次 run 的集级覆盖声线（仅作候选提示，不自动回填生效值）。
+ * 模板无配音步骤 → null（非配音模板零影响）。
+ */
+export interface PrefillVoice extends VoiceInfo {
+  lastRunVoice: string | null
+}
+
 export interface PrefillResult {
   projectId: number
   templateKey: string
   inputs: Record<string, PrefillInputValue>
   lastRunId: number | null
-  overrides: { video: VideoOverride | null }
+  overrides: { video: VideoOverride | null; voice: PrefillVoice | null }
 }
 
 /** 资源不存在（路由层转 404） */
@@ -87,6 +102,30 @@ function coerce(v: unknown, inp: TemplateInputDef): string | number | boolean {
 }
 
 /** 有效值判定：非空标量（跳过 undefined/null/空串/对象/数组） */
+/**
+ * prefill 的 draft 查询参数解析（当前表单草稿 JSON → 标量入料集）：
+ * 下划线前缀键与容器值不进草稿（run 级覆盖与媒体选择不属草稿语义，防伪造来源）；
+ * 任何非法形态宽容返回空集——prefill 是咨询面，不因草稿写法报错。
+ */
+export function parsePrefillDraft(raw: string | undefined | null): Record<string, unknown> {
+  if (!raw) return {}
+  let obj: unknown
+  try {
+    obj = JSON.parse(raw)
+  } catch {
+    return {}
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {}
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    if (!k || k.startsWith('_') || k.length > 64) continue
+    if (!usableScalar(v)) continue
+    if (typeof v === 'string' && v.length > 512) continue
+    out[k] = v
+  }
+  return out
+}
+
 function usableScalar(v: unknown): boolean {
   if (v === undefined || v === null) return false
   if (typeof v === 'object') return false
@@ -94,7 +133,7 @@ function usableScalar(v: unknown): boolean {
   return true
 }
 
-/** G8：解析有效视频实例档位（project.settings.video 优先，回落默认 video 实例），复用 resolveVideoCaps */
+/** 解析有效视频实例档位（project.settings.video 优先，回落默认 video 实例），复用 resolveVideoCaps */
 async function resolveVideoOverride(
   template: Template,
   settingsVideo: Record<string, unknown> | null,
@@ -144,7 +183,11 @@ async function resolveVideoOverride(
  * 输入值优先级（后覆盖前，逐 key 记最终 source）：template_default < last_run < brief。
  * template/project 不存在 → 抛 PrefillError（路由转 404）。
  */
-export async function resolveRunPrefill(projectId: number, templateKey: string): Promise<PrefillResult> {
+export async function resolveRunPrefill(
+  projectId: number,
+  templateKey: string,
+  draft?: Record<string, unknown>,
+): Promise<PrefillResult> {
   let template: Template
   try {
     template = loadTemplate(templateKey)
@@ -175,6 +218,7 @@ export async function resolveRunPrefill(projectId: number, templateKey: string):
 
   // ② last_run（最近一条 input 可解析的同模板 run 的精确标量值复用；媒体类 / 内部键 _ 前缀排除）
   let lastRunId: number | null = null
+  let lastRunVoice: string | null = null
   const runRows = await db
     .select({ id: pipelineRuns.id, input: pipelineRuns.input })
     .from(pipelineRuns)
@@ -192,6 +236,9 @@ export async function resolveRunPrefill(projectId: number, templateKey: string):
       if (!usableScalar(v)) continue
       inputs[inp.key] = { value: coerce(v, inp), source: 'last_run' }
     }
+    // 上次 run 的集级覆盖声线：只作候选提示（绝不自动进本集 _params，防临时选择污染）
+    const rp = validateRunParams(parsed['_params']).params
+    if (typeof rp.audio?.voice === 'string' && rp.audio.voice) lastRunVoice = rp.audio.voice
     break // 仅取最近一条可解析 run
   }
 
@@ -206,7 +253,7 @@ export async function resolveRunPrefill(projectId: number, templateKey: string):
     }
   }
 
-  // ④ G8 视频覆盖合法档位
+  // ④ 视频覆盖合法档位
   const settingsJson = parseJsonObjectColumn<Record<string, unknown> | null>(proj.settings, null)
   const settingsVideo =
     settingsJson && settingsJson.video && typeof settingsJson.video === 'object' && !Array.isArray(settingsJson.video)
@@ -214,5 +261,22 @@ export async function resolveRunPrefill(projectId: number, templateKey: string):
       : null
   const video = await resolveVideoOverride(template, settingsVideo)
 
-  return { projectId, templateKey, inputs, lastRunId, overrides: { video } }
+  // ⑤ 配音声线块（仅含 tts 步骤的模板；人设性别按预填后的输入值试算，供启动表单展示生效值与候选）
+  let voice: PrefillVoice | null = null
+  if (templateHasTts(template)) {
+    const draftInput: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(inputs)) draftInput[k] = v.value
+    // 表单当前草稿盖在候选值之上（仅影响声线块的人设试算，不改动 inputs 候选）：
+    // 手播出镜人物即触发性别推荐，不必等历史 run 或预设值成形
+    for (const [k, v] of Object.entries(draft ?? {})) draftInput[k] = v
+    try {
+      voice = { ...(await resolveEffectiveVoice({ projectId, template, input: draftInput })), lastRunVoice }
+    } catch (err) {
+      // 声线解析失败不拖垮整个预填（表单回退自由文本 + 服务端启动闸兜底），但降级须留痕可回溯
+      log.warn('预填声线块解析失败，本表单静默缺省声线块', { templateKey, message: (err as Error)?.message ?? String(err) })
+      voice = null
+    }
+  }
+
+  return { projectId, templateKey, inputs, lastRunId, overrides: { video, voice } }
 }

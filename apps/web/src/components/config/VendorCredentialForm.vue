@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import Modal from '../common/Modal.vue'
-import type { VendorCredential } from '../../lib/types'
+import FieldHelp from '../common/FieldHelp.vue'
+import type { ApiProvider, VendorCredential } from '../../lib/types'
 import { vendorApi } from '../../lib/api'
 
 // credential=null 为新建模式（填厂商标识）；非空为编辑模式（厂商标识不可改）
 const props = defineProps<{
   credential: VendorCredential | null
+  /** 供应商目录：按 vendor 取各能力的内置端点，供「自定义端点」覆盖前对照 */
+  providers: ApiProvider[]
 }>()
 const emit = defineEmits<{ saved: []; close: [] }>()
 
@@ -29,6 +32,48 @@ watch(
   },
   { immediate: true },
 )
+
+/** 能力顺序与简称：同一厂商按能力内置不同端点，逐条列出便于对照 */
+const SVC_ORDER = ['llm', 'image', 'video', 'audio', 'music'] as const
+type SvcKey = (typeof SVC_ORDER)[number]
+const SVC_LABEL: Record<SvcKey, string> = {
+  llm: '文本',
+  image: '图像',
+  video: '视频',
+  audio: '语音',
+  music: '音乐',
+}
+
+/** 该厂商在目录里已启用的能力，按内置端点归并成「文本 / 图像 → 端点」若干行 */
+const endpointRefs = computed(() => {
+  const vendorId = (
+    isCreate.value ? vendor.value : (props.credential?.vendor ?? '')
+  )
+    .trim()
+    .toLowerCase()
+  if (!vendorId) return []
+  const grouped = new Map<string, SvcKey[]>()
+  for (const p of props.providers) {
+    const url = (p.defaultUrl ?? '').trim()
+    if (!p.isActive || !url) continue
+    if ((p.vendor ?? '').toLowerCase() !== vendorId) continue
+    const keys = grouped.get(url) ?? []
+    if (!keys.includes(p.serviceType)) keys.push(p.serviceType)
+    grouped.set(url, keys)
+  }
+  const byOrder = (k: SvcKey) => SVC_ORDER.indexOf(k)
+  return [...grouped.entries()]
+    .sort(
+      (a, b) => Math.min(...a[1].map(byOrder)) - Math.min(...b[1].map(byOrder)),
+    )
+    .map(([url, keys]) => ({
+      url,
+      caps: [...keys]
+        .sort((x, y) => byOrder(x) - byOrder(y))
+        .map((k) => SVC_LABEL[k])
+        .join(' / '),
+    }))
+})
 
 async function submit() {
   if (
@@ -77,8 +122,8 @@ async function submit() {
   >
     <label v-if="isCreate" class="fld">
       厂商标识（vendor）
+      <FieldHelp text="唯一标识，建后不可改；与内置厂商重名会合并为一条" />
       <input v-model="vendor" type="text" placeholder="如：my-gateway" />
-      <span class="note">唯一标识，建后不可改；与内置厂商重名将合并为一条</span>
     </label>
     <label class="fld">
       显示名
@@ -96,16 +141,23 @@ async function submit() {
         "
       />
     </label>
+    <div v-if="endpointRefs.length" class="url-ref">
+      <div class="ur-h">该厂商内置端点</div>
+      <div v-for="e in endpointRefs" :key="e.url" class="ur-row">
+        <span class="ur-caps">{{ e.caps }}</span>
+        <span class="ur-url mono">{{ e.url }}</span>
+      </div>
+    </div>
     <label class="fld">
       自定义端点（可选）
+      <FieldHelp
+        text="留空即用各能力内置端点；填写后覆盖该厂商全部能力，只有个别能力走别的网关时应在实例里填"
+      />
       <input
         v-model="baseUrl"
         type="text"
-        placeholder="留空使用各能力默认端点"
+        placeholder="留空使用各能力内置端点"
       />
-      <span class="note"
-        >覆盖该厂商所有能力的默认 base_url（通常不需要填）</span
-      >
     </label>
     <div v-if="err" class="err-text">{{ err }}</div>
     <template #footer>
@@ -125,10 +177,39 @@ async function submit() {
   color: var(--text-2);
 }
 
-.note {
-  display: block;
-  margin-top: 4px;
+.url-ref {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  padding: 8px 10px;
+  margin-bottom: 12px;
+}
+
+.ur-h {
   font-size: 11.5px;
   color: var(--text-3);
+  margin-bottom: 5px;
+}
+
+.ur-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.ur-row + .ur-row {
+  margin-top: 3px;
+}
+
+.ur-caps {
+  flex: none;
+  width: 78px;
+  color: var(--text-2);
+}
+
+.ur-url {
+  color: var(--text-3);
+  word-break: break-all;
 }
 </style>

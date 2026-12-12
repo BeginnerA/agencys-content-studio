@@ -486,13 +486,26 @@ export function useProjectDetailPage() {
   // 剧集地图「起作」：记录集号 → 弹窗预选项目模板 + 预填 episode_number
   const seriesRef = ref<InstanceType<typeof SeriesBoard> | null>(null)
   const startEpisodeNumber = ref<number | null>(null)
-  const runFormTplKey = computed(() =>
-    startEpisodeNumber.value !== null ? defaultTplKey.value : undefined,
+  /**
+   * 「一句话任务」解析出的输入候选（与剧集「起作」共用同一条预填通道）：
+   * 只带模板与输入值进既有表单，启动仍走既有闸——本面板/本 composable 都不建 run。
+   */
+  const oneLinerSeed = ref<{
+    templateKey?: string
+    input?: Record<string, unknown>
+  } | null>(null)
+
+  const runFormTplKey = computed(
+    () =>
+      oneLinerSeed.value?.templateKey ??
+      (startEpisodeNumber.value !== null ? defaultTplKey.value : undefined),
   )
-  const runFormPrefill = computed(() =>
-    startEpisodeNumber.value !== null
-      ? { episode_number: startEpisodeNumber.value }
-      : undefined,
+  const runFormPrefill = computed(
+    () =>
+      oneLinerSeed.value?.input ??
+      (startEpisodeNumber.value !== null
+        ? { episode_number: startEpisodeNumber.value }
+        : undefined),
   )
 
   function onStartEpisode(n: number) {
@@ -500,14 +513,26 @@ export function useProjectDetailPage() {
     showRunForm.value = true
   }
 
+  /** 一句话解析产物 → 打开既有启动表单（人在表单里核对并确认后才建 run） */
+  function onOneLinerSeed(seed: {
+    templateKey?: string
+    input?: Record<string, unknown>
+  }) {
+    startEpisodeNumber.value = null
+    oneLinerSeed.value = seed
+    showRunForm.value = true
+  }
+
   function closeRunForm() {
     showRunForm.value = false
     startEpisodeNumber.value = null
+    oneLinerSeed.value = null
   }
 
   function onRunCreated(runId: number) {
     showRunForm.value = false
     startEpisodeNumber.value = null
+    oneLinerSeed.value = null
     seriesRef.value?.reload(true)
     void loadCore({ silent: true })
     router.push(`/runs/${runId}`)
@@ -744,6 +769,7 @@ export function useProjectDetailPage() {
     runFormTplKey,
     runFormPrefill,
     onStartEpisode,
+    onOneLinerSeed,
     closeRunForm,
     onRunCreated,
     onBatchCreated,

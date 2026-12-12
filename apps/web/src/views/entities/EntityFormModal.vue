@@ -95,6 +95,17 @@ const layeredReadonly = computed(() => form.id > 0 && refsTakeover.value)
     <!-- 声音设定（仅角色） -->
     <div v-if="kind === 'character'" class="section">
       <div class="section-title">声音设定</div>
+      <!-- 人设性别：存角色 meta.gender（无新DB列），含配音模板启动时据此从目录候选自动选用同性别声线 -->
+      <label class="fld voice-fld">
+        <span class="voice-label"
+          >人设性别（配音自动选声依据，未设定则需启动时手动确认）</span
+        >
+        <select v-model="form.gender" class="voice-sel gender-sel">
+          <option value="">未设定</option>
+          <option value="female">女</option>
+          <option value="male">男</option>
+        </select>
+      </label>
       <!-- [B③] 声线描述：自然语言短语，仅供展示/审计，不进 TTS 声链 -->
       <label class="fld voice-fld">
         <span class="voice-label">声线描述（人设参考，不下发 TTS）</span>
@@ -373,6 +384,13 @@ const layeredReadonly = computed(() => form.id > 0 && refsTakeover.value)
 .voice-row .voice-sel {
   flex: none;
   width: 220px;
+  margin-top: 5px;
+  font-size: 12.5px;
+}
+
+/* 人设性别下拉：独立一行，宽度贴合选项文案 */
+.gender-sel {
+  width: 160px;
   margin-top: 5px;
   font-size: 12.5px;
 }

@@ -122,10 +122,52 @@ export function sweepStaleProbeTempDirs(callerPrefix: string): void {
  * @param opts.bridge 需要复用真实 workspace 子目录时的 junction 桥接（零拷贝，失败回退递归拷贝）。
  *   注意：junction 不是只读视图，写入会直接落到真实 workspace；桥接子目录只能读。
  */
+/**
+ * 清扫真仓 workspace/templates/ 下的桥接模板残渣：junction 桥接的探针经真实入口注册的自建模板
+ * 直接落在真仓；进程被 kill/崩溃时 runSections 的 finally 清理不会执行，残渣留在出厂目录里
+ * 污染 validate:templates 计数。残渣文件名统一由 bridgedResidueTemplateKey 生成，内嵌写入进程 PID：
+ * 只回收 PID 已不存活的件——并行起跑的探针不会互删彼此仍在用的模板；普通模板（含用户自起名
+ * probe- 开头的件）不带该前缀，永不匹配。幂等：目录缺失、无残渣、句柄占用均静默收敛。
+ */
+export const BRIDGED_RESIDUE_PREFIX = 'acs-probe-residue-'
+export const RESIDUE_FILE_RE = /^acs-probe-residue-(\d+)-[\w-]+\.ya?ml$/
+
+/** 桥接模板残渣的统一命名：探针注册到真仓的自建模板必须用本函数产出的 key，入口清扫才收得回 */
+export function bridgedResidueTemplateKey(tag: string): string {
+  return `${BRIDGED_RESIDUE_PREFIX}${process.pid}-${tag}`
+}
+
+export function sweepBridgedTemplateResidue(): void {
+  const dir = join(REPO_ROOT, 'workspace', 'templates')
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return
+  }
+  for (const name of names) {
+    const m = RESIDUE_FILE_RE.exec(name)
+    if (!m) continue
+    try {
+      process.kill(Number(m[1]), 0) // 信号 0 仅探活：写入进程仍在跑 → 这不是残渣，放行
+      continue
+    } catch {
+      /* 已退出 → 上次被杀/崩溃的遗留，回收 */
+    }
+    try {
+      rmSync(join(dir, name), { force: true })
+    } catch {
+      /* Windows 句柄占用 → 下次入口清扫再收敛 */
+    }
+  }
+}
+
 export function isolatedEnv(tag: string, opts?: { bridge?: Array<'templates' | 'prompts'> }): IsolatedEnvResult {
   const prefix = `${PROBE_TMP_PREFIX}${tag}-`
   // 清理命名空间内的历史残留（跳过存活并行探针目录，避免并行下互删 SQLite 库）
   sweepStaleProbeTempDirs(prefix)
+  // 真仓桥接模板残渣的入口清扫：只收已死进程留下的 acs-probe-residue- 件，存活并行探针的模板不碰
+  sweepBridgedTemplateResidue()
   const tmp = mkdtempSync(join(tmpdir(), prefix))
   writeProbePidSentinel(tmp)
   process.env.CSTUDIO_ROOT = REPO_ROOT
@@ -225,7 +267,12 @@ export async function runSections(cfg: RunSectionsConfig): Promise<void> {
   if (wanted !== 'all' && !sections.includes(wanted)) {
     log.error(`未知 section：${wanted}（已实现：${sections.join(' / ')}；all = 全部）`)
     process.exitCode = 1
-    cleanup?.()
+    // 清理抛错（Windows 句柄占用）不改写已定的退出码，也不让它冒成未捕获异常
+    try {
+      cleanup?.()
+    } catch {
+      /* 清理失败由下次入口清扫收敛 */
+    }
     return
   }
   try {
@@ -243,7 +290,12 @@ export async function runSections(cfg: RunSectionsConfig): Promise<void> {
     checker.check(false, `探针异常终止: ${(err as Error).stack ?? String(err)}`)
   } finally {
     console.log(`\n==== ${title} 探针结果: ${checker.passed} 通过 / ${checker.failed} 失败 / ${checker.skipped} 跳过 ====`)
-    cleanup?.()
+    // finally 里的清理抛错（Windows 句柄占用常见）会顶掉退出码赋值并冒成未捕获异常——断言已汇总完毕，清理失败不该污染退出码
+    try {
+      cleanup?.()
+    } catch {
+      console.log('退场清理未完全落定（句柄占用等）：临时面由后续探针入口清扫收敛')
+    }
     process.exitCode = checker.failed > 0 ? 1 : 0
   }
 }

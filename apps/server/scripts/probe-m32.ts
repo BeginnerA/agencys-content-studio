@@ -7,11 +7,11 @@
  * 只读取 api_configs + 计算档位/预估，绝不触发生成；engine 不在本探针路径内。
  *
  * 分节：
- *   - registry：resolveVideoCaps 对 4 家背书供应商逐字段命中、siliconflow/未知供应商 fail-closed（null）；
+ *   - registry：resolveVideoCaps 对 4 家背书供应商逐字段命中、网关款（pollinations/siliconflow）与未知供应商 fail-closed（null）；
  *   - preflight：不写 creationCapabilities、仅设 provider+model → dynamic 预检就绪（Tier A 背书）；未知供应商 → capabilities_unverified；
  *   - equivalence：同一 provider+model，「显式存储 caps」与「按表背书」两条路径的 execution 字段完全一致；
- *   - degrade：t2v-only（pollinations）方案含首帧 → 仍 first_frame_unsupported（红线不降）；
- *   - normalize：clampDuration / mapResolution / snapPollinationsDuration 逐值与迁移前适配器实现一致。
+ *   - degrade：实例显式声明 t2v-only 的方案含首帧 → 仍 first_frame_unsupported（红线不降）；
+ *   - normalize：clampDuration / mapResolution 逐值与迁移前适配器实现一致。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
@@ -83,15 +83,7 @@ async function main(): Promise<void> {
       check(!!volc && volc.resolutions.join() === '480p,720p' && volc.defaultResolution === '720p' && volc.durations[0] === 4 && volc.durations[volc.durations.length - 1] === 15, 'volcengine 背书档位：480p·720p / 4–15 秒')
       const aliyun = resolveVideoCaps('aliyun_bailian_video', 'wan3.0-video-prime')
       check(!!aliyun && aliyun.durations[0] === 2 && aliyun.resolutions.includes('1080p'), 'aliyun 背书档位：2–30 秒 / 含 1080p')
-      const pollMinimax = resolveVideoCaps('pollinations_video', 'minimax/minimax-h3-max-turbo')
-      check(!!pollMinimax && pollMinimax.modes.join() === 't2v' && pollMinimax.durations.join() === '5,10,15' && pollMinimax.resolutions.join() === '480p', 'pollinations·minimax：t2v-only / 5,10,15 / 480p（无首帧注入）')
-      const pollOther = resolveVideoCaps('pollinations_video', 'google/veo-3.1-fast')
-      check(
-        !!pollOther && pollOther.durations.join() === '4,6,8' && pollOther.defaultDuration === 4 && pollOther.resolutions.join() === '720p',
-        'pollinations·veo-3.1-fast：网关目录核实档 4,6,8（默认取首档 4）/ 720p',
-      )
-      const pollUntiered = resolveVideoCaps('pollinations_video', 'minimax/other-model')
-      check(!!pollUntiered && pollUntiered.durations.join() === '5,10', 'pollinations·档位未核实的模型：沿用 5,10 保守档（不按目录臆测）')
+      check(resolveVideoCaps('pollinations_video', 'minimax/minimax-h3-max-turbo') === null && resolveVideoCaps('pollinations_video', 'google/veo-3.1-fast') === null, 'pollinations 背书档位已随网关款摘除 → 不背书（fail-closed 须显式声明）')
       check(resolveVideoCaps('siliconflow_video', 'Wan2.2-I2V-A14B') === null, 'siliconflow 不自动背书（产出时长未文档化 → fail-closed 须显式声明）')
       check(resolveVideoCaps('unknown_video', 'x') === null, '未知供应商 → null（不猜）')
     },
@@ -127,25 +119,21 @@ async function main(): Promise<void> {
       check(pfA.estimate.videoSeconds === pfB.estimate.videoSeconds, '预估视频秒数一致（存储 vs 背书零漂移）')
     },
 
-    // ================= degrade：t2v-only 含首帧仍停机（红线不降） =================
+    // ================= degrade：显式声明 t2v-only 含首帧仍停机（红线不降） =================
     degrade: async () => {
-      await seed({ providerKey: 'pollinations_video', model: 'minimax/minimax-h3-max-turbo' })
+      await seed({ providerKey: 'minimax_video', model: 'MiniMax-H3', caps: { model: 'MiniMax-H3', verified: true, modes: ['t2v'], durations: [5, 10], aspectRatios: ['16:9', '9:16', '1:1'], resolution: '768P' } })
       const pid = await mkProject('m32-degrade')
       const pf = await preflight(pid, await buildPlan('dynamic', { firstFrame: true }))
-      check(pf.issues.some((i) => i.code === 'first_frame_unsupported'), 'pollinations（t2v-only）方案含首帧 → first_frame_unsupported（绝不静默降级文生）')
+      check(pf.issues.some((i) => i.code === 'first_frame_unsupported'), '实例声明 t2v-only 但方案含首帧 → first_frame_unsupported（绝不静默降级文生）')
     },
 
     // ================= normalize：逐值等价迁移前适配器实现 =================
     normalize: async () => {
-      const { clampDuration, mapResolution, snapPollinationsDuration } = await import('../src/adapters/video-capabilities')
+      const { clampDuration, mapResolution } = await import('../src/adapters/video-capabilities')
       check(clampDuration('minimax_video', 'MiniMax-H3', 3) === 4 && clampDuration('minimax_video', 'MiniMax-H3', 20) === 15 && clampDuration('minimax_video', 'MiniMax-H3', undefined) === 5, 'minimax 时长夹到 4–15、缺省 5（旧 normalizeDuration 等价）')
       check(clampDuration('volcengine_video', 'doubao-seedance-2', 8) === 8, 'volcengine 时长区间内透传')
       check(mapResolution('minimax_video', '1080p') === '2K' && mapResolution('minimax_video', '720p') === '768P' && mapResolution('minimax_video', undefined) === '768P', 'minimax 分辨率归一：1080p→2K，其余→768P')
       check(mapResolution('volcengine_video', '480p') === '480p' && mapResolution('volcengine_video', '1080p') === '720p', 'volcengine 分辨率归一：仅 480p 保留，其余→720p')
-      check(snapPollinationsDuration('minimax/minimax-h3', 7) === 5 && snapPollinationsDuration('minimax/minimax-h3', 12) === 5, 'pollinations 取档：h3 只有 5s 一档，任何输入都收敛到 5（不拉伸）')
-      check(snapPollinationsDuration('minimax/minimax-h3-max', 7) === 5 && snapPollinationsDuration('minimax/minimax-h3-max', 8) === 10 && snapPollinationsDuration('minimax/minimax-h3-max', 13) === 15, 'pollinations 取档：h3-max 就近取 5/10/15（7→5、8→10、13→15）')
-      check(snapPollinationsDuration('google/veo-3.1-fast', 7) === 6 && snapPollinationsDuration('google/veo-3.1-fast', 5) === 4 && snapPollinationsDuration('google/veo-3.1-fast', 20) === 8, 'pollinations 取档：veo-3.1-fast 档 4/6/8，等距取较短档、超界收敛到末档')
-      check(snapPollinationsDuration('google/veo', 6.4) === 6, 'pollinations 取档：未登记档位的模型仍按四舍五入透传（不臆测档位）')
     },
   }
 

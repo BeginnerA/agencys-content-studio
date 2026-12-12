@@ -17,6 +17,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import type { ExtraField } from '../../lib/types'
+import FieldHelp from '../common/FieldHelp.vue'
 
 const props = defineProps<{
   fields: ExtraField[]
@@ -168,7 +169,7 @@ defineExpose({ buildExtra, managedKeys })
   <section v-if="fields.length" class="xparams">
     <div class="xhead">
       <b>扩展参数</b>
-      <span class="note">以下选项已按供应商能力自动列出，留空即用系统默认</span>
+      <span class="note">已按供应商能力列出，留空即用默认</span>
     </div>
 
     <div v-for="f in fields" :key="f.key" class="xfld">
@@ -180,13 +181,15 @@ defineExpose({ buildExtra, managedKeys })
           @change="markDirty(f.key)"
         />
         <span>{{ f.label }}</span>
+        <FieldHelp v-if="f.help" :text="f.help" />
       </label>
 
       <!-- 可选可输（allowCustom）：候选为核实常用款，仍可手输目录外当前/克隆值（如火山 speaker 数百款 + S_ 克隆） -->
       <label v-else-if="f.type === 'select' && f.allowCustom" class="xin">
         <span class="xlab"
-          >{{ f.label }}<em v-if="f.required" class="req">必填</em></span
-        >
+          >{{ f.label }}<em v-if="f.required" class="req">必填</em
+          ><FieldHelp v-if="f.help" :text="f.help"
+        /></span>
         <input
           v-model="strVals[f.key]"
           type="text"
@@ -204,8 +207,9 @@ defineExpose({ buildExtra, managedKeys })
       <!-- 下拉 -->
       <label v-else-if="f.type === 'select'" class="xin">
         <span class="xlab"
-          >{{ f.label }}<em v-if="f.required" class="req">必填</em></span
-        >
+          >{{ f.label }}<em v-if="f.required" class="req">必填</em
+          ><FieldHelp v-if="f.help" :text="f.help"
+        /></span>
         <select v-model="strVals[f.key]" @change="markDirty(f.key)">
           <option value="">—— 使用默认 ——</option>
           <option v-for="o in selectOptions(f)" :key="o.value" :value="o.value">
@@ -216,7 +220,9 @@ defineExpose({ buildExtra, managedKeys })
 
       <!-- 多行 URL -->
       <label v-else-if="f.type === 'url-list'" class="xin">
-        <span class="xlab">{{ f.label }}</span>
+        <span class="xlab"
+          >{{ f.label }}<FieldHelp v-if="f.help" :text="f.help"
+        /></span>
         <textarea
           v-model="strVals[f.key]"
           rows="2"
@@ -228,7 +234,9 @@ defineExpose({ buildExtra, managedKeys })
 
       <!-- JSON -->
       <label v-else-if="f.type === 'json'" class="xin">
-        <span class="xlab">{{ f.label }}</span>
+        <span class="xlab"
+          >{{ f.label }}<FieldHelp v-if="f.help" :text="f.help"
+        /></span>
         <textarea
           v-model="strVals[f.key]"
           class="code"
@@ -242,8 +250,9 @@ defineExpose({ buildExtra, managedKeys })
       <!-- 数字 / 文本 -->
       <label v-else class="xin">
         <span class="xlab"
-          >{{ f.label }}<em v-if="f.required" class="req">必填</em></span
-        >
+          >{{ f.label }}<em v-if="f.required" class="req">必填</em
+          ><FieldHelp v-if="f.help" :text="f.help"
+        /></span>
         <input
           v-model="strVals[f.key]"
           :type="f.type === 'number' ? 'number' : 'text'"
@@ -251,8 +260,6 @@ defineExpose({ buildExtra, managedKeys })
           @input="markDirty(f.key)"
         />
       </label>
-
-      <span v-if="f.help" class="note">{{ f.help }}</span>
     </div>
 
     <span v-if="err" class="note warn">{{ err }}</span>

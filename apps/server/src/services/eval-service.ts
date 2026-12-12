@@ -51,7 +51,7 @@ export async function runConsistencyEval(body: Record<string, unknown>): Promise
     labels.push(label)
     inputs.push({ ...(baseInput ?? {}), ...(patch ?? {}) })
   }
-  loadTemplateOrThrow(templateKey) // 模板不存在 → InvalidRunInputError(bad_template)（fail() → 400）
+  loadTemplateOrThrow(templateKey) // 模板不存在 → InvalidRunInputError(bad_template)；路由层按 err.code 透传 400 领域码（含 createBatch 的 voice_required）
   const name = `eval:${labels.join('/')}`.slice(0, 80)
   const { batch, runIds } = await createBatch({ projectId, templateKey, name, inputs })
   return { batch_id: batch.id, run_ids: runIds, labels }

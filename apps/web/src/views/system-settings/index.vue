@@ -20,6 +20,8 @@ import {
   type NotifyPrefs,
 } from '../../lib/notify'
 import type { BrandConfig } from '../../lib/types'
+// 与侧栏页脚同源：版本号取仓库根 package.json 的 version，页面内不写死字面量
+import { version as appVersion } from '../../../../../package.json'
 
 // Tab 定义（后续新增设置类别只需追加到数组）
 const TABS = [
@@ -27,43 +29,41 @@ const TABS = [
     key: 'ai',
     label: 'AI 配置',
     icon: 'sliders',
-    hint: '模型网关 / 密钥 / 定价（密钥仅存本地）',
   },
   {
     key: 'brand',
     label: '品牌',
     icon: 'brush',
-    hint: '水印 / 片头 / 片尾 / 字幕样式（平台默认；项目与 run 可覆盖）',
   },
   {
     key: 'creation',
     label: '创作',
     icon: 'sliders',
-    hint: '人物对白严格 ASR 核验（默认开启；关闭后无 ASR 也能创作，项目可覆盖）',
   },
   {
     key: 'roles',
     label: '角色',
     icon: 'users',
-    hint: 'Agent 角色人设文件引用（覆盖代码默认值，零代码热更新）',
   },
   {
     key: 'notify',
     label: '通知',
     icon: 'bell',
-    hint: '长任务离开页面也能感知（仅后台标签页推送）',
   },
   {
     key: 'run',
     label: '运行',
     icon: 'sliders',
-    hint: '全局并发上限（跨批次与多开任务的总闸门）',
   },
   {
     key: 'data',
     label: '数据',
     icon: 'trash',
-    hint: '回收站保留期与自动清理（过期画布定时彻底删除）',
+  },
+  {
+    key: 'about',
+    label: '关于',
+    icon: 'info',
   },
 ] as const
 type TabKey = (typeof TABS)[number]['key']
@@ -319,7 +319,6 @@ loadCreation()
   <div>
     <div class="page-h">
       <h1>设置</h1>
-      <span class="sub">平台级通用配置</span>
       <div class="tabs" role="tablist" aria-label="设置分类">
         <button
           v-for="t in TABS"
@@ -562,6 +561,31 @@ loadCreation()
         </div>
       </div>
     </div>
+    <!-- 关于卡片（复用 rc-* 原语，与数据/创作卡片同宽） -->
+    <div v-if="activeTab === 'about'" class="sys-about">
+      <div class="panel rc-card">
+        <div class="rc-head">
+          <h3>关于</h3>
+          <span class="muted">本机安装的版本与运行形态</span>
+        </div>
+        <div class="rc-row">
+          <span class="rc-lb">版本</span>
+          <span class="ab-val">v{{ appVersion }}</span>
+        </div>
+        <div class="rc-row">
+          <span class="rc-lb">名称</span>
+          <span class="ab-val">百工工作室 · agencys-content-studio</span>
+        </div>
+        <div class="rc-row">
+          <span class="rc-lb">运行形态</span>
+          <span class="ab-val">本地单机，数据与产物存于本机工作目录</span>
+        </div>
+        <div class="rc-note muted">
+          版本号取仓库根 package.json 的
+          version，与发布版本同源；程序不联网检查更新，升级方式为替换本机程序目录（便携版解压覆盖）。
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -735,6 +759,16 @@ loadCreation()
 /* 数据设置卡片 */
 .sys-data {
   max-width: 640px;
+}
+
+/* 关于卡片 */
+.sys-about {
+  max-width: 640px;
+}
+
+.ab-val {
+  font-size: 13px;
+  color: var(--text);
 }
 
 /* 创作设置卡片（与数据卡片同宽，复用 rc-card/rc-ck/rc-note 原语） */

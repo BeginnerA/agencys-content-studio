@@ -11,8 +11,10 @@ import { engine, settleDanglingSteps } from '../pipeline/engine'
 import { BudgetBlockedError, checkBudget } from './budget'
 import { emitStudioEvent } from './events'
 import { createRunRow, loadTemplateOrThrow, prepareRunInput, InvalidRunInputError } from './run-create'
+import { applyGateVoiceInjection, assertLaunchVoice } from './voice-effective'
+import { isCreationTemplate } from './creation-chat/recipe'
 import { ContinuityError, type Approval, type Executor } from './continuity/contract'
-import { assertRawContinuityIntent } from './continuity/run-binding'
+import { assertRawContinuityIntent, rawContinuityEnabled } from './continuity/run-binding'
 import { parseJsonColumnOrText } from './json-column'
 
 const log = createLogger('batch')
@@ -41,7 +43,7 @@ export async function createBatch(p: {
   }
   // 阶段 A：全量校验（失败零落库；报错带组号）
   const template = loadTemplateOrThrow(p.templateKey)
-  p.inputs.forEach((raw, i) => {
+  for (const [i, raw] of p.inputs.entries()) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new InvalidRunInputError('bad_input', `第 ${i + 1} 组输入：input 需为对象`)
     }
@@ -58,7 +60,19 @@ export async function createBatch(p: {
       }
       throw err
     }
-  })
+    // 声线闸门（与直启入口 assertLaunchVoice 同源）：逐组判定——人设性别按各组输入命中的角色而不同；
+    // 注入原地写 raw._params，阶段 B createRunRow 复用同一对象即固化；拦截按批次契约转 400 带组号。
+    // 轻松创作批准链跳过（同直启入口）：批量启动 easy 模板由建 run 契约按「先确认方案」拒绝，闸不错位报声线缺失。
+    // 启用跨集连续性的组同样跳过（同直启入口）：预闸注入会改变承接包冻结散列 → 误报 continuity_context_changed，
+    // 判定交回公共咽喉（run-create），其豁免链已含该形态。
+    if (!isCreationTemplate(p.templateKey) && !rawContinuityEnabled(raw)) {
+      const verdict = await assertLaunchVoice(p.projectId, template, raw)
+      if (verdict.injectVoice) applyGateVoiceInjection(raw, verdict.injectVoice)
+      if (verdict.error) {
+        throw new InvalidRunInputError('voice_required', `第 ${i + 1} 组输入：${verdict.error}`)
+      }
+    }
+  }
   // 阶段 B：落批行 → 逐条落 run → 首轮 pump
   const t = Date.now()
   const fallbackName = `${template.name} × ${p.inputs.length}`

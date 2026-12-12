@@ -8,6 +8,7 @@
 import { computed, ref, watch } from 'vue'
 import { configApi } from '../../lib/api'
 import ProvenanceBadge from '../common/ProvenanceBadge.vue'
+import FieldHelp from '../common/FieldHelp.vue'
 import type { VideoCreationCapabilities, VideoModelCaps } from '../../lib/types'
 
 const props = defineProps<{
@@ -47,11 +48,11 @@ const capsHint = computed(() => {
   const m = (capsModel.value || modelStr.value).toLowerCase()
   if (key === 'pollinations_video') {
     return /minimax/.test(m)
-      ? 'Pollinations 网关：minimax 系模型上游仅接受 5 / 10 / 15 秒三档（其余就近取档）；该适配器不支持首帧注入，请只声明文生视频（t2v）。'
-      : 'Pollinations 网关为同步长请求，不支持首帧注入（i2v）；动态模式请声明文生视频（t2v）。'
+      ? 'Pollinations 网关：minimax 系仅接受 5 / 10 / 15 秒三档（其余就近取档），不支持首帧注入，请只声明文生视频（t2v）。'
+      : 'Pollinations 网关为同步长请求，不支持首帧注入（i2v），请声明文生视频（t2v）。'
   }
   if (key === 'siliconflow_video')
-    return '硅基流动适配器不下发 duration，只能声明一个经核实的固定产出时长；启用 i2v 需模型名含 I2V。'
+    return '硅基流动不下发时长，只能声明一个已核实的固定产出时长；启用 i2v 需模型名含 I2V。'
   return ''
 })
 
@@ -261,15 +262,15 @@ watch(
         <ProvenanceBadge
           kind="endorse"
           text="平台能力表"
-          :title="`已按「${providerName}${modelStr.trim() ? ` / ${modelStr.trim()}` : ''}」真源表担保档位，无需逐项核实`"
+          :title="`已按「${providerName}${modelStr.trim() ? ` / ${modelStr.trim()}` : ''}」平台能力表担保档位，无需逐项核实`"
         />
-        系统已按「{{ providerName
+        已按「{{ providerName
         }}<template v-if="modelStr.trim()"> / {{ modelStr.trim() }}</template
-        >」能力表自动背书，无需手动核实；执行前预检卡仍可复核，如需可「改为手动声明」覆盖。
+        >」能力表自动背书，无需逐项核实；如需覆盖可「改为手动声明」。
       </span>
       <span v-else-if="!capsSupported" class="note">
         该供应商 /
-        模型暂无平台背书档位（产出时长等未文档化），请手动声明支持范围，否则「一句话成片」预检会拒绝执行。
+        模型暂无平台背书档位，请手动声明支持范围，否则「一句话成片」预检会拒绝执行。
       </span>
     </div>
 
@@ -331,7 +332,9 @@ watch(
       </div>
 
       <label class="fld">
-        能力声明模型（须与所选模型一字不差）
+        能力声明模型<FieldHelp
+          text="须与所选模型一字不差；留空则提交时自动取上方所选模型"
+        />
         <input
           v-model="capsModel"
           type="text"
@@ -342,11 +345,13 @@ watch(
             modelStr.trim()
           }}」不一致，轻松创作预检会拒绝执行</span
         >
-        <span v-else class="note">留空则提交时自动取上方所选模型</span>
       </label>
 
       <div class="fld">
-        <span>生成模式（至少一项）</span>
+        <span
+          >生成模式（至少一项）<FieldHelp
+            text="首帧参考 / 跨镜角色一致性需 i2v；仅文生动态视频勾 t2v 即可"
+        /></span>
         <div class="checks">
           <label
             ><input v-model="capsModes" type="checkbox" value="i2v" />
@@ -358,9 +363,6 @@ watch(
           >
         </div>
         <span v-if="capsI2vWarn" class="note warn">{{ capsI2vWarn }}</span>
-        <span v-else class="note"
-          >首帧参考 / 跨镜角色一致性需 i2v；仅文生动态视频勾 t2v 即可</span
-        >
       </div>
 
       <label class="fld">

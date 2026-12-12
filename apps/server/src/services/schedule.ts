@@ -10,6 +10,7 @@ import { batches, projects, schedules } from '../db/schema'
 import { createLogger } from '../logger'
 import { createBatch } from './batch'
 import { emitStudioEvent } from './events'
+import { InvalidRunInputError } from './run-create'
 
 const log = createLogger('schedule')
 
@@ -128,14 +129,28 @@ export async function triggerSchedule(scheduleId: number): Promise<void> {
       scheduleId: row.id,
       projectId: row.projectId,
       batchId: batch.id,
-    } as never)
+    })
     log.info(`schedule ${scheduleId} → batch ${batch.id}（${inputs.length} 组输入）`)
   } catch (err) {
-    log.error(`schedule ${scheduleId} createBatch failed`, err)
+    // 失败必须可读：排程表无错误列（本轮不动 schema），失败原因走日志留痕 + 实时事件透出，
+    // 否则页面只见 failed 无从定位是哪条排程、哪组输入、缺什么凭证。
+    // createBatch 的输入类拒绝自带领域码（如 voice_required）与「第 N 组输入」定位，原样保留。
+    const code = err instanceof InvalidRunInputError ? err.code : 'batch_create_failed'
+    const message = (err as Error)?.message ?? String(err)
+    log.error(`schedule ${scheduleId} createBatch failed（${code}）：${message}`, err)
     await db
       .update(schedules)
       .set({ status: 'failed', updatedAt: Date.now() })
       .where(eq(schedules.id, scheduleId))
+    emitStudioEvent({
+      type: 'schedule.failed',
+      runId: null,
+      scheduleId: row.id,
+      projectId: row.projectId,
+      name: row.name,
+      code,
+      message,
+    })
   }
 }
 

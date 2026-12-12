@@ -14,9 +14,11 @@ export const ContinuityCodeSchema = z.enum([
   'continuity_in_flight', 'continuity_entry_referenced',
 ])
 export class ContinuityError extends Error {
+  // detail：可选成因说明（默认 message=码本身，页面只见英文码无从定位）。判定与映射一律读 code/status，
+  // 不比较 message 文本；新增成因只增不改码，兼容既有按码断言的消费方。
   constructor(public readonly code: z.infer<typeof ContinuityCodeSchema>, public readonly status: 400 | 404 | 409 | 413,
-    public readonly operationId?: number) {
-    super(code)
+    public readonly operationId?: number, detail?: string) {
+    super(detail ?? code)
     this.name = 'ContinuityError'
   }
 }

@@ -69,12 +69,13 @@ const source: ConfigSource = {
     const dbServiceType = serviceType === 'chat' ? 'llm' : serviceType
     const conds = [eq(apiConfigs.serviceType, dbServiceType), eq(apiConfigs.isActive, 1)]
     if (providerKey) conds.push(eq(apiConfigs.providerKey, providerKey))
-    // 返回全量活跃实例（isDefault 降序 → priority 升序）；configId 锁定由 kit 内部按 pin 过滤
+    // 返回全量活跃实例（isDefault 降序 → priority 升序 → id 升序终键：同配置并列时命中稳定可解释，
+    // 不再随存储序漂移）；configId 锁定由 kit 内部按 pin 过滤
     const rows = await db
       .select()
       .from(apiConfigs)
       .where(and(...conds))
-      .orderBy(desc(apiConfigs.isDefault), asc(apiConfigs.priority))
+      .orderBy(desc(apiConfigs.isDefault), asc(apiConfigs.priority), asc(apiConfigs.id))
     return rows.map((cfg): ProviderConfigRow => ({
       id: cfg.id,
       name: cfg.name,

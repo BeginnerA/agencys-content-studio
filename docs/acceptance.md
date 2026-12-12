@@ -517,3 +517,24 @@ M62「把『混剪/拼照片/纪念相册』和『小说/改编』纳入 route-h
 行数门禁：m26 split-audit 仍报 1 项失败，系 `CreationPlanCard.vue`（按 m26 口径 829；HEAD 819，本轮挂载配乐区块 +10）与 `CreationReview.vue`（819；HEAD 同）两个先于本轮即超 800 的存量文件；`use-creation-chat.ts` 799、`CreationMusic.vue` 211。按既有约定登记为技术债，未在本轮强行拆分。
 
 待人工门（未声称）：真链路（AI 生乐实际出音）⏳ 未验收（需单独授权，会产生供应商费用）。
+
+---
+
+## 「一句话任务」自然语言启动入口（2026-12-11，探针门禁）
+
+背景：用户裁定「什么都得模板预设＝还不是 Agent」，缺口取证与最小刀口登记在 `docs/analysis/2026-12-11-agent-intelligence-gaps.md` 簇 C。本刀只做「说人话 → 结构化 run 输入候选」的解析入口，不新增模板 / 动作 / 阶段，不建第二条启动通路；配音相关后置裁定（执行链与闸同构、静默男声通道、排程暂停原因）本刀零触碰。
+
+- 端点契约：`POST /api/v1/projects/:id/one-liner`（`apps/server/src/routes/projects.ts:212-236`）→ 一律 200 承载业务态 `outcome ∈ ready|clarify|no_match|manual|failed`，`clarify.reason ∈ multi_match|missing_required`；契约违例走 4xx：`bad_json` / `bad_text`（非字符串、空、>500 字）/ `bad_clarify`（clarify 或 answers 非对象、`template_key` 不在可调度目录、额度已用尽仍回传）/ `bad_template`（选定模板加载失败）→ 400，`project_not_found` → 404，`llm_unavailable`（未配置文本实例）→ 400。
+- 解析服务真源复用：目录与匹配用 `template-recommend` + `template-catalog`，取值承接用 `run-prefill.resolveRunPrefill`，输入合法性交回 `prepareRunInput` / `validateRunInput`；「仍缺哪些必填」的缺口判定与启动校验同口径——先套 `applyInputDefaults` + `applyAutoInputs` 再按 `undefined|null|''` 判空（否则会对模板已给默认值的必填项多问一次人）。
+- 零执行面：本入口不建 run、不写 `_params`、不设声线、不选素材；声线只经 `resolveEffectiveVoice` 只读回显（`needsAck` 时提示「启动仍需确认」）；至多一次文本模型补全（用量入账到项目），kill switch `ONE_LINER_LLM=0|off|false` 时零 LLM 调用；模型只补字段值、不参与模板选型。
+- 澄清只给一次：多匹配让人点候选（无默认代挑），缺必填就地补（空值不提交），额度用尽仍需人补 → `manual` 并继续带缺口清单；`failed` 不把已抽到的值丢掉——best-effort `parsed` + 仍缺字段 + 可见 `llm.error` 一并给人。
+- 前端：项目页 `OneLinerPanel.vue`（`?tab=` 深链接同页，位于「下一步建议」下方）→ 「带去启动表单」经 `use-project-detail.ts` 既有「起作」预填通道打开 `RunFormModal`，启动仍过既有闸；素材 / 发布类字段（`files` / `publications`）不在面板代选，只提示回表单手选。
+- 自动门禁（本机实测，自跑自数）：`probe-m77` 五节 **71 断言全绿 / 0 失败 / 0 跳过**（match 14 / missing 14 / empty 11 / llm 16 / gate 16），任务书点名的四条用例逐条落节——多匹配（0.25/0.25 平手 → `clarify/multi_match`，候选两条真实模板，第二轮按人选收敛 `ready`）、缺必填（`episode_number` 转 `clarify/missing_required`，空答 → `manual`，补 9 → `ready`，句中已带「第 12 集」→ `derived` 且零模型调用）、零匹配（乱语 → `no_match` + 引导文案，另断言 400/404/400 契约面）、解析失败（打桩模型返回散文 → `failed`，仍列缺口并证明失败调用照样计费）。
+- 不绕闸实证：`gate` 节把解析产物直接 `POST /projects/:id/runs` → **400 `voice_required`**（文案可行动、无半成品 run），同一输入由人补 `ack_default` 后 → **202** 且 run 快照冻结该确认，证明拦截来自闸而非产物畸形；五节末尾各自断言零非预期出网（`blocked=0`，只允许回环假端点）。
+- 回归（既有闸未被削弱）：`probe-voice-effective` **126/0/0**、`probe-m3` **105/0/0**、`probe-m14` 全部通过、`probe-m19` **408/0/0**、`probe-web-logic` **114/0/0**、`probe-m67-api-contract` **24/0/0**、`probe-endpoints-contract` **98/0/0**（台账声明 336 = 已覆盖 217 + 余量 119，`GAP_BASELINE` 未上调；新端点由 m77 实际请求计入覆盖）。
+- 五环门禁：`pnpm -r typecheck` exit 0；`check:schema` → `schema parity ok`；`web:build`（`vue-tsc --noEmit` + `vite build`）成功；`check:comments` 960 文件无外部编号指针；`validate:templates` 0 错误 0 警告（本席收尾复测 **22 份 / 145 步**；套件内那次 23 份 / 146 步多出的一枚是 `probe-voice-effective` 经模板桥接写进真实 `workspace/templates` 的探针残留 `probe-voice-pin.yaml`，本席已删自己那次运行留下的这份）；prettier `format:check src` 全绿。
+- 变异自证（证明断言真的钉住红线，做完即原样还原并复跑全绿 71/0/0）：① 在 ready 返回前给解析产物注入 `_params.audio.ack_default=true` → `gate` 节 **6 条转红**，其中「解析产物直启仍被既有声线闸拦下」实测变 202——即注入即绕闸，断言有效；② 删掉缺口分支的 `!clarifyUsed` 条件（允许无限次澄清）→ `missing` 节 **2 条转红**（「澄清只用一次，补不上转人工」与「已抽到的继承值随 manual 一并带回」）。
+- 全量套件（`pnpm ci:check` 单链实测，本机 2026-12-11）：前置六环全绿后 `probe:ci` 108 枚 / **8173 断言 → 8166 通过 / 7 失败 / 跳过 19**，整体 exit 1。本刀新探针 **`m77` 71 断言 ✅ PASS**（并发套件内与单跑同数）。6 枚判红中 `m26` 为行数存量；**`m49` / `m56` / `m64` / `action-dispatch` / `easy-bgm` 五枚同源**——全部因**上一轮声线刀未提交**的公共咽喉闸被拦：`services/run-create.ts:121-124` 在无 `chainKind='easy'` / 未启用连续性 / 非续跑时对含 TTS 步骤的模板抛 `voice_required`，调用点分别是 `schedule.ts:114 → createBatch`（排程建批被拒 → m49 建批数 0）、`creation-chat/graduate.ts`（审片毕业建专业任务）、`creation-chat/route-execution.ts:131`（`chainKind:'route'`，事务内整笔回滚）、`probe-action-dispatch.ts:100`、`probe-easy-bgm.ts:134`。**与本刀无关**（本席未触碰上述任一文件；三枚单独复跑仍复现同一异常，非并发噪声），已按归属交回 Leader 转声线刀负责人：要么按豁免语义调整这些夹具的前置声线供给，要么明确这几条链路应否进闸。
+- 行数门禁：`probe-m26 --section=split-audit` 仍 1 红，系先于本刀的存量 `RunFormModal.vue`（989）与 `use-entities.ts`（802）；本刀新增 / 触碰文件最大为 `use-project-detail.ts` 797 行（距 800 仅 3 行，已登记为下轮拆分候选）、`one-liner.ts` 537、`OneLinerPanel.vue` 531、`probe-m77.ts` 330，未新增违规。
+
+未声称 / 待人工门：① 界面像素与响应式**未验证**——本轮未起可见浏览器页签，面板实际排版、候选 chip 点选、素材类字段提示的观感只由 `vue-tsc` + 构建通过背书；② 真实联网模型的解析质量**未测**（探针全程零外网，只证确定性回落链路与计费口径），口语化长句 / 错别字 / 一句多意图的命中率无数据；③ 簇 C 承诺中「解析结果落到**附件资产**」一支未做：本刀不绑定素材文件与发布平台，只把它们指回启动表单——属范围收口，不是缺陷；④ 任务书点名的输入 `docs/analysis/2026-12-11-voice-gate-feedback-triage.md` 与 `web/references/capability-map.yaml` 在本仓不存在，验收承诺改按簇 C 一节执行，P1-1/P1-2/P1-3 的后置裁定据任务书正文保持不动。

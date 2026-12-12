@@ -32,7 +32,8 @@ export interface RunParams {
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
 
 type FieldRule =
-  | { kind: 'string'; transform?: (s: string) => string; test?: (s: string) => boolean; hint?: string }
+  /** string.nullable：null 表示「清除覆盖，回落上层」（热调消费）；执行链经 readRunParams 已剥除 null，不会遮蔽项目设置 */
+  | { kind: 'string'; nullable?: boolean; transform?: (s: string) => string; test?: (s: string) => boolean; hint?: string; noCoerce?: boolean }
   | { kind: 'number'; lo: number; hi: number; int?: boolean }
   | { kind: 'boolean'; nullable?: boolean }
 
@@ -61,7 +62,19 @@ const RULES: Record<ParamGroup, Record<string, FieldRule>> = {
   },
   audio: {
     provider: { kind: 'string', transform: (s) => s.trim() },
-    voice: { kind: 'string', transform: (s) => s.trim() },
+    // voice 可空：热调传 null = 清除集级覆盖回落项目设置/模板默认（创建表单只会传非空串）。
+    // noCoerce：声线令牌不做数字→字符串强转（数字 123 视同笔误拒绝，而非静默变成 '123' 下发供应商）；
+    // test：执行链按 ASCII 判定令牌有效性，非 ASCII 会被静默丢弃回落实例声线——在写入侧就拒掉
+    voice: {
+      kind: 'string',
+      nullable: true,
+      noCoerce: true,
+      transform: (s) => s.trim(),
+      test: (s) => /^[\x20-\x7e]+$/.test(s),
+      hint: '需为供应商可接受的 ASCII 声线令牌（如 Cherry 或 模型:音色；含中文/全角字符会被执行链视同无效并回落默认声线）',
+    },
+    // 用户确认「使用平台默认声线」的凭证（配音启动闸放行依据；不参与声线解析本身）
+    ack_default: { kind: 'boolean' },
   },
   llm: {
     temperature: { kind: 'number', lo: 0, hi: 2 },
@@ -102,7 +115,8 @@ export function validateRunParams(raw: unknown): { params: RunParams; errors: st
       }
       if (v === undefined || v === '') continue
       if (v === null) {
-        if (rule.kind === 'boolean' && rule.nullable) out[key] = null
+        // nullable 的布尔/字符串保留 null（路由层据此删键实现「清除覆盖」）；其余视同未设
+        if ((rule.kind === 'boolean' || rule.kind === 'string') && rule.nullable) out[key] = null
         continue
       }
       if (rule.kind === 'boolean') {
@@ -112,7 +126,7 @@ export function validateRunParams(raw: unknown): { params: RunParams; errors: st
         }
         out[key] = v
       } else if (rule.kind === 'string') {
-        if (typeof v !== 'string' && typeof v !== 'number') {
+        if (typeof v !== 'string' && !(typeof v === 'number' && !rule.noCoerce)) {
           errors.push(`_params.${group}.${key} 需为字符串`)
           continue
         }
@@ -144,12 +158,21 @@ export function normalizeRunParamsOrThrow(raw: unknown): RunParams {
   return params
 }
 
-/** run.input JSON → 集级覆盖（损坏/缺省 → {}；context 每步解析用） */
+/**
+ * run.input JSON → 集级覆盖（损坏/缺省 → {}；context 每步解析用）。
+ * 剥除 null 值：null 仅是热调的「清除覆盖」信号，不得参与三层合并
+ * （否则会把项目设置的值遮蔽成空，而不是回落到项目设置）。
+ */
 export function readRunParams(inputJson: string | null): RunParams {
   if (!inputJson) return {}
   try {
     const obj = JSON.parse(inputJson) as { _params?: unknown }
     const { params } = validateRunParams(obj._params)
+    for (const group of Object.values(params)) {
+      for (const [key, v] of Object.entries(group)) {
+        if (v === null) delete group[key]
+      }
+    }
     return params
   } catch {
     return {}

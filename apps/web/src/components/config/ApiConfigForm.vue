@@ -12,6 +12,7 @@ import type {
 import VideoCapsEditor from './VideoCapsEditor.vue'
 import ExtraParamsEditor from './ExtraParamsEditor.vue'
 import PricingSuggest from './PricingSuggest.vue'
+import FieldHelp from '../common/FieldHelp.vue'
 import { configApi } from '../../lib/api'
 
 const props = defineProps<{
@@ -88,14 +89,23 @@ function onPricingSuggest(p: {
 const pricingSummaryText = computed(() => {
   switch (pricingSource.value) {
     case 'live':
-      return '✓ 参考定价已按供应商在线目录自动带出（可在「高级」查看 / 覆盖）'
+      return '✓ 定价已按供应商在线目录带出（可在「高级」覆盖）'
     case 'table':
-      return '✓ 参考定价已按平台核实表自动带出（可在「高级」查看 / 覆盖）'
+      return '✓ 定价已按平台核实表带出（可在「高级」覆盖）'
     case 'stored':
       return '✓ 沿用该实例已配置的定价（保存后按实例价计费）'
     default:
-      return '定价：未计价（供应商目录未提供，可进「高级」手填；用量将按未计价记录）'
+      return '未计价：供应商目录未提供，可在「高级」手填（用量按未计价记录）'
   }
+})
+
+/** 「其他透传参数」说明：已被上方结构化表单 / 能力声明托管的 key 不在此重复 */
+const extraJsonHelp = computed(() => {
+  if (extraFields.value.length)
+    return '仅填上方未列出的透传参数（如自定义网关参数），无需求可不填'
+  if (isVideo.value)
+    return '能力声明由上方「轻松创作能力」维护，此处只填其余透传参数'
+  return '留空表示无扩展参数（编辑时清空即移除）'
 })
 
 /** 凭证下拉候选：显示 "厂商名 ****tail" */
@@ -347,7 +357,10 @@ async function submit() {
 
     <!-- 密钥保管选择（替代原来的 API Key 字段） -->
     <div class="fld">
-      <span>密钥保管（厂商/网关）</span>
+      <span
+        >密钥保管（厂商/网关）<FieldHelp
+          text="选中后不必每次填 Key；条目在「密钥保管」页签统一维护"
+      /></span>
       <select v-model="credentialId" class="cred-sel">
         <option :value="null">—— 选择已保管的 Key ——</option>
         <option
@@ -358,10 +371,6 @@ async function submit() {
           {{ opt.label }}
         </option>
       </select>
-      <span class="note"
-        >选择后无需每次填写 API Key，Key
-        在「密钥保管」页签统一管理（可自由添加厂商/网关条目）</span
-      >
     </div>
 
     <!-- 无凭证时回退显示独立 Key 输入 -->
@@ -402,7 +411,7 @@ async function submit() {
         fetchNote
       }}</span>
       <span v-else-if="!modelOptions.length" class="note"
-        >点「获取模型」按官方 API 在线查询可用模型</span
+        >点「获取模型」在线查询可用模型</span
       >
     </div>
 
@@ -440,11 +449,7 @@ async function submit() {
     />
 
     <details class="adv">
-      <summary>
-        高级：自定义端点{{
-          provider.defaultUrl ? `（默认 ${provider.defaultUrl}）` : ''
-        }}
-      </summary>
+      <summary>高级（实例名 / 端点 / 定价 / 透传参数）</summary>
       <label class="fld">
         实例名（默认自动生成，可改）
         <input
@@ -477,7 +482,7 @@ async function submit() {
         />
       </label>
       <label class="fld">
-        其他透传参数（JSON，可选）
+        其他透传参数（JSON，可选）<FieldHelp :text="extraJsonHelp" />
         <textarea
           v-model="extraText"
           class="code"
@@ -488,13 +493,6 @@ async function submit() {
         ></textarea>
       </label>
       <span v-if="extraErr" class="note warn">{{ extraErr }}</span>
-      <span v-else class="note">{{
-        extraFields.length
-          ? '常见参数已在上方结构化表单配置，此处仅供高级透传（如自定义网关参数），无需求可不填'
-          : isVideo
-            ? 'creationCapabilities 由上方「轻松创作能力声明」维护；此处仅填其余透传参数'
-            : '留空表示无扩展参数（编辑时清空即移除）'
-      }}</span>
     </details>
 
     <div class="opts">
@@ -586,7 +584,7 @@ async function submit() {
 
 .adv summary {
   cursor: pointer;
-  color: var(--text-3);
+  color: var(--text-2);
   user-select: none;
 }
 

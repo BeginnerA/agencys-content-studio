@@ -1,8 +1,9 @@
 import { eq } from 'drizzle-orm'
 import { resolveEndpoint, type EndpointPin } from '../adapters/provider'
+import { audioBlockedText, pickDubbingInstance } from '../adapters/audio-select'
 import { db } from '../db'
 import { apiProviders } from '../db/schema'
-import { synthAliyunQwenSpeech, synthGeminiSpeech, synthMiniMaxSpeech, synthVolcengineSpeech } from '@agencys/ai-provider-kit'
+import { synthAliyunQwenSpeech, synthGeminiSpeech, synthMiniMaxSpeech, synthVolcengineSpeech, type ResolvedEndpoint } from '@agencys/ai-provider-kit'
 
 export { resolveTtsVoice } from '@agencys/ai-provider-kit'
 
@@ -46,9 +47,23 @@ export async function defaultTtsModel(providerKey: string): Promise<string> {
   return 'tts-1'
 }
 
-/** 解析 audio 端点：未配置实例时报错并附 Settings 指引 */
+/**
+ * 解析 audio 端点：未配置实例时报错并附 Settings 指引。
+ * 无钉行的配音解析走能力择优（adapters/audio-select 单一真源，与展示/启动闸同序）：
+ * 判为转写或用途不明的行不作为配音端点，池内无一可配音时抛可读指引而非静默发错端点；
+ * 命中后按 id 钉行交给 kit，保证执行与展示落到同一实例。带 pin 的直调（严格钉行、配方）
+ * 不经配音过滤——转写按 configId 解析自身行是合法形态。
+ */
 export async function resolveAudioEndpoint(providerKey?: string, pin?: EndpointPin): Promise<AudioEndpoint> {
-  const endpoint = await resolveEndpoint('audio', providerKey, pin)
+  if (!pin) {
+    const { inst, blocked } = await pickDubbingInstance(providerKey)
+    if (blocked) throw new Error(audioBlockedText(blocked))
+    if (inst) return toAudioEndpoint(await resolveEndpoint('audio', providerKey, { configId: inst.id }))
+  }
+  return toAudioEndpoint(await resolveEndpoint('audio', providerKey, pin))
+}
+
+async function toAudioEndpoint(endpoint: ResolvedEndpoint): Promise<AudioEndpoint> {
   return {
     providerKey: endpoint.providerKey,
     baseUrl: endpoint.baseUrl,

@@ -3,7 +3,6 @@ export {
   resolveVideoCaps,
   clampDuration,
   mapResolution,
-  snapPollinationsDuration,
   type VideoModelCaps,
   type CapsMode,
   type CapsAspect,

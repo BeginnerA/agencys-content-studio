@@ -68,7 +68,9 @@ async function main(): Promise<void> {
 
   const mkProject = async (name: string): Promise<number> => {
     const t = Date.now()
-    return (await db.insert(projects).values({ name, brief: 'b', genre: 'other', templateKey: 'easy-video', status: 'draft', settings: '{}', tags: '[]', createdAt: t, updatedAt: t }).returning())[0]!.id
+    // 声线闸门凭证：makeProRun 经 createRunRow 建 quick-video 对照 run（含配音步骤），本探针验合成设置链种守卫，
+    // 与声线取值无关 → 项目音频默认声线取夹具实例现配音（显式档命中且在该端点候选内，零执行影响）
+    return (await db.insert(projects).values({ name, brief: 'b', genre: 'other', templateKey: 'easy-video', status: 'draft', settings: JSON.stringify({ audio: { voice: 'alloy' } }), tags: '[]', createdAt: t, updatedAt: t }).returning())[0]!.id
   }
 
   type SeedOpts = { unpriced?: ('image' | 'video' | 'audio' | 'music')[]; withMusic?: boolean }

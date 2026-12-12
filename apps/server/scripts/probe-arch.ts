@@ -54,6 +54,11 @@
  *          新增环即红。断言体住在 probes/arch/dependency.ts，基线数据住在 probes/arch/dependency-cycles.ts。
  *
  * 全部规则都不维护手工豁免清单：违规集合由扫描/实跑断言算出，期望值是空集。
+ *
+ *   规则十二 event-surface WebSocket 事件面闭环：services/events.ts 联合分支名与 apps/web
+ *          lib/socket.ts 的 StudioEventMap 键集合必须互为子集（双向差集判空）。推送面加事件而前端表
+ *          漏项时消费方拿不到 payload 类型、事件静默丢弃；前端多出的事件对应不存在的推送，属死钩子。
+ *
  * 退出码：0 = 全部通过；1 = 有 FAIL。
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
@@ -490,9 +495,24 @@ async function main(): Promise<void> {
     // 规则十一的建图、闭包判定与环棘轮住在 probes/arch/dependency.ts（按文件长度红线做的泄压拆分），
     // 入口保留同名 runner 注册，读者在此能找到规则与实现的对应关系。
     'base-dependency': async () => (await import('./probes/arch/dependency')).runBaseDependency(checker),
+
+    // 规则十二 WebSocket 事件面必须前后端闭环：服务端事件总线 union 的分支名是完整推送面，
+    // 前端分发表逐一对齐。服务端加了分支而前端表漏项时，订阅方拿不到类型、事件按未登记形态
+    // 静默丢弃；前端凭空造事件则是给不存在的推送留钩子。两侧都判才算闭环。
+    'event-surface': async () => {
+      const serverSrc = readFileSync(join(SERVER_SRC, 'services/events.ts'), 'utf8')
+      const webSrc = readFileSync(join(REPO_ROOT, 'apps', 'web', 'src', 'lib', 'socket.ts'), 'utf8')
+      const serverEvents = [...serverSrc.matchAll(/\{\s*type:\s*'([\w.]+)'/g)].map((m) => m[1]!)
+      const webEvents = [...webSrc.matchAll(/^\s*'([\w.]+)':/gm)].map((m) => m[1]!)
+      check(serverEvents.length >= 16 && webEvents.length >= 16, `两侧事件面均非空且达规模下限（server ${serverEvents.length} / web ${webEvents.length}）`)
+      const missing = serverEvents.filter((e) => !webEvents.includes(e))
+      check(missing.length === 0, `前端事件表覆盖服务端全部分支（缺 ${missing.length}：${missing.join('、') || '无'}）`)
+      const extra = webEvents.filter((e) => !serverEvents.includes(e))
+      check(extra.length === 0, `前端事件表不得凭空多出服务端不推的事件（多 ${extra.length}：${extra.join('、') || '无'}）`)
+    },
   }
 
-  await runSections({ log, title: 'ARCH', checker, sections: ['dependency-direction', 'product-action-ownership', 'utility-ownership', 'provider-error-ownership', 'srt-ownership', 'frame-ownership', 'registry-inversion', 'canvas-chain-boundary', 'gate-derivation-single-source', 'gate-assembly', 'base-dependency'] as const, runners, cleanup })
+  await runSections({ log, title: 'ARCH', checker, sections: ['dependency-direction', 'product-action-ownership', 'utility-ownership', 'provider-error-ownership', 'srt-ownership', 'frame-ownership', 'registry-inversion', 'canvas-chain-boundary', 'gate-derivation-single-source', 'gate-assembly', 'base-dependency', 'event-surface'] as const, runners, cleanup })
 }
 
 void main()

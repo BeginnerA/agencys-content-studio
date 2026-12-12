@@ -31,7 +31,9 @@ export function isContinuityTargetStep(step: TemplateStepDef): boolean {
     && (step.params as Record<string, unknown> | undefined)?.['continuity_role'] === 'episode_script'
 }
 
-const rawEnabled = (raw: Record<string, unknown>): boolean =>
+/** 原始形态的连续性启用判定（布尔兼容 true/1/'1'/'true'）。导出为公共真源：
+ *  入口预闸的豁免条件必须与两键闸/咽喉豁免判同一形态，否则宽松写法绕过豁免照旧漂移散列。 */
+export const rawContinuityEnabled = (raw: Record<string, unknown>): boolean =>
   raw['with_continuity'] === true || raw['with_continuity'] === 1 || raw['with_continuity'] === '1' || raw['with_continuity'] === 'true'
 
 const rawSlotPresent = (raw: Record<string, unknown>): boolean =>
@@ -47,8 +49,8 @@ const unsupported = (): never => { throw new ContinuityError('continuity_unsuppo
  * 未启用且未携包 → 直接返回（既有非连续性行为零变更）。
  */
 export function assertRawContinuityIntent(template: Template, raw: Record<string, unknown>): void {
-  if (rawSlotPresent(raw) && !rawEnabled(raw)) unsupported()
-  if (!rawEnabled(raw)) return
+  if (rawSlotPresent(raw) && !rawContinuityEnabled(raw)) unsupported()
+  if (!rawContinuityEnabled(raw)) return
   const targets = template.steps.filter(isContinuityTargetStep)
   if (targets.length !== 1) unsupported()
   requireTargetInputs(template)
@@ -73,7 +75,12 @@ export async function verifyClaimTarget(ex: Executor, projectId: number, templat
   if (doc.target.templateKey !== templateKey) throw new ContinuityError('continuity_context_changed', 409)
   // 集号不符在 effectiveInput 内抛 continuity_source_invalid(400)
   const effective = effectiveInput(template, doc.target.unit, norm)
-  if (canonicalHash(effective) !== doc.target.inputHash) throw new ContinuityError('continuity_context_changed', 409)
+  if (canonicalHash(effective) !== doc.target.inputHash) {
+    // 成因指引：本码最常见的触发形态是冻结后又往输入追加/改动了内容（如入口预闸注入声线、
+    // 编辑参数覆盖），冻结散列对全量输入敏感 → 只指方向，不泄露散列与逐字段比对细节
+    throw new ContinuityError('continuity_context_changed', 409, undefined,
+      'continuity_context_changed：本集输入与冻结承接包时的快照不一致。常见原因是承接包冻结后又追加或改动了本集内容（如参数覆盖、声线设置）或更换了模板。请重新预览并确认承接包后再启动。')
+  }
   return doc
 }
 

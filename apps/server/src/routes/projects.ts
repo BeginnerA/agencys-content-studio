@@ -33,6 +33,8 @@ import { assertContinuityPurgeAllowed } from '../services/continuity/lifecycle'
 import { clearLayeringRowsForProject } from '../services/entity-references'
 import { validateProjectSettings } from '../services/project-settings'
 import { resolveNextSteps } from '../services/next-steps'
+import { OneLinerError, parseOneLiner, type OneLinerClarify } from '../services/one-liner'
+import { LlmNotConfiguredError } from '../services/llm'
 import { projectAbsDir } from '../services/storage'
 import { HttpError, h, idParam, notFound } from './helpers'
 import { parseJsonColumn } from '../services/json-column'
@@ -205,6 +207,32 @@ projectsRoutes.get('/projects/:id/next-steps', h(async (c) => {
   const id = idParam(c)
   const items = await resolveNextSteps(id)
   return c.json({ items })
+}))
+
+// POST /projects/:id/one-liner —— 「一句话任务」解析：自然语言 → 结构化 run 输入候选
+// 零执行：不建 run、不碰媒体端点；至多一次文本模型补全（用量入账），LLM 未配置按既有口径 400。
+// 200 → OneLinerResult（业务态在 outcome：ready/clarify/no_match/manual/failed）；请求不合法 400；项目不存在 404。
+// 启动仍由前端拿 parsed.input 走 POST /projects/:id/runs 既有咽喉与既有闸（本端点无任何旁路）。
+projectsRoutes.post('/projects/:id/one-liner', h(async (c) => {
+  const id = idParam(c)
+  const body = await c.req.json().catch(() => { throw new HttpError(400, 'bad_json', '请求体非合法 JSON') })
+  const text = body['text']
+  if (typeof text !== 'string') throw new HttpError(400, 'bad_text', 'text 需为字符串')
+  const clarify = body['clarify']
+  if (clarify !== undefined && clarify !== null && (typeof clarify !== 'object' || Array.isArray(clarify))) {
+    throw new HttpError(400, 'bad_clarify', 'clarify 需为对象（{template_key?, answers?}）')
+  }
+  const answers = (clarify as Record<string, unknown> | null | undefined)?.answers
+  if (answers !== undefined && answers !== null && (typeof answers !== 'object' || Array.isArray(answers))) {
+    throw new HttpError(400, 'bad_clarify', 'clarify.answers 需为对象')
+  }
+  try {
+    return c.json(await parseOneLiner({ projectId: id, text, clarify: (clarify as OneLinerClarify | undefined) ?? undefined }))
+  } catch (err) {
+    if (err instanceof OneLinerError) throw new HttpError(err.code === 'project_not_found' ? 404 : 400, err.code, err.message)
+    if (err instanceof LlmNotConfiguredError) throw new HttpError(400, 'llm_unavailable', err.message)
+    throw err
+  }
 }))
 
 // DELETE /projects/:id —— 默认归档（逻辑删 status=archived，可恢复）；?purge=1 彻底删除（事务清库 + 删除磁盘文件，不可恢复）

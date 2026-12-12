@@ -92,8 +92,13 @@ async function main(): Promise<void> {
     const { createRunRow } = await import('../src/services/run-create')
     await initDb()
     const now = Date.now()
+    // 声线闸门凭证：本探针经 createRunRow 建 quick-video run 验链身份冻结，与声线取值无关 →
+    // 项目携音频默认声线走显式档放行（其余夹具为直插 run 行，不经建 run 闸，无需凭证）
     const project = (
-      await db.insert(projects).values({ name: '链身份探针', createdAt: now, updatedAt: now }).returning()
+      await db
+        .insert(projects)
+        .values({ name: '链身份探针', settings: JSON.stringify({ audio: { voice: 'Cherry' } }), createdAt: now, updatedAt: now })
+        .returning()
     )[0]
     if (!project) throw new Error('链身份探针项目插入失败')
 

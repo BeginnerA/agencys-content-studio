@@ -18,7 +18,7 @@ import { assertWorkflowApprovalTarget, workflowContinuityEnabled } from './conti
 import { ContinuityError, type Approval } from './continuity/contract'
 import { excludeReservedPurpose } from './continuity/reserved'
 import { emitStudioEvent } from './events'
-import { createRunRow, type CreateRunParams } from './run-create'
+import { createRunRow, InvalidRunInputError, type CreateRunParams } from './run-create'
 import { readTextAsset } from './storage'
 import { assetInput, safeRecordExecSnapshot, type ExecInputSpec } from './provenance'
 
@@ -474,21 +474,29 @@ export type AdvanceOutcome =
 /**
  * 输入类阻塞统一收口（提取）：置 paused + 事件 + 日志。
  * runId=null：被阻塞的段尚未建 run（budget/failed 阻塞保持原语义不走此处，web 侧不消费 runId 之外的差异）。
+ * detail：给用户看的完整指引（如声线闸的服务端原文），只进结构化日志供回溯定位。
  */
-async function pauseForInput(workflowId: number, code: string): Promise<void> {
+async function pauseForInput(workflowId: number, code: string, detail?: string): Promise<void> {
   const wf = await getWorkflow(workflowId)
   if (!wf) return
   await setWorkflowStatus(workflowId, 'paused')
   emitStudioEvent({ type: 'workflow.blocked', workflowId, projectId: wf.projectId, runId: null, reason: 'input' })
-  log.warn(`workflow ${workflowId} 输入阻塞（${code}）：等待当前段预览与批准`)
+  log.warn(`workflow ${workflowId} 输入阻塞（${code}）：等待当前段预览与批准`, detail ? { detail } : undefined)
 }
 
-/** 仅连续性输入/批准类 409 映射原 paused/input；budget/state 自身分类与非连续性 bug 一律不吞（原样上抛）。 */
+/** 仅连续性输入/批准类 409 与声线闸拒绝映射 paused/input；budget/state 自身分类与非连续性 bug 一律不吞（原样上抛）。 */
 async function advanceToNextSegmentGuarded(workflowId: number, run: PipelineRun, wf: Workflow, segments: WorkflowSegment[],
     options: WorkflowStartOptions = {}): Promise<AdvanceOutcome> {
   try {
     return await advanceToNextSegment(run, wf, workflowId, segments, options)
   } catch (error) {
+    // 段推进时输入才从上游产物解析成形，编排入口无法预检声线；建 run 咽喉的声线闸命中 →
+    // 暂停等待用户消解（项目设置默认声线 / 角色性别标注 / 模板显式声线）后 resume 续跑，
+    // 不可原样上抛：settle 级联路径无人接住会变成崩溃重试风暴
+    if (error instanceof InvalidRunInputError && error.code === 'voice_required') {
+      await pauseForInput(workflowId, error.code, error.message)
+      return { kind: 'blocked', reason: 'input' }
+    }
     if (!(error instanceof ContinuityError) || error.status !== 409) throw error
     await pauseForInput(workflowId, error.code)
     return { kind: 'blocked', reason: 'input' }

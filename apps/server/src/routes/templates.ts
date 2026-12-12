@@ -19,7 +19,7 @@ import {
   type TemplateEditsResult,
 } from '../pipeline/template-edit'
 import type { Template } from '../pipeline/types'
-import { PrefillError, resolveRunPrefill } from '../services/run-prefill'
+import { parsePrefillDraft, PrefillError, resolveRunPrefill } from '../services/run-prefill'
 import { recommendTemplates, refreshTemplateVectors } from '../services/template-recommend'
 import { isCreationTemplate } from '../services/creation-chat/recipe'
 import { isBuiltinTemplate, templateOrigin, type TemplateOrigin } from '../pipeline/builtin-assets'
@@ -73,7 +73,8 @@ templatesRoutes.get('/templates/:key', h((c) => {
   }
 }))
 
-// GET /templates/:key/prefill?project_id=N —— 运行入参预填候选（G6 历史 run/brief + G8 视频合法档位）
+// GET /templates/:key/prefill?project_id=N[&draft=JSON] —— 运行入参预填候选（历史 run/brief 预填 + 视频覆盖合法档位）
+// draft 为当前表单草稿（标量入料），只影响声线块的人设试算；非法形态宽容忽略
 // 只读、零网络、零计费；200 → PrefillResult；project_id 非法 400；模板/项目缺失 404
 templatesRoutes.get('/templates/:key/prefill', h(async (c) => {
   const key = c.req.param('key') ?? ''
@@ -82,8 +83,9 @@ templatesRoutes.get('/templates/:key/prefill', h(async (c) => {
   if (!pidRaw || !Number.isInteger(pid) || pid <= 0) {
     throw new HttpError(400, 'bad_project', 'project_id 需为正整数')
   }
+  const draft = parsePrefillDraft(c.req.query('draft'))
   try {
-    return c.json(await resolveRunPrefill(pid, key))
+    return c.json(await resolveRunPrefill(pid, key, draft))
   } catch (err) {
     if (err instanceof PrefillError) throw new HttpError(404, err.code, err.message)
     throw err

@@ -9,6 +9,8 @@ import { pending, refreshPending, startPendingWatcher } from './lib/pending'
 import { initNotify } from './lib/notify'
 import { bindHotkey, initHotkeys } from './lib/hotkeys'
 import { NAVS, type NavItem } from './lib/nav'
+// 版本真源：仓库根 package.json 的 version（与发布 tag 同步递增），界面各处只读该值，不再各自写死
+import { version as appVersion } from '../../../package.json'
 
 const route = useRoute()
 const router = useRouter()
@@ -186,6 +188,9 @@ onBeforeUnmount(() => {
       <div class="foot">
         agencys · 本地单机<br />
         模板 · 资产 · 闸门
+        <span class="ver" title="当前安装版本，与发布版本号同源"
+          >v{{ appVersion }}</span
+        >
       </div>
     </aside>
     <main class="main">
@@ -200,3 +205,17 @@ onBeforeUnmount(() => {
     <CommandPalette v-if="paletteOpen" @close="paletteOpen = false" />
   </div>
 </template>
+
+<style scoped>
+/* 侧栏页脚版本徽标：随页脚文字另起一行，字号与页脚一致，配色走主题变量 */
+.foot .ver {
+  display: block;
+  width: fit-content;
+  margin-top: 7px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-2);
+  background: var(--panel);
+}
+</style>

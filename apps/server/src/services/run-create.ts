@@ -4,6 +4,8 @@
  * - 错误类型与 HttpError 解耦：路由层转 400（services 不依赖路由层）
  * - 连续性闸门：原始两键先判不支持 → 归一化 → 批准/槽位一致性 →
  *   批准句柄校验 + 目标比对 → 幂等复用 → 插 queued + CAS 认领（同一事务，失败整体回滚）
+ * - 声线闸门：含配音步骤的新 run 在此统一把关（所有建 run 入口共用一条判定），
+ *   入口侧预闸（直启/批量）与本咽喉同源同闸，详见下方 createRunRow 内注释
  */
 import { desc, eq } from 'drizzle-orm'
 import { db } from '../db'
@@ -15,6 +17,7 @@ import { isValidDateInput } from '../pipeline/types'
 import { isCreationTemplate } from './creation-chat/recipe'
 import { SUBTITLE_EDITS_KEY } from './rework/ledger'
 import { RunParamsError, normalizeRunParamsOrThrow, type RunParams } from './run-params'
+import { assertLaunchVoice, applyGateVoiceInjection, templateHasTts } from './voice-effective'
 import { ContinuityError, type Approval, type ContextDoc, type Executor } from './continuity/contract'
 import { assertRawContinuityIntent, claimContext, findBoundRun, verifyClaimTarget } from './continuity/run-binding'
 import { effectiveInput } from './continuity/targets'
@@ -23,7 +26,7 @@ import { documentTransaction } from './continuity/store'
 
 /** 输入/模板非法（路由层转 400；与 HttpError 解耦，services 不依赖路由层） */
 export class InvalidRunInputError extends Error {
-  constructor(readonly code: 'bad_input' | 'bad_template' | 'bad_params', message: string) {
+  constructor(readonly code: 'bad_input' | 'bad_template' | 'bad_params' | 'voice_required', message: string) {
     super(message)
     this.name = 'InvalidRunInputError'
   }
@@ -104,6 +107,23 @@ export async function createRunRow(p: CreateRunParams, executor: Executor = db):
     if (!Array.isArray(slot) || slot.length !== 1 || slot[0] !== approval!.document.assetId) {
       throw new InvalidRunInputError('bad_input', 'continuity_context 槽位必须恰为批准包资产（单元素数组且与批准一致）')
     }
+  }
+  // 声线闸（公共咽喉）：所有经此建新 run 的入口（编排启动/推进、对话式执行链、审片毕业、
+  // 模板速查试产…）统一禁止含配音模板静默落到平台默认声线；判定与直启/批量入口预闸同源。
+  // 入口预闸已注入或已携确认凭证的输入，在此命中显式档幂等放行（不重复注入、不改变已验收语义）。
+  // 三类路径豁免（判定语义无法安全套用的现状保持，不做半拦）：
+  // - 轻松创作批准链：方案契约禁止 run input 携带 _params（批准包快照即唯一真源），
+  //   其声线在方案预检时由配音实例核定并冻结进方案，启动闸在此注入会违反快照一致性；
+  // - 启用跨集连续性的 run：输入须与承接包批准时冻结的目标逐字节比对，此处追加注入
+  //   会被判「正文漂移」而误拒整次启动；
+  // - 续跑派生 run：存量运行的声线在首轮启动已被把关，新闸不得回溯拦停续跑。
+  const chainKind = p.chainKind ?? (isCreationTemplate(p.templateKey) ? 'easy' : 'route')
+  if (chainKind !== 'easy' && !enabled && !p.resumedFromRunId && templateHasTts(template)) {
+    const verdict = await assertLaunchVoice(p.projectId, template, norm)
+    if (verdict.injectVoice) applyGateVoiceInjection(norm, verdict.injectVoice)
+    if (verdict.error) throw new InvalidRunInputError('voice_required', verdict.error)
+  }
+  if (enabled) {
     const flow = (ex: Executor): Promise<PipelineRun> => createContinuityRun(ex, p, template, norm, approval!)
     return executor === db ? documentTransaction(flow) : flow(executor)
   }

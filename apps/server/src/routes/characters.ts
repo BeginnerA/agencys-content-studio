@@ -88,6 +88,15 @@ const createEntity = h(async (c) => {
   const voiceDesc = kind === 'character' ? strField(body, 'voice_desc') : undefined // [B③] 声线描述（仅角色）：scene/prop 忽略
   const states = kind === 'character' ? strArrField(body, 'states') : undefined // 状态变体仅角色有意义：scene/prop 忽略
   const meta = body['meta'] && typeof body['meta'] === 'object' && !Array.isArray(body['meta']) ? (body['meta'] as Record<string, unknown>) : undefined
+  // gender 便捷写面（仅角色，与 PUT 同口径）：并入 meta，供启动声线闸按人设性别自动选声；
+  // 显式传了非法值要报错而不是静默忽略——静默丢弃会让用户以为性别已生效、启动闸却按「未设定」走
+  if (kind === 'character' && body['gender'] !== undefined && body['gender'] !== null
+    && body['gender'] !== 'female' && body['gender'] !== 'male') {
+    throw new HttpError(400, 'bad_gender', 'gender 需为 female / male 或 null')
+  }
+  const createMeta = kind === 'character' && (body['gender'] === 'female' || body['gender'] === 'male')
+    ? { ...(meta ?? {}), gender: body['gender'] as string }
+    : meta
   const { id, created } = await upsertEntity({
     projectId,
     kind,
@@ -100,7 +109,7 @@ const createEntity = h(async (c) => {
     voiceDesc,
     states,
     refAssetIds: refAssetIds && refAssetIds.length > 0 ? refAssetIds : undefined,
-    meta,
+    meta: createMeta,
   })
   const row = await findEntityRow(id)
   return c.json({ entity: toEntityView(row!, new Map()), created }, 201)
@@ -199,6 +208,16 @@ const updateEntity = h(async (c) => {
     // [B③] body 键 snake（voice_desc）→ 列属性 camel（voiceDesc）；仅角色（同 voice 口径）
     if (body['voice_desc'] !== null && typeof body['voice_desc'] !== 'string') throw new HttpError(400, 'bad_voice_desc', 'voice_desc 需为字符串或 null')
     patch['voiceDesc'] = body['voice_desc']
+  }
+  if (body['gender'] !== undefined && cur.kind === 'character') {
+    // 人设性别：存 meta JSON 列（无新DB列），启动声线闸据此从目录候选自动选用同性别声线；null = 清除标注
+    if (body['gender'] !== null && body['gender'] !== 'female' && body['gender'] !== 'male') {
+      throw new HttpError(400, 'bad_gender', 'gender 需为 female / male 或 null')
+    }
+    const meta = parseJsonColumn<Record<string, unknown>>(cur.meta, {})
+    if (body['gender'] === null) delete meta.gender
+    else meta.gender = body['gender']
+    patch['meta'] = JSON.stringify(meta)
   }
   if (body['states'] !== undefined && cur.kind === 'character') {
     // states 替换语义：含空数组（空 = 清空）；scene/prop 忽略（同 voice 口径）

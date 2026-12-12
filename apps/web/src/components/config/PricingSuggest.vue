@@ -9,6 +9,7 @@
 import { computed, ref, watch } from 'vue'
 import { configApi } from '../../lib/api'
 import ProvenanceBadge from '../common/ProvenanceBadge.vue'
+import FieldHelp from '../common/FieldHelp.vue'
 import type { ModelPricing } from '../../lib/types'
 
 const props = defineProps<{
@@ -180,7 +181,10 @@ watch(
 
 <template>
   <div class="fld">
-    <span>定价（可选，留空则按全局兜底定价 / 未计价记录）</span>
+    <span
+      >定价（可选）<FieldHelp
+        text="留空则按全局兜底定价；无兜底时用量按未计价记录"
+    /></span>
     <div class="prow">
       <input
         v-model="priceInput"
@@ -234,7 +238,7 @@ watch(
         </button>
       </div>
       <span v-else class="note warn">
-        该模型暂无平台核实的参考定价，请核实后手填（否则用量按未计价记录）
+        该模型暂无平台核实的参考定价，请核实后手填（否则按未计价记录）
       </span>
     </template>
   </div>

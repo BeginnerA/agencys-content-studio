@@ -18,6 +18,8 @@ export type StudioEvent =
   | { type: 'workflow.advanced'; workflowId: number; projectId: number; fromRunId: number; toRunId: number; seq: number }
   | { type: 'workflow.blocked'; workflowId: number; projectId: number; runId: number | null; reason: 'failed' | 'budget' | 'input' }
   | { type: 'workflow.completed'; workflowId: number; projectId: number }
+  | { type: 'schedule.triggered'; runId: number | null; scheduleId: number; projectId: number; batchId: number }
+  | { type: 'schedule.failed'; runId: number | null; scheduleId: number; projectId: number; name: string; code: string; message: string }
 
 type Handler = (e: StudioEvent) => void
 
