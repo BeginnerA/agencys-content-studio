@@ -63,7 +63,7 @@ export const env = {
   llm: {
     baseUrl: getEnv('AGENT_LLM_BASE_URL', ''),
     apiKey: getEnv('AGENT_LLM_API_KEY', ''),
-    model: getEnv('AGENT_LLM_MODEL', 'deepseek-chat'),
+    model: getEnv('AGENT_LLM_MODEL', 'deepseek-flash'),
   },
   ffmpegPath: getEnv('CSTUDIO_FFMPEG_PATH', ''),
   ffprobePath: getEnv('CSTUDIO_FFPROBE_PATH', ''),
