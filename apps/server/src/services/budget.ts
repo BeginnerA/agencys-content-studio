@@ -33,6 +33,11 @@ export interface BudgetAlert {
   createdAt: number
 }
 
+export interface BudgetGuard {
+  configured: boolean
+  scopes: Array<'project_monthly' | 'project_total' | 'global_monthly' | 'global_total'>
+}
+
 const DAY = 86_400_000
 
 /** 读取预算配置（缺失/损坏 → 空配置 = 不限制） */
@@ -86,6 +91,21 @@ export class BudgetBlockedError extends Error {
     super(message)
     this.name = 'BudgetBlockedError'
   }
+}
+
+/**
+ * 该项目实际可命中的预算上限清单（只读配置，不查用量、不写配置）。
+ * 用于让「没有熔断在生效」在确认面可见；不改变 checkBudget 的拦截语义。
+ */
+export async function budgetGuard(projectId: number): Promise<BudgetGuard> {
+  const cfg = await loadBudget()
+  const scopes: BudgetGuard['scopes'] = []
+  const project = cfg.projects?.[String(projectId)]
+  if (project?.monthly !== undefined) scopes.push('project_monthly')
+  if (project?.total !== undefined) scopes.push('project_total')
+  if (cfg.global?.monthly !== undefined) scopes.push('global_monthly')
+  if (cfg.global?.total !== undefined) scopes.push('global_total')
+  return { configured: scopes.length > 0, scopes }
 }
 
 /**
