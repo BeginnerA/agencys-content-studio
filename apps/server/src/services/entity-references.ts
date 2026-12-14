@@ -6,7 +6,7 @@
  */
 import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { db } from '../db'
-import { assets, characters, entityReferences, pipelineRuns, qualityIssues } from '../db/schema'
+import { assets, characters, entityReferences, pipelineRuns, qualityGates, qualityIssues, qualityScores, repairRuns } from '../db/schema'
 import { recordEntityVersion, type VersionSource } from './provenance'
 import { GLOBAL_POOL_ID } from './global-pool'
 import { MAX_REFS_PER_SHOT, REF_ROLES, selectEntityRefs } from './ref-selection'
@@ -488,12 +488,23 @@ export async function clearLayeringRowsForEntity(executor: CleanupExecutor, enti
 }
 
 /**
- * 运行记录删除前清理其问题行（quality_issues.run_id 挂该 run）。
- * 测量与结论随 run 记录整批消失，无派生列需回跑。
+ * 运行记录删除前清理质量域四表挂该 run 的行（quality_scores / quality_gates / quality_issues /
+ * repair_runs 以无级联外键引用 pipelineRuns，libsql 默认 foreign_keys=ON，漏任一张即让删除整笔失败）。
+ * 四表行都是 run 的派生评价产物：run 整批消失则失去宿主，无回跑同步。返回逐表删除计数（供调用方上报表面）。
  */
-export async function clearConsistencyRowsForRuns(executor: CleanupExecutor, runIds: number[]): Promise<void> {
-  if (runIds.length === 0) return
-  await executor.delete(qualityIssues).where(inArray(qualityIssues.runId, runIds))
+export async function clearQualityRowsForRuns(
+  executor: CleanupExecutor,
+  runIds: number[],
+): Promise<{ issues: number; scores: number; gates: number; repairs: number }> {
+  if (runIds.length === 0) return { issues: 0, scores: 0, gates: 0, repairs: 0 }
+  const cnt = async (rows: Promise<unknown[]>) => (await rows).length
+  return {
+    issues: await cnt(executor.delete(qualityIssues).where(inArray(qualityIssues.runId, runIds)).returning({ id: qualityIssues.id })),
+    scores: await cnt(executor.delete(qualityScores).where(inArray(qualityScores.runId, runIds)).returning({ id: qualityScores.id })),
+    gates: await cnt(executor.delete(qualityGates).where(inArray(qualityGates.runId, runIds)).returning({ id: qualityGates.id })),
+    // repair_runs 主键是 text（UUID），计数按行取即可
+    repairs: await cnt(executor.delete(repairRuns).where(inArray(repairRuns.sourceRunId, runIds)).returning({ id: repairRuns.id })),
+  }
 }
 
 /**
