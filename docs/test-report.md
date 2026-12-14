@@ -358,3 +358,418 @@ import { version as appVersion } from '../../../package.json'
 - 收尾：`.superpowers/tmp-audit/vfy-r9/`（副本库 / 副本 workspace / 两个 mts 脚本 / 门禁与构建日志）本席自删；`docs/test-report.md` 与两份 `docs/analysis/2026-12-11-*` 留档
 - 现场进程清单（11:36 实测，本席一律**未停**，均属外部常驻）：`127.0.0.1:3001` ← PID 36688（12-11 14:20:31，`tsx src/index.ts`，父 36468）＝真实库 WAL 的最可能写入者；PID 33260（12-12 09:43:40，`node --use-env-proxy --watch --env-file-if-exists=../../.env --import tsx src/index.ts`）无监听端口、无 node 子进程；`127.0.0.1:5273` ← PID 2000（12-12 09:43:40，vite，本席 DOM 断言所用，端口来自 `apps/web/vite.config.ts:13,20` 的默认值而非本席指定）；`127.0.0.1:5199` ← PID 25580（12-11 14:20:31，`vite --port 5199 --strictPort`）。本席创建的内置浏览器页签（id=11）已关闭，SDK 页签清单复查为空。
 - 口径更正：本节及第九轮的行数原按 `wc -l` 记录，现统一为门禁 `lineCount`（`split(/\r?\n/).length`）口径；`docs/test-report.md` 前八轮内容未做任何删改。
+
+---
+
+# 【第三轮】r15 删除归属护栏 + r16 网关声线目录勘误（2026-12-12，只验不改）
+
+- 验收对象：`master` `90bd045` + 未提交工作树（`git status --porcelain` 91 项）。树在本轮期间被实现席两次改动：`adapters/gateway-voice-catalog.ts` @15:24:56（f38c6161→77f108aa）、`services/tts.ts` @15:34:09（68fdb23f→64c958f9）。
+- 验收席手段：真实库只读副本（`dbcopy/`）＋探针隔离库（`probe-lib.isolatedEnv`）＋仓库外自建隔离服务（127.0.0.1:3911，`CSTUDIO_DATA` 指向 `uidata/` 副本）＋仓库外只读脚本（`_acs-verify-20261212/scripts/`）。全部数字自跑自数。
+- 证据根目录：`_acs-verify-20261212/logs/`（下文文件名均相对该目录）。
+- **总判定：有条件通过**——两批实现意图经实测成立；申报数字不可采信；判据 6 的可见画布截图缺证；另暴露一项既有 P0 删除缺陷。
+
+## 1 五闸终态（`final/gate-*.log`）
+
+| 闸 | 命令 | 结果 | 证据 |
+| --- | --- | --- | --- |
+| typecheck | `pnpm -r typecheck` | 全绿（4 包） | `gate-typecheck.log` |
+| schema parity | `pnpm check:schema` | 绿（含环外新增唯一索引 `idx_creation_sessions_start_key`，快照与库一致） | `gate-schema.log` |
+| comments 门禁 | `pnpm check:comments` | 绿（外部编号指针命中 0） | `gate-comments.log` |
+| templates 双闸 | `pnpm validate:templates` | 出厂 workspace 下 RC=0：闸一 ACTIVE、20 份全落盘、闸二 18 key 闭包、0 错 0 警 | `recheck2/gate-templates.log` |
+| format | `pnpm format:check` | 绿 | `gate-format.log` |
+
+templates 闸前两次 RC=1 均为本席环境变量夹具缺陷（`CSTUDIO_DATA` 被当目录拼成 `db/studio.db/studio.db`；`CSTUDIO_WORKSPACE` 指向空目录），非产品问题。
+
+## 2 全量 probe:ci 与申报数字对账（`final/probe-ci-full.log`）
+
+| 项 | 申报 | 本轮实测 | 结论 |
+| --- | --- | --- | --- |
+| 探针枚数 | 110 | 112（运行 112 枚 / 并发=4） | 差额＝环外新增 `probe-m80`、`probe-creation-diagnosis` |
+| TOTAL 断言 | 8567 | 8692（+125） | 环外两枚 44+32=76 可部分解释，余 49 无每探针明细，不可逐项归因 |
+| 失败 | 10 | 9（见 §3） | 不可对账 |
+| 跳过 | 19 | 19（m25×7、m24×12，逐枚原文见 `final/skip-and-red-inventory.txt` A 节） | 一致 |
+| 退出码 | 0 | **1**（有红前提下不可能为 0） | 申报口径自相矛盾 |
+| 耗时 | 651s | 938.4s | 见 §6 |
+
+**申报数字不可采信**：失败枚数、总断言、退出码三项对不上；仅 SKIP=19 一致。
+
+### 2.1 逐枚 SKIP 点名（19 枚，全部为既有「待补」申报，非本批引入）
+
+- `probe-m25`（7 枚）：epubToText 端到端、parseDocBuffer 端到端（docx 样本→分章产物）、原子覆写落库往返、adapt_audit action 接线、ffprobe 接线、ASR 接线、多模态接线。
+- `probe-m24`（12 枚）：summary upsert 幂等保 id、summary recall types 过滤、summary 钩子开关跨进程生效面、eval 变体展开、target_lang 默认 zh 回归、译名命名规范纯函数、params.lang 透传、buildBilingualSrt 矩阵、翻译契约解析、resolveVoiceChain 七级全链、合规结论写回、合规视图。
+
+原文与逐行位置：`final/skip-and-red-inventory.txt`。
+
+## 3 CI 的 9 枚红＝混版假红（关键结论）
+
+红枚分布（`final/skip-and-red-inventory.txt` B 节）：m19×2、m48×4、m47×1、m78×1、tts-protocol×1。CI 开跑后树在 15:24:56 被改动（`final/tree-fingerprint-stdout.txt` vs `final/tree-fingerprint-close-stdout.txt` 唯一内容差异即该文件）→ 部分探针跑在半旧半新树上。
+
+静止树复跑（`recheck3/`，开闭指纹一致：91 项 / `90bd045` / 集合 sha `7f81f6edea8bf8e9`，@15:39:47→15:40:39）：
+
+| 探针 | CI 时 | 当前树复跑 |
+| --- | --- | --- |
+| tts-protocol | 38/1 红 | **39 全绿** |
+| m78 | 50/1 红 | **52 全绿** |
+| m47 | 59/1 红 | **60 全绿** |
+| m48 | 1/4 红 | **13 全绿** |
+| m19 | 406/2 红 | **408 全绿** |
+| voice-effective | — | 218 全绿 |
+| m79 | — | 23 全绿 |
+
+→ 9 枚红在最终树上全部转绿（7 枚合计 813 断言，0 失败）；`recheck2` 另证 m38(28)/m39(40)/endpoints-contract(98) 全绿。
+→ 结论：本轮无产品红；但**申报的「终态全绿」其证据链不成立**（其 rc=0/失败 10 互相矛盾），真实的全绿证据要由静止树上的复跑给出，本轮已代为补齐这 7＋3 枚。
+
+## 4 逐判据 期望→实测→证据
+
+| # | 判据（期望） | 实测 | 证据 |
+| --- | --- | --- | --- |
+| 1 | `X-Caller-Id` 归一：ASCII 1–64 接受，非法形态按未声明 | 通过：`readCallerId` 正则 `/^[\x20-\x7e]{1,64}$/`；S6.1/S6.2 绿 | `final/v1-iso-run.log` |
+| 2 | H 节：`run.input._caller` 盖戳且不进连续性散列 | **通过**：S6.33 实得 `vfy-run-owner`；S6.29 `effectiveInput` 两侧抹掉 `_caller`＝true；S6.30 散列不受影响＝true；S6.31 负例自证绿 | `final/v1-iso-run.log` |
+| 3 | `projects.settings._caller` 创建腿盖戳 | **通过**：POST 带头 → 201，GET 详情 `settings={'_caller':'qoder-web-ui'}`。POST 响应体本就不回显 settings（keys 仅 brief/genre/id/name/templateKey）→ v1 的 S6.18/S6.19 是本席取错面的假红，已在详情面证真 | `ui/http-entry-evidence.log` U2.1/U2.2 |
+| 4 | 盖戳不吞用户 settings | 通过：POST 传 `settings.audio.voice=Serena` → 详情 `{'audio':{'voice':'Serena'},'_caller':'qoder-web-ui'}`；PATCH 腿 S6.21/S6.22 绿 | 同上 U2.3c |
+| 5 | 未声明标识不写戳 | 通过：无头创建 → 详情 `settings={}`；S6.20 绿 | 同上 U2.4c |
+| 6 | 异标识/缺标识删除默认 409 `*_not_owned` | 通过：隔离服务三入口首删均 409，三条文案齐全（`run_not_owned`/`batch_not_owned`/`project_not_owned`） | `ui/run-del-1.json`、`ui/batch-del-1.json`、`ui/proj-del-1.json` |
+| 7 | `?confirm_foreign=1` 逐个确认放行 | **通过**：归属闸放行（不再 409）；零 run 无戳批次删除 → 200 `{"ok":true,"batchId":10,"runs":0}`。有 run 的三条 → 400，但失败已不来自护栏，而是 §5 的既有 FK 缺陷 | `ui/run-del-2.json`、`ui/batch2-*.json` |
+| 8 | 被拒 purge 只做可恢复归档 | 通过：S6.25 `status=archived`、`deleted_at=null`；S6.26 行仍在 | `final/v1-iso-run.log` |
+| 9 | 前端二段确认（取消不重试／同意带参） | 通过：调用序列 `[false,true]`（S6.14）；取消抛 `ApiError(409,'delete_cancelled','已取消：该记录未被删除。')` 且不重试（S6.15）；非归属类 409 不触发弹窗（S6.16）；title=删除二次确认、confirmText=仍然删除、danger=true；文案无内部术语（S6.13） | `final/v1-iso-run.log`、`apps/web/src/lib/delete-ownership.ts` |
+| 10 | 四段删除入口均接 `deleteWithOwnershipRetry` | 通过：`RunsPanel.vue:145`（批次）、`:192/:237/:314`（run）、`batch-detail/index.vue:226`、`ProjectDangerModal.vue:56`（purge）；`api/{runs,projects}.ts` 均带 `confirmForeign` 形参 | `final/v1-iso-run.log` S6.10 |
+| 11 | 退役型号：retired 硬拒 / scheduled 仅提示 | **通过（含 B.19 重做）**：改用 PUT（v2 的 404 属本席路由误用，路由只有 `put('/api-configs/:id')`）→ PUT 退役型号 400 `model_retired`；带 `2026-10-10` 确认日期按契约处置；行未被改写；非型号改动 200 | `final/v3-run.log` R.2–R.5 |
+| 12 | 网关声线目录（裸名/带前缀/跨族音色） | 通过：裸名 `qwen-audio-3.0-tts-flash`+Cherry，宿主与 kit(v2.2.0) 同返回 `voice=Cherry` 且 issue 非空（不静默替换）；带前缀宿主给出目录核实文案、kit 返回空串；`gatewayVoiceProfile(裸名)=null` 属既有形态差异 | `logs/red-attribution.log` R1–R1.7 |
+| 13 | ack 误拒修复（知情确认可沿用现值） | 通过：`ack_default=true` 与 `ack+显式沿用 Cherry` 两档 `error=""`、`injectVoice=null`；m78 在静止树全绿 | `logs/red-attribution.log` R2.1–R2.3、`recheck3/single-m78.log` |
+| 14 | V 节：`resolveVoiceChain` 的 alloy 可达面 | **低危防御性缺口＋一项 blocked**：字面量在 `model` 未传／`null`／双 undefined 三种入参下仍可从末级兑出（v3b 1.4/1.6 FAIL＝可达性证明）；但两条生产通道（`pipeline/actions/tts.ts:104/218`、`services/creation/gen/execute.ts:379`）都先过 `resolveAudioEndpoint` 池闸，无型号实例被拒（实得「音频实例池内没有可用配音实例…（未填型号）」）→ 生产不可达。空串入参 → REFUSED（安全）。 | `recheck2/v3b.log`、`logs/v5b-null-model-channel.log`（v5 首版脚本在池闸抛出前未落盘，其观测由 v5b 的 A 通道承接） |
+| 15 | 零真实 provider 调用 / 零真库写入 | 通过：所有只验脚本 stub `globalThis.fetch`，出网计数=0；真库主文件开闭指纹一致（`data/studio.db` sha16 `30135b555024b56e`、size 8507392、mtime 15:00:09）；`-wal` 内容 `2ec6dfb0`→`220d6a9d`（size 恒 4124152）归属未停的常驻 3001 进程，本席会话全部指向 `uidata/`、`dbcopy/`、临时隔离库 | `final/db-fingerprint-final-{open,close}.txt` |
+
+## 5 新发现（既有缺陷，非本批引入，被护栏放行腿暴露）
+
+**F-NEW（P0 候选）：run 物理删除对有质量数据的 run 一律 400**
+
+- 现象：护栏放行后 `DELETE` 落到 `purgeRunRecords` 的 drizzle 语句 → 400 `bad_request`，message 为原始 `Failed query: delete from "pipeline_runs" where "pipeline_runs"."id" in (?) returning "id"`。
+- 根因（实测定位）：`quality_scores` / `quality_gates` / `quality_issues` / `repair_runs` 对 `pipeline_runs` 是 `ON DELETE NO ACTION`，未进 `run-delete.ts` 的 purge 清单；libsql 默认 `foreign_keys=ON` → `SQLITE_CONSTRAINT: FOREIGN KEY constraint failed`（python `sqlite3` 默认 OFF 会假成功，须用 libsql 复现）。清空四表子行后同请求立即 200：`{"ok":true,"runs":1,"steps":10,"tasks":0,"findings":0}`。
+- 存量面：真实库副本 7 条 run 中 6 条被挡（终态 5 条）。
+- 归属：`git show HEAD:apps/server/src/services/run-delete.ts` 同段清单一致 → 既有；本批未修，但本批的 `confirm_foreign` 腿让用户第一次能走到这一步。
+- 附带（次要）：错误响应把原始 SQL 与参数回显到前端，属信息泄露。
+- 证据：`ui/run-del-2.json`、`logs/libsql-del-probe.out`、`logs/fk-blast-radius.txt`。
+
+## 6 环外工作流族（只报影响，不判对错、不改不删）
+
+- 对象：`services/diagnosis.ts`、`services/start-key.ts`、`scripts/probe-m80.ts`、`scripts/probe-creation-diagnosis.ts`、`precision-rework-sections`、`schema.ts` 新增唯一索引 `idx_creation_sessions_start_key`。
+- **对 `check:schema` parity 的影响：无破坏**。parity 闸绿；真实库副本 `dbcopy/studio.db` 中该索引已存在（迁移 0011 已应用）→ 快照与库一致。
+- **红绿计数（单列标「环外」）**：`probe-m80` 44 断言全绿（5.0s）、`probe-creation-diagnosis` 32 断言全绿（4.1s）、`precision-rework` 相关枚在静止树全绿（6.7s）。三枚合计 ≈15s、76 断言、0 红 0 跳。
+- **对 651s 口径的影响：不足以解释**。938.4s − 651s = 287s，环外仅 ~15s；差额主要来自 CI 期间树变动（含 m66 复跑）与负载。申报的 651s 无法由本轮证据复现。
+- **「==800 行」与 `wc -l` 799 的口径差异**：门禁按 `split('\n').length` 计（文件末尾换行会产生一个空末元素），`wc -l` 只数换行符个数 → 同一文件恒差 1。**该文件贴线由环外改动造成**：`start-key`/`diagnosis` 族正是往这两个文件加代码的一方，r15/r16 未触碰（`git status` 分属不同提交集）。风险：任何后续单行新增即触发红——是否拆分交 Leader，本席不代判。
+
+## 7 不 reproduce / 缺证项
+
+1. **判据 6 的可见画布二段确认截图——缺证（宿主表面阻塞）**：内置 Browser 指针动作全部无效（`ax.click`/`automation.click` 不改变 `aria-expanded`、不切 tab、不弹窗），截图报 `NATIVE_BROWSER_VIEWPORT_UNAVAILABLE`（`visible=false, attached=false, visibilityState=hidden`）。本项记**未验证**，`docs/test-evidence/` 无本轮新增图片；以三层替代证据交代：源码层（`delete-ownership.ts` 的 `confirmDialog` 契约）、行为层（v1-iso S6.11–S6.16 桩驱动，序列 `[false,true]`）、HTTP 层（3911 上以 UI 同款请求形态复现首删 409 → confirm 放行）。
+2. **`extra.audio_caps` / `extra.voice` 形态的无型号实例能否穿过池闸——blocked**：隔离库无可解析真实 Key，实例池以「API Key 未解析」先行拒绝，未触达型号判定（v5b/v5c 均 PASS=0 FAIL=0，无有效观测）。→ §4-14 的「生产不可达」对这两形态**未闭环**。
+3. **申报的 8567 / 10 失败 / rc 0 / 651s 不复现**：见 §2。
+4. **v1-iso 的 6 枚 FAIL 全为本席夹具或断言面缺陷，不计入产品红**：S6.9（withBody 计数期望写死）、S6.18/S6.19（POST 不回显 settings）、S6.38（cancelled run 的 409 属既有非终态轮询语义、body 非 `*_not_owned`）、S6.6（见下条）、v4 §6 的 `@libsql/client` 裸名解析失败（同型证据已由 `libsql-del-probe.cjs` 补齐）。
+5. **S6.6 语义分歧待裁定（交 Leader）**：实现按「任一缺失即 409」，故存量无戳数据首次删除一律触发二次确认。真实库 7 条 run 中 6 条无戳 → 用户每次删历史 run 都会遇到「删除二次确认」。属有意取舍还是过度拦截，需产品裁定；本轮只报现状。
+
+
+---
+
+# 【第十一轮】轻松创作失败自愈与空转整改（stageId=accept 独立复测）
+
+- 验收对象：`master` `90bd045` + 未提交工作树。本批文件面（按代码归属现场定性）：`services/creation-chat/diagnosis.ts`、`start-key.ts`、`store.ts`、`projection.ts`、`execution.ts`、`agent/roles.ts`、`agent/normalize.ts`、`agent/decision-schema.ts`、`agent/template-catalog.ts`、`agent-run.ts`、`planning.ts`、`route-execution.ts`（start-key 闸＋预算闸口径注释）、`services/budget.ts`、`services/one-liner.ts`、`services/run-create.ts`、`continuity/run-binding.ts`、`db/schema.ts`、`drizzle/0011_start_key_unique.sql`、`drizzle/meta/0011_snapshot.json`、`drizzle/meta/_journal.json`、前端 `lib/types/creation-chat.ts`、`lib/types/creation-diagnosis.ts`（新）、`lib/types/index.ts`、`views/easy-create/CreationProgress.vue`、`AgentDecisionCard.vue`、`index.vue`、`idea-prefill.ts`（新）、`workspace/prompts/agent-route.md`、`docs/records/精确返修-合成输入-design.md`（交接行）、探针 `probe-creation-diagnosis.ts`（新）、`probe-m63.ts`、`probes/m70/fixtures.ts`、`probes/m44/recovery.ts`、`precision-rework-sections.ts`、`scripts/probe-m26/m30/m65/m44/easy-bgm/arch`（未改，仅回归对象）
+- 判据真源：`docs/records/轻松创作自愈诊断与收口-design.md` §12（行为清单 1–15）、§10（start_key 索引）、§16（回滚）
+- 日期：2026-12-12；验收人：测试验收。数字全部自跑自数，未复述实现席结论；全程只读 + 隔离临时库，未修码、未 stage/commit
+- 手段＝三条独立取证轨：① 官方门禁逐项单跑（不用 `&&` 串联，逐项记退出码）；② 本批 10 枚探针逐枚单进程复跑；③ 本席自写两份不依赖被测探针的验收脚本（隔离迁移 `mig-test.ts`、行为复现 `beh-test.ts`，夹具自造）
+- **并存说明（防误读）**：本节上方（第 364 行起）另有并发验收席写入的一节，标题自署「【第三轮】r15 删除归属护栏 + r16 网关声线目录勘误」，它把 `services/diagnosis.ts`、`services/start-key.ts`、`probe-creation-diagnosis.ts` 标为「环外」对象，与本节判定的正是同一批文件——两节是**不同批次口径下的两次独立测量**（其 CI 计时 938.4s 对 本席 839.6s、其脏项 91 对 本席 94），结论不可互相代用，也不合并成单一裁定。本席的「通过」只覆盖任务书分配的轻松创作自愈＋start_key 范围。
+
+## 一、总裁定
+
+**通过（0 失败项；2 项按要求标注为未验证）**。五项门禁 + 前端构建 + 全量 `ci:check` 在终态树实测全绿；本批 10 枚探针逐枚 0 失败 0 跳过；隔离库迁移 16 项与本席 55 枚独立行为断言全 PASS。实现席自报的 `ci:check` EXIT=1 在终态树**不再复现**，且其归因已由独立指纹证据确认属并发任务、并已消解。**唯一遗留的树级红点在本批之外**：本席收尾复跑（15:5x）发现 `pnpm format:check` 现为 EXIT=1，肇因 `apps/web/src/lib/format.ts` 在 15:41:13（本席末次指纹之后）被并发任务改成未格式化形态，与本批 37 枚文件无关（第五节）。**未验证面集中在浏览器可见层**（诊断卡与未配置预算提示的像素呈现、按钮点击后果）：任务书红线明令「不碰 3001 / 不启停服务」，而本机唯一在听的前端通道 API 代理指向 3001 真实库——不用编译通过冒充界面验收。
+
+## 二、命令与退出码汇总
+
+| # | 命令 | EXIT | 关键输出 |
+|---|---|---|---|
+| 1 | `pnpm -r typecheck` | 0 | `apps/web`＋`apps/server` 均 Done，0 错 |
+| 2 | `pnpm check:schema` | 0 | drizzle parity 通过（`schema.ts` 部分唯一索引 ↔ 0011 快照一致） |
+| 3 | `pnpm check:comments` | 0 | 993 个文件无外部编号指针 |
+| 4 | `pnpm format:check` | 0 | Prettier 无待改写文件 |
+| 5 | `pnpm validate:templates` | 0 | 20 份 / 143 步 · 0 错误 · 0 警告 |
+| 6 | `pnpm --filter @acs/web build` | 0 | 817 modules transformed |
+| 7 | `pnpm ci:check`（全量） | **0** | 15:40:06 收尾：**8705 断言全绿 / 112 探针 / 跳过 19 / 839.6s** |
+| 8 | `node --import tsx scripts/probe-creation-diagnosis.ts` | 0 | 32 通过 / 0 失败 / 0 跳过 |
+| 9 | 同上 `probe-m30` | 0 | 51 / 0 / 0 |
+| 10 | 同上 `probe-m63` | 0 | 63 / 0 / 0 |
+| 11 | 同上 `probe-m65-chain-start` | 0 | 29 / 0 / 0 |
+| 12 | 同上 `probe-m70` | 0 | 250 / 0 / 0 |
+| 13 | 同上 `probe-m44` | 0 | 342 / 0 / 0 |
+| 14 | 同上 `probe-easy-bgm` | 0 | 119 / 0 / 0 |
+| 15 | 同上 `probe-precision-rework` | 0 | 400 / 0 / 0（较历史 402 少 2，恰为随死函数删除的两条断言） |
+| 16 | 同上 `probe-m26` | 0 | 47 / 0 / 0 |
+| 17 | 同上 `probe-arch` | 0 | 143 / 0 / 0 |
+| 18 | `node --import tsx …/qa-r16/mig-test.ts`（本席自写，隔离临时库全量迁移） | 0 | 16 PASS / 0 FAIL |
+| 19 | `node --import tsx …/qa-r16/beh-test.ts`（本席自写，自有夹具） | 0 | 55 PASS / 0 FAIL |
+
+本批探针合计 1476 断言，逐枚计数与全量 `ci:check` 汇总表**完全一致**（双轨互校）。`ci:check` 的 19 项跳过全部来自 `m24`(12)＋`m25`(7)，均不属本批；本批 10 枚逐枚 0 跳过——不存在以 SKIP 掩盖判据。
+
+## 三、设计 §12 行为清单逐条判定
+
+| §12 | 判定 | 证据（本席实测位置） |
+|---|---|---|
+| 1 失败 easy 会话 → `ambiguous_submission`＋`verify_then_resume`＋`requiredTaskIds` 原样可勾 | **通过** | `beh-test.ts` B1 四断言（经 `creationDetail` 真实读路径）＋ probe-creation-diagnosis |
+| 2 连续两次读取诊断除 `at` 外深度相等且四表零写入 | **通过** | B2 三断言：两次 `at` 确实不同（排除缓存复用）、诊断深度相等、`creation_messages`/`gen_tasks`/`usage_records`/`settings`＋run/step 行数前后全等 |
+| 3 `waiting_input` 35 天不置败 | **通过** | B3 四断言：`state=waiting`＋`waiting_review`、`hang.sinceMs=3024000009`（≈35 天）、事实透出「35 天」、run/session 状态原样 |
+| 4 running 停滞只报不改状态 | **通过** | B4 四断言：3 小时 → `stalled`＋建议 `open_run`、不含任何恢复/续跑动作、run 仍 `running` |
+| 5 健康 running → `diagnosis=null` | **通过** | B5 |
+| 6 `resumeVia` 分流修正 route 失败卡 | 服务端**通过**／按钮可见渲染**未验证** | B6 五断言：easy=`creation_session`、route=`run_detail`、route 失败不给会话内恢复建议、前端 `sessionResumable` 判据成立；渲染面见第八节 |
+| 7 人工驳回＋模板 `gate.reject='stop'` → `gate_rejected`，无「恢复制作」主按钮 | **通过** | B13 五断言：主因 `gate_rejected`、建议含 `rework`/`replan`、无 `resume`/`verify_then_resume`、文案无「恢复制作」；并跑负例（模板未声明 stop 时不套该主因）；生产写入方 `src/pipeline/gate-reject.ts:82` 确证该形态真实产生，判定不是死分支 |
+| 8 `personaPrompt` 四角色进 system，一句话任务同源 | **通过** | B10 六断言：四个 `【角色人设｜…】` 标记命中、注入正文＝planner 人设文件前 40 字、`rolePersonaBundle()` 四段非空且 ≤1200（202/167/159/150）、`planning.ts` 与 `one-liner.ts` 两处 `await` 同一函数、角色注册表提示不再要求 team；`probe-m63.ts` 本轮新增的同形断言（+5 行）独立复绿 |
+| 9 team 清零而存量带 team 决策仍解析＋确认 | **通过** | B9 六断言：plan/route 两形归一 `[]`、无 team 旧形仍成功、存量带 team 决策过 `.strict()`、`routeDecisionOf` 非空且 team 原样读出、确认推进到 `stale_plan`（证明进入确认链而非解析失败）、该尝试零新建 run |
+| 10 escalateTo 只写预填，不发送／不调 LLM／不建 run | 代码级**通过**／点击可见后果**未验证** | `AgentDecisionCard.vue:69-80` 与 `CreationProgress.vue:124-136` 只做 `setIdeaPrefill()`＋`router.push('/create')`，函数体零 API 调用；`easy-create/index.vue:254` 仅赋 `idea.value`，该文件无任何针对 `idea` 的自动提交 watch |
+| 11 `start_key` 跨会话 409／同会话重放／索引形态／迁移 index-only | **通过** | B8 四断言：跨会话同键 `code=start_key_conflict`＋HTTP 409＋零新 run＋被拒会话仍 `draft`；同会话同键重放命中同一 run 且零新建。`mig-test.ts` M2a-c/M3/M4/M5a-e/M7a-c：索引 SQL 实测为 `CREATE UNIQUE INDEX idx_creation_sessions_start_key ON creation_sessions (start_key) WHERE start_key IS NOT NULL`；重复非空键报 `UNIQUE constraint failed: creation_sessions.start_key`；多个 NULL 共存；0011 仅 1 条语句且无 CREATE/ALTER TABLE、无回填；journal 末条 `0011_start_key_unique`；快照表数 40 与 0010 相同 |
+| 12 预算未配置可见性＋确认不被拦 | 服务端**通过**／提示渲染**未验证** | B7 五断言：无配置时 `budgetGuard.configured=false`＋`scopes=[]`、`checkBudget` 放行（`null`）、详情读取＋预算闸不写 `settings`（前后逐字节等长）、配全局月度/项目月度后 `configured=true` 且对应 scope 透出；B12：`route-execution.ts` 的 `checkBudget({ projectId })` 仍不带 `estimatedCost` |
+| 13 四个死函数全仓零引用 | **通过** | 全仓 grep `matchesSnapshot\|snapshotCatalogEntry\|bindTargetStep\|stripResumeSubtitleEdits`：`apps/`＋`packages/`＋`workspace/`＋`scripts/` **零命中**，仅 4 份文档留有叙述性提及（本设计文档、`精确返修-合成输入-design.md`、`plans/M70-计划.md`、`superpowers/plans/2026-11-09-resume-in-place.md`）；§13 要求的文档交接行实测在 `精确返修-合成输入-design.md` 末尾；`pnpm -r typecheck` EXIT=0 |
+| 14 回归 `probe:ci` 全绿 | **通过** | 全量 `ci:check` EXIT=0（112 探针 / 8705 断言），重点六枚逐枚 EXIT=0 且计数一致 |
+| 15 easy 语义逐字节不变（planHash／decisionHash／run input） | **通过（结构性＋行为性证明；旧树同夹具实跑未做，见第八节 4）** | B14 四断言：同一 plan 回复带 team 与不带 team，归一后 `plan` 字段逐字节等、`decisionHashOf` 相等、`hashJson({plan,execution})` 不受 team 影响；生产 `planning.ts:385/529` 的 planHash 取 `reply.plan`（非 decision），`reply-schema.ts:7` 已声明 team 不入哈希；run input 逐字节判定由 `precision-rework` 400 断言（含 `prepareRunInput` 节）保留并复绿 |
+
+## 四、静止树与并发归因（五段指纹 t0–t4）
+
+t0 15:30（门禁前）／t1 15:35（逐枚探针后）／t2 15:35（全量 ci 前）／t3 15:40:27（全量 ci 后）／t4 ≈15:55（报告落盘后收尾复跑）。
+
+- **本批文件段全窗稳定**：脚本记录的 37 枚本批文件 md5 在 t0 与 t3 **逐行相同**，收尾复跑的 t4 仍与 t0 逐行相同；start-key 接线所在的 `execution.ts` 四段均为 `7fbe205b4f36936df0938e879c44a975`。终态数字落在未变动的那一段上，无需重跑。
+- **全 83 项脏文件对比 t0→t3 仅 5 项变化**，且全部属并发任务：`scripts/probe-m4.ts`、`probe-m47.ts`、`probe-m48.ts`、`probe-m78.ts` 新增/改写，`src/services/tts.ts`（`ad9a323051c2d06a15d8cb459081ec4d` → `befa3a1ea0546b838ce2037c57e5ee76`）。其中 `probe-m78.ts` 的变化发生在 ci 运行窗口内，该探针最终仍 52 断言 PASS。延伸到 t4（≈15:55，脏项增至 90），新变化仍全在本批之外：再多 `apps/web/src/lib/format.ts`、`apps/web/src/components/project/ProjectDangerModal.vue`（哈希二次变动）、`scripts/probe-web-logic.ts` 被并发任务改动，本批 37 枚文件依旧逐行全等。
+- 现场定性补判（不在任务书两份清单内）：`services/continuity/targets.ts`（`_caller`/`CALLER_KEY` 删除护栏）与 `services/creation-chat/preflight.ts`（退场型号的 `missing_voice` 先判）→ **属并发任务**，未纳入本批结论；`probes/m70/lifecycle.ts`、`probes/m70/run-binding.ts` 的 `X-Caller-Id` 改动同属并发任务。
+
+## 五、外部阻塞项复核（实现席自报的 ci 红）
+
+实现席自报 `ci:check` EXIT=1，归因并发任务在改的 `m19`/`m47`/`m48`/`m78`/`tts-protocol`。**本轮全量实测五枚全 PASS**：`m19` 408／`m47` 60／`m48` 13／`m78` 52／`tts-protocol` 39，整体 EXIT=0。归因成立且已消解：这些探针依赖的 `tts.ts` 与探针本体在验收窗口内被并发任务改动（第四节哈希为证），修复来自该任务而非本批——本批文件全程未变，「红」与「绿」都与本批无关。
+
+**但窗口后又出现一枚新的树级红（同样属并发任务，非本批）**：本席收尾复跑 `pnpm format:check` → **EXIT=1**，唯一告警文件 `apps/web/src/lib/format.ts`（`Code style issues found`）。归因证据链：① 该文件在 t0/t1/t2/t3（15:30–15:40:27）四次指纹的脏文件清单中**均不存在**（当时相对 HEAD 干净），到 t4 才以 `40e58375af50f1808745afe60cd8f437` 出现；② 其 mtime 为 **15:41:13**，晚于末次指纹与 ci 收尾；③ Prettier 差异面是一处未换行的 `.filter(([k, v]) => !k.startsWith('_') && …)`——`_` 前缀内部键过滤属删除归属护栏/`_caller` 一族，正是并发任务的语义；④ 本批 37 枚文件在 t4 仍与 t0 逐行全等，且本席对仓库只写了 `docs/test-report.md`。**最小复现**：`cd apps/web && npx prettier --check src/lib/format.ts`（同形复现：`pnpm format:check`）。**处置建议**：交该并发任务席位跑一次 `npx prettier --write src/lib/format.ts` 后复验本闸；本席按红线不改码，故未代修。结论不变：**本批无外部阻塞项遗留，但全仓 `format:check` 在 15:5x 现测为红，须在合入前由并发批次的作者收口。**
+
+## 六、失败项与最小复现
+
+**无失败项。** 两条非阻断观察：
+
+- **O1（口径事实，非缺陷）**：部分唯一索引按 `IS NOT NULL` 生效，**空串 `''` 的 `start_key` 同样判重**（mig-test 的 `M6` INFO 行）。应用侧 `requestKeySchema = z.string().min(8)` 使空串形态不可达；但若日后放宽最小长度或允许显式空值，这里会变成隐性拒绝。复现：`cd apps/server && node --import tsx .superpowers/tmp-audit/qa-r16/mig-test.ts`，看 `M6`。
+- **O2（证据缺口，归第八节）**：`scripts/probes/m44/recovery.ts:368` 的 SFC 桩只补了 `vue-router` 与 `/idea-prefill` 依赖桩，**未对诊断卡与恢复按钮的渲染结果作断言**，故 §12.6 后半、§12.12 的界面提示缺自动化证据，只有代码读作。
+
+## 七、与文档的小偏差（不判失败）
+
+`design §13` 落点表未列 `apps/server/src/services/creation-chat/execution.ts`，但 start_key 的 `assertStartKeyAvailable` 调用与 `mapStartKeyConflict` 包裹实际落在该文件（`confirmCreation` / `confirmEasy`）。实测行为正确且已由 B8 覆盖，属落点表欠一行；`preflight.ts`／`targets.ts` 的脏改动经定性属并发任务，不计入本批。
+
+## 八、未验证项与原因
+
+1. **诊断卡与自愈建议在浏览器中的可见呈现**（§12.6「失败卡不再显示会 409 的会话恢复按钮」、§12.12「决策卡未配置提示出现/消失」的像素面）：**未验证**。`netstat` 实测本机仅 `127.0.0.1:3001`（PID 36688 常驻 server，压真实 `data/studio.db`）与 vite `5273`(当时 PID 31672；16:00 后由并发 `pnpm dev` 的 PID 32528 持有)/`5199`(PID 25580) 在听；这些前端的 API 一律指向 3001，任务书红线明令「不碰 3001／不对真实 `studio.db` 读写／不启停任何服务」，故本席未驱动页面，也未新建隔离前端实例。已用「隐藏画布（m44 SFC 桩 342 断言）＋代码读作」替代，但不等同可见表面。**同日晚经用户授权补做一次只读取证，仍未拿到可见表面，且发现更本质的阻塞（现网 3001 跑的是改造前代码）——见下方《第十一轮 · 补充》，本条判定维持「未验证」。**
+   > 再后续（同日 17:22，用户授权隔离实例对）：已在自建 API 3010 + vite 5310 + 隔离库夹具上取到**第二档「隐藏画布 DOM 通过」**（诊断卡、原因/事实/建议、去重、恢复块授权闸齐现）；**可见像素面本条仍属未验证**（截图三连 `NATIVE_BROWSER_VIEWPORT_UNAVAILABLE`）。见《第十一轮 · 补充二》补二-3 表 A／A′／B 行。
+2. **escalateTo／「按建议重新规划」点击后的 usage 不新增、不建 run 的运行时观测**（§12.10）：**未验证**，同第 1 条原因；代码级证据充分。若 Leader 授权一次「只读 UI 通道」（允许对 3001 发 GET 并核验零写入），本席可当场补齐该层并留截图到 `docs/test-evidence/`。**授权已下达并已执行，结果见《第十一轮 · 补充》：视口三连失败、无截图；且现网 5 会话 `decision.escalateTo` 全为 null、`sideCards` 无 `decisionCard`，该入口按设计不会出现——本条维持「未验证」。**
+   > 再后续（同日 17:22，隔离实例对）：`escalateTo` 与「按建议重新规划」入口已在 `/create/13`（`sideCards=["decisionCard"]`、`budgetGuard.configured=false`）渲染出来，判为**第二档「隐藏画布 DOM 通过」**；**点击后的运行时观测（不新增 usage、不建 run）本轮仍未做**——只读红线禁止点击，属未验证。见《第十一轮 · 补充二》补二-3 表 C／D 行与补二-6 第 2 条。
+3. **真实库中既有 `start_key` 重复行的现场核对**：**未执行**。红线禁止对真实库读写；本席仅在隔离副本验证索引可建且判重生效（M3/M4）。设计 §15.1 亦自陈未现场复核——若真实库已有重复非空键，`0011` 在生产启动时会使迁移失败。属**上线前必修的独立动作**，建议 Leader 排期（可在库副本上按 §10 同款判据跑一次）。
+4. **§15 的「改造前树同夹具逐字节实跑对比」**：**未做**。需在共享 `.git` 上另建 worktree 检出旧提交，与「不修码／不与并发任务争抢仓库元数据」冲突。替代口径＝结构性证明（planHash 入参不含 team；`decisionHashOf` 定义未改；`normalize.ts` 的 diff 仅 team 两分支＋注释，已由 `git diff` 全文核对）＋行为性证明（B14 哈希等值）。如需逐字节旧树对跑，请单独授权 worktree。
+
+## 九、红线自证与临时产物
+
+- 未 stage／commit／push；未改任何实现或探针代码；未加 skip、未放宽断言。本席对仓库的唯一写入是本节 `docs/test-report.md` 追加（未提交）。
+- 未跑真实付费 run；未启停/重启任何服务（3001 常驻进程 PID 36688 原样保留）；第十一轮主报告落盘时本席未向 3001 发过任何请求。**后续修订（同日晚，用户追加授权一次「只读可见界面」取证）**：本席对 3001 只发了 `GET`（会话列表／详情／runs），并对真实库做了只读差值核验，未做写操作；该层结论与「未验证」维持见下方《第十一轮 · 补充》。真实 `data/studio.db` 未被本席读写——所有 DB 写读操作都在 `mkdtemp` 临时目录与 `migdb-*` 隔离库内。
+- 报告落盘后复跑两项与文档最相关的闸，证明本席的写入没有把门禁带红：`pnpm check:comments` **EXIT=0**（993 文件，扫描面仅 `apps/server/src`＋`apps/server/scripts`＋`apps/web/src`，不含 `docs/`）；`pnpm format:check` **EXIT=1**，唯一告警 `apps/web/src/lib/format.ts` —— 属并发任务 15:41:13 的改动，与本批及本席文档写入无关（第五节含归因与复现）。日志：`…/qa-r16/post-doc-comments.log`、`…/qa-r16/post-doc-format.log`。
+- 临时产物（绝对路径，供回查，勿当已删处理）：`D:\work\AI\Agent\agencys-content-studio\.superpowers\tmp-audit\qa-r16\` 下的 `gates.sh`、`probes.sh`、`fingerprint.sh`、`mig-test.ts`、`beh-test.ts`、`round11.md`；日志 `gates.log`、`probes.log`、`ci-full.log`、`mig-final.log`、`beh-final.log`、`probe-*.out`；指纹 `fp-t0..t4.txt` 与分段 `task-*/other-*/dirty-*.txt`。其中隔离库目录 `migdb-*` 与 `%TEMP%\qa-accept-beh-*` 已实测清理干净（0 残留）；脚本与日志暂留作本表数字的回查处，Leader 确认可删后本席即删。
+
+---
+
+# 【第十一轮 · 补充】浏览器可见层只读取证（授权后补做）
+
+- 授权范围：用户已放行一次「只读可见界面」取证——允许导航／展开／滚动／截图，禁止任何写按钮点击、禁止输入发送、禁止 POST/PUT/DELETE；只用已在监听的 vite（5273／5199）与 3001 读接口；不启停服务；截图存 `D:\work\AI\Agent\agencys-content-studio\.superpowers\tmp-audit\ui-final\`；视口不可用最多试三次。
+- 日期 2026-12-12 16:33–16:45；通道＝Qoder 内置浏览器 SDK（`@qoder-space/in-app-browser`，`browsers.get('in-app')`），本席自建 1 个 tab，取证后关闭。
+- **结论：四项全部「未验证（阻塞）」，0 张截图产出。阻塞有两层且彼此独立：① 可见表面未获得（三连失败）；② 更关键——现网唯一可达的 API 进程运行的是本批改造之前的代码，新契约在数据面根本不存在，因此即使拿到截图也证不了这四条。**
+
+## 补1、视口三连失败（按红线停手）
+
+| 尝试 | 动作 | 结果 |
+|---|---|---|
+| 1 | `tab.activate()` → `automation.invoke('take_screenshot',{filePath})` | activate=ok；截图 **ERR NATIVE_BROWSER_VIEWPORT_UNAVAILABLE**：`viewport=2560x1392, visible=false, attached=false, cdpAttached=true, visibilityState=hidden` |
+| 2 | `automation.invoke('select_page',{bringToFront:true})` → `take_screenshot` | select_page 成功（pageId=1）；截图同一错误（visible=false／attached=false／hidden） |
+| 3 | `tab.screenshot({format:'png'})` | 同一错误 |
+
+- 页面本身可读：`automation.snapshot()` 拿到 125 节点、`evaluateScript` 拿到 `window.innerWidth=2560 / innerHeight=1392 / devicePixelRatio=1`，但 `document.visibilityState='hidden'`——即**逻辑视口存在、物理表面未挂载**。按红线与「隐藏画布不得冒充界面验收」，本席不用 AX／DOM 读作冒充像素面。
+- 截图文件：0 份。本席在补做前建过 `D:\work\AI\Agent\agencys-content-studio\.superpowers\tmp-audit\ui-final\`（`ls -d` 当时返回存在），补做结束时该目录已不存在（`tmp-audit` mtime 16:41，归属未取证）；因本席未在其中留下任何文件，不构成证据丢失。
+
+## 补2、数据面归因（决定性证据）
+
+现网可达的只有改造前的服务端代码：
+
+| 事实 | 实测 |
+|---|---|
+| 3001 由谁在听 | `netstat -ano` → `TCP 127.0.0.1:3001 … LISTENING 36688` |
+| 36688 的启动时间与命令行 | PowerShell `Get-Process -Id 36688` → **2026-12-11 14:20:31**；父链 15252(`npx tsx src/index.ts`) → 36468(`tsx cli.mjs src/index.ts`) → 36688(`node …tsx/dist/preflight.cjs`)，**无 `--watch`** |
+| 本批服务端文件改动时间 | `stat` → `diagnosis.ts` 2026-12-12 15:55:38、`execution.ts` 15:55:39、`store.ts` 15:01:22、`projection.ts` 15:00:55、`budget.ts` 14:58:55——**全部晚于进程启动 ≈21 小时**，tsx 非 watch 模式不会热替换 |
+| 今天确实起过新 server，但没接管端口 | PID 31660（15:58:24，`node --use-env-proxy --watch --env-file-if-exists=../../.env --import tsx src/index.ts`）在 `netstat` 里**持有 0 个监听端口**（`grep " 31660$"` 空输出），进程仍存活 → 撞 3001 未绑定成功 |
+| 前端代理落点 | `apps/web/vite.config.ts:9-11` `apiPort = env.CSTUDIO_PORT \|\| process.env.CSTUDIO_PORT \|\| '3001'`；仓库根 `.env` 里 `CSTUDIO_PORT` 为注释态（`grep -nE "^(CSTUDIO_API\|CSTUDIO_WEB)" .env` 只命中 `CSTUDIO_WEB_PORT=5273`）→ 5273（PID 32528）与 5199（PID 25580）的 `/api` 都指向 3001 旧进程 |
+
+对五个真实会话逐个 `GET /api/v1/creation-sessions/:id` 实测新契约字段（本席脚本，只读）：
+
+| 会话 | `progress` 是否有 `diagnosis` 键 | 顶层是否有 `budgetGuard` | `recovery.resumeVia` | `decision.escalateTo` | `sideCards` |
+|---|---|---|---|---|---|
+| 35 / 27（ready） | progress=null | **无** | — | null | `planCard` |
+| 36（easy，run 144 completed） | **无该键** | **无** | **无** | null | `result,progress,artifacts` |
+| 31（chain，run 142 waiting_input） | **无该键** | **无** | **无** | null | `review,chainProgress,progress,artifacts` |
+| 26（template，run 139 completed） | **无该键** | **无** | **无** | null | `result,progress,artifacts` |
+
+对照当前源码，这几处在新代码里是**无条件**产出的：`projection.ts:217` 与 `:289` 恒初始化 `diagnosis: null`、`store.ts:45` 赋值、`store.ts:149` 恒发 `budgetGuard`、`projection.ts:223`／`:293` 恒带 `resumeVia`。字段整体缺席 ⇒ 数据来自改造前的进程，不是「本批逻辑判成 null」。
+
+复现（只读）：
+
+```bash
+cd /d/work/AI/Agent/agencys-content-studio/apps/server
+node -e '(async()=>{for(const id of [35,27,36,31,26]){const j=await (await fetch("http://127.0.0.1:3001/api/v1/creation-sessions/"+id)).json();const d=j.data??j;console.log(id,"hasDiag=",d.progress?("diagnosis" in d.progress):"no-progress","hasBudgetGuard=",("budgetGuard" in d))}})()'
+# 实测输出：35/27 hasDiag=no-progress；36/31/26 hasDiag=false；五者 hasBudgetGuard=false
+stat -c '%y %n' src/services/creation-chat/diagnosis.ts src/services/budget.ts
+powershell -NoProfile -Command '(Get-Process -Id 36688).StartTime.ToString("yyyy-MM-dd HH:mm:ss")'   # → 2026-12-11 14:20:31
+```
+
+## 补3、逐项判定（含每条的第二层缺失）
+
+| 授权验收项 | 判定 | 除「视口」外还差什么 |
+|---|---|---|
+| 1 easy 会话页失败／挂起运行上的诊断卡（原因·事实·建议） | **未验证（阻塞）** | 数据面没有 `diagnosis` 键（补2 表）→ 诊断卡无输入。现网也没有「失败的 easy 会话」：36／26 是 completed，31 是 chain 的 waiting_input（最接近挂起形态，但旧进程不算诊断）。造夹具需写库，超授权 |
+| 1b route 失败卡只留『查看制作详情』、不再出现『恢复制作』 | **未验证（阻塞）** | 双重不可证：① 无 `resumeVia`；② 更本质——`CreationProgress.vue:39-43` 的门是 `!!recovery.resumable && (recovery.resumeVia ?? 'creation_session') === 'creation_session'`，旧数据面缺字段时**回落成改造前行为**，所以拿现网截图无论有无该按钮都不能区分修复前后。另：现网 5 会话 `decision.mode` 为 easy×3／chain／template 且均非失败态，无 route 失败会话可看。本席在 `/create/31` 现场读到的是「继续制作」「查看制作详情」「更新状态」，无『恢复制作』——这是 `resumable=false` 所致，**不能当成本项通过** |
+| 2 确认决策卡：预算未配置提示可见 | **未验证（阻塞）** | ① 顶层无 `budgetGuard`；② `AgentDecisionCard.vue:61` 的判据是 `detail?.budgetGuard?.configured === false`（严格等于 false），字段缺失即不渲染；③ 该卡本身在现网根本不挂载——`side-cards.ts:60` 只在 `decisionMode && decisionMode !== 'easy'` 且待确认时下发 `decisionCard`，5 个会话的 `sideCards` 实测为 `planCard`／`result`／`progress`／`artifacts`／`review`／`chainProgress`，无 `decisionCard` |
+| 2b escalateTo『按建议重新规划』入口存在（只看不点） | **未验证（阻塞）** | 入口由 `AgentDecisionCard.vue:328-343` 的 `v-if="decision.escalateTo"` 控制，而 5 个会话 `decision.escalateTo` 逐个实测全为 null；同上一条，`decisionCard` 侧卡也没下发。属**现网无此数据形态**，非本批缺陷 |
+
+## 补4、只读自证与取证手段的诚实标注
+
+- 未点击任何按钮、未输入任何文本、未提交任何表单；只做了导航（`/create/35`、`/create/36`、`/create/31`）与只读求值／快照，另对 3001 发过 `GET`（`/api/v1/creation-sessions`、`/api/v1/creation-sessions/:id`、`/api/v1/runs?limit=5`）。
+- **真实库零写入（页面打开后的实测差值）**：会话仍 5 条、`max(id)=36`、最大 `updatedAt=2026-11-10T07:10:53.980Z`（无一条今天被改动）；runs 最大 id=144。→ 打开页面没有自动建会话或自动推进。
+- 取证手段受限处（不作推断，只登记）：① `automation.listNetworkRequests` 对已加载页面返回 `total=0`（连明显的取数请求都没记录），故「页面零写请求」不用网络层证明，改用上一条数据面差值；② `navigate_page` 的 `initScript` 里挂钩 `fetch`／`XMLHttpRequest.open` 后，`evaluateScript` 读回 `window.__qaNet` 为 `null`，钩子未生效——本席据此放弃「方法级白名单」这条证据，不改用别的绕法。
+- 未启停／重启任何服务；未触碰 3001 进程；未读写真实 `data/studio.db`（本补充阶段只发 GET，未开库）；未 stage／commit／push；未改任何实现或探针代码。本席自建 tab 已关闭。
+
+## 补5、解锁这三项需要什么（请 Leader 定夺，均超本席授权）
+
+1. **可见表面**：需要用户在 Qoder 里打开内置浏览器（Browser 面板）——三次尝试都停在 `attached=false / visibilityState=hidden`，SDK 无合规绕路（按规不许用脚本点击或换设备绕过表面检查）。
+2. **新契约可达**：需要二选一——重启 3001（本席不被允许启停服务），或授权「隔离实例对」：用 `CSTUDIO_PORT` 起一个跑当前工作树的新 server + 用 `CSTUDIO_WEB_PORT` 起一个代理到它的 vite（注意 `.env` 会覆盖进程环境变量，须按既有隔离验收做法配 `.env.verify` 并在收尾删除）。
+3. **数据夹具**：需要一条 route 形态且失败／挂起的会话、一条带 `escalateTo` 的待确认决策会话、一条预算未配置场景。这三类只能落在**隔离库**上（真实库不许写），所以第 2 条必须先到位。
+
+第 1／2／3 条任一未满足，第十一轮第八节的第 1、2 项就维持「未验证」，本席不以编译通过或隐藏画布读作冒充界面验收。
+
+> 后续更新（2026-12-12 17:22）：本节的第 2、3 条解锁条件已由用户授权并在隔离实例对（API 3010 / vite 5310 + 隔离库夹具）上落实，四项界面项改判为**「隐藏画布通过（第二档）」**；第 1 条（可见表面）仍未满足，故**可见截图维持未验证**。详见下方《第十一轮 · 补充二》。本节 0 张截图与补3 的「未验证（阻塞）」是当时授权面的如实登记，不作追溯修改。
+
+---
+
+# 【第十一轮 · 补充二】隔离实例对界面层取证（授权后补做）
+
+- 授权：用户放行「隔离实例对 + 界面层只读取证」，要求不动 3001、不碰真实 `data/` 与 `workspace/`，让本批新代码在隔离端口可达，四项界面项按三档如实登记（可见截图 / 隐藏画布 DOM / 未验证）。
+- 日期 2026-12-12 16:50–17:22。**总判定：四项全部「隐藏画布通过（第二档）」，0 张可见截图；可见像素面与「点击后」行为仍属未验证。**
+- 原始工件（`.superpowers/` 已被 gitignore，不入库）：`.superpowers/tmp-audit/vfy-ui/` 下 `dom-evidence.md`（DOM 求值原样 JSON + 截图报错原文）、`fixtures.json`（夹具脚本自报字段）、`api-probe.txt`（3010 GET 字段原值）、`zero-check.txt`（两库只读数行）、`server-3010.log`、`web-5310.log`、`data/`、`workspace/`。
+
+## 补二-1、实例对就绪与「跑的是新代码」证据
+
+| 事实 | 实测 |
+|---|---|
+| 隔离 API 在听 | `netstat -ano` → `TCP 127.0.0.1:3010 … LISTENING 35048`；`server-3010.log` 有 `"msg":"server listening on http://127.0.0.1:3010"` |
+| 隔离前端在听 | `TCP 127.0.0.1:5310 … LISTENING 16736`（`npx vite --mode verify --strictPort`） |
+| vite 代理确实落到 3010 而非 3001 | `curl http://127.0.0.1:5310/api/v1/creation-sessions` → 返回夹具会话 10/11/12/13；3001 同端点返回 5 条真实会话（id 26/27/31/35/36）——两条清单不同 ⇒ 根 `.env` 的 3001 被 `.env.verify` 的 `CSTUDIO_PORT=3010` 压过（`vite.config.ts:9-11` 用 `loadEnv(mode, repoRoot, '')`，mode 文件优先） |
+| 3001 未被扰动 | 取证前后均 `LISTENING 36688`，`Get-Process -Id 36688` StartTime 恒为 **2026-12-11 14:20:31** |
+| 真实库未被写 | `zero-check.txt` → `creation_sessions count=5, maxId=36, maxUpdatedAt=1794294653980`、`pipeline_runs maxId=144`，与补充节基线逐项相等 |
+
+**端口偏离任务书（3101→3010、5373→5310）的原因**：`netsh int ipv4 show excludedportrange protocol=tcp` 显示 **3096–3195 整段被系统排除**，起 3101 直接 `EACCES: permission denied 127.0.0.1:3101`；改用 3010/5310 后同一套环境变量生效。隔离性与判据不受影响（仍是独立端口 + 独立 `CSTUDIO_DATA`/`CSTUDIO_WORKSPACE`）。
+
+## 补二-2、四条显示夹具（隔离库直插终态，零引擎、零模型调用）
+
+夹具脚本按 `probe-creation-diagnosis.ts` 形状写入 `CSTUDIO_DATA=.superpowers/tmp-audit/vfy-ui/data`，插完即由 3010 读接口回取字段原值（`api-probe.txt`，全部 HTTP 200）：
+
+| 夹具 | 会话 id | 数据形态 | 3010 GET 原值（关键字段） |
+|---|---|---|---|
+| F1 easy 失败 | 10 | run 7 failed + step `images` failed + 1 个 succeeded 带编号任务 | `diagnosis.cause.code=provider_failed`、`title=制作未完成`、`facts=["1 个步骤失败"]`、`suggestions=["resume\|按原方案恢复制作\|focus_recovery","open_run\|查看制作详情\|open_run"]`、`recovery.resumeVia=creation_session`、`requiredTaskIds=[]`、`queryTaskCount=0` |
+| F1b easy 失败（待核实） | 11 | run 8 failed + step running + 1 个带编号 failed 任务 + 1 个无编号 failed 任务 | `cause.code=ambiguous_submission`、`title=提交结果待核实`、`suggestions=["verify_then_resume\|核实后恢复\|focus_recovery"]`、`queryTaskCount=1`、`requiredTaskIds=[6]`、`resubmitTasks=["5\|任务 #5"]` |
+| F2 route 失败 | 12 | run 9 `chainKind=route` failed + step `compose` failed | `cause.code=provider_failed`、`suggestions` **仅一条** `open_run\|查看制作详情\|open_run`、`recovery.resumable=true` 而 **`resumeVia=run_detail`** |
+| F3 待确认 route 决策 | 13 | session `status=ready`、`runId=null`、`preflight.ready=true`、decision `mode=template` + `escalateTo` | `sideCards=["decisionCard"]`、`budgetGuard={configured:false,scopes:[]}`、`decision.escalateTo={templateKey:"video-reverse",reason:"你还要独立的反推交付包…"}` |
+
+- 夹具首轮设计有偏差并已当场改正（留档在 `fixtures.err` 与补二-5）：F1 最初给的失败任务满足 `attempts>0 && status!=='succeeded' && !resultAssetId`（`projection.ts:170`）而落进 `uncertainTasks`，命中优先级更高的 branch7 得 `ambiguous_submission`；改法是把 F1 的任务置 `succeeded`（只靠 failed step 触发 branch8），另立 F1b 专演 `ambiguous_submission`。这是夹具问题，不是被测代码缺陷。
+- 列名先 `pragma table_info` 自省后插入；未跑引擎、未启动任何 run、未调模型接口。
+
+## 补二-3、四项逐项判定（第二档：隐藏画布 DOM + 接口字段）
+
+| 授权验收项 | 判定 | 现场证据 |
+|---|---|---|
+| **A** easy 失败页诊断卡渲染（原因·事实·建议），且 easy 同时有「按原方案恢复制作」、建议区「查看制作详情」不重复 | **隐藏画布通过** | `/create/10`：`hasDiagCard=true`、`diagClass="diag diag-failed"`、`causeTitle="制作未完成"`、`causeDetail` 全文、`facts=["1 个步骤失败"]`；`suggestionButtons` 恰 2 条且 id 互异（`resume`+`open_run`）→ 同 id 去重成立；footer 另有的「查看制作详情」是 `RouterLink href="/runs/7"` 常驻入口，不计入建议重复 |
+| **A′** easy 待核实形态的必勾清单（补强：证明建议与恢复块按 cause 分派） | **隐藏画布通过** | `/create/11`：`causeTitle="提交结果待核实"`、建议单条「核实后恢复」、`.verify` 出「以下无编号请求必须先在供应商侧逐项核实失败，全部勾选后才可恢复。」+ 2 个未勾选 checkbox（任务 #5 已核实失败 / 任务 #6 无编号）；**未勾选时「恢复制作」`disabled=true`** → 授权闸有效 |
+| **B** route 失败卡不得出现「恢复制作」，只留『查看制作详情』 | **隐藏画布通过** | `/create/12`：`footerControls` 仅「更新状态」+ `a[href="/runs/9"]`「查看制作详情」；`buttonsAll` 中无 trim 全等于「恢复制作」的项；`.verify` 恢复块不挂载（`hasRecoveryVerifyBlock=false`）。同页 GET 原值 `resumeVia=run_detail`、`resumable=true` ⇒ 严格判据生效。**判别力说明**：`CreationProgress.vue:39-43` 是 `resumeVia === 'creation_session'` 的严格比较（本补充二环境字段恒在），旧数据面缺字段时按 `??` 回落，故本条必须在隔离实例对上取，现网 3001 截图无法区分修复前后（见补充节补3） |
+| **C** 确认决策卡上「预算未配置」提示可见 | **隐藏画布通过** | `/create/13`：`decisionCard=true`（根 `div[aria-label="执行计划"]`，header「命中专业模板」）、`budgetNote=["未配置预算上限：本次执行不受预算熔断保护。可在 「统计 → 预算」 设置。"]`；对应 `AgentDecisionCard.vue:61` 的 `budgetGuard?.configured === false` 与 `:350-357` 的 `role="status"` 提示；GET 原值 `budgetGuard={configured:false,scopes:[]}` |
+| **D** `escalateTo` 非 null 时出现『按建议重新规划』入口 | **隐藏画布通过** | `/create/13`：`escalateNote=["建议改用「video-reverse」：你还要独立的反推交付包（分镜 JSON + 文案包 + 审阅闸门），轻松创作不含该项 按建议重新规划"]`、`buttonsAll` 含「按建议重新规划」（`AgentDecisionCard.vue:328-343`）。**只看不点**——点击会 `router.push('/create')` 并写一次性预填，属写面，超出授权。反向对照：F1/F1b/F2 的 `escalateTo` 原值均为 null，页面也确实无该入口 |
+| 可见像素面（任一项的截图形态） | **未验证（阻塞）** | activate/take_screenshot、select_page(bringToFront)、tab.screenshot 三条路径同报 `NATIVE_BROWSER_VIEWPORT_UNAVAILABLE … visible=false, attached=false, cdpAttached=true, visibilityState=hidden`；同页 `innerWidth=2560/innerHeight=1392` 可读 → 逻辑视口存在、物理表面未挂载。按红线三连失败即停，不以 DOM 冒充截图 |
+
+## 补二-4、只读自证与取证手段
+
+- 浏览器侧只做了 `goto` + `automation.evaluateScript`，**零 click／零 fill／零键盘**；`listNetworkRequests(includePreservedRequests:true)` 共 10 条 fetch/xhr，**非 GET 为空**（6× `GET /api/v1/runs?status=waiting_input`、4× 各会话/项目 GET），`listConsoleMessages(error,warn)=0`。上一轮失效的两条取证手段本轮恢复可用（当时对已加载页返回 total=0），故本补充二的网络层白名单是实测而非推断。
+- 页面打开无自动写入：隔离库逐表数行与夹具插入集逐项相等（`creation_messages count=0`、`creation_sessions count=4 maxId=13`、`pipeline_runs count=3`、`pipeline_steps count=5`、`gen_tasks count=3`）。
+- 除隔离端口外未发任何写请求；未调用任何模型接口（`AGENT_LLM_API_KEY=""` 显式置空启动）。
+
+## 补二-5、收尾动作与残留
+
+| 动作 | 结果 |
+|---|---|
+| 停本席启的进程 | `taskkill /T /F /PID 35048`、`/PID 16736`（先按 `Win32_Process.CommandLine` 认明是「`node --import tsx src/index.ts`」与「`vite.js --mode verify --strictPort`」才动手）。之后 `netstat` 中 3010/5310 无监听，3001 仍 `LISTENING 36688` |
+| 删 `.env.verify` | 已删（`ls` 报 No such file） |
+| 删一次性脚本 | `fix.ts`、`api-probe.mjs`、`verify-zero-write.ts` 与 `zero-check-*.db*` 副本已删；`fixtures.json`/`api-probe.txt`/`zero-check.txt`/`dom-evidence.md`/日志/`data`/`workspace` 按授权保留为证据 |
+| 真实库与 3001 | 逐项未变（补二-1 表） |
+| 自建浏览器 tab | 已 `tab.close()`，`tabs.list()` 回 `[]` |
+| git | 未 stage／未 commit／未 push；`.superpowers/` 命中 `.gitignore:23`，工件不污染工作树；仓库写入仅本 `docs/test-report.md` |
+| 后台任务通知 | 两条后台 shell 报 `failed exit code 1` = 本席 `taskkill` 强制终止所致，非服务自身崩溃 |
+
+## 补二-6、还差什么才算「可见通过」（不在本席授权内）
+
+1. **可见表面**：需用户在 Qoder 打开该 chat 的内置 Browser 面板并重跑一次截图；DOM 判据已备好，同一脚本可直接产出 4 张 PNG 到 `.superpowers/tmp-audit/vfy-ui/`。
+2. **点击后行为**：「恢复制作 → 真续跑」「按建议重新规划 → 预填上屏」「确认执行计划 → 起 run」三条写面本轮一律未验，需另行授权（且须仍在隔离实例对上做）。
+3. **端到端真实失败链路**：本轮夹具是直插终态，只证渲染与判据，不证引擎在真实失败下的 cause 分派——该面由 `probe-creation-diagnosis.ts` 等离线探针覆盖（见第十一轮主节），不在此重复主张。
+
+---
+
+# 第十三轮补：r22b 窄幅独立复验（2026-12-12，测试验收席）
+
+完整取证与逐判据「命令＋实测」在仓库外：`D:/work/AI/Agent/_acs-verify-20261212/r22b/report-r22b.md`（该目录按授权保留，只读）。被测构建 = HEAD `90bd045` 下、四枚文件 mtime ≤17:24:20 的工作树（暂称 r22b′），本席测试窗 17:42:37–17:51:02 内四枚 sha16 复测无漂移。
+
+## 十三-1、总判定
+
+| 判据 | 判定 |
+|---|---|
+| 1 质量四表级联（本批 P0） | ✅ 通过 |
+| 2 取消即立即可删 | ✅ 通过（cancel→delete 405ms 内一次 200，无轮询窗口） |
+| 3 在途保护不回退 | ✅ 通过（未取消 running 直接 DELETE → 409 `run_active`，记录未被写坏） |
+| 4 归属闸 | ⚠️ 闸本身通过（异 caller → 409 `run_not_owned`、`confirm_foreign=1` → 200）；**子预设「被拒 purge 已置 archived」不成立** |
+| 5 孤儿日志不重建 | ✅ 通过（含决定性正向对照，可证伪） |
+| 6 m79 37 vs 36 归因 | ❌ 席位申报的「console-spy 吞 1 行」**归因不成立**，真因见十三-3 |
+| 冻结树指纹 | ❌ **不符**（停止条件，见十三-2） |
+
+## 十三-2、指纹不符（停止条件，未由本席判定是否作废）
+
+| 文件 | 声明 | 实测 `wc -l` | 实测 sha16 | mtime |
+|---|---|---|---|---|
+| `src/pipeline/engine.ts` | 800 / `6d65e87d76f90342` | 799 | `210128dc3ca96b19` | 17:24:20 |
+| `src/pipeline/run-release.ts` | 19 / `f51b128404ea098e` | 18 | `5fa0c0c39dc90be5` | 17:19:41 |
+| `src/pipeline/context.ts` | 118 / `2dd99b567313e897` | 117 | `5955d3cedc25ed50` | 17:11:56 |
+| `scripts/probe-m79.ts` | 338 / `80272f8511d896e4` | 337 | `b695a11c6b27d776` | 17:12:48 |
+
+四枚均以 `\n` 结尾，且对 raw／去尾换行／LF 归一／CRLF 归一／LF 去尾／CRLF 去尾共 6 种变体算 sha1 前 16 位——**无一命中声明值**；行数齐刷刷 −1。故不是「==800 行 vs `wc -l` 799」那一类口径差，而是内容不同。修复面在当前树上完整（`engine.ts:20/277/578`、`context.ts:67`、`run-release.ts` 全文两集四函数）。
+
+附带：`_acs-runs-20261212/r22b-final-probe-ci.log` mtime 17:30:04、`698.1s` → 电池窗 ≈17:18:26–17:30:04，**覆盖 `run-release.ts` 17:19:41 与 `engine.ts` 17:24:20 两次写树** → `8734 断言 / 112 探针 / 跳过 19 / rc0` 属非静止树读数，入账前需静止树复跑（本席按任务书未重跑全量电池）。
+
+## 十三-3、m79 断言数口径：差额真因
+
+- 电池行 36；本席直跑 `probe-m79.ts`（rc=0）落盘 `"  PASS"` 行 **36**、文件内 `PASS` 子串 **36**、FAIL/SKIP 0，而 checker 自计数行写 **37 通过**。
+- 再穿一层：进程内包 console 计数（预加载仓库外脚本，未改源码）→ `含 '  PASS' 调用次数=36 / PASS词元总数=36`。
+  → 探针自身只发了 36 行，**runner 的 `parseProbeOutput`（`probe-lib.ts:329` 逐行 `\bPASS\b`）计数正确**，「runner 侧 console-spy 吞行」不成立。
+- 分节实跑定位：run 12/12、project 8/8、batch 5/5、quality 5/5、**scheduling 落盘 10 / 自计数 11**。
+- 源码钉死：`probe-m79.ts:312-313` 为量「删除后引擎噪声行」临时把 `console.log/warn/error` 替换成收集函数，而 `:317` 的 `check(真实取消 → 立即 DELETE → 200)` 正落在这扇劫持窗内——`passed += 1` 生效，但那行 `  PASS` 被推进探针自己的 `lines[]`，未达 stdout。
+- 结论：37 = checker 真值，36 = 行计数读数；差额恒定 1（每枚 m79 必少 1，非环境抖动）。属**展示口径失真、非漏测**；`TOTAL 8734` 比 checker 口径少 1。修法是把那枚 check 挪出劫持窗（或窗内补发一行到还原后的 sink），本席不改探针代码，交实现席。
+
+## 十三-4、判据4 与预设相反处
+
+runs 路径的归属拒绝**完全只读**：run 9 由 callerA 建并 cancel（库里 `input._caller=callerA`、`status=cancelled`），callerB 带 `?purge=1` 删 → 409 `run_not_owned`；副本三件套前后对账为 `拒绝前 status=cancelled → 拒绝后 status=cancelled`、步骤仍 10 行、run 日志文件仍在、盖戳未改。源码同证：`routes/runs.ts` ownership 判定先于 `detachForDeletion`/`purgeRunRecords`/`removeRunLogFiles`；`routes/runs.ts` 与 `services/run-delete.ts` grep 不到 `archived`，`pipeline_runs` 无 `deleted_at` 列（实测报 `no such column: deleted_at`）。`archived` 属 **projects** 删除路径语义。→ 建议改判据文本而非改产品（实测行为更安全）。
+
+## 十三-5、判据5 的可证伪做法（复现要点）
+
+第一版（挡板 reject 后释放）不可证伪：`logs/phaseC.log` 里对照 run 的日志同样不增长（265 → 265），「删后 absent」无法区分「抑制生效」与「本来就不写」。改用**合成 200 响应**释放（`fetch-stub.mjs` 的 `R22B_FAKE_OK=1`，零真实出网）后：三枚 run 只差 cancel/delete，`A(cancel+delete) 12.log` 在 t=+1s…+12s 全程 absent，而 `B(仅取消)` 266→416、`C(不动)` 266→651，新增行正是释放点后 2ms 的 `[draft] LLM 返回 169 字符`。归因钉死靠文件时间戳：被删 run 12 的项目仍写出 `projects/15/texts/1797069049711-draft.md`（49.711 > 释放 49.708 > DELETE），证明链在删除后照常执行并越过 `ctx.log` 调用点——该行被 `isReleasedForDeletion` 丢弃，而非未执行。
+
+## 十三-6、观察（不在判据内）
+
+1. run 物删后残链仍产出资产文件（孤儿日志有护栏、相对已删 run 的孤儿资产无判据覆盖）。
+2. runs 与 projects 的「拒绝后状态」语义分叉，判据/文档应按路径分写。
+3. 劫持窗内那枚 check 的标题若改成含 `run ${runId}`，会自增 `noisy` 并使 `noisy<=1` 自咬——结构风险，当前未触发。
+
+## 十三-7、红线与收尾实测
+
+隔离实例 3911（`health workspace=…\r22b\ws\workspace`）、进程内出网挡板双路自证（`R22B_STUB_LOADED` + 挡板自写 `stub-trail.log` pid=39416）、LLM Key 为占位串；查库一律副本三件套同拷 + 参数绑定（cwd=`apps/server`）；未改 schema；未写真实 `data/studio.db`；未碰 `_acs-db-salvage-20261212/`。
+收尾：杀 PID 39416 后 3911 无监听、3001 仍 `LISTENING 36688`；临时物清零（清理前 `data=51584KB ws=538KB snapA=1252KB snapB=4648KB snapC=4648KB` → 全部「无」，含复制进来的 46M 模型副本）、`%TEMP%\acs-probe-m79-*` 7 → 0；证据保留 `logs/`(43) `scripts/`(10) `bodies/`(16) `fetch-stub.mjs` `env.sh`。仓库写入面仅本文件本节；未 stage／commit／push／tag，未动 `package.json`/lock/`node_modules`，未 install。
