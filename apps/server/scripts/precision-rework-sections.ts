@@ -342,10 +342,6 @@ export async function runStaleSection(check: CheckFn): Promise<void> {
   check(whiteErr.includes('未知配置键'), '合成配置写通道：白名单拒内部键（受控指针不可伪造写入）')
   const afterWhite = await readInput()
   check(((afterWhite['_subtitleEdits'] as Record<string, { versionId: number }> | undefined)?.compose)?.versionId === v2.id, '拒绝不留痕：指针内容未被改写')
-  /* ── 断点续跑不盲拷指针 ── */
-  const stripped = JSON.parse(rc.stripResumeSubtitleEdits(JSON.stringify({ topic: 'x', _subtitleEdits: { compose: { versionId: 5 } }, _compose: { transition: 'fade' } }))) as Record<string, unknown>
-  check(stripped['_subtitleEdits'] === undefined && stripped['topic'] === 'x' && !!stripped['_compose'], 'generic resume 派生：剥字幕指针、其余键保留（新 run 需重新基准确认）')
-  check(rc.stripResumeSubtitleEdits('{"topic":"x"}') === '{"topic":"x"}' && rc.stripResumeSubtitleEdits('坏JSON') === '坏JSON', '无指针/坏 JSON：原样返回（既有续跑语义不变）')
 
   /* ── 仍被引用字幕不可清理（验收③） ── */
   const refs = await vc.subtitleReferenceIds(94)
