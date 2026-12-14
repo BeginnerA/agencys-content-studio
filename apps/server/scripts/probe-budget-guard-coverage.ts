@@ -39,8 +39,7 @@ function walk(dir: string, suffix: string): string[] {
   return out
 }
 
-const rel = (base: string, file: string): string =>
-  relative(base, file).replace(/\\/g, '/')
+const rel = (base: string, file: string): string => relative(base, file).replace(/\\/g, '/')
 
 /** 服务端代码视图：注释与字符串不参与调用点匹配，行号保持原样 */
 function serverCode(file: string): string {
@@ -97,9 +96,7 @@ const COVERAGE: CoverageGroup[] = [
     entry: '批次创建',
     files: [{ file: 'services/batch.ts', calls: 1 }],
     server: [{ file: 'routes/projects.ts', anchor: PROJECT_GUARD }],
-    web: [
-      { file: 'components/project/BatchFormModal.vue', anchor: SHARED_NOTE },
-    ],
+    web: [{ file: 'components/project/BatchFormModal.vue', anchor: SHARED_NOTE }],
   },
   {
     entry: '创作画布节点执行',
@@ -127,9 +124,7 @@ const COVERAGE: CoverageGroup[] = [
       { file: 'services/creation-chat/route-execution.ts', calls: 1 },
       { file: 'services/creation-chat/store.ts', calls: 1 },
     ],
-    server: [
-      { file: 'services/creation-chat/store.ts', anchor: CREATION_GUARD },
-    ],
+    server: [{ file: 'services/creation-chat/store.ts', anchor: CREATION_GUARD }],
     web: [
       {
         file: 'views/easy-create/AgentDecisionCard.vue',
@@ -146,9 +141,7 @@ const COVERAGE: CoverageGroup[] = [
     // 无用户提交面：判定发生在失败收尾事务内，预算命中写成运行留痕而不是返回 budgetGuard；
     // 服务端锚点钉住留痕原因来自预算判定，前端锚点钉住运行详情参数面板原样展示该留痕。
     files: [{ file: 'services/run-autoheal.ts', calls: 1 }],
-    server: [
-      { file: 'services/run-autoheal.ts', anchor: 'reason: budgetHit.code' },
-    ],
+    server: [{ file: 'services/run-autoheal.ts', anchor: 'reason: budgetHit.code' }],
     web: [
       {
         file: 'views/run-detail/RunParamsPanel.vue',
@@ -196,20 +189,15 @@ function main(): void {
     const lines = serverCode(abs).split(/\r?\n/)
     let calls = 0
     for (const line of lines) {
-      if (/^export\s+(async\s+)?function\s+checkBudget\s*\(/.test(line.trim()))
-        continue
+      if (/^export\s+(async\s+)?function\s+checkBudget\s*\(/.test(line.trim())) continue
       const m = line.match(/\bcheckBudget\s*\(/g)
       if (m) calls += m.length
     }
     if (calls > 0) callsByFile.set(file, calls)
   }
   const totalCalls = [...callsByFile.values()].reduce((a, b) => a + b, 0)
-  console.log(
-    `== 服务端 checkBudget 调用点：${totalCalls} 处 / ${callsByFile.size} 个文件 ==`,
-  )
-  for (const [file, n] of [...callsByFile].sort((a, b) =>
-    a[0].localeCompare(b[0]),
-  )) {
+  console.log(`== 服务端 checkBudget 调用点：${totalCalls} 处 / ${callsByFile.size} 个文件 ==`)
+  for (const [file, n] of [...callsByFile].sort((a, b) => a[0].localeCompare(b[0]))) {
     console.log(`  ${file} × ${n}`)
   }
   check(totalCalls > 0, '扫描面非空（未找到任何调用点时判红，避免空集假绿）')
@@ -228,10 +216,7 @@ function main(): void {
   }
   for (const [file, item] of registered) {
     const actual = callsByFile.get(file) ?? 0
-    check(
-      actual === item.calls,
-      `${file} 调用点计数与登记一致（登记 ${item.calls}，实际 ${actual}）`,
-    )
+    check(actual === item.calls, `${file} 调用点计数与登记一致（登记 ${item.calls}，实际 ${actual}）`)
   }
 
   // ---- 3. 每个入口的响应面与前端消费链证据 ----
@@ -247,86 +232,38 @@ function main(): void {
       check(found, `${group.entry}：前端确认面命中 ${ev.file}「${ev.anchor}」`)
     }
     if (group.query) {
-      check(
-        (group.web?.length ?? 0) === 0,
-        `${group.entry}：校验端点不要求前端确认面（响应本身即判定结果）`,
-      )
+      check((group.web?.length ?? 0) === 0, `${group.entry}：校验端点不要求前端确认面（响应本身即判定结果）`)
     } else {
-      check(
-        (group.web?.length ?? 0) > 0,
-        `${group.entry}：登记了前端消费链证据`,
-      )
+      check((group.web?.length ?? 0) > 0, `${group.entry}：登记了前端消费链证据`)
     }
   }
 
   // ---- 4. 文案单一真源与上限枚举单一出处 ----
   // 头部整句（含后接介词）作为唯一真源的指纹，避免短前缀与其它文案撞车
   const sentence = '未配置预算上限：本次执行不受预算熔断保护。可在'
-  const holders = webFiles.filter((abs) =>
-    readFileSync(abs, 'utf8').includes(sentence),
-  )
-  check(
-    holders.length === 1 && rel(WEB_SRC, holders[0]!) === 'lib/budget-state.ts',
-    `未配置文案只在 lib/budget-state.ts 出现（实际命中：${holders.map((f) => rel(WEB_SRC, f)).join('、') || '无'}）`,
-  )
-  const sharedNote = join(
-    WEB_SRC,
-    'components',
-    'common',
-    'BudgetGuardNote.vue',
-  )
-  check(
-    readFileSync(sharedNote, 'utf8').includes("from '../../lib/budget-state'"),
-    '共享预算提示组件从单一真源导入文案',
-  )
+  const holders = webFiles.filter((abs) => readFileSync(abs, 'utf8').includes(sentence))
+  check(holders.length === 1 && rel(WEB_SRC, holders[0]!) === 'lib/budget-state.ts', `未配置文案只在 lib/budget-state.ts 出现（实际命中：${holders.map((f) => rel(WEB_SRC, f)).join('、') || '无'}）`)
+  const sharedNote = join(WEB_SRC, 'components', 'common', 'BudgetGuardNote.vue')
+  check(readFileSync(sharedNote, 'utf8').includes("from '../../lib/budget-state'"), '共享预算提示组件从单一真源导入文案')
 
-  const scopeLiterals = [
-    'project_monthly',
-    'project_total',
-    'global_monthly',
-    'global_total',
-  ]
+  const scopeLiterals = ['project_monthly', 'project_total', 'global_monthly', 'global_total']
   const scopeFiles = serverFiles.filter((abs) => {
     const file = rel(SERVER_SRC, abs)
     if (file === 'services/budget.ts') return false
     const code = serverCode(abs)
     return scopeLiterals.some((s) => code.includes(s))
   })
-  check(
-    scopeFiles.length === 0,
-    `上限范围枚举只在预算服务内（越界文件：${scopeFiles.map((f) => rel(SERVER_SRC, f)).join('、') || '无'}）`,
-  )
+  check(scopeFiles.length === 0, `上限范围枚举只在预算服务内（越界文件：${scopeFiles.map((f) => rel(SERVER_SRC, f)).join('、') || '无'}）`)
 
   // ---- 5. 下发的是服务端实际判定的预算态，未配置可辨 ----
   // 确认面能否区分「没有熔断在生效」，取决于 budgetGuard.configured 由命中范围派生、
   // 路由把它原样放进响应、前端按 false 分支给出未配置提示；任一处退化成常量都会判红。
-  const budgetService = readFileSync(
-    join(SERVER_SRC, 'services', 'budget.ts'),
-    'utf8',
-  )
+  const budgetService = readFileSync(join(SERVER_SRC, 'services', 'budget.ts'), 'utf8')
   const guardStart = budgetService.indexOf('export async function budgetGuard')
-  const guardBody =
-    guardStart >= 0
-      ? budgetService.slice(
-          guardStart,
-          budgetService.indexOf('\n}', guardStart),
-        )
-      : ''
+  const guardBody = guardStart >= 0 ? budgetService.slice(guardStart, budgetService.indexOf('\n}', guardStart)) : ''
   check(guardBody.length > 0, '找到 budgetGuard 函数体（定位失败时判红）')
-  check(
-    guardBody.includes('configured: scopes.length > 0') &&
-      guardBody.includes(
-        "if (project?.monthly !== undefined) scopes.push('project_monthly')",
-      ),
-    'budgetGuard 的 configured 与范围清单均从实际配置逐项派生（未配置时为 false）',
-  )
-  check(
-    readFileSync(
-      join(WEB_SRC, 'components', 'common', 'BudgetGuardNote.vue'),
-      'utf8',
-    ).includes('v-if="!props.guard.configured"'),
-    '确认面按 configured=false 分支渲染未配置提示（后端下发值可辨）',
-  )
+  check(guardBody.includes('configured: scopes.length > 0') && guardBody.includes("if (project?.monthly !== undefined) scopes.push('project_monthly')"), 'budgetGuard 的 configured 与范围清单均从实际配置逐项派生（未配置时为 false）')
+  check(readFileSync(join(WEB_SRC, 'components', 'common', 'BudgetGuardNote.vue'), 'utf8').includes('v-if="!props.guard.configured"'), '确认面按 configured=false 分支渲染未配置提示（后端下发值可辨）')
 
   console.log(`\n合计：passed=${passed} failed=${failed}`)
   process.exit(failed ? 1 : 0)

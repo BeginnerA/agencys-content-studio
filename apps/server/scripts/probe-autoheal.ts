@@ -20,52 +20,16 @@
  * autoheal-core.ts（短分节）、autoheal-branches.ts（长分节）；本入口只做装配。
  */
 import { runSections } from './probe-lib'
-import {
-  checker,
-  cleanup,
-  ensureFixtureTemplates,
-  ensureLlmConfig,
-  ensureMediaConfigs,
-  log,
-} from './autoheal-harness'
-import {
-  probeBudgetGate,
-  probeDisabled,
-  probeHumanGate,
-  probePublicationsSurface,
-  probeRetryExhausted,
-  probeRetryOnce,
-  probeSubmissionAmbiguous,
-  probeTimeoutNoRetry,
-} from './autoheal-core'
-import {
-  probeAssetToken,
-  probeBatchMember,
-  probeChainSegment,
-  probeContinuity,
-  probeEasyBranch,
-} from './autoheal-branches'
+import { checker, cleanup, ensureFixtureTemplates, ensureLlmConfig, ensureMediaConfigs, log } from './autoheal-harness'
+import { probeBudgetGate, probeDisabled, probeHumanGate, probePublicationsSurface, probeRetryExhausted, probeRetryOnce, probeSubmissionAmbiguous, probeTimeoutNoRetry } from './autoheal-core'
+import { probeAssetToken, probeBatchMember, probeChainSegment, probeContinuity, probeEasyBranch } from './autoheal-branches'
 
 await runSections({
   log,
   title: 'AUTOHEAL',
   checker,
   cleanup,
-  sections: [
-    'disabled',
-    'retry-once',
-    'retry-exhausted',
-    'submission-ambiguous',
-    'timeout-no-retry',
-    'budget-gate',
-    'human-gate',
-    'chain-segment',
-    'batch-member',
-    'continuity',
-    'easy-branch',
-    'publications',
-    'asset-token',
-  ],
+  sections: ['disabled', 'retry-once', 'retry-exhausted', 'submission-ambiguous', 'timeout-no-retry', 'budget-gate', 'human-gate', 'chain-segment', 'batch-member', 'continuity', 'easy-branch', 'publications', 'asset-token'],
   registry: async () => {
     await ensureFixtureTemplates()
     await ensureLlmConfig()
