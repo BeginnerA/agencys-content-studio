@@ -96,7 +96,7 @@ async function main(): Promise<void> {
     await insert({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'probe-tts', extra: { voice: 'probe-voice' }, pricing: '{"char":0.1}' })
     await insert({ name: 'image', providerKey: 'openai_image', serviceType: 'image', model: 'probe-img', pricing: '{"image":0.1}' })
     await insert({
-      name: 'video', providerKey: over.videoProvider ?? 'siliconflow_video', serviceType: 'video', isActive: over.videoActive ?? 1,
+      name: 'video', providerKey: over.videoProvider ?? 'aliyun_bailian_video', serviceType: 'video', isActive: over.videoActive ?? 1,
       model: over.videoModel ?? 'Wan2.2-I2V-A14B',
       extra: over.videoCaps === null ? {} : { creationCapabilities: over.videoCaps ?? { model: over.videoModel ?? 'Wan2.2-I2V-A14B', verified: true, modes: ['i2v', 't2v'], durations: over.durations ?? [10], aspectRatios: over.aspectRatios ?? ['9:16', '16:9', '1:1'], resolution: '720p' } },
       pricing: '{"second":0.1}',
@@ -134,6 +134,9 @@ async function main(): Promise<void> {
     const projectId = await mkProject(`probe-m31-${mode}-${Date.now()}`)
     const plan = creationPlanSchema.parse(makePlan(mode, refs))
     const pf = await preflightPlan(projectId, plan)
+    // 预检未 ready 即止：无 execution 就没有 planHash，带 null 哈希建会话只会在确认处炸 ZodError，
+    // 把预检缺口掩成解析崩溃——就地抛出，失败面直接指向预检结论本身。
+    if (!pf.ready) throw new Error(`预检未 ready（${pf.issues[0]?.code ?? 'unknown'}）：${pf.issues[0]?.message?.slice(0, 120) ?? ''}`)
     const t = Date.now()
     const [s] = await db.insert(creationSessions).values({ projectId, requestKey: `ready${t}`, status: pf.ready ? 'ready' : 'draft', plan: JSON.stringify(plan), planRevision: 1, planHash: pf.execution ? hashJson({ plan, execution: pf.execution }) : null, preflight: JSON.stringify(pf), runHistory: '[]', createdAt: t, updatedAt: t }).returning()
     return { projectId, sessionId: s!.id, plan, pf, planHash: pf.execution ? hashJson({ plan, execution: pf.execution }) : null }
