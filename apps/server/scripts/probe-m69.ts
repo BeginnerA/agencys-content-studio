@@ -591,11 +591,14 @@ await runSections({
       const { app } = await import('../src/app')
       const { eq } = await import('drizzle-orm')
 
-      const jreq = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
+      // hdrs：删除归属护栏的建删同源——探针自建数据需出示创建时的同一 X-Caller-Id
+      const jreq = async (method: string, path: string, body?: unknown, hdrs?: Record<string, string>): Promise<{ status: number; body: any }> => {
         const init: RequestInit = { method }
         if (body !== undefined) {
-          init.headers = { 'content-type': 'application/json' }
+          init.headers = { 'content-type': 'application/json', ...hdrs }
           init.body = JSON.stringify(body)
+        } else if (hdrs) {
+          init.headers = { ...hdrs }
         }
         const res = await app.request(path, init)
         let json: any = null
@@ -690,13 +693,15 @@ await runSections({
 
       // 项目彻底删除清问题单
       const { reviewFindings } = await import('../src/db/schema')
-      const pid2 = (await db.insert(projects).values({ name: 'M69-purge', createdAt: now, updatedAt: now }).returning())[0]!.id
+      // 建删同源：自建项目盖 _caller 戳（projects.settings 内部键），purge 出示同一 X-Caller-Id 走免确认通道
+      const mc69 = 'probe-m69-owner'
+      const pid2 = (await db.insert(projects).values({ name: 'M69-purge', settings: JSON.stringify({ _caller: mc69 }), createdAt: now, updatedAt: now }).returning())[0]!.id
       const rid2 = (await db.insert(pipelineRuns).values({ projectId: pid2, templateKey: 'probe-m69', status: 'completed', input: '{}', createdAt: now, updatedAt: now }).returning())[0]!.id
       await db.insert(reviewFindings).values({
         projectId: pid2, runId: rid2, stepKey: 'compose', baseFinalAssetId: 1, scopeKind: 'global',
         category: 'visual', severity: 'minor', note: '孤儿检查', status: 'open', createdAt: now, updatedAt: now,
       })
-      const purgedP = await jreq('DELETE', `/api/v1/projects/${pid2}?purge=1`)
+      const purgedP = await jreq('DELETE', `/api/v1/projects/${pid2}?purge=1`, undefined, { 'X-Caller-Id': mc69 })
       check(purgedP.status === 200 && purgedP.body.purged.findings === 1, '项目彻底删除清理问题单')
     },
   },

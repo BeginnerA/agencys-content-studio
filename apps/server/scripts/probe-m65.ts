@@ -99,6 +99,7 @@ async function probeVideoRetryReusesSubmission(): Promise<void> {
       readText: async () => JSON.stringify([{ id: 's1', image_prompt: '推镜', duration: 5 }]),
       pathOf: async () => '',
       assetsOf: async () => [],
+      createTask: (await import('../src/pipeline/context')).makeCreateTask(run!, step!),
     } as unknown as Parameters<typeof aiVideo>[0]
 
     let failed = false

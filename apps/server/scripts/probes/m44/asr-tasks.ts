@@ -3,7 +3,7 @@ import { copyFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { eq, inArray } from 'drizzle-orm'
 import type { Checker } from '../../probe-lib'
 import type { CreationPlan } from '../../../src/services/creation-chat/contract'
-import type { StepContext } from '../../../src/pipeline/context'
+import { makeCreateTask, type StepContext } from '../../../src/pipeline/context'
 import type { Asset } from '../../../src/db/schema'
 
 export async function probeAsrTasks(checker: Checker, plan: CreationPlan): Promise<void> {
@@ -44,7 +44,8 @@ export async function probeAsrTasks(checker: Checker, plan: CreationPlan): Promi
     def: { key: 'captions', action: 'dialogue_subtitle', title: '实测字幕', inputs: {} }, input: {}, settings: {}, log: () => {},
     assetIdsOf: (key) => key === 'motion_clips' ? clips.map((c) => c.id) : [], readText: readTextAsset,
     pathOf: async (id) => absPathOf(clips.find((c) => c.id === id)!.relPath!),
-    assetsOf: async (ids) => ids.length ? db.select().from(assets).where(inArray(assets.id, ids)) : [] }
+    assetsOf: async (ids) => ids.length ? db.select().from(assets).where(inArray(assets.id, ids)) : [],
+    createTask: makeCreateTask(run!, step!) }
   const original = globalThis.fetch
   let calls = 0
   globalThis.fetch = async (_url, options) => {
@@ -95,7 +96,7 @@ export async function probeAsrTasks(checker: Checker, plan: CreationPlan): Promi
         const a = await registerAsset(p!.id, { name: clip.name, kind: 'video', purpose: 'shot_video', relPath, params: JSON.parse(clip.params!), runId: r!.id })
         forkIds.push(a.id)
       }
-      return { ...ctx, run: r!, step: s!, assetIdsOf: (key) => key === 'motion_clips' ? forkIds : [] }
+      return { ...ctx, run: r!, step: s!, createTask(this: StepContext, spec) { return makeCreateTask(this.run, this.step)(spec) }, assetIdsOf: (key) => key === 'motion_clips' ? forkIds : [] }
     }
     for (const bad of [{ text: '错词', segments: [{ start: 1, end: 2, text: '错词' }] }, { text: plan.lines[0]!.text }]) {
       const broken = await fork()

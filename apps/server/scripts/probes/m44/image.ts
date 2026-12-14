@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm'
 import type { Checker } from '../../probe-lib'
-import type { StepContext } from '../../../src/pipeline/context'
+import { makeCreateTask, type StepContext } from '../../../src/pipeline/context'
 
 export async function probeDialogueImage({ check }: Checker, ctx: StepContext): Promise<void> {
   const { db } = await import('../../../src/db')
@@ -30,6 +30,7 @@ export async function probeDialogueImage({ check }: Checker, ctx: StepContext): 
   const dispatch = getAction('ai_image', actionChainOf(run!))
   const imageCtx: StepContext = { ...ctx, run: run!, step: step!, def: { key: 'frames', action: 'ai_image', title: '首帧', inputs: {}, params: { use_character_refs: false, use_style_preset: false }, batch: { field: 'shots', maxConcurrent: 1, retry: 0 } },
     settings: { image: { ...recipe.endpoints.image, size: '1024x1024' } },
+    createTask(spec) { return makeCreateTask(this.run, this.step)(spec) },
     assetIdsOf: (key) => key === 'shots' ? [1] : [], readText: async () => JSON.stringify(recipe.plan.shots) }
   const adapter = getImageAdapter(provider), generate = adapter.generate
   let calls = 0

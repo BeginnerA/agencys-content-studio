@@ -63,12 +63,13 @@ async function seedAudioConfig(): Promise<void> {
   } as never)
 }
 
-/** 建 3 句台词 project/run/step + lines 文本资产 + 手工 StepContext（tts 只需 run/step/def/settings/assetIdsOf/readText/assetsOf/log） */
+/** 建 3 句台词 project/run/step + lines 文本资产 + 手工 StepContext（tts 只需 run/step/def/settings/assetIdsOf/readText/assetsOf/log/createTask） */
 async function buildTtsScene(name: string, runStatus: string) {
   const { db } = await import('../src/db')
   const { projects, pipelineRuns, pipelineSteps, assets } = await import('../src/db/schema')
   const { eq, inArray } = await import('drizzle-orm')
   const { ensureProjectDirs, writeTextAsset, readTextAsset } = await import('../src/services/storage')
+  const { makeCreateTask } = await import('../src/pipeline/context')
   const now = Date.now()
   const [project] = await db.insert(projects).values({ name, createdAt: now, updatedAt: now }).returning()
   const [run] = await db.insert(pipelineRuns).values({
@@ -95,6 +96,7 @@ async function buildTtsScene(name: string, runStatus: string) {
     readText: (id: number) => readTextAsset(id),
     pathOf: async () => { throw new Error('probe 不支持 pathOf') },
     assetsOf: async (ids: number[]) => (ids.length ? db.select().from(assets).where(inArray(assets.id, ids)) : []),
+    createTask: makeCreateTask(run!, step!),
   }
   return { db, project: project!, run: run!, step: step!, ctx: ctx as never, eq, inArray }
 }

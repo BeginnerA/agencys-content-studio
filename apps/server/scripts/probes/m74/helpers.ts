@@ -30,11 +30,17 @@ export async function api(path: string, init?: RequestInit): Promise<Response> {
   return app.request('/api/v1' + path, init)
 }
 
-/** JSON 请求体（统一 content-type）。 */
+/**
+ * 建删同源探针身份：本探针经 HTTP 自建的数据一律带此 X-Caller-Id（创建期盖 `_caller` 戳、
+ * 删除期出示同标识 → 走「自建免确认」通道）。护栏拒绝面由 m79 专钉，本节测级联面。
+ */
+export const M74_CALLER = 'probe-m74-owner'
+
+/** JSON 请求体（统一 content-type + 建删同源 X-Caller-Id）。 */
 export function jsonInit(method: string, body?: unknown): RequestInit {
   return body === undefined
-    ? { method }
-    : { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
+    ? { method, headers: { 'X-Caller-Id': M74_CALLER } }
+    : { method, headers: { 'content-type': 'application/json', 'X-Caller-Id': M74_CALLER }, body: JSON.stringify(body) }
 }
 
 /** 请求结果三件套：状态码 + 解析后的错误码 + 原文（错误文案要逐字比对，不能只看码）。 */

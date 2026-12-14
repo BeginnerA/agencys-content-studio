@@ -2,8 +2,9 @@
  * 图像实例路由探针
  *   cd apps/server && npx tsx scripts/probe-image-routing.ts [--section=selection|gate]
  *
- * 主题：同一协议行（openai_image）同时挂多个网关实例时，模板显式钉下的图像型号必须路由到
- * 声明该型号的实例；没有任何实例声明时在跑前拦截，而不是把型号发给不认它的网关等供应商 400。
+ * 主题：同一协议行（openai_image）同时挂多个实例时，模板显式钉下的图像型号按
+ * 「实例自身配置的型号」择优路由；没有实例声明该型号时按未核实处理——照默认档发送、
+ * 由供应商侧显式拒绝（网关目录退场后不再有跑前拦截；跑前闸仅在型号具备官方主机目录事实时成立）。
  * 隔离：临时库 + 真实 api_configs 行 + 真实适配层；fetch 全程打桩，零外发。
  * 退出码：0 = 无 FAIL；1 = 有 FAIL。
  */
@@ -34,7 +35,7 @@ interface Seed {
 
 let seeded: Promise<Seed> | null = null
 
-/** 两条同协议行实例：默认档落在不声明 MODEL 的主机，次档落在声明 MODEL 的网关主机 */
+/** 两条同协议行实例：默认档实例不声明 MODEL；次档实例自身配置声明 MODEL（网关目录退场后，实例自身型号声明是唯一择优通道） */
 function seed(): Promise<Seed> {
   seeded ??= (async () => {
     const { db, initDb } = await import('../src/db')
@@ -54,7 +55,7 @@ function seed(): Promise<Seed> {
         },
         {
           name: '探针 Pollinations 次档', serviceType: 'image', providerKey: 'openai_image',
-          baseUrl: 'https://gen.pollinations.ai/v1', model: 'black-forest-labs/flux.1-schnell', apiKeyRef: keyRef,
+          baseUrl: 'https://gen.pollinations.ai/v1', model: MODEL, apiKeyRef: keyRef,
           isDefault: 0, isActive: 1, priority: 0, createdAt: now, updatedAt: now,
         },
       ])
@@ -76,7 +77,7 @@ await runSections({
       const explicit = await buildImageRequest({ prompt: '首帧', provider: 'openai_image', model: MODEL, size: '1024x1536' })
       check(
         explicit.request.baseUrl.includes('gen.pollinations.ai'),
-        `显式钉型号路由到声明该型号的网关（实际 ${explicit.request.baseUrl}）`,
+        `显式钉型号路由到自身配置声明该型号的实例（实际 ${explicit.request.baseUrl}）`,
       )
       check(explicit.request.model === MODEL, `显式钉型号原样透传请求体 model（实际 ${explicit.request.model}）`)
 
@@ -89,13 +90,20 @@ await runSections({
       const ownModel = await buildImageRequest({ prompt: '首帧', provider: 'openai_image', model: 'Tongyi-MAI/Z-Image-Turbo' })
       check(
         ownModel.request.baseUrl.includes('api.siliconflow.cn'),
-        `型号命中实例自身配置时不跨网关改道（实际 ${ownModel.request.baseUrl}）`,
+        `型号命中实例自身配置时不跨实例改道（实际 ${ownModel.request.baseUrl}）`,
       )
 
       const unknown = await buildImageRequest({ prompt: '首帧', provider: 'openai_image', model: 'my-lab/custom-relay-model' })
       check(
         unknown.request.baseUrl.includes('api.siliconflow.cn'),
         `目录未登记型号回落默认档（未核实不猜，实际 ${unknown.request.baseUrl}）`,
+      )
+
+      // gpt-image 族是 kit 目录在册的官方主机事实；两条网关实例都不是官方主机，不得凭目录声明跨主机改道
+      const nativeModel = await buildImageRequest({ prompt: '首帧', provider: 'openai_image', model: 'gpt-image-2' })
+      check(
+        nativeModel.request.baseUrl.includes('api.siliconflow.cn'),
+        `官方目录型号在非官方主机实例间不借用（回落默认档，实际 ${nativeModel.request.baseUrl}）`,
       )
 
       const pinned = await buildImageRequest({
@@ -117,11 +125,9 @@ await runSections({
       const s = await seed()
       await db.update(apiConfigs).set({ isActive: 0 }).where(eq(apiConfigs.id, s.gatewayId))
 
+      // 网关目录退场后，跑前路由闸只剩官方主机目录事实可触发：非官方型号无声明实例 → 未核实，不拦（按通道尝试，供应商侧显式拒绝）
       const caps = await resolveImageCaps('openai_image', MODEL)
-      check(
-        typeof caps.routingError === 'string' && caps.routingError.includes('gen.pollinations.ai'),
-        `目录型号无声明实例时给出跑前错误并点名声明网关（实际：${String(caps.routingError).slice(0, 100)}）`,
-      )
+      check(caps.routingError === null, `无声明实例的网关型号按未核实放行，不再跑前拦截（实际：${String(caps.routingError)}）`)
       const unknownCaps = await resolveImageCaps('openai_image', 'my-lab/custom-relay-model')
       check(unknownCaps.routingError === null, '目录未登记型号不拦截（未核实按通道尝试）')
       const inheritCaps = await resolveImageCaps('openai_image', undefined)
@@ -154,17 +160,15 @@ await runSections({
           readText: async () => shots,
           pathOf: async () => '',
           assetsOf: async () => [],
+          createTask: (await import('../src/pipeline/context')).makeCreateTask(run, step),
         })
       } catch (err) {
         gateError = err instanceof Error ? err.message : String(err)
       }
-      check(
-        gateError.includes('gen.pollinations.ai') && gateError.includes(MODEL),
-        `出图动作在入队前拦截并点名型号与声明网关（实际：${gateError.slice(0, 140)}）`,
-      )
       const tasks = await db.select().from(genTasks).where(eq(genTasks.stepId, step.id))
-      check(tasks.length === 0, `跑前闸先于任务入队：零 gen_tasks 行（实际 ${tasks.length}）`)
-      check(blocked === 0, `拦截路径零外发（未拦截出线 ${blocked} 次）`)
+      check(tasks.length === 1, `无声明实例不跑前拦截：任务照常入队按通道尝试（实际 ${tasks.length} 行）`)
+      check(blocked >= 1, `尝试真实走到发送通道、被供应商位拦截为失败（拦截出线 ${blocked} 次）`)
+      check(!gateError.includes('不声明该型号'), `失败面在发送阶段而非跑前拦截文案（实际：${gateError.slice(0, 140)}）`)
     },
   },
   cleanup: () => {

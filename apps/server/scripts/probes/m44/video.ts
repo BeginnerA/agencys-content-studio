@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { eq } from 'drizzle-orm'
 import type { Checker } from '../../probe-lib'
-import type { StepContext } from '../../../src/pipeline/context'
+import { makeCreateTask, type StepContext } from '../../../src/pipeline/context'
 import type { Asset } from '../../../src/db/schema'
 
 export async function probeDialogueVideo({ check }: Checker, ctx: StepContext, sample: Asset): Promise<void> {
@@ -33,6 +33,7 @@ export async function probeDialogueVideo({ check }: Checker, ctx: StepContext, s
     const dispatch = getAction('ai_video', actionChainOf(run!))
     const videoCtx: StepContext = { ...ctx, run: run!, step: step!, def: { key: 'motion', action: 'ai_video', title: '原生对白', inputs: {}, params: { prompt_field: 'motion_prompt' }, batch: { field: 'shots', maxConcurrent: 1, retry: 0 } },
       settings: { video: { ...recipe.endpoints.video, resolution: '720p', aspect_ratio: '9:16' } },
+      createTask(spec) { return makeCreateTask(this.run, this.step)(spec) },
       assetIdsOf: (key) => key === 'shots' ? [1] : [], readText: async () => JSON.stringify(recipe.plan.shots) }
     const adapter = getVideoAdapter(provider)
     const generate = adapter.generate

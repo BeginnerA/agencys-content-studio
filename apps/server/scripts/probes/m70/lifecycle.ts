@@ -141,6 +141,22 @@ async function runLifecycleBody(checker: Checker) {
   const post = (path: string, body?: unknown) => req('POST', path, body ?? {})
   const patch = (path: string, body: unknown) => req('PATCH', path, body)
   const del = (path: string) => req('DELETE', path)
+  // 建删同源：探针自建行若经 HTTP 删除入口物理删除，需带删除归属护栏的归属戳并出示同一标识
+  //（护栏拒绝面由 m79 专钉；本节测级联/清零面，夹具必须走自建免确认通道）。
+  const MC70 = 'probe-m70-owner'
+  const delC = async (path: string): Promise<Response> => {
+    const res = await app.request(path, { method: 'DELETE', headers: { 'X-Caller-Id': MC70 } })
+    await healIfStale(`DELETE ${path}`)
+    return res
+  }
+  const stampProjectCaller = (pid: number) =>
+    db.update(projects).set({ settings: JSON.stringify({ _caller: MC70 }) }).where(eq(projects.id, pid))
+  const stampRunCaller = async (runId: number) => {
+    const [r] = await db.select({ input: pipelineRuns.input }).from(pipelineRuns).where(eq(pipelineRuns.id, runId))
+    let obj: Record<string, unknown> = {}
+    try { const p: unknown = JSON.parse(r!.input); if (p && typeof p === 'object' && !Array.isArray(p)) obj = p as Record<string, unknown> } catch { obj = {} }
+    await db.update(pipelineRuns).set({ input: JSON.stringify({ ...obj, _caller: MC70 }) }).where(eq(pipelineRuns.id, runId))
+  }
   const errCode = async (res: Response): Promise<string> =>
     ((await res.json()) as { error?: { code?: string } }).error?.code ?? ''
 
@@ -313,9 +329,10 @@ async function runLifecycleBody(checker: Checker) {
 
   await t('L12 项目 purge 拦截在途台账（extracting/dispatching → 409，项目原样）', async () => {
     const pid = await freshProject('生命周期-purge拦截')
+    await stampProjectCaller(pid)
     await insertLedgerRow(pid, { rowType: 'entry', status: 'extracting' })
     await insertLedgerRow(pid, { rowType: 'consumption', status: 'dispatching' })
-    const res = await del(`/api/v1/projects/${pid}?purge=1`)
+    const res = await delC(`/api/v1/projects/${pid}?purge=1`)
     assert.equal(res.status, 409)
     assert.equal(await errCode(res), 'continuity_in_flight')
     const [p] = await db.select().from(projects).where(eq(projects.id, pid))
@@ -324,6 +341,7 @@ async function runLifecycleBody(checker: Checker) {
 
   await t('L13 项目 purge 成功路径同事务清零台账', async () => {
     const pid = await freshProject('生命周期-purge成功')
+    await stampProjectCaller(pid)
     const asset = await writeTextAsset(pid, { name: `${randomUUID()}.md`, purpose: 'script', content: '产物' })
     const version = await recordAssetTextVersion({ asset, content: '产物', source: 'generate' })
     const [run] = await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'm70-fixture-episode',
@@ -339,7 +357,7 @@ async function runLifecycleBody(checker: Checker) {
     await db.insert(usageRecords).values({ projectId: pid, kind: 'llm', quantity: 1, unit: 'tokens_in', unitPrice: 1, cost: 1, createdAt: 1 })
     await insertLedgerRow(pid, { rowType: 'entry', status: 'confirmed', unitId: 1 })
     await insertLedgerRow(pid, { rowType: 'consumption', status: 'unknown', unitId: 1 })
-    const res = await del(`/api/v1/projects/${pid}?purge=1`)
+    const res = await delC(`/api/v1/projects/${pid}?purge=1`)
     assert.equal(res.status, 200)
     // 计数辅助：以上表均含 id/projectId 列（运行期同构；类型侧以 records 形状收窄）。
     // pipeline_steps 无 project_id（仅 run_id），由本用例唯一 run 反查，避免向不存在列发 SQL。
@@ -469,7 +487,8 @@ async function runLifecycleBody(checker: Checker) {
     const ctx = await makeStepContext(f, approval)
     await db.update(pipelineRuns).set({ status: 'failed', updatedAt: Date.now() }).where(eq(pipelineRuns.id, ctx.run.id))
     const before = await countRecords(f.projectId)
-    const res = await del(`/api/v1/runs/${ctx.run.id}`)
+    await stampRunCaller(ctx.run.id)
+    const res = await delC(`/api/v1/runs/${ctx.run.id}`)
     assert.equal(res.status, 200)
     assert.equal((await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, ctx.run.id))).length, 0)
     const [row] = await db.select().from(records).where(eq(records.id, approval.contextId))

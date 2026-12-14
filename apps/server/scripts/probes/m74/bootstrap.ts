@@ -17,6 +17,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { isolatedEnv, localMigrationPaths, REPO_ROOT } from '../../probe-lib'
+import { M74_CALLER } from './helpers'
 
 // ── 隔离环境（必须先于任何 src 模块加载）────────────────────────────────────
 const env = isolatedEnv('m74')
@@ -198,7 +199,7 @@ export async function newRunFixture(projectId: number): Promise<number> {
   const now = Date.now()
   const [row] = await db
     .insert(pipelineRuns)
-    .values({ projectId, templateKey: 'mengbao-episode', input: JSON.stringify({ episode_number: 1 }), status: 'completed', createdAt: now, updatedAt: now })
+    .values({ projectId, templateKey: 'mengbao-episode', input: JSON.stringify({ episode_number: 1, _caller: M74_CALLER }), status: 'completed', createdAt: now, updatedAt: now })
     .returning()
   if (!row) throw new Error('运行记录创建失败')
   return row.id

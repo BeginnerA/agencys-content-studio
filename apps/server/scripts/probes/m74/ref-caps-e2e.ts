@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { eq } from 'drizzle-orm'
 import type { Checker } from '../../probe-lib'
-import type { StepContext } from '../../../src/pipeline/context'
+import { makeCreateTask, type StepContext } from '../../../src/pipeline/context'
 import { initDatabase, newImageAsset } from './bootstrap'
 import { test } from './helpers'
 
@@ -81,6 +81,7 @@ export async function runRefCaps(checker: Checker): Promise<void> {
     readText: readTextAsset,
     pathOf: async (id) => absPathOf((await db.select().from(assets).where(eq(assets.id, id)).limit(1))[0]!.relPath!),
     assetsOf: async (ids) => (ids.length ? await db.select().from(assets).where((await import('drizzle-orm')).inArray(assets.id, ids)) : []),
+    createTask: makeCreateTask(run!, step!),
   }
 
   const adapter = getImageAdapter(provider)

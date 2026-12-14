@@ -85,6 +85,8 @@ async function runRunBindingBody(checker: Checker) {
   }
   const post = async (app: import('hono').Hono, path: string, body: unknown) =>
     app.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const postH = async (app: import('hono').Hono, path: string, body: unknown, caller: string) =>
+    app.request(path, { method: 'POST', headers: { 'content-type': 'application/json', 'X-Caller-Id': caller }, body: JSON.stringify(body) })
 
   /** 确认前两集并分别冻结 mengbao / fixture 目标包（第三集）。冻结输入 = prepareRunInput 归一化结果，
    * 与 createRunRow 的 claim 侧 effectiveInput(norm) 哈希口径一致。 */
@@ -318,6 +320,43 @@ async function runRunBindingBody(checker: Checker) {
       const cross = await withContinuityIO(other.ef.io, () => post(app, `/api/v1/projects/${other.f.projectId}/runs`, {
         template_key: 'm70-fixture-episode', input: enabledRaw(approval, 'x'), continuity_approval: approval }))
       assert.equal(cross.status, 404)
+    } finally { guard.restore() }
+  })
+
+  await t('6.1 带戳创建承接：删除护栏归属戳不参与承接包哈希（manual 包 + 带戳 POST 建 run 正常放行）', async () => {
+    const { f, ef } = await setupStory()
+    const approval = await freezePack(f, ef, 'm70-fixture-episode', '第三集简报OQ')
+    const app = await mkApp()
+    const guard = patchStartRun()
+    try {
+      const res = await withContinuityIO(ef.io, () => postH(app, `/api/v1/projects/${f.projectId}/runs`, {
+        template_key: 'm70-fixture-episode', input: enabledRaw(approval, '第三集简报OQ'), continuity_approval: approval }, 'probe-m70-stamp'))
+      assert.equal(res.status, 202, `带戳创建承接应放行，实得 ${res.status} ${(await res.clone().json() as { error?: { message?: string } }).error?.message ?? ''}`)
+      const body = await res.json() as { run: { id: number } }
+      const [fresh] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, body.run.id))
+      assert.equal(JSON.parse(fresh!.input)['_caller'], 'probe-m70-stamp', 'run.input 确实带归属戳（否则本断言空转）')
+      assert.equal((await contextRow(approval.contextId)).runId, body.run.id,
+        '台账认领成功：归属戳被承接哈希剥除，未误报 continuity_context_changed')
+    } finally { guard.restore() }
+  })
+
+  await t('6.1 无戳承接 × 带戳请求：既有无戳 bound run 幂等复用收敛，不被哈希拒绝', async () => {
+    const { f, ef } = await setupStory()
+    const approval = await freezePack(f, ef, 'm70-fixture-episode', '第三集简报OR')
+    const app = await mkApp()
+    const guard = patchStartRun()
+    try {
+      const first = await withContinuityIO(ef.io, () => post(app, `/api/v1/projects/${f.projectId}/runs`, {
+        template_key: 'm70-fixture-episode', input: enabledRaw(approval, '第三集简报OR'), continuity_approval: approval }))
+      assert.equal(first.status, 202)
+      const firstBody = await first.json() as { run: { id: number } }
+      const [row0] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, firstBody.run.id))
+      assert.equal(JSON.parse(row0!.input)['_caller'], undefined, '首承接 run 行确为无戳形态')
+      // 同一承接包再携 X-Caller-Id 出示：归属戳不进哈希 → 收敛到同 run 幂等复用，而非 409
+      const again = await withContinuityIO(ef.io, () => postH(app, `/api/v1/projects/${f.projectId}/runs`, {
+        template_key: 'm70-fixture-episode', input: enabledRaw(approval, '第三集简报OR'), continuity_approval: approval }, 'probe-m70-stamp'))
+      assert.equal(again.status, 202, `带戳请求消费无戳承接应幂等复用，实得 ${again.status} ${(await again.clone().json() as { error?: { message?: string } }).error?.message ?? ''}`)
+      assert.equal((await again.json() as { run: { id: number } }).run.id, firstBody.run.id)
     } finally { guard.restore() }
   })
 

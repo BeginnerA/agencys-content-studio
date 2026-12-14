@@ -244,6 +244,7 @@ export async function probeRecoveryClient({ check }: Checker): Promise<void> {
   const { runApi } = await import('../../../../web/src/lib/api/runs')
   const { creationChatApi } = await import('../../../../web/src/lib/api/creation-chat')
   const confirm = await import('../../../../web/src/lib/confirm')
+  const deleteOwnership = await import('../../../../web/src/lib/delete-ownership')
   const { useEasyCreate } = await import('../../../../web/src/views/easy-create/use-creation-chat')
   const { ApiError } = await import('../../../../web/src/lib/api/core')
   type Detail = import('../../../../web/src/lib/types/creation-chat').CreationDetail
@@ -360,9 +361,11 @@ export async function probeRecoveryClient({ check }: Checker): Promise<void> {
     const exports: { default?: { setup: (props: unknown, ctx: unknown) => any } } = {}
     new Function('require', 'exports', js)((id: string) => {
       if (id === 'vue') return vue
+      if (id === 'vue-router') return { useRouter: () => ({ push: () => Promise.resolve() }) }
       if (id.endsWith('/Icon.vue')) return { default: {} }
       if (id.endsWith('/format')) return format
       if (id.endsWith('/confirm')) return confirm
+      if (id.endsWith('/idea-prefill')) return { setIdeaPrefill: () => {} }
       throw new Error(`SFC 意外依赖：${id}`)
     }, exports)
     const scope = vue.effectScope()
@@ -437,6 +440,8 @@ export async function probeRecoveryClient({ check }: Checker): Promise<void> {
         if (id.endsWith('.vue')) return { default: {} }
         if (id.endsWith('/api')) return { runApi }
         if (id.endsWith('/confirm')) return confirm
+        // 删除归属二段确认（run 详情页真实依赖；其内部 confirm 与本探针同一实例，弹窗状态可对账）
+        if (id.endsWith('/delete-ownership')) return deleteOwnership
         if (id.endsWith('/format')) return format
         if (id.endsWith('/socket')) return { useStudio: () => ({ join: () => {}, leave: () => {}, on: () => {}, dispose: () => {} }) }
         if (id === './use-canvas-edit') return { useCanvasEdit: () => ({ editMode: vue.ref(false), dirty: vue.ref(false), overriddenCount: vue.ref(0) }) }
