@@ -7,6 +7,8 @@
     "dev": "node --use-env-proxy --watch --env-file-if-exists=../../.env --import tsx src/index.ts",
     "start": "node --use-env-proxy --env-file-if-exists=../../.env --import tsx src/index.ts",
     "typecheck": "tsc --noEmit",
+    "format:check": "tsx scripts/check-format-ratchet.ts",
+    "format": "tsx scripts/check-format-ratchet.ts --write",
     "db:generate": "drizzle-kit generate",
     "db:push": "drizzle-kit push",
     "db:adopt": "tsx scripts/adopt-legacy-migrations.ts",
