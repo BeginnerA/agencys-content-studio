@@ -57,7 +57,7 @@ async function seedAudioConfig(): Promise<void> {
   const now = Date.now()
   await db.delete(apiConfigs)
   await db.insert(apiConfigs).values({
-    name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'probe-tts',
+    name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'tts-1',
     apiKeyRef: 'env:PROBE_M48_KEY', baseUrl: AUDIO_BASE, extra: '{}', pricing: '{}',
     isActive: 1, isDefault: 1, priority: 0, createdAt: now, updatedAt: now,
   } as never)

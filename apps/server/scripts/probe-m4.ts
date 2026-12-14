@@ -150,7 +150,7 @@ async function main(): Promise<void> {
       llm: { 'deepseek-chat': { tokens_in: 1, tokens_out: 2 } },
       image: { 'volcengine_image:doubao-seedream': { image: 0.2 }, probe_provider: { image: 0.3 } },
       video: { 'aliyun_wan:*': { second: 0.6 } },
-      tts: { 'siliconflow_audio:*': { char: 0.05 } },
+      tts: { 'openai_audio:*': { char: 0.05 } },
     }
     check(unitBase('tokens_in') === 1_000_000 && unitBase('char') === 1_000 && unitBase('image') === 1, 'unitBase 基数（tokens=1e6 / char=1e3 / image=1）')
     check(priceOf(pricing, 'image', 'volcengine_image', 'doubao-seedream', 'image') === 0.2, '一级 {provider}:{model} 命中（0.2）')

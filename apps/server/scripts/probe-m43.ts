@@ -39,9 +39,9 @@ function makePlan(mode: 'dynamic' | 'slideshow') {
 }
 
 const ALIYUN = { providerKey: 'aliyun_bailian_video', model: 'Wan3.0-I2V' }
-/** siliconflow 无自动背书：显式 creationCapabilities（单档 720p），测「声明即固定档」 */
-const SILICON = {
-  providerKey: 'siliconflow_video', model: 'Wan2.2-I2V-A14B',
+/** 无自动背书表的在册协议线（ComfyUI 产出由工作流决定，档位须显式声明）：单档 720p，测「声明即固定档」 */
+const UNBACKED = {
+  providerKey: 'comfyui_video', model: 'Wan2.2-I2V-A14B',
   extra: { creationCapabilities: { model: 'Wan2.2-I2V-A14B', verified: true, modes: ['i2v', 't2v'], durations: [10], aspectRatios: ['9:16', '16:9', '1:1'], resolution: '720p' } },
 }
 
@@ -184,8 +184,8 @@ async function main(): Promise<void> {
       const strictRes = await app.request(`/api/v1/creation-sessions/${d3.sessionId}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planRevision: s3b.planRevision, planHash: s3b.planHash, idempotencyKey: 'm43q-strict', acceptUnpriced: false, hacker: 1 }) })
       check(strictRes.status === 422 && String((await strictRes.json() as { error?: { code?: string } }).error?.code) === 'invalid_request', '确认请求 .strict() 拒未知键（路由级 422，两端契约对齐）')
 
-      // —— 声明式单档：换 SILICON 种子后新建会话（重播种改了 audio/image 行，旧会话必现 configuration_changed，故哈希链须自洽）——
-      await seedEndpoints(SILICON)
+      // —— 声明式单档：换无背书种子后新建会话（重播种改了 audio/image 行，旧会话必现 configuration_changed，故哈希链须自洽）——
+      await seedEndpoints(UNBACKED)
       const fixed = await makeReadySession('dynamic')
       check(JSON.stringify(fixed.pf.resolutionOptions?.choices) === '["720p"]', '实例显式声明即固定档位：只透出声明档（不放开真源全档）')
       const fixedS = await sessRow(fixed.sessionId)

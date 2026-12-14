@@ -79,10 +79,10 @@ async function main(): Promise<void> {
     const price = (u: string): string => (over.unpriced ?? []).length ? JSON.stringify({}) : JSON.stringify({ [u]: 0.1 })
     const insert = (v: Record<string, unknown>): Promise<unknown> => db.insert(apiConfigs).values({ name: String(v.name), providerKey: v.providerKey, serviceType: v.serviceType, apiKeyRef: 'env:PROBE_M30_KEY', baseUrl: 'http://localhost:0/offline', model: v.model, extra: JSON.stringify(v.extra ?? {}), pricing: v.pricing ?? '{}', isActive: v.isActive ?? 1, isDefault: 1, priority: 0, createdAt: t, updatedAt: t } as never)
     await insert({ name: 'llm', providerKey: 'deepseek_llm', serviceType: 'llm', model: 'probe-llm', pricing: '{"tokens_in":2,"tokens_out":8}' })
-    await insert({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'probe-tts', extra: { voice: over.voice ?? 'probe-voice' }, pricing: price('char') })
+    await insert({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'tts-1', extra: { voice: over.voice ?? 'probe-voice' }, pricing: price('char') })
     await insert({ name: 'image', providerKey: 'openai_image', serviceType: 'image', model: 'probe-img', pricing: price('image') })
     await insert({
-      name: 'video', providerKey: over.videoProvider ?? 'siliconflow_video', serviceType: 'video', isActive: over.videoActive ?? 1,
+      name: 'video', providerKey: over.videoProvider ?? 'aliyun_bailian_video', serviceType: 'video', isActive: over.videoActive ?? 1,
       model: over.videoModel ?? 'Wan2.2-I2V-A14B',
       extra: over.videoCaps === null ? {} : { creationCapabilities: over.videoCaps ?? { model: over.videoModel ?? 'Wan2.2-I2V-A14B', verified: true, modes: ['i2v', 't2v'], durations: over.durations ?? [10], aspectRatios: over.aspectRatios ?? ['9:16', '16:9', '1:1'], resolution: '720p' } },
       pricing: price('second'),
@@ -99,6 +99,9 @@ async function main(): Promise<void> {
     const projectId = await mkProject(`probe-m30-${mode}-${Date.now()}`)
     const plan = creationPlanSchema.parse(makePlan(mode))
     const pf = await preflightPlan(projectId, plan)
+    // 预检未 ready 即止：无 execution 就没有 planHash，带着 null 哈希建会话只会在后续确认处炸 ZodError，
+    // 把真正的预检缺口（首个 issue 码）掩成解析崩溃——就地抛出，失败面直接指向预检结论本身。
+    if (!pf.ready) throw new Error(`预检未 ready（${pf.issues[0]?.code ?? 'unknown'}）：${pf.issues[0]?.message?.slice(0, 120) ?? ''}`)
     const t = Date.now()
     const key = `ready${mode}${t}`
     const [s] = await db.insert(creationSessions).values({ projectId, requestKey: key, status: pf.ready ? 'ready' : 'draft', plan: JSON.stringify(plan), planRevision: 1, planHash: pf.execution ? hashJson({ plan, execution: pf.execution }) : null, preflight: JSON.stringify(pf), runHistory: '[]', createdAt: t, updatedAt: t }).returning()
@@ -180,10 +183,10 @@ async function main(): Promise<void> {
       check(hashJson(creationPlanSchema.parse(makePlan('dynamic'))) === hashJson(creationPlanSchema.parse(makePlan('dynamic'))), '方案序列化稳定（同一方案哈希可复现）')
 
       await seedEndpoints({ videoActive: 0 }); check(await issue(dynPid, 'dynamic') === 'missing_video', '禁用视频实例 → 动态预检缺端点 missing_video')
-      await seedEndpoints({ videoCaps: null }); check(await issue(dynPid, 'dynamic') === 'capabilities_unverified', '未声明核实能力 → capabilities_unverified（不按模型名猜测）')
+      await seedEndpoints({ videoProvider: 'comfyui_video', videoCaps: null }); check(await issue(dynPid, 'dynamic') === 'capabilities_unverified', '无平台背书档位且无显式声明 → capabilities_unverified（不按模型名猜测）')
       await seedEndpoints({ aspectRatios: ['16:9'] }); check(await issue(dynPid, 'dynamic') === 'aspect_unsupported', '核实能力不含本画幅 → aspect_unsupported')
-      await seedEndpoints({ videoProvider: 'pollinations_video', videoModel: 'probe-v', videoCaps: { model: 'probe-v', verified: true, modes: ['i2v'], durations: [10], aspectRatios: ['9:16'], resolution: '720p' } }); check(await issue(dynPid, 'dynamic') === 'first_frame_unsupported', '适配器不支持首帧且未声明文生视频 → first_frame_unsupported')
-      await seedEndpoints({ durations: [5, 10] }); check(await issue(dynPid, 'dynamic') === 'duration_unsupported', 'siliconflow 声明多档时长（不下发 duration）→ duration_unsupported')
+      await seedEndpoints({ videoProvider: 'openai_video', videoModel: 'probe-v', videoCaps: { model: 'probe-v', verified: true, modes: ['i2v'], durations: [10], aspectRatios: ['9:16'], resolution: '720p' } }); check(await issue(dynPid, 'dynamic') === 'first_frame_unsupported', '无首帧通道的协议线声明仅 i2v 且无文生 → first_frame_unsupported')
+      await seedEndpoints({ videoProvider: 'minimax_video', videoModel: 'MiniMax-H3', videoCaps: { model: 'MiniMax-H3', verified: true, modes: ['i2v', 't2v'], durations: [20], aspectRatios: ['9:16'], resolution: '720p' } }); check(await issue(dynPid, 'dynamic') === 'duration_unsupported', '声明时长档越出背书表（H3 为 4–15 秒）→ duration_unsupported（预估与真实请求同档）')
       await seedEndpoints({ voice: 'clone:77' }); check(await issue(dynPid, 'dynamic') === 'missing_voice', '语音实例使用克隆音色 → 轻松创作拒绝 missing_voice')
       // voice 未配置已不再 missing_voice（Tier A 真源默认兜底）；断言改验默认生效
       await seedEndpoints({ voice: '' })

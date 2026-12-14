@@ -293,7 +293,7 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     await insertCfg({ name: 'llm', providerKey: 'deepseek_llm', serviceType: 'llm', model: 'probe-llm' })
     await insertCfg({ name: 'video', providerKey: 'volcengine_video', serviceType: 'video', model: 'doubao-seedance-2-0-260128', pricing: { second: 0.1 } })
     await insertCfg({ name: 'image', providerKey: 'openai_image', serviceType: 'image', model: 'probe-img', pricing: { image: 0.1 } })
-    await insertCfg({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'probe-tts', pricing: { char: 0.01 } })
+    await insertCfg({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'tts-1', pricing: { char: 0.01 } })
     const [project] = await db.insert(projects).values({ name: 'M47 预检', createdAt: now, updatedAt: now }).returning()
     const plan = creationPlanSchema.parse(dialogueFixture())
     await noNetwork(async () => {
@@ -351,7 +351,7 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     await insertCfg({ name: 'llm', providerKey: 'deepseek_llm', serviceType: 'llm', model: 'probe-llm' })
     await insertCfg({ name: 'video', providerKey: 'volcengine_video', serviceType: 'video', model: 'doubao-seedance-2-0-260128', pricing: { second: 0.1 } })
     await insertCfg({ name: 'image', providerKey: 'openai_image', serviceType: 'image', model: 'probe-img', pricing: { image: 0.1 } })
-    await insertCfg({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'probe-tts', pricing: { char: 0.01 } })
+    await insertCfg({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'tts-1', pricing: { char: 0.01 } })
     await insertCfg({ name: 'asr', providerKey: 'openai_audio', serviceType: 'audio', model: 'tts-1', extra: { asr_model: 'whisper-1', asr_protocol: 'openai_verbose_json' }, pricing: { asr: { model: 'whisper-1', second: 0.02 } } })
     const plan = creationPlanSchema.parse(dialogueFixture())
     const templateHash = hashJson(loadTemplate('easy-dialogue'))
