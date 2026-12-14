@@ -311,12 +311,15 @@ const main = async (): Promise<void> => {
       check(sameRouteFace(single, scanRouteSources([{ file: routeFile, src: bq.src }])), `真实路由文件反引号副本的声明集逐项相同（${single.declared.size} 条 method+path，含归还原文件）`)
     }
     {
-      const flipped = sources.map((s) => ({
-        file: s.file,
-        src: flipStringQuotes(s.src, '"').src,
-      }))
-      const diff = hitDiff(hit, scanProbeRequestSources(flipped, face.declared))
-      check(diff.length === 0, `全部探针源码双引号副本的覆盖集逐项相同（${hit.size} 条被引用端点；差异 ${diff.length}：${diff.slice(0, 3).join(' / ') || '无'}）`)
+      for (const quote of ['"', '`'] as const) {
+        const converted = sources.map((s) => ({ file: s.file, res: flipStringQuotes(s.src, quote) }))
+        const flipped = converted.map(({ file, res }) => ({ file, src: res.src }))
+        const totalFlipped = converted.reduce((n, { res }) => n + res.flipped, 0)
+        const label = quote === '"' ? '双引号' : '反引号'
+        const diff = hitDiff(hit, scanProbeRequestSources(flipped, face.declared))
+        check(totalFlipped > 0, `全部探针源码${label}副本夹具确实发生翻面（${totalFlipped} 条字符串）`)
+        check(diff.length === 0, `全部探针源码${label}副本的覆盖集逐项相同（${hit.size} 条被引用端点；差异 ${diff.length}：${diff.slice(0, 3).join(' / ') || '无'}）`)
+      }
     }
 
     log.info(`端点台账：声明 ${face.declared.size} / 已覆盖 ${covered.length} / 余量 ${gap.length}（读 ${gapGet.length}、写 ${gapWrite.length}）`)

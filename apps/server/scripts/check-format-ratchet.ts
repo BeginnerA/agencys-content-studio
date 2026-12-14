@@ -12,11 +12,13 @@
  *     要防的风险（事故是单引号被格式化成双引号），因此不引入行重排。
  *   - 不在基线里的脚本必须通过格式检查：本轮改过的 9 枚脚本已收敛、永久受检，
  *     之后新增或改动的脚本同样落在受检面内；
- *   - format-baseline.json 是尚未收敛的存量文件显式清单，只许删行（收敛后移除，并同步下调
- *     max），不许新增行；清单长度超过 max 即判红，所以悄悄新增只能靠同一处调大 max，审阅可见；
+ *   - format-baseline.json 是尚未收敛的存量文件显式清单，只许删行；豁免资格由 git 溯源决定：
+ *     每条必须命中 `git ls-files`（已被版本库跟踪）。未跟踪的新文件进清单直接判红，必须当场
+ *     格式化，不能靠同处可编辑的 max 把「新漂移」洗成「存量」；豁免面大小从已跟踪集合派生；
  *   - 基线条目一旦通过检查即判红（提醒删行），陈旧条目（文件已删/改名）同样判红，
  *     不存在把已收敛文件继续留在基线的空间。
  */
+import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, relative } from 'node:path'
@@ -38,8 +40,19 @@ interface PrettierLike {
 
 interface Baseline {
   note?: string
-  max?: unknown
   files?: unknown
+}
+
+/** 版本库已跟踪脚本集合（相对仓库根、正斜杠）；git 不可用时返回 null，由调用方判红而不是静默跳过 */
+function trackedScripts(): Set<string> | null {
+  const r = spawnSync('git', ['-C', REPO_ROOT, 'ls-files', '-z', '--', 'apps/server/scripts'], { encoding: 'utf8' })
+  if (r.error || r.status !== 0) return null
+  return new Set(
+    r.stdout
+      .split('\0')
+      .filter(Boolean)
+      .map((p) => p.replace(/\\/g, '/')),
+  )
 }
 
 function listScripts(dir: string, out: string[] = []): string[] {
@@ -87,15 +100,21 @@ async function main(): Promise<void> {
   if (!Array.isArray(listed) || listed.some((f) => typeof f !== 'string')) {
     return fail('format-baseline.json 的 files 必须是字符串数组')
   }
-  if (typeof baseline.max !== 'number' || !Number.isInteger(baseline.max) || baseline.max < 0) {
-    return fail('format-baseline.json 缺少整数 max（基线长度的上限）')
-  }
-  if (listed.length > baseline.max) {
-    return fail(`基线只许递减：现有 ${listed.length} 条，超过记录上限 ${baseline.max}；新增行会把新漂移藏进基线`)
-  }
   if (new Set(listed).size !== listed.length) return fail('基线存在重复条目')
-
-  const baselineSet = new Set(listed as string[])
+  const tracked = trackedScripts()
+  if (!tracked) {
+    return fail('无法用 git ls-files 校验基线溯源（基线豁免要求每条都已被版本库跟踪）')
+  }
+  const untrackedListed = (listed as string[]).filter((f) => !tracked.has(f))
+  for (const f of untrackedListed) {
+    fail(`基线条目未被 git 跟踪，不能豁免：${f} → 新文件必须当场格式化（pnpm --filter @acs/server format），不得靠基线藏新漂移`)
+  }
+  // 豁免面 = 清单 ∩ git 已跟踪集合；清单里的未跟踪条目既判红也不获豁免
+  const trackedBaseline = (listed as string[]).filter((f) => tracked.has(f))
+  if (trackedBaseline.length !== listed.length) {
+    fail(`基线豁免面由已跟踪集合派生：已跟踪 ${trackedBaseline.length} 条 / 清单 ${listed.length} 条`)
+  }
+  const baselineSet = new Set(trackedBaseline)
   const onDisk = new Set(files.map(toRel))
   for (const f of listed as string[]) {
     if (!onDisk.has(f)) fail(`基线条目已不存在（删除或改名）：${f} → 请从基线移除该行`)
@@ -126,15 +145,15 @@ async function main(): Promise<void> {
     fail(`未通过格式检查且不在基线：${f} → 用 pnpm --filter @acs/server format 修正`)
   }
   for (const f of converged) {
-    fail(`基线条目已收敛（现在能通过检查）：${f} → 从基线移除该行并下调 max，只降不升`)
+    fail(`基线条目已收敛（现在能通过检查）：${f} → 从基线移除该行（只降不升）`)
   }
 
   console.log(`格式配置：${toRel(CONFIG_FILE)} + printWidth=${PRINT_WIDTH}（由本脚本传入，无需调用方记 --config）`)
-  console.log(`服务端脚本：${files.length} 份 · 通过 ${passed} · 存量基线放行 ${skipped} · 基线 ${listed.length}/${baseline.max}${rewritten ? ` · 已改写 ${rewritten}` : ''}`)
+  console.log(`服务端脚本：${files.length} 份 · 通过 ${passed} · 存量基线放行 ${skipped} · 基线 ${trackedBaseline.length} 条（已跟踪）/ ${listed.length} 条${rewritten ? ` · 已改写 ${rewritten}` : ''}`)
   if (process.exitCode) {
     console.log('❌ 服务端脚本格式棘轮判红')
   } else {
-    console.log('✅ 服务端脚本格式棘轮通过（受检面 = 全部脚本 − 显式存量基线）')
+    console.log('✅ 服务端脚本格式棘轮通过（受检面 = 全部脚本 − 经 git 跟踪的显式存量基线）')
   }
 }
 
