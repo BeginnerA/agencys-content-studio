@@ -29,6 +29,43 @@ function listedKeys(text: string): string[] {
   return [...text.matchAll(new RegExp(String.raw`export const [A-Z_]+\s*=\s*${quotedSource('_[A-Za-z0-9_]+')}`, 'g'))].map((m) => m[1]!)
 }
 
+/** 联合类型（export type X = 'a' | 'b'）的字符串成员（引号种类无关） */
+function unionMembers(text: string, typeName: string): string[] {
+  const line = new RegExp(String.raw`export type ${typeName}\s*=\s*([^\n]+)`).exec(text)
+  if (!line) return []
+  return [...line[1]!.matchAll(new RegExp(quotedSource('[A-Za-z_][A-Za-z0-9_]*'), 'g'))].map((m) => m[1]!)
+}
+
+/** web 侧 DECISION_LABEL 表：决策键 → 中文标签 */
+function decisionLabels(text: string): Map<string, string> {
+  const block = /const DECISION_LABEL[^=]*=\s*\{([\s\S]*?)\n\}/.exec(text)?.[1] ?? ''
+  const out = new Map<string, string>()
+  for (const m of block.matchAll(new RegExp(String.raw`([A-Za-z_][A-Za-z0-9_]*)\s*:\s*${quotedSource()}`, 'g'))) out.set(m[1]!, m[2]!)
+  return out
+}
+
+/** 决策枚举跨包对账：两侧联合类型集合一致，服务端每项都有 web 中文标签，且无孤立标签/原词回显 */
+function autoHealDecisionIssues(serverText: string, webText: string): string[] {
+  const issues: string[] = []
+  const serverDecisions = unionMembers(serverText, 'AutoHealDecision')
+  const webDecisions = unionMembers(webText, 'AutoHealDecision')
+  if (!serverDecisions.length) issues.push('服务端 AutoHealDecision 联合类型解析为空')
+  if (!webDecisions.length) issues.push('web AutoHealDecision 联合类型解析为空')
+  const missingUnion = serverDecisions.filter((d) => !webDecisions.includes(d))
+  const orphanUnion = webDecisions.filter((d) => !serverDecisions.includes(d))
+  if (missingUnion.length) issues.push(`web 联合类型缺少：${missingUnion.join('、')}`)
+  if (orphanUnion.length) issues.push(`web 联合类型孤立项：${orphanUnion.join('、')}`)
+  const labels = decisionLabels(webText)
+  if (!labels.size) issues.push('web DECISION_LABEL 表解析为空')
+  const missingLabels = serverDecisions.filter((d) => !labels.get(d))
+  const orphanLabels = [...labels.keys()].filter((k) => !serverDecisions.includes(k))
+  if (missingLabels.length) issues.push(`服务端决策缺少 web 标签：${missingLabels.join('、')}`)
+  if (orphanLabels.length) issues.push(`web 标签孤立项：${orphanLabels.join('、')}`)
+  const rawLabels = serverDecisions.filter((d) => labels.get(d) === d)
+  if (rawLabels.length) issues.push(`web 标签直接回显原词：${rawLabels.join('、')}`)
+  return issues
+}
+
 /** 执行参数类的 `_` 键：参与执行语义与哈希，故意不在排除清单里。 */
 const EXECUTION_INPUT_KEYS = new Map([
   ['_params', '参数热调：动作执行期读取，变更即执行语义变化'],
@@ -81,7 +118,7 @@ function main(): void {
   const flippedSq = flipStringQuotes(registryText, '"')
   const flippedBq = flipStringQuotes(registryText, '`')
   const sameList = (a: string[], b: string[]): boolean => a.length === b.length && a.every((k, i) => k === b[i])
-  check(flippedSq.flipped > 0 && sameList(listedKeys(flippedSq.src), listed) && sameList(listedKeys(flippedBq.src), listed), `登记表引号翻面后键提取逐项相同（${listed.length} 键，双引号翻 ${flippedSq.flipped} 条 / 反引号翻 ${flippedBq.flipped} 条）`)
+  check(flippedSq.flipped > 0 && flippedBq.flipped > 0 && sameList(listedKeys(flippedSq.src), listed) && sameList(listedKeys(flippedBq.src), listed), `登记表引号翻面后键提取逐项相同（${listed.length} 键，双引号翻 ${flippedSq.flipped} 条 / 反引号翻 ${flippedBq.flipped} 条）`)
 
   const targetsText = readFileSync(TARGETS, 'utf8')
   const start = targetsText.indexOf('export function effectiveInput')
@@ -123,8 +160,10 @@ function main(): void {
 
   // ---- 跨包对账：web 读写的内部键必须与服务端字面量逐一相等 ----
   // 两包各持一份字面量（服务端写入、web 读取留痕/开关），改名只改一侧会静默断链，故在此钉住。
-  const serverKeys = new Map([...exportedStringKeys(registryText), ...exportedStringKeys(readFileSync(AUTO_HEAL_SERVICE, 'utf8'))])
-  const webKeys = exportedStringKeys(readFileSync(WEB_AUTO_HEAL, 'utf8'))
+  const autoHealText = readFileSync(AUTO_HEAL_SERVICE, 'utf8')
+  const webAutoHealText = readFileSync(WEB_AUTO_HEAL, 'utf8')
+  const serverKeys = new Map([...exportedStringKeys(registryText), ...exportedStringKeys(autoHealText)])
+  const webKeys = exportedStringKeys(webAutoHealText)
   check(webKeys.size > 0, `web 侧内部键表非空（实际 ${JSON.stringify([...webKeys])}）`)
   for (const name of ['AUTO_HEAL_LOG_KEY', 'AUTO_HEAL_SETTING_KEY'] as const) {
     const server = serverKeys.get(name)
@@ -133,6 +172,13 @@ function main(): void {
   }
   const orphanWebKeys = [...webKeys.entries()].filter(([, value]) => ![...serverKeys.values()].includes(value))
   check(orphanWebKeys.length === 0, `web 内部键均有服务端同名取值对应（孤立：${orphanWebKeys.map(([name]) => name).join('、') || '无'}）`)
+  const settingsKeys = exportedStringKeys(readFileSync(join(SERVER_SRC, 'services', 'project-settings.ts'), 'utf8'))
+  check(!!settingsKeys.get('AUTO_HEAL_SETTING_KEY') && settingsKeys.get('AUTO_HEAL_SETTING_KEY') === serverKeys.get('AUTO_HEAL_SETTING_KEY'), `项目设置校验白名单的失败自愈开关键与服务端真源相等（settings ${settingsKeys.get('AUTO_HEAL_SETTING_KEY') ?? '无'} / 服务端 ${serverKeys.get('AUTO_HEAL_SETTING_KEY') ?? '无'}）`)
+  const decisionIssues = autoHealDecisionIssues(autoHealText, webAutoHealText)
+  check(decisionIssues.length === 0, `跨包决策枚举与中文标签逐项对账（问题：${decisionIssues.join('；') || '无'}）`)
+  const brokenWeb = webAutoHealText.replace(/^\s*dispatch:\s*[^\n]*\n/m, '')
+  const brokenIssues = autoHealDecisionIssues(autoHealText, brokenWeb)
+  check(brokenWeb !== webAutoHealText && brokenIssues.some((issue) => issue.includes('dispatch')), `负例：删掉 dispatch 标签后对账判红（${brokenIssues.join('；') || '未判红'}）`)
 
   console.log(`\n合计：passed=${passed} failed=${failed}`)
   console.log(`排除清单：${listed.join('、')}；执行参数白名单：${[...EXECUTION_INPUT_KEYS.keys()].join('、')}；步骤输入键：${[...STEP_INPUT_ONLY_KEYS.keys()].join('、')}`)

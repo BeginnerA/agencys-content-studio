@@ -6,7 +6,7 @@
 export const AUTO_HEAL_SETTING_KEY = '_auto_heal'
 export const AUTO_HEAL_LOG_KEY = '_autoHeal'
 
-export type AutoHealDecision = 'retry' | 'skip' | 'result' | 'stop'
+export type AutoHealDecision = 'dispatch' | 'retry' | 'skip' | 'result' | 'stop'
 
 export interface AutoHealEntry {
   at: number
@@ -39,6 +39,7 @@ export function readAutoHealLog(
 }
 
 const DECISION_LABEL: Record<AutoHealDecision, string> = {
+  dispatch: '已登记待重投',
   retry: '自动重投一次',
   result: '重投后完成',
   stop: '已停止，不再重投',
