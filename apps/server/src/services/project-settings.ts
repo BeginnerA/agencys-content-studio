@@ -7,7 +7,7 @@
  * （Tier A 纪律：不取消校验，只在写入前挡），并**保持既有 run-params RULES 白名单同源**。
  *
  * 边界（保守治理，遵「不猜测」）：
- * - 仅治理 **明确会引发运行时错** 的字段（对齐 run-params 已登记的 4 组白名单）。
+ * - 仅治理 **明确会引发运行时错** 的字段（对齐 run-params 已登记的 4 组白名单，另含顶层失败自愈布尔开关）。
  * - **未登记字段一律放行**（如 `video.fps` / `video.duration_per_shot` / `video.subtitle_style` /
  *   `video.aspect_ratio`，`image.size` 走适配器兜底）——避免破坏既有项目。
  * - 兼容 ffmpeg-merge 的 WxH 语义（`video.resolution` 允许 `480p` **或** `1080x1920` 两种格式），
@@ -58,6 +58,12 @@ const resolutionField = (label: string): FieldValidator => (v) => {
   return `${label} 需为 480p/720p/1080p 或 832x1248 类 WxH（收到 ${JSON.stringify(v)}）`
 }
 
+/** 布尔开关字段：未设置（undefined/null）放行，其余必须是严格布尔值 */
+const boolField = (label: string): FieldValidator => (v) => {
+  if (v === undefined || v === null) return null
+  return typeof v === 'boolean' ? null : `${label} 需为布尔值（true/false）`
+}
+
 /** 图片尺寸：WxH（与 run-params.image.size 同规则） */
 const imageSizeField = (label: string): FieldValidator => (v) => {
   if (v === undefined || v === null) return null
@@ -96,6 +102,14 @@ const VALIDATORS: Record<'video' | 'image' | 'audio' | 'llm', Record<string, Fie
 
 const GROUPS = Object.keys(VALIDATORS) as Array<keyof typeof VALIDATORS>
 
+/** 项目级失败自愈开关键；与 run-autoheal.ts / web auto-heal.ts 的 AUTO_HEAL_SETTING_KEY 同值（探针跨包对账） */
+export const AUTO_HEAL_SETTING_KEY = '_auto_heal'
+
+/** 顶层内部开关白名单：与分组字段共用 validateProjectSettings 闸门，不再有「未登记键放行」的缝隙 */
+const TOP_LEVEL_VALIDATORS: Record<string, FieldValidator> = {
+  [AUTO_HEAL_SETTING_KEY]: boolField('settings._auto_heal'),
+}
+
 /**
  * 校验项目 settings 对象。返回 errors 列表（空 = 合法）。
  * - 非对象 / 数组 / null → 报错
@@ -124,6 +138,10 @@ export function validateProjectSettings(raw: unknown): string[] {
       const err = rule(v)
       if (err) errors.push(err)
     }
+  }
+  for (const [key, rule] of Object.entries(TOP_LEVEL_VALIDATORS)) {
+    const err = rule(obj[key])
+    if (err) errors.push(err)
   }
   return errors
 }

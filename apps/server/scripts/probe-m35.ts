@@ -194,6 +194,11 @@ async function main(): Promise<void> {
       check(validateProjectSettings(['arr']).length === 1, 'settings 数组 → 报错')
       // 空值放行
       check(validateProjectSettings(undefined).length === 0 && validateProjectSettings(null).length === 0, 'undefined/null → 无 errors（路由层再决定是否入库）')
+      // 顶层失败自愈开关：只接受布尔；非布尔必须报错（不能以「未登记键」名义放行）
+      check(validateProjectSettings({ _auto_heal: true }).length === 0 && validateProjectSettings({ _auto_heal: false }).length === 0, 'settings._auto_heal 布尔值放行')
+      const rHealBad = validateProjectSettings({ _auto_heal: 'true' })
+      check(rHealBad.length === 1 && rHealBad[0]!.includes('settings._auto_heal'), '_auto_heal 非布尔（字符串）→ 单条 error 点名 settings._auto_heal')
+      check(validateProjectSettings({ _auto_heal: 1 }).length === 1 && validateProjectSettings({ _auto_heal: null }).length === 0, '_auto_heal 数字拒绝、null 视为未设置放行')
 
       // 端点闸门：POST /projects 非法 settings → 400 bad_settings；合法 → 201/200；未登记字段 → 放行
       await clearAll()
@@ -216,6 +221,18 @@ async function main(): Promise<void> {
       // PATCH 同口径闸门
       const badPatch = await jpatch(`/api/v1/projects/${okPid}`, { settings: { llm: { temperature: 'hot' } } })
       check(badPatch.status === 400 && badPatch.body?.error?.code === 'bad_settings', 'PATCH /projects/:id 非法 settings → 400 bad_settings（同 POST 口径）')
+      const badHealCreate = await jpost('/api/v1/projects', {
+        name: 'g9-bad-heal',
+        genre: 'drama_short',
+        brief: '',
+        settings: { _auto_heal: 'yes' },
+      })
+      check(badHealCreate.status === 400 && badHealCreate.body?.error?.code === 'bad_settings', 'POST /projects `_auto_heal` 非布尔 → 400 bad_settings')
+      const badHealPatch = await jpatch(`/api/v1/projects/${okPid}`, { settings: { _auto_heal: 1 } })
+      check(badHealPatch.status === 400 && badHealPatch.body?.error?.code === 'bad_settings', 'PATCH /projects/:id `_auto_heal` 非布尔 → 400 bad_settings')
+      const okHealPatch = await jpatch(`/api/v1/projects/${okPid}`, { settings: { _auto_heal: true } })
+      const patchedHealSettings = typeof okHealPatch.body?.project?.settings === 'string' ? JSON.parse(okHealPatch.body.project.settings) : okHealPatch.body?.project?.settings
+      check(okHealPatch.status === 200 && patchedHealSettings?._auto_heal === true, 'PATCH /projects/:id `_auto_heal` 布尔值 → 200 且落库')
     },
 
     // ================= G7：自然语言→模板推荐（离线环境走 keyword 分支；不断言 embedding） =================
