@@ -63,7 +63,7 @@
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { basename, join, relative } from 'node:path'
-import { REPO_ROOT, isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
+import { REPO_ROOT, isolatedEnv, makeChecker, quotedSource, runSections, type Checker } from './probe-lib'
 // 词法扫描件在独立模块里：本入口顶层就启动 main（副作用），复用方只能引 scripts/lex-source.ts。
 import { lexSource } from './lex-source'
 
@@ -76,7 +76,11 @@ const SERVER_SCRIPTS = join(REPO_ROOT, 'apps', 'server', 'scripts')
 const PIPELINE_DIR = join(SERVER_SRC, 'pipeline')
 const TEMPLATES_DIR = join(REPO_ROOT, 'workspace', 'templates')
 
-export interface Violation { file: string; line: number; specifier: string }
+export interface Violation {
+  file: string
+  line: number
+  specifier: string
+}
 export interface RegistrationSite {
   key: string
   slot: 'default' | 'easy' | 'pro' | 'unknown'
@@ -97,11 +101,14 @@ export function collectRegistrationSites(src: string, file = 'fixture.ts'): Regi
       const keyEnd = token.start + token.content.length + 2
       const chainToken = strings[i + 1]
       const between = code.slice(keyEnd, chainToken?.start ?? code.length)
-      slot = chainToken && /^\s*,\s*$/.test(between)
-        ? chainToken.content === 'easy' || chainToken.content === 'pro' ? chainToken.content : 'unknown'
-        : 'unknown'
+      slot = chainToken && /^\s*,\s*$/.test(between) ? (chainToken.content === 'easy' || chainToken.content === 'pro' ? chainToken.content : 'unknown') : 'unknown'
     }
-    sites.push({ key: token.content, slot, file, line: code.slice(0, token.start).split('\n').length })
+    sites.push({
+      key: token.content,
+      slot,
+      file,
+      line: code.slice(0, token.start).split('\n').length,
+    })
   }
   return sites
 }
@@ -196,11 +203,10 @@ async function main(): Promise<void> {
       let bridgedYamls: string[] = []
       try {
         bridgedYamls = readdirSync(isolatedTemplates).filter((x) => /\.ya?ml$/.test(x))
-      } catch { /* 目录不可读 → bridgedYamls 保持空，下面的断言显式 FAIL */ }
-      check(
-        yamlFiles.length > 0 && yamlFiles.every((f) => bridgedYamls.includes(f)),
-        `templates 桥接生效：隔离 workspace 可读且含全部出厂 YAML（出厂 ${yamlFiles.length} / 桥接 ${bridgedYamls.length}）`,
-      )
+      } catch {
+        /* 目录不可读 → bridgedYamls 保持空，下面的断言显式 FAIL */
+      }
+      check(yamlFiles.length > 0 && yamlFiles.every((f) => bridgedYamls.includes(f)), `templates 桥接生效：隔离 workspace 可读且含全部出厂 YAML（出厂 ${yamlFiles.length} / 桥接 ${bridgedYamls.length}）`)
       // action → 各链消费者模板集合（从出厂 YAML 的 action 与 visibility 字段算出，不维护第二份清单）
       const consumers = new Map<string, string[]>()
       const easyConsumers = new Set<string>()
@@ -229,9 +235,14 @@ async function main(): Promise<void> {
         const text = "registerAction('nested', tts)"
       `)
       check(
-        JSON.stringify(scanFixture.map(({ key, slot }) => [key, slot])) === JSON.stringify([
-          ['tts', 'default'], ['tts', 'easy'], ['tts', 'pro'], ['tts', 'unknown'], ['tts', 'unknown'],
-        ]),
+        JSON.stringify(scanFixture.map(({ key, slot }) => [key, slot])) ===
+          JSON.stringify([
+            ['tts', 'default'],
+            ['tts', 'easy'],
+            ['tts', 'pro'],
+            ['tts', 'unknown'],
+            ['tts', 'unknown'],
+          ]),
         '注册点扫描器识别 default/easy/pro/unknown 槽，并剔除注释与字符串中的伪调用',
       )
       // 产品专属 key：全部消费者都在轻松创作链；无出厂消费者的 key 无法从模板侧判定归属。
@@ -253,9 +264,7 @@ async function main(): Promise<void> {
       }
       // 补充判据：文件名精确映射（basename 去 .ts、连字符转下划线后等于 action key），
       // 钉住「产品专属实现文件本体住在基座 actions/ 目录」的形态；不做全文 includes（注释/字符串会误报）。
-      const substrateKeys = new Set(
-        walkTs(join(PIPELINE_DIR, 'actions')).map((abs) => basename(abs).replace(/\.ts$/, '').replace(/-/g, '_')),
-      )
+      const substrateKeys = new Set(walkTs(join(PIPELINE_DIR, 'actions')).map((abs) => basename(abs).replace(/\.ts$/, '').replace(/-/g, '_')))
       for (const action of productOnly) {
         if (substrateKeys.has(action)) misplaced.push(`${action}（消费者：${consumers.get(action)!.join('/')}）`)
       }
@@ -371,12 +380,15 @@ async function main(): Promise<void> {
       const { KNOWN_ACTIONS } = await import('../src/pipeline/loader')
       const reg = new Set(listActionKeys())
       const known = new Set<string>(KNOWN_ACTIONS)
-      check([...reg].every((k) => known.has(k)) && [...known].every((k) => reg.has(k)),
-        `bootstrap 后注册实现与声明清单集合相等（registry ${reg.size} / KNOWN ${known.size}）`)
+      check([...reg].every((k) => known.has(k)) && [...known].every((k) => reg.has(k)), `bootstrap 后注册实现与声明清单集合相等（registry ${reg.size} / KNOWN ${known.size}）`)
       check(typeof getAction('dialogue_subtitle') === 'function', '产品专属 action 经组合根注册后可取得')
       check(typeof getAction('ai_video') === 'function', '基座通用 action 仍可取得')
       let threw = false
-      try { getAction('definitely_not_an_action') } catch { threw = true }
+      try {
+        getAction('definitely_not_an_action')
+      } catch {
+        threw = true
+      }
       check(threw, '未注册 key 仍抛错')
       const before = listActionKeys().length
       // Map.set 语义下 key 数恒不膨胀，单比数量是同义反复；抽样比函数身份才能钉住「实现未被替换」。
@@ -385,55 +397,19 @@ async function main(): Promise<void> {
       check(listActionKeys().length === before && getAction('dialogue_subtitle') === sampled, 'bootstrap 幂等：key 数不膨胀且已注册实现不被替换')
       const registrySrc = readFileSync(join(SERVER_SRC, 'pipeline/actions/index.ts'), 'utf8')
       check(!/services\/creation/.test(registrySrc), '基座注册表不再 import 任何产品目录')
-      const invertedFiles = [
-        'pipeline/context.ts',
-        'pipeline/actions/tts.ts',
-        'pipeline/actions/subtitle.ts',
-        'pipeline/actions/ai-image.ts',
-        'pipeline/actions/ai-video.ts',
-        'pipeline/actions/ffmpeg-merge/align.ts',
-        'pipeline/actions/ffmpeg-merge/segments.ts',
-        'pipeline/actions/ffmpeg-merge/index.ts',
-        'pipeline/action-registry.ts',
-        'pipeline/chain.ts',
-        'pipeline/run-settings.ts',
-      ]
-      const productImports = invertedFiles.filter((file) =>
-        readFileSync(join(SERVER_SRC, file), 'utf8').includes('services/creation-chat'))
+      const invertedFiles = ['pipeline/context.ts', 'pipeline/actions/tts.ts', 'pipeline/actions/subtitle.ts', 'pipeline/actions/ai-image.ts', 'pipeline/actions/ai-video.ts', 'pipeline/actions/ffmpeg-merge/align.ts', 'pipeline/actions/ffmpeg-merge/segments.ts', 'pipeline/actions/ffmpeg-merge/index.ts', 'pipeline/action-registry.ts', 'pipeline/chain.ts', 'pipeline/run-settings.ts']
+      const productImports = invertedFiles.filter((file) => readFileSync(join(SERVER_SRC, file), 'utf8').includes('services/creation-chat'))
       check(productImports.length === 0, `已反转基座文件不得 import 轻松创作产品（当前 ${productImports.join('、') || '无'}）`)
       check(!existsSync(join(SERVER_SRC, 'pipeline/actions/strict-tts.ts')), '严格配音实现已迁出基座 actions 目录')
       check(existsSync(join(SERVER_SRC, 'services/creation-chat/actions/strict-subtitle.ts')), '严格字幕实现已迁到轻松创作产品侧')
-      check(
-        existsSync(join(SERVER_SRC, 'services/creation-chat/actions/creation-image.ts')),
-        '轻松创作批准图像实现已迁到产品侧',
-      )
-      check(
-        existsSync(join(SERVER_SRC, 'services/creation-chat/actions/creation-video.ts')),
-        '轻松创作批准视频实现已迁到产品侧',
-      )
-      check(
-        existsSync(join(SERVER_SRC, 'services/creation-chat/actions/creation-merge.ts')),
-        '轻松创作批准合成实现已迁到产品侧',
-      )
-      check(
-        !existsSync(join(SERVER_SRC, 'pipeline/actions/ffmpeg-merge/strict.ts')),
-        '严格合成校验已迁出基座',
-      )
-      for (const file of [
-        'pipeline/actions/ai-image.ts',
-        'pipeline/actions/ai-video.ts',
-        'pipeline/actions/ffmpeg-merge/align.ts',
-        'pipeline/actions/ffmpeg-merge/segments.ts',
-      ]) {
+      check(existsSync(join(SERVER_SRC, 'services/creation-chat/actions/creation-image.ts')), '轻松创作批准图像实现已迁到产品侧')
+      check(existsSync(join(SERVER_SRC, 'services/creation-chat/actions/creation-video.ts')), '轻松创作批准视频实现已迁到产品侧')
+      check(existsSync(join(SERVER_SRC, 'services/creation-chat/actions/creation-merge.ts')), '轻松创作批准合成实现已迁到产品侧')
+      check(!existsSync(join(SERVER_SRC, 'pipeline/actions/ffmpeg-merge/strict.ts')), '严格合成校验已迁出基座')
+      for (const file of ['pipeline/actions/ai-image.ts', 'pipeline/actions/ai-video.ts', 'pipeline/actions/ffmpeg-merge/align.ts', 'pipeline/actions/ffmpeg-merge/segments.ts']) {
         const lex = lexSource(readFileSync(join(SERVER_SRC, file), 'utf8'))
-        const shotBarrelImports = lex.strings.filter((token) =>
-          (token.content === '../../services/shot' || token.content === '../../../services/shot')
-          && IMPORT_CONTEXT.test(lex.code.slice(0, token.start).replace(/\s+$/, '')),
-        )
-        check(
-          shotBarrelImports.length === 0,
-          `${file} 不得经 services/shot barrel 传递依赖创作产品（当前 ${shotBarrelImports.length} 处）`,
-        )
+        const shotBarrelImports = lex.strings.filter((token) => (token.content === '../../services/shot' || token.content === '../../../services/shot') && IMPORT_CONTEXT.test(lex.code.slice(0, token.start).replace(/\s+$/, '')))
+        check(shotBarrelImports.length === 0, `${file} 不得经 services/shot barrel 传递依赖创作产品（当前 ${shotBarrelImports.length} 处）`)
       }
     },
 
@@ -451,10 +427,7 @@ async function main(): Promise<void> {
       const hits = forbidden.filter((token) => executeCode.includes(token))
       check(hits.length === 0, `画布执行器不得静默接入 run 基座能力（当前 ${hits.join('、') || '无'}）`)
       const canvasArgsSrc = readFileSync(join(SERVER_SRC, 'services/creation/gen/compose-args.ts'), 'utf8')
-      check(
-        /export function buildCanvasComposeArgs\s*\(/.test(canvasArgsSrc) && !/export function buildComposeArgs\s*\(/.test(canvasArgsSrc),
-        '画布合成参数入口必须唯一命名为 buildCanvasComposeArgs',
-      )
+      check(/export function buildCanvasComposeArgs\s*\(/.test(canvasArgsSrc) && !/export function buildComposeArgs\s*\(/.test(canvasArgsSrc), '画布合成参数入口必须唯一命名为 buildCanvasComposeArgs')
       const pipelineArgsSrc = readFileSync(join(SERVER_SRC, 'pipeline/actions/ffmpeg-merge/args.ts'), 'utf8')
       check(/export function buildComposeArgs\s*\(/.test(pipelineArgsSrc), '基座合成参数入口 buildComposeArgs 必须保留')
       const genIndexSrc = readFileSync(join(SERVER_SRC, 'services/creation/gen/index.ts'), 'utf8')
@@ -469,17 +442,11 @@ async function main(): Promise<void> {
     'gate-derivation-single-source': async () => {
       const stageCheck = lexSource(readFileSync(join(SERVER_SRC, 'services/stage-check.ts'), 'utf8')).code
       const gateEval = lexSource(readFileSync(join(SERVER_SRC, 'services/gate-eval.ts'), 'utf8')).code
-      check(
-        /import\s*\{[^}]*reevaluateGate[^}]*\}\s*from\s*'\.\/gate-eval\.js'/.test(stageCheck),
-        '重跑收尾必须调用豁免侧的同一推导，而不是另算一份',
-      )
+      check(/import\s*\{[^}]*reevaluateGate[^}]*\}\s*from\s*'\.\/gate-eval\.js'/.test(stageCheck), '重跑收尾必须调用豁免侧的同一推导，而不是另算一份')
       check(!/const\s+exemptCount\s*=\s*0/.test(stageCheck), '重跑路径不再把豁免计数硬编码为零')
       check(!stageCheck.includes("blockingCount > 0 ? 'fail' : 'pass'"), '重跑路径不再自带「有阻断即失败」的第二套状态判定')
       check(gateEval.includes("status: GateStatus['status']"), '状态推导仍住在豁免侧实现里')
-      check(
-        /eq\(\s*qualityIssues\.lifecycle\s*,\s*'measurement'\s*\)/.test(stageCheck),
-        '重跑只读写本轮测量行——跨重跑的结论行不得进入清理与豁免接回范围',
-      )
+      check(/eq\(\s*qualityIssues\.lifecycle\s*,\s*'measurement'\s*\)/.test(stageCheck), '重跑只读写本轮测量行——跨重跑的结论行不得进入清理与豁免接回范围')
       const clears = qualityIssueClearScopes(stageCheck)
       check(clears.length > 0, '重跑路径存在清理被替换旧行的语句')
       const keyed = clears.filter((scope) => /inArray\(\s*qualityIssues\.id\s*,/.test(scope))
@@ -502,8 +469,8 @@ async function main(): Promise<void> {
     'event-surface': async () => {
       const serverSrc = readFileSync(join(SERVER_SRC, 'services/events.ts'), 'utf8')
       const webSrc = readFileSync(join(REPO_ROOT, 'apps', 'web', 'src', 'lib', 'socket.ts'), 'utf8')
-      const serverEvents = [...serverSrc.matchAll(/\{\s*type:\s*'([\w.]+)'/g)].map((m) => m[1]!)
-      const webEvents = [...webSrc.matchAll(/^\s*'([\w.]+)':/gm)].map((m) => m[1]!)
+      const serverEvents = [...serverSrc.matchAll(new RegExp(String.raw`\{\s*type:\s*${quotedSource('[\\w.]+')}`, 'g'))].map((m) => m[1]!)
+      const webEvents = [...webSrc.matchAll(new RegExp(String.raw`^\s*${quotedSource('[\\w.]+')}\s*:`, 'gm'))].map((m) => m[1]!)
       check(serverEvents.length >= 16 && webEvents.length >= 16, `两侧事件面均非空且达规模下限（server ${serverEvents.length} / web ${webEvents.length}）`)
       const missing = serverEvents.filter((e) => !webEvents.includes(e))
       check(missing.length === 0, `前端事件表覆盖服务端全部分支（缺 ${missing.length}：${missing.join('、') || '无'}）`)
@@ -512,7 +479,14 @@ async function main(): Promise<void> {
     },
   }
 
-  await runSections({ log, title: 'ARCH', checker, sections: ['dependency-direction', 'product-action-ownership', 'utility-ownership', 'provider-error-ownership', 'srt-ownership', 'frame-ownership', 'registry-inversion', 'canvas-chain-boundary', 'gate-derivation-single-source', 'gate-assembly', 'base-dependency', 'event-surface'] as const, runners, cleanup })
+  await runSections({
+    log,
+    title: 'ARCH',
+    checker,
+    sections: ['dependency-direction', 'product-action-ownership', 'utility-ownership', 'provider-error-ownership', 'srt-ownership', 'frame-ownership', 'registry-inversion', 'canvas-chain-boundary', 'gate-derivation-single-source', 'gate-assembly', 'base-dependency', 'event-surface'] as const,
+    runners,
+    cleanup,
+  })
 }
 
 void main()

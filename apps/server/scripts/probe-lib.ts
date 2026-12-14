@@ -20,10 +20,53 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Logger } from '../src/logger'
+import { lexSource } from './lex-source'
 
 const LIB_HERE = dirname(fileURLToPath(import.meta.url))
 /** apps/server/scripts -> 仓库根 */
 export const REPO_ROOT = resolve(LIB_HERE, '..', '..', '..')
+
+/**
+ * 引号无关的字面量正则片段：来源形态扫描共用这一份，不各自另贴。
+ *
+ * 为什么需要：按 `'…'` 写死的字面量正则在一次格式化（单引号 → 双引号）后静默落空，
+ * 台账类探针会把已识别的条目掉回未覆盖而不报错；引号种类属于写法，不是判定语义。
+ * 本片段让 `'…'`、`"…"`、`` `…` `` 三种写法等价，本体按参数再收窄。
+ *
+ * 用法：拼进 RegExp 源串，恰贡献 1 个捕获组（字面量本体，不含引号）。
+ * @param body 本体正则源；默认匹配不含任何引号字符的非空串
+ */
+export function quotedSource(body = `[^'"\`]+`): string {
+  return `['"\`](${body})['"\`]`
+}
+
+/**
+ * 对抗针夹具：把源码里单/双引号字符串的定界符换成另一种引号（模板字面量、含目标引号、
+ * 反斜杠或模板插值的条目不翻），用于证明源码形态扫描对引号写法不敏感。
+ * 返回翻转后的源码与实际翻转条数（0 条时应判针无效）。
+ */
+export function flipStringQuotes(src: string, to: '"' | '`' = '"'): { src: string; flipped: number } {
+  const chars = src.split('')
+  const tokens = lexSource(src).strings
+  const ranges = tokens.map((t) => [t.start, t.start + t.content.length + 1] as const)
+  let flipped = 0
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!
+    // 模板字面量不翻：其 content 含 ${} 插值代码，翻转定界符会把插值里的真实字符串一起改坏；
+    // 请求/声明扫描本就认模板字面量，翻面针只需覆盖单/双引号之间的互换。
+    if (src[token.start] === '`') continue
+    // 与其它 token 范围重叠（嵌套模板/插值内的字符串）的条目不翻：词典把嵌套模板的收尾引号
+    // 误当字符串边界时，翻它会改坏外层结构。顶层普通字面量从不重叠，跳过它们不失针。
+    const [start, end] = ranges[i]!
+    if (ranges.some(([s, e], j) => j !== i && s < end && start < e)) continue
+    if (token.content.includes(to) || token.content.includes('\\')) continue
+    if (to === '`' && token.content.includes('${')) continue
+    chars[start] = to
+    chars[end] = to
+    flipped += 1
+  }
+  return { src: chars.join(''), flipped }
+}
 
 export interface IsolatedEnvResult {
   /** 本次运行的一次性临时根目录 */
@@ -51,7 +94,12 @@ function probeDirIsLive(dir: string): boolean {
     if (existsSync(pidFile)) {
       const pid = parseInt(readFileSync(pidFile, 'utf8').trim(), 10)
       if (Number.isInteger(pid) && pid > 0) {
-        try { process.kill(pid, 0); return true } catch { return false } // 信号 0 仅探活；已退出 → 可清
+        try {
+          process.kill(pid, 0)
+          return true
+        } catch {
+          return false
+        } // 信号 0 仅探活；已退出 → 可清
       }
       return false
     }
@@ -326,7 +374,11 @@ export interface ProbeResult {
  * 唯一 ASCII 词元即 check/skip 标记；已核验断言文案不内嵌这三个词元——跳过类文案一律用中文
  * 「跳过」描述，只有 makeChecker.skip 产 ASCII SKIP，故计数精确）。
  */
-export function parseProbeOutput(stdout: string): { pass: number; fail: number; skip: number } {
+export function parseProbeOutput(stdout: string): {
+  pass: number
+  fail: number
+  skip: number
+} {
   let pass = 0
   let fail = 0
   let skip = 0
@@ -423,8 +475,23 @@ export function runSubProbeWithRerun(spawn: () => SubProbeRun): SubProbeOutcome 
     const output = `${r.stdout ?? ''}\n${r.stderr ?? ''}`
     const { pass, fail, skip } = parseProbeOutput(output)
     // status 为 null 表示子进程被信号杀掉，等同非零退出码
-    const probe: ProbeResult = { id: '', pass, fail, skip, ms: 0, code: r.status ?? 1 }
-    return { probe, outcome: { green: probeIsGreen(probe), attempts: 0, output, status: r.status } }
+    const probe: ProbeResult = {
+      id: '',
+      pass,
+      fail,
+      skip,
+      ms: 0,
+      code: r.status ?? 1,
+    }
+    return {
+      probe,
+      outcome: {
+        green: probeIsGreen(probe),
+        attempts: 0,
+        output,
+        status: r.status,
+      },
+    }
   }
   const first = attempt(spawn())
   if (!isExitNoise(first.probe)) return { ...first.outcome, attempts: 1 }
@@ -438,8 +505,7 @@ export function runSubProbeWithRerun(spawn: () => SubProbeRun): SubProbeOutcome 
  */
 export function formatSummary(rows: ProbeResult[], strictSkip = false): string {
   const idw = Math.max(4, ...rows.map((r) => r.id.length))
-  const line = (r: { id: string; n: string; ms: string; st: string }): string =>
-    `  ${r.id.padEnd(idw)}  ${r.n.padStart(7)}  ${r.ms.padStart(9)}  ${r.st}`
+  const line = (r: { id: string; n: string; ms: string; st: string }): string => `  ${r.id.padEnd(idw)}  ${r.n.padStart(7)}  ${r.ms.padStart(9)}  ${r.st}`
   const out: string[] = ['\n' + '═'.repeat(idw + 32), line({ id: 'probe', n: 'assert', ms: 'time', st: 'status' }), '  ' + '-'.repeat(idw + 28)]
   let tp = 0
   let tf = 0
@@ -459,7 +525,14 @@ export function formatSummary(rows: ProbeResult[], strictSkip = false): string {
     // 跳过数与状态同列出现：绿行也要露出「这一节有几项没验」，否则跳过面只剩文件里一行注释。
     const skipMark = verdict === 'green' && r.skip > 0 ? `（跳过 ${r.skip}）` : ''
     const st = verdict === 'green' ? '✅ PASS' : verdict === 'skipped' ? `⏭️ SKIP(${r.skip})` : `❌ FAIL(${probeFailReasons(r).join('、')})`
-    out.push(line({ id: r.id, n: String(r.pass + r.fail), ms: `${(r.ms / 1000).toFixed(1)}s`, st: `${st}${skipMark}${mark}` }))
+    out.push(
+      line({
+        id: r.id,
+        n: String(r.pass + r.fail),
+        ms: `${(r.ms / 1000).toFixed(1)}s`,
+        st: `${st}${skipMark}${mark}`,
+      }),
+    )
   }
   const badIds = rows.filter((r) => classifyProbe(r, strictSkip) === 'red').map((r) => r.id)
   const skipIds = rows.filter((r) => classifyProbe(r, strictSkip) === 'skipped').map((r) => r.id)
@@ -468,7 +541,14 @@ export function formatSummary(rows: ProbeResult[], strictSkip = false): string {
   // 总计行必须与逐行同一谓词：只看失败断言数会把「非零退出码但零失败」或「零断言」的行算成全绿。
   const rerunNote = rerunIds.length ? ` / 退码噪声复跑 ${rerunIds.length} 枚(${rerunIds.join(',')})` : ''
   const skipNote = tsk > 0 ? ` / 跳过 ${tsk}` : ''
-  out.push(line({ id: 'TOTAL', n: String(tp + tf), ms: `${(tms / 1000).toFixed(1)}s`, st: badIds.length === 0 ? `✅ ${tp} 断言全绿${skipIds.length ? ` + 纯跳过 ${skipIds.length} 枚（不计绿）` : ''} / ${rows.length} 探针${skipNote}${rerunNote}` : `❌ ${badIds.length} 枚判红(${badIds.join(',')}) / ${tf} 失败 / ${tp} 通过${skipNote}${rerunNote}` }))
+  out.push(
+    line({
+      id: 'TOTAL',
+      n: String(tp + tf),
+      ms: `${(tms / 1000).toFixed(1)}s`,
+      st: badIds.length === 0 ? `✅ ${tp} 断言全绿${skipIds.length ? ` + 纯跳过 ${skipIds.length} 枚（不计绿）` : ''} / ${rows.length} 探针${skipNote}${rerunNote}` : `❌ ${badIds.length} 枚判红(${badIds.join(',')}) / ${tf} 失败 / ${tp} 通过${skipNote}${rerunNote}`,
+    }),
+  )
   // 纯 SKIP 单列一行：它既不进判红清单也不进全绿计数，不写明就会被读成「这枚探针跑过了」。
   if (skipIds.length) out.push(`  ⚠️ 纯 SKIP ${skipIds.length} 枚(${skipIds.join(',')}) —— 未产出断言，仅登记跳过项${strictSkip ? '（strict 档已判红）' : '（默认档不计红；门禁链跑 --strict-skip）'}`)
   out.push('═'.repeat(idw + 32))

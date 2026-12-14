@@ -26,7 +26,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import vm from 'node:vm'
-import { REPO_ROOT, isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
+import { REPO_ROOT, isolatedEnv, makeChecker, quotedSource, runSections, type Checker } from './probe-lib'
 import { lexSource } from './lex-source'
 import { makeDictSection } from './web-dict-audit'
 import { makeVisibleSection } from './web-visible-audit'
@@ -61,7 +61,10 @@ function loadWebModule<T>(relPath: string, opts: LoadOptions = {}): T {
   const filename = join(REPO_ROOT, 'apps/web/src', relPath)
   const source = readFileSync(filename, 'utf8')
   const emitted = tsLib.transpileModule(source, {
-    compilerOptions: { module: tsLib.ModuleKind.CommonJS, target: tsLib.ScriptTarget.ES2022 },
+    compilerOptions: {
+      module: tsLib.ModuleKind.CommonJS,
+      target: tsLib.ScriptTarget.ES2022,
+    },
     fileName: filename,
   }).outputText
   const moduleObj = { exports: {} as AnyRecord }
@@ -85,7 +88,7 @@ function staticImportSpecifiers(relPath: string): string[] {
   const src = readFileSync(join(REPO_ROOT, 'apps/web/src', relPath), 'utf8')
   const code = lexSource(src).code
   const found = new Set<string>()
-  const patterns = [/(?:^|\n)\s*import\b[^\n]*?\bfrom\s*'([^']+)'/g, /(?:^|\n)\s*import\s*'([^']+)'/g, /\brequire\(\s*'([^']+)'\s*\)/g]
+  const patterns = [new RegExp(String.raw`(?:^|\n)\s*import\b[^\n]*?\bfrom\s*${quotedSource()}`, 'g'), new RegExp(String.raw`(?:^|\n)\s*import\s*${quotedSource()}`, 'g'), new RegExp(String.raw`\brequire\(\s*${quotedSource()}\s*\)`, 'g')]
   for (const re of patterns) {
     for (const m of code.matchAll(re)) {
       const spec = m[1]
@@ -149,7 +152,11 @@ function synthWheel(deltaY: number, clientX: number, clientY: number): SynthWhee
 }
 
 /** 记录监听器并允许手动派发按键的假 window（快捷键模块只用到这两个方法） */
-function makeEventWindow(): { globals: Record<string, unknown>; bound: Array<{ type: string; fn: (e: AnyRecord) => void }>; dispatch: (e: AnyRecord) => void } {
+function makeEventWindow(): {
+  globals: Record<string, unknown>
+  bound: Array<{ type: string; fn: (e: AnyRecord) => void }>
+  dispatch: (e: AnyRecord) => void
+} {
   const bound: Array<{ type: string; fn: (e: AnyRecord) => void }> = []
   const win = {
     addEventListener: (type: string, fn: (e: AnyRecord) => void): void => {
@@ -176,7 +183,12 @@ interface FakeTimer {
 }
 
 /** 定时器不进真时钟：记录待触发回调，由断言自己决定何时到期（防抖节要求确定性） */
-function makeTimedWindow(): { globals: Record<string, unknown>; pending: FakeTimer[]; clearedIds: number[]; firePending: () => void } {
+function makeTimedWindow(): {
+  globals: Record<string, unknown>
+  pending: FakeTimer[]
+  clearedIds: number[]
+  firePending: () => void
+} {
   const pending: FakeTimer[] = []
   const clearedIds: number[] = []
   let seq = 0
@@ -270,7 +282,12 @@ interface EscModule {
   registerEscLayer(): EscLayerApi
 }
 
-type Combo = { key: string; ctrlOrMeta?: boolean; shift?: boolean; alt?: boolean }
+type Combo = {
+  key: string
+  ctrlOrMeta?: boolean
+  shift?: boolean
+  alt?: boolean
+}
 interface HotkeysModule {
   initHotkeys(): void
   bindHotkey(combo: Combo, handler: (e: SynthKey) => void): () => void
@@ -378,7 +395,9 @@ function makeEscLayerSection(check: Checker['check']): () => Promise<void> {
 function makeHotkeysSection(check: Checker['check']): () => Promise<void> {
   return async () => {
     const sink = makeEventWindow()
-    const mod = loadWebModule<HotkeysModule>('lib/hotkeys.ts', { globals: sink.globals })
+    const mod = loadWebModule<HotkeysModule>('lib/hotkeys.ts', {
+      globals: sink.globals,
+    })
     mod.initHotkeys()
     mod.initHotkeys()
     check(sink.bound.length === 1, '重复安装只挂一个文档级按键监听（幂等防重）')
@@ -441,30 +460,15 @@ function makeHotkeysSection(check: Checker['check']): () => Promise<void> {
 function makeLabelsSection(check: Checker['check']): () => Promise<void> {
   return async () => {
     const mod = loadWebModule<LabelsModule>('lib/quality-gate-labels.ts')
-    check(
-      mod.severityLabel('blocking') === '阻断' && mod.severityLabel('warning') === '警告' && mod.severityLabel('info') === '提示',
-      '三个已知严重级别都有中文档名',
-    )
-    check(
-      mod.severityLabel('Blocking') === '未知级别' && mod.severityLabel('') === '未知级别' && mod.severityLabel('fatal') === '未知级别',
-      '大小写变体与未登记级别落到兜底文案（词表不做大小写归一化，服务端必须给机读小写值）',
-    )
-    check(
-      mod.checkerLabel('qc.audio_peak') === '音频峰值' && mod.checkerLabel('content.completeness') === '内容完整性' && mod.checkerLabel('qc.not_shipped') === '其他检查项',
-      '检查项代码按词表翻译，未登记代码回落到中文兜底而不是露出英文键',
-    )
+    check(mod.severityLabel('blocking') === '阻断' && mod.severityLabel('warning') === '警告' && mod.severityLabel('info') === '提示', '三个已知严重级别都有中文档名')
+    check(mod.severityLabel('Blocking') === '未知级别' && mod.severityLabel('') === '未知级别' && mod.severityLabel('fatal') === '未知级别', '大小写变体与未登记级别落到兜底文案（词表不做大小写归一化，服务端必须给机读小写值）')
+    check(mod.checkerLabel('qc.audio_peak') === '音频峰值' && mod.checkerLabel('content.completeness') === '内容完整性' && mod.checkerLabel('qc.not_shipped') === '其他检查项', '检查项代码按词表翻译，未登记代码回落到中文兜底而不是露出英文键')
     check(mod.dimensionLabel('delivery') === '交付质量' && mod.dimensionLabel('mystery') === '其他维度', '维度代码同样有兜底档')
 
-    check(
-      mod.evidenceSummary(null) === '' && mod.evidenceSummary(undefined) === '' && mod.evidenceSummary('passed') === '' && mod.evidenceSummary(7) === '' && mod.evidenceSummary(true) === '',
-      '证据缺位或给了原始值时摘要为空串（面板据此不渲染摘要行）',
-    )
+    check(mod.evidenceSummary(null) === '' && mod.evidenceSummary(undefined) === '' && mod.evidenceSummary('passed') === '' && mod.evidenceSummary(7) === '' && mod.evidenceSummary(true) === '', '证据缺位或给了原始值时摘要为空串（面板据此不渲染摘要行）')
     check(mod.evidenceSummary([{ key: 'qc.verdict' }]) === '' && mod.evidenceSummary({}) === '', '数组与空对象证据不摊平，摘要为空')
 
-    check(
-      mod.evidenceSummary({ key: 'qc.audio_peak' }) === '检查项：音频峰值',
-      'key 字段的值走检查项词表，而不是把机读代码原样摊在面板上',
-    )
+    check(mod.evidenceSummary({ key: 'qc.audio_peak' }) === '检查项：音频峰值', 'key 字段的值走检查项词表，而不是把机读代码原样摊在面板上')
     check(mod.evidenceSummary({ status: 'passed' }) === '状态：通过' && mod.evidenceSummary({ status: 'not_applicable' }) === '状态：不适用', '枚举值按词表翻译')
     check(mod.evidenceSummary({ mysteryKey: 'v' }) === '其他信息：v', '未知键名回落兜底、未知值原样保留（排障要看得到原文）')
 
@@ -472,16 +476,18 @@ function makeLabelsSection(check: Checker['check']): () => Promise<void> {
     check(four === '其他信息：1；其他信息：2；其他信息：3', '摘要最多取前三项、以全角分号连接，未知键名统一回落兜底（面板一行放不下长证据）')
 
     check(
-      mod.evidenceSummary({ ok: true, bad: false, none: null, list: [1, 2, 3], nested: { x: 1 } }) ===
-        '其他信息：是；其他信息：否；其他信息：无',
+      mod.evidenceSummary({
+        ok: true,
+        bad: false,
+        none: null,
+        list: [1, 2, 3],
+        nested: { x: 1 },
+      }) === '其他信息：是；其他信息：否；其他信息：无',
       '布尔显示为是/否、空值显示为无，且第三项之后不再展开',
     )
     const longText = 'x'.repeat(41)
     const edgeText = 'y'.repeat(40)
-    check(
-      mod.evidenceSummary({ note: longText }) === `说明：${'x'.repeat(40)}...` && mod.evidenceSummary({ note: edgeText }) === `说明：${edgeText}`,
-      '长文本截到 40 字符并补省略号、恰好 40 字符不动（边界不重复截）；已登记的证据键显示中文档名',
-    )
+    check(mod.evidenceSummary({ note: longText }) === `说明：${'x'.repeat(40)}...` && mod.evidenceSummary({ note: edgeText }) === `说明：${edgeText}`, '长文本截到 40 字符并补省略号、恰好 40 字符不动（边界不重复截）；已登记的证据键显示中文档名')
   }
 }
 
@@ -511,10 +517,7 @@ function makeViewportSection(check: Checker['check']): () => Promise<void> {
     const worldBefore = api.screenToWorld(300, 250)
     api.applyZoom(2, 200, 200)
     const worldAfter = api.screenToWorld(300, 250)
-    check(
-      near(worldBefore.x, 160) && near(worldBefore.y, 160) && near(worldAfter.x, 160) && near(worldAfter.y, 160),
-      '缩放前后光标指着的还是同一块内容（锚点不变式，成立前提是传元素局部坐标而非 client 坐标）',
-    )
+    check(near(worldBefore.x, 160) && near(worldBefore.y, 160) && near(worldAfter.x, 160) && near(worldAfter.y, 160), '缩放前后光标指着的还是同一块内容（锚点不变式，成立前提是传元素局部坐标而非 client 坐标）')
     check(api.pan.value.x === -120 && api.pan.value.y === -120 && api.zoom.value === 2, '缩放后的平移量与公式逐值相符（锚点式换算而非居中换算）')
 
     api.applyZoom(99, 200, 200)
@@ -528,20 +531,14 @@ function makeViewportSection(check: Checker['check']): () => Promise<void> {
     const wheelEvent = synthWheel(-100, 300, 250)
     wheel.onWheel(wheelEvent)
     const wheelWorld = wheel.screenToWorld(300, 250)
-    check(
-      wheelEvent.prevented === 1 && near(wheel.zoom.value, Math.exp(0.12), 1e-12) && near(wheel.pan.value.x, 19.600503747299882, 1e-9) && near(wheel.pan.value.y, 19.600503747299882, 1e-9),
-      '滚轮按 exp(-deltaY×0.0012) 定倍率，并按光标处的局部坐标重算平移',
-    )
+    check(wheelEvent.prevented === 1 && near(wheel.zoom.value, Math.exp(0.12), 1e-12) && near(wheel.pan.value.x, 19.600503747299882, 1e-9) && near(wheel.pan.value.y, 19.600503747299882, 1e-9), '滚轮按 exp(-deltaY×0.0012) 定倍率，并按光标处的局部坐标重算平移')
     check(near(wheelWorld.x, 160, 1e-9) && near(wheelWorld.y, 160, 1e-9), '滚轮缩放同样保持光标锚点不漂移（把 client 坐标当局部坐标传进去即在此判红）')
 
     const zoomByApi = mod.useBoardViewport({})
     zoomByApi.viewportEl.value = fakeElement()
     await settleFlush()
     zoomByApi.zoomBy(1.25)
-    check(
-      near(zoomByApi.zoom.value, 1.25, 1e-12) && near(zoomByApi.pan.value.x, -50, 1e-9) && near(zoomByApi.pan.value.y, -25, 1e-9),
-      '按钮缩放锚在视口中心（800×600 元素 → 局部 (400,300)），与滚轮锚光标是两套锚点',
-    )
+    check(near(zoomByApi.zoom.value, 1.25, 1e-12) && near(zoomByApi.pan.value.x, -50, 1e-9) && near(zoomByApi.pan.value.y, -25, 1e-9), '按钮缩放锚在视口中心（800×600 元素 → 局部 (400,300)），与滚轮锚光标是两套锚点')
 
     const bare = mod.useBoardViewport({})
     const bareWorld = bare.screenToWorld(300, 250)
@@ -552,19 +549,13 @@ function makeViewportSection(check: Checker['check']): () => Promise<void> {
     await settleFlush()
     const noSizeBefore = noSize.currentViewport()
     noSize.fit({ x: 0, y: 0, width: 500, height: 500 })
-    check(
-      bareWorld.x === 0 && bareWorld.y === 0 && bareWheel.prevented === 1 && bare.zoom.value === 1 && noSize.viewW.value === 0 && noSizeBefore.zoom === noSize.zoom.value && noSizeBefore.x === noSize.pan.value.x,
-      '元素缺位与尺寸未实测时只吃掉默认行为、不动视口（指针事件早于挂载不报错，空视口也不会被甩到原点）',
-    )
+    check(bareWorld.x === 0 && bareWorld.y === 0 && bareWheel.prevented === 1 && bare.zoom.value === 1 && noSize.viewW.value === 0 && noSizeBefore.zoom === noSize.zoom.value && noSizeBefore.x === noSize.pan.value.x, '元素缺位与尺寸未实测时只吃掉默认行为、不动视口（指针事件早于挂载不报错，空视口也不会被甩到原点）')
 
     const fit = mod.useBoardViewport({})
     fit.viewportEl.value = fakeElement()
     await settleFlush()
     fit.fit({ x: -200, y: -150, width: 1200, height: 900 })
-    check(
-      near(fit.zoom.value, 15 / 26, 1e-12) && near(fit.pan.value.x, 169.23076923076922, 1e-9) && near(fit.pan.value.y, 126.92307692307692, 1e-9),
-      '内容适应按「包围盒 + 两侧留白」取更小边定倍率，且缩放收敛上限为 1（小内容不放大糊图）',
-    )
+    check(near(fit.zoom.value, 15 / 26, 1e-12) && near(fit.pan.value.x, 169.23076923076922, 1e-9) && near(fit.pan.value.y, 126.92307692307692, 1e-9), '内容适应按「包围盒 + 两侧留白」取更小边定倍率，且缩放收敛上限为 1（小内容不放大糊图）')
     const fitCenter = fit.screenToWorld(500, 350)
     check(near(fitCenter.x, 400, 1e-6) && near(fitCenter.y, 300, 1e-6), '适应后内容中心落在视口中心（可视区居中，留白对称）')
     const fitBefore = fit.currentViewport()
@@ -578,10 +569,7 @@ function makeViewportSection(check: Checker['check']): () => Promise<void> {
     drag.beginPan({ clientX: 500, clientY: 400 })
     const moved = drag.movePan({ clientX: 530, clientY: 400 })
     const stayed = drag.movePan({ clientX: 530, clientY: 400 })
-    check(
-      moved === true && drag.pan.value.x === dragStart.x + 30 && drag.pan.value.y === dragStart.y && stayed === false && drag.pan.value.x === dragStart.x + 30,
-      '单轴位移照样生效、零位移返回否（组件据此区分「拖拽」与「点空白取消选中」）',
-    )
+    check(moved === true && drag.pan.value.x === dragStart.x + 30 && drag.pan.value.y === dragStart.y && stayed === false && drag.pan.value.x === dragStart.x + 30, '单轴位移照样生效、零位移返回否（组件据此区分「拖拽」与「点空白取消选中」）')
 
     /* ---- 稳定回写：防抖窗口、只发尾次、基线相同不发 ---- */
     const settleSink = { unmountHooks: [] as Array<() => void> }
@@ -591,7 +579,9 @@ function makeViewportSection(check: Checker['check']): () => Promise<void> {
       globals: { ...settleWindow.globals },
     })
     const settled: ViewportState[] = []
-    const persisted = settleMod.useBoardViewport({ onSettled: (v: ViewportState) => settled.push(v) })
+    const persisted = settleMod.useBoardViewport({
+      onSettled: (v: ViewportState) => settled.push(v),
+    })
     persisted.viewportEl.value = fakeElement()
     await settleFlush()
     persisted.applyZoom(2, 200, 200)
@@ -602,23 +592,19 @@ function makeViewportSection(check: Checker['check']): () => Promise<void> {
     persisted.beginPan({ clientX: 10, clientY: 10 })
     persisted.movePan({ clientX: 25, clientY: 10 })
     await settleFlush()
-    check(
-      settleWindow.clearedIds.length === 1 && settleWindow.clearedIds[0] === firstTimerId && settleWindow.pending.length === 1 && settled.length === 0,
-      '连改两次只保留最后一个定时器，前一次到期被取消（一次拖拽只写一行库）',
-    )
+    check(settleWindow.clearedIds.length === 1 && settleWindow.clearedIds[0] === firstTimerId && settleWindow.pending.length === 1 && settled.length === 0, '连改两次只保留最后一个定时器，前一次到期被取消（一次拖拽只写一行库）')
 
     settleWindow.firePending()
-    check(
-      settled.length === 1 && settled[0]?.x === -105 && settled[0]?.y === -120 && settled[0].zoom === 2,
-      '到期回调收到的是拖完之后的最终视口，而不是中途值',
-    )
+    check(settled.length === 1 && settled[0]?.x === -105 && settled[0]?.y === -120 && settled[0].zoom === 2, '到期回调收到的是拖完之后的最终视口，而不是中途值')
 
     persisted.pan.value = { x: -105, y: -120 }
     await settleFlush()
     check(settleWindow.pending.length === 0 && settled.length === 1, '改回与基线相同的视口不排新定时器（相等即跳过，避免空转回写）')
 
     const applied: ViewportState[] = []
-    const programmatic = settleMod.useBoardViewport({ onSettled: (v: ViewportState) => applied.push(v) })
+    const programmatic = settleMod.useBoardViewport({
+      onSettled: (v: ViewportState) => applied.push(v),
+    })
     programmatic.viewportEl.value = fakeElement()
     await settleFlush()
     programmatic.setViewport({ x: 300, y: 300, zoom: 1.5 })
@@ -630,10 +616,7 @@ function makeViewportSection(check: Checker['check']): () => Promise<void> {
     await settleFlush()
     const pendingAfterDrag = settleWindow.pending.length
     settleWindow.firePending()
-    check(
-      pendingAfterDrag === 1 && applied.length === 1 && applied[0]?.x === 312 && applied[0].y === 300 && near(applied[0].zoom, 1.5, 1e-12),
-      '同一实例上的用户拖拽照样排定时器并在到期回写（上一条的空结果不是定时器没装起来）',
-    )
+    check(pendingAfterDrag === 1 && applied.length === 1 && applied[0]?.x === 312 && applied[0].y === 300 && near(applied[0].zoom, 1.5, 1e-12), '同一实例上的用户拖拽照样排定时器并在到期回写（上一条的空结果不是定时器没装起来）')
 
     const silent = settleMod.useBoardViewport({})
     silent.viewportEl.value = fakeElement()
@@ -663,10 +646,7 @@ function makeViewportSection(check: Checker['check']): () => Promise<void> {
     check(ro.viewW.value === 1024 && ro.viewH.value === 768, '元素尺寸变化经观察器同步到实测值（渲染虚拟化的可见区依赖它）')
     ro.viewportEl.value = fakeElement(320, 240)
     await settleFlush()
-    check(
-      roStub.instances.length === 2 && (roStub.instances[0]?.disconnectCount ?? 0) === 1 && ro.viewW.value === 320 && ro.viewH.value === 240,
-      '换元素时断掉旧观察器并按新元素重测，不留双份观察',
-    )
+    check(roStub.instances.length === 2 && (roStub.instances[0]?.disconnectCount ?? 0) === 1 && ro.viewW.value === 320 && ro.viewH.value === 240, '换元素时断掉旧观察器并按新元素重测，不留双份观察')
     roSink.unmountHooks[0]?.()
     check((roStub.instances[1]?.disconnectCount ?? 0) === 1, '卸载时断开当前观察器（离开画布页后不再持有元素引用）')
   }
@@ -675,8 +655,14 @@ function makeViewportSection(check: Checker['check']): () => Promise<void> {
 /** run 输入摘要与项目危险弹窗两条界面契约：`_` 前缀内部键不上屏；purge 取消路径按已归档口径关窗刷新 */
 function makeFormatSection(check: Checker['check']): () => Promise<void> {
   return async () => {
-    const fmt = loadWebModule<{ inputSummary: (i: Record<string, unknown> | null | undefined) => string }>('lib/format.ts')
-    const uiRun = fmt.inputSummary({ idea: '赛事口播第 3 期', _params: { audio: { voice: 'x' } }, _caller: 'qoder-web-ui' })
+    const fmt = loadWebModule<{
+      inputSummary: (i: Record<string, unknown> | null | undefined) => string
+    }>('lib/format.ts')
+    const uiRun = fmt.inputSummary({
+      idea: '赛事口播第 3 期',
+      _params: { audio: { voice: 'x' } },
+      _caller: 'qoder-web-ui',
+    })
     check(!uiRun.includes('_caller') && !uiRun.includes('_params') && uiRun.includes('idea='), `UI 建 run 的三键形态：内部下划线键不进摘要（实得「${uiRun}」）`)
     check(fmt.inputSummary({ _params: { a: 1 }, _caller: 'x' }) === '—', '全是内部键 →「—」（不再上屏调用方戳）')
     check(fmt.inputSummary(null) === '—', '空输入 →「—」')

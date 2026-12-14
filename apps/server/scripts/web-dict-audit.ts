@@ -15,7 +15,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { REPO_ROOT, type Checker } from './probe-lib'
+import { REPO_ROOT, quotedSource, type Checker } from './probe-lib'
 import { lexSource } from './lex-source'
 
 /** 与被探针加载器同构的签名：探针把自己的 node:vm 装载函数传进来 */
@@ -46,12 +46,15 @@ export interface DictModule {
 }
 
 /** 从服务端模板加载器源码取两份契约清单（动作集 / 输入类型集） */
-export function serverTemplateContract(): { actions: string[]; kinds: string[] } {
+export function serverTemplateContract(): {
+  actions: string[]
+  kinds: string[]
+} {
   const src = readFileSync(join(REPO_ROOT, 'apps/server/src/pipeline/loader.ts'), 'utf8')
   const code = lexSource(src).code
   const actionsBlock = /const KNOWN_ACTIONS = \[([\s\S]*?)\]/.exec(code)?.[1] ?? ''
   const kindsBlock = /\[([^\]]+)\]\.includes\(String\(kind\)\)/.exec(code)?.[1] ?? ''
-  const quoted = (s: string): string[] => [...s.matchAll(/'([^']+)'/g)].map((m) => m[1]!)
+  const quoted = (s: string): string[] => [...s.matchAll(new RegExp(quotedSource(), 'g'))].map((m) => m[1]!)
   return { actions: quoted(actionsBlock), kinds: quoted(kindsBlock) }
 }
 
@@ -83,48 +86,27 @@ export function makeDictSection(check: Checker['check'], loadWebModule: WebModul
     const kindGroup = mod.HELP_GROUPS.find((g) => g.title.startsWith('输入类型'))
 
     /* 对账前的正向对照：两份清单真从加载器源码里读到了，否则下面的相等断言是空集自证 */
-    check(
-      contract.actions.length >= 10 && contract.kinds.length >= 5,
-      `从加载器源码取到两份契约清单（动作 ${contract.actions.length} 项 / 输入类型 ${contract.kinds.length} 项）`,
-    )
+    check(contract.actions.length >= 10 && contract.kinds.length >= 5, `从加载器源码取到两份契约清单（动作 ${contract.actions.length} 项 / 输入类型 ${contract.kinds.length} 项）`)
 
     const missingActions = contract.actions.filter((a) => !dictActions.includes(a))
     const extraActions = dictActions.filter((a) => !contract.actions.includes(a))
-    check(
-      missingActions.length === 0 && extraActions.length === 0,
-      `速查表动作集与加载器 KNOWN_ACTIONS 集合相等（字典缺：${missingActions.join('/') || '无'}；字典多：${extraActions.join('/') || '无'}）`,
-    )
+    check(missingActions.length === 0 && extraActions.length === 0, `速查表动作集与加载器 KNOWN_ACTIONS 集合相等（字典缺：${missingActions.join('/') || '无'}；字典多：${extraActions.join('/') || '无'}）`)
     const missingKinds = contract.kinds.filter((k) => !dictKinds.includes(k))
     const extraKinds = dictKinds.filter((k) => !contract.kinds.includes(k))
-    check(
-      missingKinds.length === 0 && extraKinds.length === 0,
-      `速查表输入类型集与加载器 kind 合法集相等（字典缺：${missingKinds.join('/') || '无'}；字典多：${extraKinds.join('/') || '无'}）`,
-    )
+    check(missingKinds.length === 0 && extraKinds.length === 0, `速查表输入类型集与加载器 kind 合法集相等（字典缺：${missingKinds.join('/') || '无'}；字典多：${extraKinds.join('/') || '无'}）`)
 
     /* 输入项字段对账：速查表「启动表单 inputs」组 = TemplateInputDef 的字段名集合 */
     const inputFields = serverInputFieldNames()
     const inputGroup = mod.HELP_GROUPS.find((g) => g.title.startsWith('启动表单 inputs'))
-    check(
-      inputFields.length >= 5 && !!inputGroup,
-      `从类型契约取到输入项字段清单（${inputFields.length} 个），且速查表存在「启动表单 inputs」分组`,
-    )
+    check(inputFields.length >= 5 && !!inputGroup, `从类型契约取到输入项字段清单（${inputFields.length} 个），且速查表存在「启动表单 inputs」分组`)
     const dictInputNames = inputGroup?.items.map((i) => i.name) ?? []
     const missingFields = inputFields.filter((f) => !dictInputNames.includes(f))
     const extraFields = dictInputNames.filter((f) => !inputFields.includes(f))
-    check(
-      inputFields.length >= 5 && missingFields.length === 0 && extraFields.length === 0,
-      `速查表输入项字段集与 TemplateInputDef 字段集相等（字典缺：${missingFields.join('/') || '无'}；字典多：${extraFields.join('/') || '无'}）`,
-    )
+    check(inputFields.length >= 5 && missingFields.length === 0 && extraFields.length === 0, `速查表输入项字段集与 TemplateInputDef 字段集相等（字典缺：${missingFields.join('/') || '无'}；字典多：${extraFields.join('/') || '无'}）`)
 
     /* 字典形状：说明不得拿中文名顶替，标题与字段名不得撞车 */
-    check(
-      !!actionGroup && actionGroup.items.length === dictActions.length && actionGroup.items.every((it) => it.desc !== it.example),
-      `动作字典逐条都有独立用途说明（条目 ${actionGroup?.items.length ?? 0} / 动作 ${dictActions.length}，无一条以中文名顶替）`,
-    )
-    check(
-      !!kindGroup && kindGroup.items.length === dictKinds.length && kindGroup.items.every((it) => it.desc !== it.example),
-      `输入类型字典逐条都有说明（条目 ${kindGroup?.items.length ?? 0} / 类型 ${dictKinds.length}）`,
-    )
+    check(!!actionGroup && actionGroup.items.length === dictActions.length && actionGroup.items.every((it) => it.desc !== it.example), `动作字典逐条都有独立用途说明（条目 ${actionGroup?.items.length ?? 0} / 动作 ${dictActions.length}，无一条以中文名顶替）`)
+    check(!!kindGroup && kindGroup.items.length === dictKinds.length && kindGroup.items.every((it) => it.desc !== it.example), `输入类型字典逐条都有说明（条目 ${kindGroup?.items.length ?? 0} / 类型 ${dictKinds.length}）`)
     const titles = mod.HELP_GROUPS.map((g) => g.title)
     check(new Set(titles).size === titles.length, '分组标题互不重复（弹层的分组筹码与列表 key 都取标题）')
     const dupGroups = mod.HELP_GROUPS.filter((g) => new Set(g.items.map((i) => i.name)).size !== g.items.length).map((g) => g.title)
@@ -145,10 +127,7 @@ export function makeDictSection(check: Checker['check'], loadWebModule: WebModul
 
     /* 搜索筛选判据 */
     const all = mod.filterHelp(mod.HELP_GROUPS, '')
-    check(
-      all.hits === all.total && all.groups.length === mod.HELP_GROUPS.length && all.total > 0,
-      `空关键词返回全量（命中 ${all.hits} / 总 ${all.total}，分组 ${all.groups.length} 个）`,
-    )
+    check(all.hits === all.total && all.groups.length === mod.HELP_GROUPS.length && all.total > 0, `空关键词返回全量（命中 ${all.hits} / 总 ${all.total}，分组 ${all.groups.length} 个）`)
     const gate = mod.filterHelp(mod.HELP_GROUPS, 'gate')
     check(gate.hits > 0 && gate.groups.every((m) => m.items.length > 0), '搜「gate」有命中，且返回的每个分组都非空（零命中分组不占版面）')
     const gateWhen = mod.filterHelp(mod.HELP_GROUPS, 'gate when')
@@ -157,24 +136,15 @@ export function makeDictSection(check: Checker['check'], loadWebModule: WebModul
       const head = `${m.group.title}${m.group.note ?? ''}`.toLowerCase()
       return !(head.includes('gate') && head.includes('when'))
     })
-    check(
-      perItem.length > 0 && perItem.every((m) => m.items.every((it) => dictItemText(it).includes('gate') && dictItemText(it).includes('when'))),
-      `多关键词要求同一条目全部命中（交集而非并集；整组放行的标题命中组除外；逐条核验组 ${perItem.length} 个）`,
-    )
+    check(perItem.length > 0 && perItem.every((m) => m.items.every((it) => dictItemText(it).includes('gate') && dictItemText(it).includes('when'))), `多关键词要求同一条目全部命中（交集而非并集；整组放行的标题命中组除外；逐条核验组 ${perItem.length} 个）`)
     check(gateWhen.hits <= gate.hits, '加一个词只会收窄结果，不会变多')
     check(mod.filterHelp(mod.HELP_GROUPS, 'GATE').hits === gate.hits, '关键词大小写不敏感（搜 GATE 与 gate 结果一致）')
     const byTitle = mod.filterHelp(mod.HELP_GROUPS, '动作字典')
     const actionMatch = byTitle.groups.find((m) => m.group.title.startsWith('动作字典'))
-    check(
-      !!actionMatch && !!actionGroup && actionMatch.items.length === actionGroup.items.length,
-      '关键词只命中分组标题时整组放行（搜「动作字典」看到全表，而不是只剩一个标题）',
-    )
+    check(!!actionMatch && !!actionGroup && actionMatch.items.length === actionGroup.items.length, '关键词只命中分组标题时整组放行（搜「动作字典」看到全表，而不是只剩一个标题）')
     if (actionGroup) {
       const only = mod.filterHelp(mod.HELP_GROUPS, '', actionGroup.title)
-      check(
-        only.groups.length === 1 && only.groups[0]?.group.title === actionGroup.title && only.hits === actionGroup.items.length,
-        '按分组收窄只返回该组全部条目（分组筹码的判据）',
-      )
+      check(only.groups.length === 1 && only.groups[0]?.group.title === actionGroup.title && only.hits === actionGroup.items.length, '按分组收窄只返回该组全部条目（分组筹码的判据）')
       check(only.total === all.total, '收窄分组不动字典总条数（「共 N 条」的分母稳定）')
       const stray = mod.filterHelp(mod.HELP_GROUPS, 'action', actionGroup.title).groups.filter((m) => m.group.title !== actionGroup.title)
       check(stray.length === 0, '分组收窄与关键词叠加时不会漏进别的分组')
@@ -188,7 +158,10 @@ export function makeDictSection(check: Checker['check'], loadWebModule: WebModul
     check(slices.map((s) => s.text).join('') === sample, '高亮切片拼回原文一字不差（只标色，不吞字符）')
     check(slices.filter((s) => s.hit).length === 1 && slices.some((s) => s.hit && s.text === 'gate'), '命中段单独成块')
     check(mod.splitHighlight('Gate gate', 'gate').filter((s) => s.hit).length === 2, '同一个词出现两次全部高亮')
-    check(mod.splitHighlight('Gate', 'gate').some((s) => s.hit && s.text === 'Gate'), '匹配忽略大小写但高亮段保留原文写法（不把用户看到的字段名改成小写）')
+    check(
+      mod.splitHighlight('Gate', 'gate').some((s) => s.hit && s.text === 'Gate'),
+      '匹配忽略大小写但高亮段保留原文写法（不把用户看到的字段名改成小写）',
+    )
     check(mod.splitHighlight('abc', 'zz').every((s) => !s.hit) && mod.splitHighlight('abc', 'zz').length === 1, '未命中返回整段、不分块')
     check(mod.splitHighlight('abc', '').length === 1 && mod.splitHighlight('abc', '   ')[0]?.text === 'abc', '空白或纯空格关键词不产生高亮')
   }

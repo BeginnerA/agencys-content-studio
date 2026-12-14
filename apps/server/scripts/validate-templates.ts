@@ -26,9 +26,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ROOT, TEMPLATES_DIR } from '../src/env'
 import { KNOWN_ACTIONS, templateFlags, validateTemplateText } from '../src/pipeline/loader'
 import type { Template } from '../src/pipeline/types'
+import { quotedSource } from './probe-lib'
 
-const roleOf = (step: Template['steps'][number]): unknown =>
-  (step.params as Record<string, unknown> | undefined)?.['continuity_role']
+const roleOf = (step: Template['steps'][number]): unknown => (step.params as Record<string, unknown> | undefined)?.['continuity_role']
 
 /**
  * 连续性声明校验（纯函数，供 CI 与此前探针复用）：
@@ -59,10 +59,8 @@ export function continuityTemplateErrors(template: Template): string[] {
     if (!slot || slot.kind !== 'files') errors.push('连续性目标模板需声明 files 输入 continuity_context')
   }
   const raw = template.defaults?.['continuity']
-  const value = raw !== null && typeof raw === 'object' && !Array.isArray(raw)
-    ? (raw as Record<string, unknown>)['max_render_chars'] : undefined
-  if (value !== undefined
-    && !(typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 24000)) {
+  const value = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>)['max_render_chars'] : undefined
+  if (value !== undefined && !(typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 24000)) {
     errors.push('defaults.continuity.max_render_chars 只能下调且需为正整数（硬上限 24000）')
   }
   return errors
@@ -131,30 +129,30 @@ function collectCodeReferencedTemplateKeys(): Map<string, string> {
       if (line.includes('tpl-ref-ok')) continue
       const site = `${rel}:${i + 1}`
       for (const m of line.matchAll(/loadTemplate\(([^)]*)\)/g)) {
-        for (const k of (m[1] ?? '').matchAll(new RegExp(`[(?:]\\s*'(${KEY_LIT})'`, 'g'))) record(k[1], site)
+        for (const k of (m[1] ?? '').matchAll(new RegExp(String.raw`[(?:]\s*${quotedSource(KEY_LIT)}`, 'g'))) record(k[1], site)
       }
       for (const m of line.matchAll(/templateKeys:\s*\[([^\]]*)\]/g)) {
-        for (const k of (m[1] ?? '').matchAll(new RegExp(`'(${KEY_LIT})'`, 'g'))) record(k[1], site)
+        for (const k of (m[1] ?? '').matchAll(new RegExp(quotedSource(KEY_LIT), 'g'))) record(k[1], site)
       }
       // typeof 守卫里的右值是 JS 类型名（typeof s.templateKey === 'string'），不是模板 key
       if (!/\btypeof\b/.test(line)) {
-        for (const m of line.matchAll(new RegExp(`\\.templateKey\\s*===\\s*'(${KEY_LIT})'`, 'g'))) record(m[1], site)
+        for (const m of line.matchAll(new RegExp(String.raw`\.templateKey\s*===\s*${quotedSource(KEY_LIT)}`, 'g'))) record(m[1], site)
       }
-      const direct = line.match(new RegExp(`${tplConst}\\s*=\\s*'(${KEY_LIT})'\\s*;?\\s*(?://.*)?$`, 'i'))
+      const direct = line.match(new RegExp(String.raw`${tplConst}\s*=\s*${quotedSource(KEY_LIT)}\s*;?\s*(?://.*)?$`, 'i'))
       if (direct) record(direct[1], site)
-      const ternary = line.match(new RegExp(`${tplConst}\\s*=.*\\?\\s*'(${KEY_LIT})'\\s*:\\s*'(${KEY_LIT})'`, 'i'))
+      const ternary = line.match(new RegExp(String.raw`${tplConst}\s*=.*\?\s*${quotedSource(KEY_LIT)}\s*:\s*${quotedSource(KEY_LIT)}`, 'i'))
       if (ternary) {
         record(ternary[1], site)
         record(ternary[2], site)
       }
-      const opensTable = line.match(new RegExp(`${tplConst}\\s*(?::[^=]*)?=\\s*[{[]\\s*$`, 'i'))
+      const opensTable = line.match(new RegExp(String.raw`${tplConst}\s*(?::[^=]*)?=\s*[{[]\s*$`, 'i'))
       if (opensTable) {
         let j = i + 1
         for (; j < lines.length; j++) {
           const row = lines[j] ?? ''
           if (/[}\]]/.test(row)) break
           if (row.includes('tpl-ref-ok')) continue
-          for (const k of row.matchAll(new RegExp(`:\\s*'(${KEY_LIT})'[,\\s]*$`, 'g'))) record(k[1], `${rel}:${j + 1}`)
+          for (const k of row.matchAll(new RegExp(String.raw`:\s*${quotedSource(KEY_LIT)}[,\s]*$`, 'g'))) record(k[1], `${rel}:${j + 1}`)
         }
         i = j // 表体已整段读入，续行的行内规则不再重复处理
       }
@@ -182,9 +180,7 @@ function main(): void {
   const liveFactoryWorkspace = resolve(TEMPLATES_DIR) === resolve(join(ROOT, 'workspace', 'templates'))
   const tracked = liveFactoryWorkspace ? factoryKeysFromGitIndex() : null
   if (tracked === null) {
-    const why = liveFactoryWorkspace
-      ? '本机 git 不可用，或该检出不是 git 工作树'
-      : `模板目录被指向 ${TEMPLATES_DIR}，不是出厂 workspace 副本`
+    const why = liveFactoryWorkspace ? '本机 git 不可用，或该检出不是 git 工作树' : `模板目录被指向 ${TEMPLATES_DIR}，不是出厂 workspace 副本`
     console.log(`⏭️  本闸跳过（${why}）；闸二不依赖 git，仍然生效`)
     // 机器可读判定行：人读的 ⏭️ 文案在管道里等于「没输出」，上游（统一 runner / 门禁脚本）需要
     // 一个稳定前缀来区分「闸生效且通过」与「闸被前置条件跳过」。退出码暂不变（跳过仍算绿），
@@ -197,11 +193,7 @@ function main(): void {
       gateErrors.push(`出厂模板「${k}」在 git 索引里有登记，但 workspace/templates/${k}.yaml 不在磁盘上 → 恢复该文件；确认下架才 git rm`)
     }
     const localOnly = [...onDisk].filter((k) => !trackedSet.has(k))
-    console.log(
-      missing.length === 0
-        ? `✅ 索引登记 ${tracked.length} 份全部落盘${localOnly.length ? `（另有 ${localOnly.length} 份工作区自建模板不参与对账）` : ''}`
-        : `❌ 索引登记 ${tracked.length} 份，缺失 ${missing.length} 份：${missing.join(', ')}`,
-    )
+    console.log(missing.length === 0 ? `✅ 索引登记 ${tracked.length} 份全部落盘${localOnly.length ? `（另有 ${localOnly.length} 份工作区自建模板不参与对账）` : ''}` : `❌ 索引登记 ${tracked.length} 份，缺失 ${missing.length} 份：${missing.join(', ')}`)
     console.log('GATE1=ACTIVE')
   }
 
@@ -214,11 +206,7 @@ function main(): void {
   } else {
     const dangling = [...codeRefs.keys()].filter((k) => !onDisk.has(k))
     for (const k of dangling) gateErrors.push(`代码把「${k}」当模板 key 使用（首见 ${codeRefs.get(k)}），但该模板不在磁盘上`)
-    console.log(
-      dangling.length === 0
-        ? `✅ 代码引用 ${codeRefs.size} 个模板 key：${[...codeRefs.keys()].sort().join(', ')}`
-        : `❌ 代码引用 ${codeRefs.size} 个模板 key，悬空 ${dangling.length} 个：${dangling.join(', ')}`,
-    )
+    console.log(dangling.length === 0 ? `✅ 代码引用 ${codeRefs.size} 个模板 key：${[...codeRefs.keys()].sort().join(', ')}` : `❌ 代码引用 ${codeRefs.size} 个模板 key，悬空 ${dangling.length} 个：${dangling.join(', ')}`)
   }
 
   let tplCount = 0

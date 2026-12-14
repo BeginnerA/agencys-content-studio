@@ -17,16 +17,22 @@
  * 台账基线口径：声明面按「方法 + 以 / 开头的路径字面量」计，同文件内 `const` 字面量前缀可静态还原；
  * 请求面只认字符串 token（注释里的端点名不计为覆盖），方法按调用上下文（显式 'POST' 实参、
  * method 初始化字段、post/put/del 型助手名）判定，缺省按 GET。
+ * 引号形态不参与判定：单引号、双引号、模板字面量一律同等计入声明面与覆盖面——否则一次格式化
+ * （prettier 默认双引号）就会把已覆盖端点掉回余量，伪装成「台账写错」的假红。该不变量由
+ * inventory 节钉住：真实路由/探针源码的内存副本整体翻面后逐项对照，另加合成夹具（只写系统 Temp）。
  *
  * 退出码：0 = 全部断言通过；1 = 有 FAIL。断言文案内不嵌三态词元。
  */
-import { readFileSync, readdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
+import { flipStringQuotes, isolatedEnv, makeChecker, quotedSource, runSections, type Checker } from './probe-lib'
 import { lexSource } from './lex-source'
 
-const { cleanup: envCleanup } = isolatedEnv('endpoints-contract', { bridge: ['templates', 'prompts'] })
+const { cleanup: envCleanup } = isolatedEnv('endpoints-contract', {
+  bridge: ['templates', 'prompts'],
+})
 
 const SECTIONS = ['inventory', 'read', 'writes'] as const
 
@@ -42,8 +48,9 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 117 = 118 − POST /api-configs/:id/test（同一 http 分册的退场拒绝钉以真实请求补上覆盖，2026-12-12）。
  * 114 = 117 − POST /voice-clones − POST /voice-clones/:id/test − DELETE /api-configs/:id
  * （退场显式化探针的 http 节以真实请求补上覆盖，2026-12-12）。
+ * 113 = 114 − PUT /settings/budgets（失败自愈环探针的预算闸分节以真实请求补上覆盖）。
  */
-const GAP_BASELINE = 114
+const GAP_BASELINE = 113
 /**
  * 声明面总数基线：covered + gap === total 在扫描面漏项时仍能自洽（两侧同时少计），
  * 故总数另钉一条，路由文件读不到或声明形态变化都会判红。
@@ -83,17 +90,22 @@ interface RouteFace {
   unresolved: string[]
 }
 
-/** 扫声明面：逐路由文件抓 `.<method>('<path>' | \`<path>\`)`，同文件 const 字面量用于还原计算式前缀 */
-function scanRouteFace(): RouteFace {
+/** 内存源码副本（对抗针用）：文件标识沿用相对/短名，语义与磁盘扫描一致 */
+interface SourceFile {
+  file: string
+  src: string
+}
+
+/** 扫声明面：逐路由文件抓 `.method('<path>' | "<path>" | \`<path>\`)`，同文件 const 字面量用于还原计算式前缀 */
+function scanRouteSources(sources: SourceFile[]): RouteFace {
   const declared = new Map<string, string>()
   const unresolved: string[] = []
-  for (const f of readdirSync(ROUTES_DIR).filter((x) => x.endsWith('.ts'))) {
-    const src = readFileSync(join(ROUTES_DIR, f), 'utf8')
+  for (const { file: f, src } of sources) {
     const consts = new Map<string, string>()
-    for (const m of src.matchAll(/\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*'([^']*)'/g)) consts.set(m[1]!, m[2]!)
-    for (const m of src.matchAll(new RegExp(`\\.(${HTTP_METHODS.join('|')})\\(\\s*('([^']*)'|\`([^\`]*)\`)`, 'g'))) {
+    for (const m of src.matchAll(new RegExp(String.raw`\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*${quotedSource()}`, 'g'))) consts.set(m[1]!, m[2]!)
+    for (const m of src.matchAll(new RegExp(String.raw`\.(${HTTP_METHODS.join('|')})\s*\(\s*${quotedSource()}`, 'g'))) {
       const method = m[1]!.toUpperCase()
-      const raw = m[3] ?? m[4] ?? ''
+      const raw = m[2]!
       if (!raw) continue
       const restored = raw.replace(/\$\{([A-Za-z_$][\w$]*)\}/g, (_all, k: string) => consts.get(k) ?? `\${k}`)
       // 只认以 / 开头的路径字面量：`.get('purpose')` 这类 Map/查询串取键不是路由声明
@@ -109,6 +121,14 @@ function scanRouteFace(): RouteFace {
   return { declared, unresolved }
 }
 
+function scanRouteFace(routesDir: string = ROUTES_DIR): RouteFace {
+  return scanRouteSources(
+    readdirSync(routesDir)
+      .filter((x) => x.endsWith('.ts'))
+      .map((f) => ({ file: f, src: readFileSync(join(routesDir, f), 'utf8') })),
+  )
+}
+
 function listProbeSources(dir: string, out: string[] = []): string[] {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, e.name)
@@ -119,10 +139,9 @@ function listProbeSources(dir: string, out: string[] = []): string[] {
 }
 
 /** 扫请求面：只取字符串 token（注释不参与），按调用上下文定方法后回配声明面 */
-function scanProbeRequests(files: string[], declared: Map<string, string>): Map<string, Set<string>> {
+function scanProbeRequestSources(sources: SourceFile[], declared: Map<string, string>): Map<string, Set<string>> {
   const hit = new Map<string, Set<string>>()
-  for (const file of files) {
-    const src = readFileSync(file, 'utf8')
+  for (const { file, src } of sources) {
     const rel = file.replace(SERVER_ROOT.replace(/\\/g, '/'), '').replace(/\\/g, '/')
     for (const token of lexSource(src).strings) {
       const c = token.content
@@ -131,8 +150,8 @@ function scanProbeRequests(files: string[], declared: Map<string, string>): Map<
       const before = src.slice(Math.max(0, token.start - 90), token.start)
       const after = src.slice(token.start + c.length + 1, token.start + c.length + 140)
       let method = 'GET'
-      const am = /method:\s*'(GET|POST|PUT|PATCH|DELETE)'/.exec(after)
-      const bm = [...before.matchAll(/'(GET|POST|PUT|PATCH|DELETE)'/g)].pop()
+      const am = new RegExp(String.raw`method:\s*${quotedSource('GET|POST|PUT|PATCH|DELETE')}`).exec(after)
+      const bm = [...before.matchAll(new RegExp(quotedSource('GET|POST|PUT|PATCH|DELETE'), 'g'))].pop()
       const hint = /\b(post|put|patch|del|delete|create|update|remove)\w*\(\s*(?:app\s*,\s*)?$/.exec(before)
       if (am) method = am[1]!
       else if (bm) method = bm[1]!
@@ -151,6 +170,13 @@ function scanProbeRequests(files: string[], declared: Map<string, string>): Map<
     }
   }
   return hit
+}
+
+function scanProbeRequests(files: string[], declared: Map<string, string>): Map<string, Set<string>> {
+  return scanProbeRequestSources(
+    files.map((file) => ({ file, src: readFileSync(file, 'utf8') })),
+    declared,
+  )
 }
 
 /** 本探针自身新增覆盖的端点（逐个正向对照：出现在覆盖集里才算数） */
@@ -194,8 +220,11 @@ const main = async (): Promise<void> => {
 
   const runInventory = async (): Promise<void> => {
     const face = scanRouteFace()
-    const files = listProbeSources(SCRIPTS_DIR)
-    const hit = scanProbeRequests(files, face.declared)
+    const sources: SourceFile[] = listProbeSources(SCRIPTS_DIR).map((file) => ({
+      file,
+      src: readFileSync(file, 'utf8'),
+    }))
+    const hit = scanProbeRequestSources(sources, face.declared)
     const declaredKeys = [...face.declared.keys()]
     const covered = declaredKeys.filter((k) => hit.has(k))
     const gap = declaredKeys.filter((k) => !hit.has(k))
@@ -207,14 +236,8 @@ const main = async (): Promise<void> => {
     check(face.unresolved.length === 0, `计算式路径全部静态还原（未还原 ${face.unresolved.length} 条：${face.unresolved.slice(0, 3).join(' / ') || '无'}）`)
     check(covered.length + gap.length === face.declared.size, `台账自证 覆盖 + 余量 = 声明总数（${covered.length} + ${gap.length} = ${face.declared.size}）`)
     check(gap.length === GAP_BASELINE, `无探针引用端点余量钉死基线（期望 ${GAP_BASELINE}，实得 ${gap.length}）`)
-    check(
-      gapGet.length + gapWrite.length === gap.length && gapWrite.length > 0,
-      `余量按读/写分栏不丢项也不重叠（读 ${gapGet.length} 条 / 写 ${gapWrite.length} 条）`,
-    )
-    check(
-      !covered.some((k) => k === UNTOUCHED_PROBE),
-      `注释里出现的端点名不被算作覆盖（${UNTOUCHED_PROBE} 仍在余量内）`,
-    )
+    check(gapGet.length + gapWrite.length === gap.length && gapWrite.length > 0, `余量按读/写分栏不丢项也不重叠（读 ${gapGet.length} 条 / 写 ${gapWrite.length} 条）`)
+    check(!covered.some((k) => k === UNTOUCHED_PROBE), `注释里出现的端点名不被算作覆盖（${UNTOUCHED_PROBE} 仍在余量内）`)
     for (const [method, path] of SELF_COVERED) {
       const key = `${method} ${path}`
       check(face.declared.has(key) && hit.has(key), `本探针把 ${key} 纳入覆盖（声明存在且被真实请求）`)
@@ -223,10 +246,88 @@ const main = async (): Promise<void> => {
     const credited = covered.filter((k) => [...hit.get(k)!].some((f) => f.endsWith(selfFile)))
     check(credited.length >= SELF_COVERED.length, `本探针自身计入覆盖（实得 ${credited.length} 条，逐条清单见上）`)
 
+    // 格式无关自证：台账必须只认「声明/请求」这一语义形态，不认引号写法。
+    // 触发条件是真实事故——服务端脚本无 prettier 配置，一次默认风格格式化把 method 字面量改成双引号，
+    // 覆盖面凭空少计 6 条、余量 113→119，红得像台账写错。夹具只写系统 Temp，用完即删。
+    const shapeDir = mkdtempSync(join(tmpdir(), 'acs-quote-shape-'))
+    try {
+      writeFileSync(join(shapeDir, 'routes-fixture.ts'), ['const BASE = "/dq"', 'export function mount(app) {', '  app.put(`${BASE}/by-init/:id`, () => new Response("ok"))', '  app.patch("/dq/by-arg/:id", () => new Response("ok"))', '  app.get("/dq/by-arg/:id", () => new Response("ok"))', '  app.delete("/dq/by-init-sq", () => new Response("ok"))', '  app.get("/dq/comment-only", () => new Response("ok"))', '  return app', '}'].join('\n'))
+      const shapeFace = scanRouteFace(shapeDir)
+      check(shapeFace.declared.has('PUT /dq/by-init/:id') && shapeFace.declared.has('PATCH /dq/by-arg/:id') && shapeFace.declared.has('GET /dq/comment-only'), `双引号路由声明与双引号 const 前缀同样计入声明面（实得 ${[...shapeFace.declared.keys()].join(' / ') || '空'}）`)
+      // 每种引号形态各占一枚独立端点：混用同一端点会让「放宽后回退」的变异无红可判
+      writeFileSync(
+        join(shapeDir, 'requests-fixture.ts'),
+        [
+          'const a = await req("/dq/by-init/7", { method: "PUT" })',
+          "const c = await req('/dq/by-init-sq', { method: 'DELETE' })",
+          '// const z = await req("/dq/comment-only", { method: "GET" })',
+          // 位置实参形态放最后：方法判定的后置窗口会越语句取邻近调用的 method 字段（已记为残留风险）
+          'const b = await req("PATCH", "/dq/by-arg/3")',
+          'void a; void b; void c',
+        ].join('\n'),
+      )
+      const shapeHit = scanProbeRequests([join(shapeDir, 'requests-fixture.ts')], shapeFace.declared)
+      check(shapeHit.has('PUT /dq/by-init/:id'), 'method 初始化字段写成双引号仍计入覆盖（格式化不掉台账）')
+      check(shapeHit.has('PATCH /dq/by-arg/:id'), '显式方法实参写成双引号仍计入覆盖')
+      check(shapeHit.has('DELETE /dq/by-init-sq'), '单引号形态同形回归（放宽引号不破坏既有识别）')
+      check(!shapeHit.has('GET /dq/by-arg/:id'), '放宽引号不改方法判定（同路径的 GET 声明不被 PATCH 请求计入）')
+      check(!shapeHit.has('GET /dq/comment-only'), '注释里的双引号请求不计覆盖（放宽引号后负例仍有牙）')
+    } finally {
+      rmSync(shapeDir, { recursive: true, force: true })
+    }
+
+    // 对抗针（真实文件内存副本）：把整份路由源码的字符串改成双引号/反引号，声明集必须逐项相同；
+    // 同理把全部探针源码改成双引号后，覆盖集必须逐项相同。只比总数会放过「翻面后掉几条、
+    // 又凭空多几条」的巧合，这里按 method+path 键与归还原文件逐项对照。
+    const sameRouteFace = (a: RouteFace, b: RouteFace): boolean => {
+      if (a.declared.size !== b.declared.size || a.unresolved.length !== b.unresolved.length) return false
+      for (const [key, file] of a.declared) if (b.declared.get(key) !== file) return false
+      return a.unresolved.every((u, i) => b.unresolved[i] === u)
+    }
+    const hitDiff = (a: Map<string, Set<string>>, b: Map<string, Set<string>>): string[] => {
+      const out: string[] = []
+      for (const [key, files] of a) {
+        const other = b.get(key)
+        if (!other) {
+          out.push(`${key}（原覆盖 → 副本丢失）`)
+          continue
+        }
+        if ([...files].sort().join('\n') !== [...other].sort().join('\n')) {
+          out.push(`${key}（文件归属不同：${[...files].sort().join(',')} ↔ ${[...other].sort().join(',')}）`)
+        }
+      }
+      for (const key of b.keys()) if (!a.has(key)) out.push(`${key}（副本多出覆盖）`)
+      return out
+    }
+    {
+      const routeFile = 'characters.ts'
+      const src = readFileSync(join(ROUTES_DIR, routeFile), 'utf8')
+      const single = scanRouteSources([{ file: routeFile, src }])
+      const dq = flipStringQuotes(src, '"')
+      const bq = flipStringQuotes(src, '`')
+      const own = [...single.declared.values()].filter((f) => f === routeFile).length
+      check(own >= 10 && dq.flipped >= own && bq.flipped >= own, `引号翻面夹具有效（${routeFile} 声明 ${own} 条，双引号翻 ${dq.flipped} 条 / 反引号翻 ${bq.flipped} 条）`)
+      check(sameRouteFace(single, scanRouteSources([{ file: routeFile, src: dq.src }])), `真实路由文件双引号副本的声明集逐项相同（${single.declared.size} 条 method+path，含归还原文件）`)
+      check(sameRouteFace(single, scanRouteSources([{ file: routeFile, src: bq.src }])), `真实路由文件反引号副本的声明集逐项相同（${single.declared.size} 条 method+path，含归还原文件）`)
+    }
+    {
+      const flipped = sources.map((s) => ({
+        file: s.file,
+        src: flipStringQuotes(s.src, '"').src,
+      }))
+      const diff = hitDiff(hit, scanProbeRequestSources(flipped, face.declared))
+      check(diff.length === 0, `全部探针源码双引号副本的覆盖集逐项相同（${hit.size} 条被引用端点；差异 ${diff.length}：${diff.slice(0, 3).join(' / ') || '无'}）`)
+    }
+
     log.info(`端点台账：声明 ${face.declared.size} / 已覆盖 ${covered.length} / 余量 ${gap.length}（读 ${gapGet.length}、写 ${gapWrite.length}）`)
     const byFile = new Map<string, number>()
     for (const k of gap) byFile.set(face.declared.get(k)!, (byFile.get(face.declared.get(k)!) ?? 0) + 1)
-    log.info(`余量按路由文件分布：${[...byFile.entries()].sort((a, b) => b[1] - a[1]).map(([f, n]) => `${f}=${n}`).join(' ')}`)
+    log.info(
+      `余量按路由文件分布：${[...byFile.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([f, n]) => `${f}=${n}`)
+        .join(' ')}`,
+    )
     log.info(`无探针引用清单（读面全部列出）：${gapGet.join(' , ')}`)
     log.info(`无探针引用清单（写面全部列出）：${gapWrite.join(' , ')}`)
   }
@@ -263,11 +364,20 @@ const main = async (): Promise<void> => {
 
   /** 前置夹具节：全部经产品端点写入，不直插 DB；每节之前都会先跑一次 */
   const runRegistry = async (): Promise<void> => {
-    const proj = await req('POST', '/projects', { name: '端点契约项目', template_key: 'quick-video', tags: ['probe'] })
+    const proj = await req('POST', '/projects', {
+      name: '端点契约项目',
+      template_key: 'quick-video',
+      tags: ['probe'],
+    })
     check(proj.status === 201, `前置：POST /projects 建项目（实得 ${proj.status}）`)
     fixture.pid = proj.data?.project?.id as number
 
-    const ent = await req('POST', '/entities', { kind: 'character', name: '端点契约角色', project_id: fixture.pid, summary: '探针用' })
+    const ent = await req('POST', '/entities', {
+      kind: 'character',
+      name: '端点契约角色',
+      project_id: fixture.pid,
+      summary: '探针用',
+    })
     check(ent.status === 201 || ent.status === 200, `前置：POST /entities 建角色（实得 ${ent.status}）`)
     const listBefore = await req('GET', '/characters')
     fixture.eid = listBefore.data?.items?.[0]?.id as number
@@ -280,20 +390,32 @@ const main = async (): Promise<void> => {
     fixture.assetId = imp.data?.items?.[0]?.id as number
 
     const pub = await req('POST', '/publications', {
-      project_id: fixture.pid, platform: 'douyin', url: 'https://example.com/v/1', title: '探针发布',
-      ab_group: 'A', published_at: Date.now(), metrics: { views: 120, likes: 7, comments: 2 },
+      project_id: fixture.pid,
+      platform: 'douyin',
+      url: 'https://example.com/v/1',
+      title: '探针发布',
+      ab_group: 'A',
+      published_at: Date.now(),
+      metrics: { views: 120, likes: 7, comments: 2 },
     })
     check(pub.status === 201, `前置：POST /publications 登记发布（实得 ${pub.status}）`)
 
-    const vc = await req('POST', '/vendor-credentials', { vendor: 'probe-vendor', name: '探针凭证', api_key: SENTINEL_VENDOR })
+    const vc = await req('POST', '/vendor-credentials', {
+      vendor: 'probe-vendor',
+      name: '探针凭证',
+      api_key: SENTINEL_VENDOR,
+    })
     check(vc.status === 201, `前置：POST /vendor-credentials 存密钥（实得 ${vc.status}）`)
     const prov = await req('GET', '/api-providers')
     check(prov.status === 200 && Array.isArray(prov.data?.items) && prov.data.items.length > 0, `GET /api-providers 返回 200 且目录非空（实得 ${prov.status} / ${prov.data?.items?.length}）`)
-    check(
-      typeof prov.data?.items?.[0]?.key === 'string' && typeof prov.data?.items?.[0]?.name === 'string',
-      '目录项含 key 与 name 字符串字段',
-    )
-    const cfg = await req('POST', '/api-configs', { provider_key: prov.data.items[0].key as string, service_type: 'image', name: '探针实例', base_url: 'https://probe.invalid/v1', api_key: SENTINEL_CFG })
+    check(typeof prov.data?.items?.[0]?.key === 'string' && typeof prov.data?.items?.[0]?.name === 'string', '目录项含 key 与 name 字符串字段')
+    const cfg = await req('POST', '/api-configs', {
+      provider_key: prov.data.items[0].key as string,
+      service_type: 'image',
+      name: '探针实例',
+      base_url: 'https://probe.invalid/v1',
+      api_key: SENTINEL_CFG,
+    })
     check(cfg.status === 201, `前置：POST /api-configs 建实例（实得 ${cfg.status}）`)
     fixture.cfgId = cfg.data?.config?.id ?? cfg.data?.id
     check(typeof fixture.cfgId === 'number', `前置：实例 id 可读回（实得 ${JSON.stringify(fixture.cfgId)}）`)
@@ -307,7 +429,10 @@ const main = async (): Promise<void> => {
     // ---- 配置面：明文密钥不回显 ----
     const cfgList = await req('GET', '/api-configs')
     check(cfgList.status === 200 && Array.isArray(cfgList.data?.items), `GET /api-configs 返回 200 列表（实得 ${cfgList.status}）`)
-    check(cfgList.data.items.some((x: any) => x.id === fixture.cfgId), `列表可按 id 认到刚建实例（实得 id=${fixture.cfgId}）`) // eslint-disable-line @typescript-eslint/no-explicit-any
+    check(
+      cfgList.data.items.some((x: any) => x.id === fixture.cfgId),
+      `列表可按 id 认到刚建实例（实得 id=${fixture.cfgId}）`,
+    ) // eslint-disable-line @typescript-eslint/no-explicit-any
     check(!cfgList.text.includes(SENTINEL_CFG), 'GET /api-configs 响应体不含实例明文密钥')
     check(
       cfgList.data.items.some((x: any) => typeof x.apiKeyMasked === 'string' && /^\*{4}/.test(x.apiKeyMasked)), // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -327,27 +452,23 @@ const main = async (): Promise<void> => {
     const pj = projects.data.items.find((x: any) => x.id === pid) // eslint-disable-line @typescript-eslint/no-explicit-any
     check(
       pj && typeof pj.name === 'string' && Number.isInteger(pj.id) && Array.isArray(pj.tags),
-      `项目项含 id/name/tags 字段（实得键集 ${Object.keys(pj ?? {}).slice(0, 8).join(',')}）`,
+      `项目项含 id/name/tags 字段（实得键集 ${Object.keys(pj ?? {})
+        .slice(0, 8)
+        .join(',')}）`,
     )
     const one = await req('GET', `/projects/${pid}`)
     check(one.status === 200 && one.data?.project?.id === pid, `GET /projects/:id 命中刚建项目（实得 ${one.status}）`)
     const pAss = await req('GET', `/projects/${pid}/assets`)
     check(pAss.status === 200 && Array.isArray(pAss.data?.items) && pAss.data.items.length >= 1, `GET /projects/:id/assets 列出导入素材（实得 ${pAss.status} / ${pAss.data?.items?.length}）`)
     const av = pAss.data.items[0]
-    check(
-      Number.isInteger(av.id) && typeof av.kind === 'string' && typeof av.name === 'string' && typeof av.params !== 'string',
-      `素材项含 id/kind/name 且 params 已解析为结构（实得 params=${JSON.stringify(av.params)}）`,
-    )
+    check(Number.isInteger(av.id) && typeof av.kind === 'string' && typeof av.name === 'string' && typeof av.params !== 'string', `素材项含 id/kind/name 且 params 已解析为结构（实得 params=${JSON.stringify(av.params)}）`)
     const missAsset = await req('GET', `/assets/${assetId}`)
     check(missAsset.status === 200 && missAsset.data?.asset?.id === assetId, `GET /assets/:id 单素材详情（实得 ${missAsset.status}）`)
 
     const chars = await req('GET', '/characters')
     check(chars.status === 200 && Array.isArray(chars.data?.items) && chars.data.items.length >= 1, `GET /characters 返回 200 列表（实得 ${chars.status} / ${chars.data?.items?.length}）`)
     const cv = chars.data.items[0]
-    check(
-      Number.isInteger(cv.id) && typeof cv.name === 'string' && typeof cv.kind === 'string' && Array.isArray(cv.refAssets),
-      `角色项含 id/name/kind/refAssets 字段（实得键集 ${Object.keys(cv).slice(0, 8).join(',')}）`,
-    )
+    check(Number.isInteger(cv.id) && typeof cv.name === 'string' && typeof cv.kind === 'string' && Array.isArray(cv.refAssets), `角色项含 id/name/kind/refAssets 字段（实得键集 ${Object.keys(cv).slice(0, 8).join(',')}）`)
     const entDetail = await req('GET', `/characters/${eid}`)
     check(entDetail.status === 200 && entDetail.data?.entity?.id === eid, `GET /characters/:id 详情命中（实得 ${entDetail.status}）`)
     const ents = await req('GET', '/entities')
@@ -360,8 +481,7 @@ const main = async (): Promise<void> => {
     check(typeof roleKey === 'string' && roleKey.length > 0, `角色项含 roleKey 字符串（实得 ${JSON.stringify(Object.keys(roles.data.items[0] ?? {}))}）`)
     const defaults = await req('GET', '/roles/defaults')
     check(
-      defaults.status === 200 && Array.isArray(defaults.data?.items)
-        && defaults.data.items.every((x: any) => typeof x.roleKey === 'string' && typeof x.defaultPersonaFile === 'string'), // eslint-disable-line @typescript-eslint/no-explicit-any
+      defaults.status === 200 && Array.isArray(defaults.data?.items) && defaults.data.items.every((x: any) => typeof x.roleKey === 'string' && typeof x.defaultPersonaFile === 'string'), // eslint-disable-line @typescript-eslint/no-explicit-any
       `GET /roles/defaults 每项含 roleKey 与 defaultPersonaFile（实得 ${defaults.data?.items?.length} 项）`,
     )
     const files = await req('GET', '/persona-files')
@@ -373,10 +493,7 @@ const main = async (): Promise<void> => {
     const pubs = await req('GET', '/publications')
     check(pubs.status === 200 && Array.isArray(pubs.data?.items) && pubs.data.items.length >= 1, `GET /publications 返回 200 列表（实得 ${pubs.status} / ${pubs.data?.items?.length}）`)
     const pv = pubs.data.items[0]
-    check(
-      Number.isInteger(pv.id) && typeof pv.platform === 'string' && typeof pv.url === 'string' && Number.isInteger(pv.createdAt),
-      `发布项含 id/platform/url/createdAt 字段（实得键集 ${Object.keys(pv).join(',')}）`,
-    )
+    check(Number.isInteger(pv.id) && typeof pv.platform === 'string' && typeof pv.url === 'string' && Number.isInteger(pv.createdAt), `发布项含 id/platform/url/createdAt 字段（实得键集 ${Object.keys(pv).join(',')}）`)
     check(!!pubs.data?.summary && typeof pubs.data.summary.views === 'number' && pubs.data.summary.views === 120, `发布汇总 summary.views 与登记值一致（实得 ${pubs.data?.summary?.views}）`)
     const trend = await req('GET', '/publications/trend')
     check(trend.status === 200 && Array.isArray(trend.data?.items) && Number.isInteger(trend.data?.days), `GET /publications/trend 返回 items+days（实得 ${trend.status} / days=${trend.data?.days}）`)
@@ -384,22 +501,13 @@ const main = async (): Promise<void> => {
     check(ab.status === 200 && Array.isArray(ab.data?.items), `GET /publications/ab-groups 返回 items 数组（实得 ${ab.status} / ${ab.data?.items?.length}）`)
     const presets = await req('GET', '/publications/import/presets')
     check(presets.status === 200, `GET /publications/import/presets 返回 200（实得 ${presets.status}）`)
-    check(
-      !!presets.data && typeof presets.data.presets === 'object' && !Array.isArray(presets.data.presets),
-      `预设集合按名称键控出对象而非数组（实得 ${Object.prototype.toString.call(presets.data?.presets)}）`,
-    )
-    check(
-      Object.keys(presets.data?.presets ?? {}).length === 0,
-      `隔离库初态无任何导入预设（实得键 ${JSON.stringify(Object.keys(presets.data?.presets ?? {}))}）`,
-    )
+    check(!!presets.data && typeof presets.data.presets === 'object' && !Array.isArray(presets.data.presets), `预设集合按名称键控出对象而非数组（实得 ${Object.prototype.toString.call(presets.data?.presets)}）`)
+    check(Object.keys(presets.data?.presets ?? {}).length === 0, `隔离库初态无任何导入预设（实得键 ${JSON.stringify(Object.keys(presets.data?.presets ?? {}))}）`)
 
     // ---- 统计面 ----
     const ov = await req('GET', `/stats/overview?project_id=${pid}&days=7`)
     check(ov.status === 200, `GET /stats/overview 返回 200（实得 ${ov.status}）`)
-    check(
-      !!ov.data?.runs && Array.isArray(ov.data?.activity) && ov.data.activity.length === 7 && !!ov.data?.publications,
-      `概览含 runs/activity/publications 三块且活跃度按 days 补齐（实得 activity=${ov.data?.activity?.length}）`,
-    )
+    check(!!ov.data?.runs && Array.isArray(ov.data?.activity) && ov.data.activity.length === 7 && !!ov.data?.publications, `概览含 runs/activity/publications 三块且活跃度按 days 补齐（实得 activity=${ov.data?.activity?.length}）`)
     const usage = await req('GET', '/stats/usage?group_by=kind')
     check(usage.status === 200 && Array.isArray(usage.data?.items) && !!usage.data?.totals, `GET /stats/usage 返回 items+totals（实得 ${usage.status}）`)
     check(
@@ -409,11 +517,7 @@ const main = async (): Promise<void> => {
     const usageBad = await req('GET', '/stats/usage?group_by=nope')
     check(usageBad.status === 400 && usageBad.data?.error?.code === 'bad_group_by', `GET /stats/usage 非法 group_by 拒 400（实得 ${usageBad.status}/${usageBad.data?.error?.code}）`)
     const brk = await req('GET', '/stats/cost-breakdown')
-    check(
-      brk.status === 200
-        && ['byProviderModel', 'byProject', 'byKind'].every((k) => Array.isArray(brk.data?.[k]?.items) && !!brk.data?.[k]?.totals),
-      `成本分解三维度各自出 items+totals（实得键集 ${Object.keys(brk.data ?? {}).join(',')}）`,
-    )
+    check(brk.status === 200 && ['byProviderModel', 'byProject', 'byKind'].every((k) => Array.isArray(brk.data?.[k]?.items) && !!brk.data?.[k]?.totals), `成本分解三维度各自出 items+totals（实得键集 ${Object.keys(brk.data ?? {}).join(',')}）`)
     const csvRuns = await req('GET', '/stats/csv/runs')
     check(csvRuns.status === 200 && (csvRuns.headers.get('content-type') ?? '').startsWith('text/csv'), `GET /stats/csv/runs 以 text/csv 出参（实得 ${csvRuns.headers.get('content-type')}）`)
     check(csvRuns.text.split('\n')[0] === 'id,project_id,template_key,status,batch_id,batch_seq,error,created_at,completed_at', `runs CSV 表头逐字不变（实得 ${csvRuns.text.split('\n')[0]}）`)
@@ -422,14 +526,14 @@ const main = async (): Promise<void> => {
     const pubHeader = csvPubs.text.split('\n')[0]!.split(',')
     const pubRow = csvPubs.text.split('\n')[1]!.split(',')
     const col = (name: string): string => pubRow[pubHeader.indexOf(name)] ?? ''
-    check(
-      col('views') === '120' && col('likes') === '7' && col('comments') === '2',
-      `publications CSV 指标列按表头对位落值（实得 views=${col('views')} likes=${col('likes')} comments=${col('comments')}）`,
-    )
+    check(col('views') === '120' && col('likes') === '7' && col('comments') === '2', `publications CSV 指标列按表头对位落值（实得 views=${col('views')} likes=${col('likes')} comments=${col('comments')}）`)
     check(col('platform') === 'douyin' && col('ab_group') === 'A' && col('title') === '探针发布', `publications CSV 身份列落值正确（实得 ${col('platform')}/${col('ab_group')}/${col('title')}）`)
     const csvUsage = await req('GET', '/stats/csv/usage')
     check(csvUsage.status === 200 && csvUsage.text.split('\n')[0] === 'key,count,quantity,cost,unpriced', `usage CSV 表头逐字不变（实得 ${csvUsage.text.split('\n')[0]}）`)
-    check(csvUsage.text.split('\n').some((l) => l.startsWith('TOTAL,')), 'usage CSV 末尾含 TOTAL 汇总行')
+    check(
+      csvUsage.text.split('\n').some((l) => l.startsWith('TOTAL,')),
+      'usage CSV 末尾含 TOTAL 汇总行',
+    )
   }
 
   const runWrites = async (): Promise<void> => {
@@ -449,29 +553,17 @@ const main = async (): Promise<void> => {
     for (const [method, path, body] of misses) {
       const r = await req(method, path, body)
       check(r.status === 404, `${method} ${path} 不存在目标 → 404（实得 ${r.status} / ${r.data?.error?.code ?? r.text.slice(0, 30)}）`)
-      check(
-        typeof r.data?.error?.code === 'string' && r.data.error.code.endsWith('not_found'),
-        `${method} ${path} 的 404 出 *_not_found 成因码（实得 ${JSON.stringify(r.data?.error?.code)}）`,
-      )
+      check(typeof r.data?.error?.code === 'string' && r.data.error.code.endsWith('not_found'), `${method} ${path} 的 404 出 *_not_found 成因码（实得 ${JSON.stringify(r.data?.error?.code)}）`)
     }
     const after = {
       chars: (await req('GET', '/characters')).data?.items?.length as number,
       pubs: (await req('GET', '/publications')).data?.items?.length as number,
       projects: (await req('GET', '/projects')).data?.items?.length as number,
     }
-    check(
-      before.chars >= 1 && before.pubs >= 1 && before.projects >= 1,
-      `夹具在位后才做零副作用对账（实得 角色 ${before.chars} / 发布 ${before.pubs} / 项目 ${before.projects}）`,
-    )
-    check(
-      after.chars === before.chars && after.pubs === before.pubs && after.projects === before.projects,
-      `只读形态写端点零副作用（角色 ${before.chars}→${after.chars}，发布 ${before.pubs}→${after.pubs}，项目 ${before.projects}→${after.projects}）`,
-    )
+    check(before.chars >= 1 && before.pubs >= 1 && before.projects >= 1, `夹具在位后才做零副作用对账（实得 角色 ${before.chars} / 发布 ${before.pubs} / 项目 ${before.projects}）`)
+    check(after.chars === before.chars && after.pubs === before.pubs && after.projects === before.projects, `只读形态写端点零副作用（角色 ${before.chars}→${after.chars}，发布 ${before.pubs}→${after.pubs}，项目 ${before.projects}→${after.projects}）`)
     const charsText = (await req('GET', '/characters')).text
-    check(
-      charsText.includes('端点契约角色') && !charsText.includes('不该被建出来'),
-      '被拒的 PUT 既没新增行也没把夹具改掉（原角色仍在、目标名不在列表内）',
-    )
+    check(charsText.includes('端点契约角色') && !charsText.includes('不该被建出来'), '被拒的 PUT 既没新增行也没把夹具改掉（原角色仍在、目标名不在列表内）')
   }
 
   const runners = {
@@ -480,7 +572,15 @@ const main = async (): Promise<void> => {
     writes: runWrites,
   }
 
-  await runSections({ log, title: 'Endpoints-Contract', checker, sections: SECTIONS, runners, registry: runRegistry, cleanup: envCleanup })
+  await runSections({
+    log,
+    title: 'Endpoints-Contract',
+    checker,
+    sections: SECTIONS,
+    runners,
+    registry: runRegistry,
+    cleanup: envCleanup,
+  })
 }
 
 void main()
