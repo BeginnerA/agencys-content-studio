@@ -9,6 +9,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { runApi } from '../../lib/api'
+import { autoHealDecisionLabel, readAutoHealLog } from '../../lib/auto-heal'
 import { fmtTime } from '../../lib/format'
 import type { ParamChange, Run } from '../../lib/types'
 import Icon from '../../components/common/Icon.vue'
@@ -129,6 +130,11 @@ const paramLog = computed<ParamLogEntry[]>(() => {
   if (!Array.isArray(raw)) return []
   return [...(raw as ParamLogEntry[])].reverse()
 })
+
+/** 失败自愈决策（倒序，最近一次在最上） */
+const autoHealLog = computed(() =>
+  readAutoHealLog(props.run.input).slice().reverse(),
+)
 
 const fk = (g: string, f: string): string => `${g}.${f}`
 
@@ -309,6 +315,18 @@ onBeforeUnmount(() => {
     </template>
     <div v-else class="pp-ro">
       run 已完成或取消，参数不可再调（历史留痕见下）
+    </div>
+
+    <!-- 失败自愈留痕（项目开关开启且发生过判定时出现） -->
+    <div v-if="autoHealLog.length" class="pp-log">
+      <div class="pp-gl">失败自愈留痕</div>
+      <div v-for="(it, i) in autoHealLog" :key="i" class="pp-logrow">
+        <span class="pp-lt mono">{{ fmtTime(it.at) }}</span>
+        <span class="pp-lc">
+          <span class="pp-heal">{{ autoHealDecisionLabel(it.decision) }}</span>
+          <span class="pp-chg">{{ it.detail }}</span>
+        </span>
+      </div>
     </div>
 
     <!-- 留痕时间线 -->
@@ -493,5 +511,11 @@ onBeforeUnmount(() => {
 
 .pp-chg {
   color: var(--text-2);
+}
+
+.pp-heal {
+  font-size: 11.5px;
+  color: var(--text);
+  font-weight: 600;
 }
 </style>

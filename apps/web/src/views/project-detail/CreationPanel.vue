@@ -7,6 +7,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { projectApi, settingsApi } from '../../lib/api'
+import { AUTO_HEAL_SETTING_KEY, readAutoHealEnabled } from '../../lib/auto-heal'
 import type { ProjectDetailApi } from './use-project-detail'
 
 const props = defineProps<{ s: ProjectDetailApi }>()
@@ -32,6 +33,11 @@ const effectiveText = computed(() =>
 const sourceText = computed(() =>
   overrideStrict.value === null ? '来源：全局默认' : '来源：本项目覆盖',
 )
+
+const autoHealMode = ref<'off' | 'on'>('off')
+const autoHealOn = computed(() => autoHealMode.value === 'on')
+const autoHealErr = ref('')
+const autoHealNotice = ref('')
 
 async function load() {
   loading.value = true
@@ -62,6 +68,7 @@ async function load() {
         : overrideStrict.value
           ? 'strict'
           : 'off'
+    autoHealMode.value = readAutoHealEnabled(ps) ? 'on' : 'off'
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -69,35 +76,68 @@ async function load() {
   }
 }
 
-async function save() {
+/**
+ * 两张卡共用同一保存出口与同一 busy：项目更新端点整段替换 settings，
+ * 各自读-合并-写会互相删键，且并发保存时后写者吞掉前者的键。
+ */
+async function persistSettings(
+  mutate: (settings: Record<string, unknown>) => void,
+  errorRef: { value: string },
+  noticeRef: { value: string },
+  success: string,
+) {
   if (busy.value) return
   busy.value = true
-  err.value = ''
-  notice.value = ''
+  errorRef.value = ''
+  noticeRef.value = ''
   try {
     const p = await projectApi.detail(projectId)
     const settings = {
       ...((p.project.settings ?? {}) as Record<string, unknown>),
     }
-    if (mode.value === 'inherit') delete settings['dialogue_asr']
-    else settings['dialogue_asr'] = { strict: mode.value === 'strict' }
+    mutate(settings)
     await projectApi.update(projectId, { settings })
     await load()
     void loadCore({ silent: true })
-    notice.value =
-      mode.value === 'inherit'
-        ? '已清除项目覆盖（回落全局默认）'
-        : mode.value === 'strict'
-          ? '已保存：本项目强制严格 ASR 核验'
-          : '已保存：本项目允许免 ASR 创作（对白免逐字核验、字幕估算）'
+    noticeRef.value = success
     window.setTimeout(() => {
-      if (notice.value.startsWith('已')) notice.value = ''
+      if (noticeRef.value === success) noticeRef.value = ''
     }, 2500)
   } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e)
+    errorRef.value = e instanceof Error ? e.message : String(e)
   } finally {
     busy.value = false
   }
+}
+
+function save() {
+  void persistSettings(
+    (settings) => {
+      if (mode.value === 'inherit') delete settings['dialogue_asr']
+      else settings['dialogue_asr'] = { strict: mode.value === 'strict' }
+    },
+    err,
+    notice,
+    mode.value === 'inherit'
+      ? '已清除项目覆盖（回落全局默认）'
+      : mode.value === 'strict'
+        ? '已保存：本项目强制严格 ASR 核验'
+        : '已保存：本项目允许免 ASR 创作（对白免逐字核验、字幕估算）',
+  )
+}
+
+function saveAutoHeal() {
+  void persistSettings(
+    (settings) => {
+      if (autoHealMode.value === 'on') settings[AUTO_HEAL_SETTING_KEY] = true
+      else delete settings[AUTO_HEAL_SETTING_KEY]
+    },
+    autoHealErr,
+    autoHealNotice,
+    autoHealMode.value === 'on'
+      ? '已开启本项目失败自愈'
+      : '已关闭本项目失败自愈',
+  )
 }
 
 onMounted(load)
@@ -182,12 +222,74 @@ watch(activeTab, (t) => {
 
       <div v-if="err" class="err-text">{{ err }}</div>
     </div>
+
+    <div class="pc-card panel">
+      <div class="pc-head">
+        <h3>无人值守失败自愈</h3>
+        <span class="muted">
+          开关在运行失败时读取，对本项目所有运行生效（含开启前创建、尚未结束的运行）。默认关闭；开启后仅在供应商明确未受理时自动重投一次，人工审阅与确认仍需你操作。
+        </span>
+      </div>
+
+      <div v-if="loading" class="muted">加载中…</div>
+      <template v-else>
+        <div class="pc-state">
+          当前状态：<strong>{{
+            autoHealOn ? '已开启' : '未开启（默认）'
+          }}</strong>
+        </div>
+
+        <div class="pc-radios" role="radiogroup" aria-label="失败自愈开关">
+          <label class="pc-radio">
+            <input
+              v-model="autoHealMode"
+              type="radio"
+              value="off"
+              :disabled="busy"
+            />
+            关闭（失败保持现状，等你手动处理）
+          </label>
+          <label class="pc-radio">
+            <input
+              v-model="autoHealMode"
+              type="radio"
+              value="on"
+              :disabled="busy"
+            />
+            开启（明确未受理时自动重投一次）
+          </label>
+        </div>
+
+        <div class="pc-actions">
+          <button
+            class="btn primary"
+            type="button"
+            :disabled="busy"
+            @click="saveAutoHeal"
+          >
+            {{ busy ? '保存中…' : '保存' }}
+          </button>
+          <span v-if="autoHealNotice" class="pc-notice">{{
+            autoHealNotice
+          }}</span>
+        </div>
+
+        <div class="pc-note muted">
+          已拿到供应商任务号或受理状态无法判断时不会重投，避免重复计费；同一运行最多自动重投一次。每次判定与结果可在运行详情的参数面板回读。
+        </div>
+      </template>
+
+      <div v-if="autoHealErr" class="err-text">{{ autoHealErr }}</div>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .proj-creation {
   max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .pc-card {
@@ -226,6 +328,11 @@ watch(activeTab, (t) => {
   gap: 8px;
   font-size: 13px;
   cursor: pointer;
+}
+
+/* 原生 radio 默认使用系统蓝，暗色主题下与强调色脱节（全局只主题化了 checkbox） */
+.pc-radio input[type='radio'] {
+  accent-color: var(--accent);
 }
 
 .pc-actions {

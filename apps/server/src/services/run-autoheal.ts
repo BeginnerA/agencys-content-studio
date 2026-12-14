@@ -1,0 +1,523 @@
+/**
+ * 无人值守失败自愈：run 终态失败后，仅在项目显式开启且供应商明确未受理时，
+ * 同一失败面至多自动就地重投一次；受理不明或非拒绝类失败一律不动，人工闸从不自动批准。
+ *
+ * 决策与结果写回 run.input 的内部键，随 GET /runs/:id 可回读；重投复用断点续跑认领原语。
+ */
+import { and, desc, eq } from 'drizzle-orm'
+import { db } from '../db'
+import { AUTO_HEAL_LOG_KEY } from './internal-run-keys'
+import {
+  creationSessions,
+  genTasks,
+  pipelineRuns,
+  projects,
+  type GenTask,
+  type PipelineRun,
+} from '../db/schema'
+import type { Executor } from './continuity/contract'
+import { isAmbiguousSubmitted } from './creation-chat/recipe'
+import { checkBudget } from './budget'
+import {
+  assertNoDerivedSuccessor,
+  claimRunForResume,
+  InPlaceResumeError,
+  resetRunForResume,
+  resumeClaimWrite,
+  startResumedRunInPlace,
+} from './run-resume'
+import { createLogger } from '../logger'
+
+const log = createLogger('run-autoheal')
+
+/** 项目 settings 内的开关键；未登记键由项目设置校验放行。 */
+export const AUTO_HEAL_SETTING_KEY = '_auto_heal'
+/** run.input 内的决策留痕键（真源在 internal-run-keys，与连续性哈希排除清单同源）。 */
+export { AUTO_HEAL_LOG_KEY } from './internal-run-keys'
+
+const MAX_LOG_ENTRIES = 20
+const DETAIL_LIMIT = 300
+
+/** dispatch = 已登记重投但尚未发出；发出成功后才改写为 retry。 */
+export type AutoHealDecision = 'dispatch' | 'retry' | 'skip' | 'result' | 'stop'
+
+export interface AutoHealEntry {
+  at: number
+  actor: 'auto_heal'
+  decision: AutoHealDecision
+  reason: string
+  detail: string
+  attempt: number
+  failedAt?: number
+  previousError?: string | null
+}
+
+function parseJsonObject(text: unknown): Record<string, unknown> {
+  if (typeof text !== 'string' || !text.trim()) return {}
+  try {
+    const parsed: unknown = JSON.parse(text)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+/** 项目设置只认布尔真值；字符串、缺省与其他形态都视为关闭。 */
+export function readAutoHealEnabled(settings: unknown): boolean {
+  const parsed = typeof settings === 'string' ? parseJsonObject(settings) : settings
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+  return (parsed as Record<string, unknown>)[AUTO_HEAL_SETTING_KEY] === true
+}
+
+/** 读取留痕；外部写入的畸形条目直接丢弃，不阻断判定。 */
+export function parseAutoHealLog(input: Record<string, unknown>): AutoHealEntry[] {
+  const raw = input[AUTO_HEAL_LOG_KEY]
+  if (!Array.isArray(raw)) return []
+  return raw.filter((item): item is AutoHealEntry => {
+    if (!item || typeof item !== 'object') return false
+    const row = item as Record<string, unknown>
+    return typeof row['decision'] === 'string' && typeof row['reason'] === 'string'
+  })
+}
+
+export function withAutoHealEntry(
+  input: Record<string, unknown>,
+  entry: AutoHealEntry,
+): Record<string, unknown> {
+  return { ...input, [AUTO_HEAL_LOG_KEY]: [...parseAutoHealLog(input), entry].slice(-MAX_LOG_ENTRIES) }
+}
+
+function truncate(text: string | null | undefined): string {
+  const value = (text ?? '').trim()
+  return value.length > DETAIL_LIMIT ? `${value.slice(0, DETAIL_LIMIT)}…` : value
+}
+
+export interface AutoHealVerdict {
+  decision: 'retry' | 'skip'
+  reason: string
+  detail: string
+}
+
+export interface AutoHealFacts {
+  run: PipelineRun
+  input: Record<string, unknown>
+  tasks: GenTask[]
+}
+
+/** 纯判定：先排除不该动的形态，再确认失败来自供应商明确拒绝。 */
+export function classifyAutoHeal(facts: AutoHealFacts): AutoHealVerdict {
+  const { run, input, tasks } = facts
+  if (run.workflowId !== null) {
+    return { decision: 'skip', reason: 'chain_segment', detail: '编排链分段由链推进逻辑负责，自愈不介入' }
+  }
+  if (run.batchId !== null) {
+    return { decision: 'skip', reason: 'batch_member', detail: '批次成员由批次调度负责重排队' }
+  }
+  if (input['with_continuity'] === true || Array.isArray(input['continuity_context'])) {
+    return {
+      decision: 'skip',
+      reason: 'continuity_requires_approval',
+      detail: '连续性续跑需要人工确认上下文，自愈不代为决定',
+    }
+  }
+  // 受理判据与用户侧重投核验同源：已拿外部任务号，或已提交过却没拿到任务号，都按「可能已受理」处理。
+  const ambiguousTasks = tasks.filter(
+    (task) => (task.status !== 'succeeded' && task.taskId !== null) || isAmbiguousSubmitted(task),
+  )
+  if (ambiguousTasks.length) {
+    // 提交记录里全是明确的 4xx 拒绝 = 供应商未受理，别让用户去核验一个不存在的在途请求。
+    const rejected = ambiguousTasks.every((task) => /HTTP\s*4\d{2}/.test(task.errorMsg ?? ''))
+    return {
+      decision: 'skip',
+      reason: 'submission_ambiguous',
+      detail: rejected
+        ? '提交记录均被供应商明确拒绝（HTTP 4xx），可确认未受理；已提交过的生成任务不自动重投，请在运行详情手动重试'
+        : '存在外部任务号或提交记录，供应商可能已受理；自动重投会重复计费',
+    }
+  }
+  const error = (run.error ?? '').trim()
+  if (!/HTTP\s*\d{3}/.test(error)) {
+    return {
+      decision: 'skip',
+      reason: 'not_provider_rejection',
+      detail: error ? `失败原因不是供应商拒绝：${truncate(error)}` : '缺少可判定的失败原因',
+    }
+  }
+  return { decision: 'retry', reason: 'provider_rejected', detail: truncate(error) }
+}
+
+async function writeInput(
+  ex: Executor,
+  runId: number,
+  input: Record<string, unknown>,
+): Promise<void> {
+  await ex
+    .update(pipelineRuns)
+    .set({ input: JSON.stringify(input), updatedAt: Date.now() })
+    .where(eq(pipelineRuns.id, runId))
+}
+
+async function recordResumeRejected(runId: number, err: InPlaceResumeError): Promise<void> {
+  await resumeClaimWrite(() =>
+    db.transaction(async (tx) => {
+      const [run] = await tx.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)).limit(1)
+      if (!run || run.status !== 'failed') return
+      const input = parseJsonObject(run.input)
+      const entries = parseAutoHealLog(input)
+      const last = entries[entries.length - 1]
+      if (last?.decision === 'retry' || last?.decision === 'dispatch') return
+      if (last?.decision === 'skip' && last.reason === 'resume_rejected') return
+      await writeInput(
+        tx,
+        run.id,
+        withAutoHealEntry(input, {
+          at: Date.now(),
+          actor: 'auto_heal',
+          decision: 'skip',
+          reason: 'resume_rejected',
+          detail: truncate(err.message),
+          attempt: 0,
+        }),
+      )
+    }),
+  )
+}
+
+/** easy 会话链的转接锚点：按 creation 会话的就地恢复入口重投，保留会话与对话留痕。 */
+export interface AutoHealEasyHandoff {
+  sessionId: number
+  runId: number
+  anchors: {
+    runId: number
+    planHash: string
+    planRevision: number
+    idempotencyKey: string
+    verifiedFailedTaskIds: number[]
+  }
+  /** 预标 retry 条目的 failedAt 指纹：转接失败时按它把预标撤销为 stop */
+  markedFailedAt: number
+}
+
+export interface AutoHealDeps {
+  retryEasy?: (sessionId: number, anchors: AutoHealEasyHandoff['anchors']) => Promise<unknown>
+}
+
+/** 默认转接：走创作会话恢复的既有全守卫链（端点漂移、未估价、核验名单等护栏一律生效）。 */
+async function defaultRetryEasy(
+  sessionId: number,
+  anchors: AutoHealEasyHandoff['anchors'],
+): Promise<unknown> {
+  const { retryCreation } = await import('./creation-chat/execution')
+  return retryCreation(sessionId, anchors)
+}
+
+/**
+ * 终态监听入口：fire-and-forget 调用方须自行吞掉异常。
+ * deps.retryEasy 为 easy 分支注入点（探针挂假实现断言转接参数），缺省走 retryCreation 真链。
+ */
+export async function handleAutoHealSettled(runId: number, deps: AutoHealDeps = {}): Promise<void> {
+  let claimed: PipelineRun | null = null
+  // 事务闭包内写入需走对象属性：局部变量的控制流收窄不追踪闭包赋值
+  const pending: { handoff: AutoHealEasyHandoff | null } = { handoff: null }
+  try {
+    claimed = await resumeClaimWrite(() =>
+      db.transaction(async (tx) => {
+        const [run] = await tx.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)).limit(1)
+        if (!run) return null
+        const [project] = await tx
+          .select({ settings: projects.settings })
+          .from(projects)
+          .where(eq(projects.id, run.projectId))
+          .limit(1)
+        if (!readAutoHealEnabled(project?.settings)) return null
+        const input = parseJsonObject(run.input)
+        const entries = parseAutoHealLog(input)
+        const last = entries[entries.length - 1]
+        const failedAt = run.completedAt ?? run.updatedAt
+
+        if (run.status === 'completed') {
+          if (last?.decision === 'retry' || last?.decision === 'dispatch') {
+            await writeInput(
+              tx,
+              run.id,
+              withAutoHealEntry(input, {
+                at: Date.now(),
+                actor: 'auto_heal',
+                decision: 'result',
+                reason: 'retry_succeeded',
+                detail: '自动重投后运行完成',
+                attempt: last.attempt,
+                failedAt,
+              }),
+            )
+          }
+          return null
+        }
+        if (run.status !== 'failed') return null
+
+        // dispatch 与 retry 同计：登记过就算用掉了这一次，崩溃后不能被当成从未重投。
+        const retries = entries.filter((entry) => entry.decision === 'retry' || entry.decision === 'dispatch').length
+        if (retries >= 1) {
+          if (last?.decision === 'retry' || last?.decision === 'dispatch') {
+            await writeInput(
+              tx,
+              run.id,
+              withAutoHealEntry(input, {
+                at: Date.now(),
+                actor: 'auto_heal',
+                decision: 'stop',
+                reason: 'retry_exhausted',
+                detail: truncate(run.error) || '自动重投后仍未成功',
+                attempt: retries,
+                failedAt,
+                previousError: run.error,
+              }),
+            )
+          }
+          return null
+        }
+
+        if (last?.decision === 'skip' && last.failedAt === failedAt) return null
+
+        const tasks = await tx.select().from(genTasks).where(eq(genTasks.runId, run.id))
+        const verdict = classifyAutoHeal({ run, input, tasks })
+        if (verdict.decision === 'skip') {
+          await writeInput(
+            tx,
+            run.id,
+            withAutoHealEntry(input, {
+              at: Date.now(),
+              actor: 'auto_heal',
+              decision: 'skip',
+              reason: verdict.reason,
+              detail: verdict.detail,
+              attempt: 0,
+              failedAt,
+              previousError: run.error,
+            }),
+          )
+          return null
+        }
+
+        // 与新建/批次/人工续跑同一预算硬闸：批次与任务重投都会真花钱，不能只在入口拦一次。
+        const budgetHit = await checkBudget({ projectId: run.projectId })
+        if (budgetHit) {
+          await writeInput(
+            tx,
+            run.id,
+            withAutoHealEntry(input, {
+              at: Date.now(),
+              actor: 'auto_heal',
+              decision: 'skip',
+              reason: budgetHit.code,
+              detail: truncate(budgetHit.message),
+              attempt: 0,
+              failedAt,
+              previousError: run.error,
+            }),
+          )
+          return null
+        }
+
+        if (run.chainKind === 'easy') {
+          // easy 会话链：状态真源在创作会话，必须转接会话恢复入口（自带护栏与对话留痕），
+          // 不能走 generic 的原地认领——那会让会话投影（runHistory/状态）与 run 脱节。
+          const [sess] = await tx
+            .select({
+              id: creationSessions.id,
+              planHash: creationSessions.planHash,
+              planRevision: creationSessions.planRevision,
+            })
+            .from(creationSessions)
+            .where(and(eq(creationSessions.runId, run.id), eq(creationSessions.status, 'started')))
+            .orderBy(desc(creationSessions.id))
+            .limit(1)
+          if (!sess || !sess.planHash || sess.planRevision <= 0) {
+            await writeInput(
+              tx,
+              run.id,
+              withAutoHealEntry(input, {
+                at: Date.now(),
+                actor: 'auto_heal',
+                decision: 'skip',
+                reason: 'easy_anchor_missing',
+                detail: '会话缺少可转接的启动态与方案锚点，自愈不代为发起',
+                attempt: 0,
+                failedAt,
+                previousError: run.error,
+              }),
+            )
+            return null
+          }
+          // 提交前预标 dispatch：并发 settle 见到即不再重投；转接成功后才改写为 retry，
+          // 进程在两者之间崩溃时留痕不会谎称「已重投」。
+          await writeInput(
+            tx,
+            run.id,
+            withAutoHealEntry(input, {
+              at: Date.now(),
+              actor: 'auto_heal',
+              decision: 'dispatch',
+              reason: verdict.reason,
+              detail: verdict.detail,
+              attempt: 1,
+              failedAt,
+              previousError: run.error,
+            }),
+          )
+          pending.handoff = {
+            sessionId: sess.id,
+            runId: run.id,
+            markedFailedAt: failedAt,
+            anchors: {
+              runId: run.id,
+              planHash: sess.planHash,
+              planRevision: sess.planRevision,
+              idempotencyKey: `auto-heal-run-${run.id}`,
+              verifiedFailedTaskIds: [],
+            },
+          }
+          return null
+        }
+
+        const fresh = await claimRunForResume(tx, run.id)
+        await assertNoDerivedSuccessor(tx, run.id)
+        const patched: PipelineRun = {
+          ...fresh,
+          input: JSON.stringify(
+            withAutoHealEntry(input, {
+              at: Date.now(),
+              actor: 'auto_heal',
+              decision: 'dispatch',
+              reason: verdict.reason,
+              detail: verdict.detail,
+              attempt: 1,
+              failedAt,
+              previousError: run.error,
+            }),
+          ),
+        }
+        await resetRunForResume(tx, patched, {
+          verifiedFailedTaskIds: [],
+          continuity: { kind: 'off' },
+          source: 'auto_heal',
+          previousError: run.error,
+        })
+        return patched
+      }),
+    )
+  } catch (err) {
+    if (err instanceof InPlaceResumeError) {
+      await recordResumeRejected(runId, err)
+      return
+    }
+    throw err
+  }
+  // handoff 经对象属性回读（闭包写入不参与局部变量收窄）
+  const pendingHandoff = pending.handoff
+  if (claimed) {
+    const marked = [...parseAutoHealLog(parseJsonObject(claimed.input))].reverse().find((entry) => entry.decision === 'dispatch')
+    log.info(`run ${runId} 自动重投（供应商明确未受理）`)
+    await startResumedRunInPlace(claimed)
+    if (marked?.failedAt !== undefined) await markRetryDispatched(claimed.id, marked.failedAt)
+  }
+  if (pendingHandoff) {
+    const retryEasy = deps.retryEasy ?? defaultRetryEasy
+    try {
+      await retryEasy(pendingHandoff.sessionId, pendingHandoff.anchors)
+      await markRetryDispatched(pendingHandoff.runId, pendingHandoff.markedFailedAt)
+      log.info(`run ${runId} 经会话 #${pendingHandoff.sessionId} 自动转接恢复（供应商明确未受理）`)
+    } catch (err) {
+      await revertEasyHandoff(pendingHandoff, err)
+      log.warn(
+        `run ${runId} 自愈转接被护栏拒绝（run ${runId}，不再重投）：${err instanceof Error ? err.message : String(err)}`,
+        {},
+      )
+    }
+  }
+}
+
+/** 重投已真正发出：把预标的 dispatch 改写为 retry（唯一表示「这次已经投出去」的证据）。 */
+async function markRetryDispatched(runId: number, failedAt: number): Promise<void> {
+  await resumeClaimWrite(() =>
+    db.transaction(async (tx) => {
+      const [run] = await tx.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)).limit(1)
+      if (!run) return
+      const input = parseJsonObject(run.input)
+      const entries = parseAutoHealLog(input)
+      const last = entries[entries.length - 1]
+      if (last?.decision !== 'dispatch' || last.failedAt !== failedAt) return
+      const retry: AutoHealEntry = { ...last, decision: 'retry' }
+      await writeInput(tx, run.id, {
+        ...input,
+        [AUTO_HEAL_LOG_KEY]: [...entries.slice(0, -1), retry].slice(-MAX_LOG_ENTRIES),
+      })
+    }),
+  )
+}
+
+/**
+ * 启动对账：进程在「登记重投」与「真正发出」之间崩溃时，run 仍是同一失败面、
+ * 留痕停在 dispatch。补写 stop 说明本次重投未发出，并凭 dispatch 已计入次数避免再次自动重投。
+ */
+export async function reconcileAutoHealDispatches(): Promise<number> {
+  const runs = await db.select().from(pipelineRuns).where(eq(pipelineRuns.status, 'failed'))
+  let fixed = 0
+  for (const run of runs) {
+    const input = parseJsonObject(run.input)
+    const entries = parseAutoHealLog(input)
+    const last = entries[entries.length - 1]
+    const failedAt = run.completedAt ?? run.updatedAt
+    if (last?.decision !== 'dispatch' || last.failedAt !== failedAt) continue
+    await writeInput(db, run.id, {
+      ...input,
+      [AUTO_HEAL_LOG_KEY]: [
+        ...entries,
+        {
+          at: Date.now(),
+          actor: 'auto_heal' as const,
+          decision: 'stop' as const,
+          reason: 'dispatcher_interrupted',
+          detail: '自动重投已登记但未发出（进程中断），本次不再重投；确认后可从运行详情手动续跑',
+          attempt: last.attempt,
+          failedAt,
+          previousError: run.error,
+        },
+      ].slice(-MAX_LOG_ENTRIES),
+    })
+    fixed += 1
+  }
+  if (fixed) log.info(`启动对账：${fixed} 个未发出的自动重投已收敛为停止留痕`)
+  return fixed
+}
+
+/** 转接失败回滚：撤掉事务里预标的 dispatch，换成可读的 stop 留痕（护栏拒绝不是重试成功）。 */
+async function revertEasyHandoff(h: AutoHealEasyHandoff, err: unknown): Promise<void> {
+  const message = err instanceof Error ? err.message : String(err)
+  await resumeClaimWrite(() =>
+    db.transaction(async (tx) => {
+      const [run] = await tx.select().from(pipelineRuns).where(eq(pipelineRuns.id, h.runId)).limit(1)
+      if (!run) return
+      const input = parseJsonObject(run.input)
+      const entries = parseAutoHealLog(input)
+      const last = entries[entries.length - 1]
+      if (last?.decision !== 'dispatch' || last.failedAt !== h.markedFailedAt) return
+      const stop: AutoHealEntry = {
+        at: Date.now(),
+        actor: 'auto_heal',
+        decision: 'stop',
+        reason: 'retry_blocked',
+        detail: truncate(message) || '会话恢复入口拒绝了本次转接',
+        attempt: 0,
+        failedAt: h.markedFailedAt,
+        previousError: run.error,
+      }
+      await writeInput(tx, run.id, {
+        ...input,
+        [AUTO_HEAL_LOG_KEY]: [...entries.slice(0, -1), stop].slice(-MAX_LOG_ENTRIES),
+      })
+    }),
+  )
+}

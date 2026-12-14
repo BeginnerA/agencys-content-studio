@@ -12,6 +12,7 @@ import { bootstrapActions } from './bootstrap-actions'
 import { notifyRunSettled, reconcileBatches, pumpStalledBatches } from './services/batch'
 import { advanceWorkflow } from './services/workflow'
 import { registerAutoSummaryHook } from './services/memory-autosummary'
+import { handleAutoHealSettled, reconcileAutoHealDispatches } from './services/run-autoheal'
 import { startScheduler, stopScheduler } from './services/schedule'
 import { purgeExpiredCanvases } from './services/trash-sweep'
 import { recoverCanvasTasks } from './services/creation/gen'
@@ -99,6 +100,11 @@ async function main(): Promise<void> {
     void advanceWorkflow(runId).catch((err) => log.error(`settle→advance run ${runId} 失败`, err))
   })
 
+  // 失败自愈钩子（项目开关缺省关；内部门控，fire-and-forget 隔离）
+  onRunSettled((runId) => {
+    void handleAutoHealSettled(runId).catch((err) => log.error(`settle→autoheal run ${runId} 失败`, err))
+  })
+
   // 自动摘要钩子（settings memory.auto_summary 缺省关；内部门控，fire-and-forget 隔离）
   registerAutoSummaryHook()
 
@@ -107,6 +113,8 @@ async function main(): Promise<void> {
 
   // 崩溃恢复：running → failed(interrupted)；queued 重新入队执行
   const { requeued } = await recoverInterruptedState()
+  // 自愈对账：登记了重投但进程在发出前中断的 run，补写停止留痕，避免谎称已重投或永久静默
+  await reconcileAutoHealDispatches()
   for (const runId of requeued) {
     log.info(`recover: requeue run ${runId}`)
     try { engine.startRun(runId) } catch (err) { log.error(`recover: run ${runId} startRun failed`, err) }

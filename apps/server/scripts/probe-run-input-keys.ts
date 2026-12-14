@@ -1,0 +1,142 @@
+/**
+ * run.input 内部键门禁（静态，无数据库、无供应商请求）：
+ * 服务端会向 run.input 追加若干 `_` 前缀键。除执行参数外，这些键都不是用户输入，
+ * 必须全部进入连续性 inputHash 的排除清单，否则同一次承接包会被续跑审计/自愈留痕
+ * 污染成来源漂移（continuity_context_changed）。
+ *
+ * 断言：登记清单与排除清单同源；源码里实际写入的内部键不超出「排除清单 + 执行参数白名单」；
+ * 清单中的键确实有写入方（防止登记表变成死配置）。
+ *
+ * 退出码：0 = 全部断言通过；1 = 有 FAIL。
+ */
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { REPO_ROOT, flipStringQuotes, quotedSource } from './probe-lib'
+
+const SERVER_SRC = join(REPO_ROOT, 'apps', 'server', 'src')
+const REGISTRY = join(SERVER_SRC, 'services', 'internal-run-keys.ts')
+const TARGETS = join(SERVER_SRC, 'services', 'continuity', 'targets.ts')
+const AUTO_HEAL_SERVICE = join(SERVER_SRC, 'services', 'run-autoheal.ts')
+const WEB_AUTO_HEAL = join(REPO_ROOT, 'apps', 'web', 'src', 'lib', 'auto-heal.ts')
+
+/** 同名字面量导出表（AUTO_HEAL_LOG_KEY = '_autoHeal' 形态）；跨包核对两侧取值用 */
+function exportedStringKeys(text: string): Map<string, string> {
+  return new Map([...text.matchAll(new RegExp(String.raw`export const ([A-Z_]+)\s*=\s*${quotedSource('_[A-Za-z0-9_]+')}`, 'g'))].map((m) => [m[1]!, m[2]!]))
+}
+
+/** 登记表里的键名清单（'…' / "…" / \`…\` 三种写法同义；引号种类不是判定语义） */
+function listedKeys(text: string): string[] {
+  return [...text.matchAll(new RegExp(String.raw`export const [A-Z_]+\s*=\s*${quotedSource('_[A-Za-z0-9_]+')}`, 'g'))].map((m) => m[1]!)
+}
+
+/** 执行参数类的 `_` 键：参与执行语义与哈希，故意不在排除清单里。 */
+const EXECUTION_INPUT_KEYS = new Map([
+  ['_params', '参数热调：动作执行期读取，变更即执行语义变化'],
+  ['_compose', '合成开关：ffmpeg-merge 读取，变更即成片语义变化'],
+])
+
+/** 引擎写入「步骤输入」而非 run.input 的内部键：不在连续性哈希面上，扫描时单列。 */
+const STEP_INPUT_ONLY_KEYS = new Map([['_review', '人工驳回意见由引擎注入下一步骤输入，不落 run.input']])
+
+let failed = 0
+let passed = 0
+function check(cond: boolean, msg: string): void {
+  if (cond) {
+    passed += 1
+    console.log(`PASS  ${msg}`)
+  } else {
+    failed += 1
+    console.log(`FAIL  ${msg}`)
+  }
+}
+
+function walk(dir: string): string[] {
+  const out: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...walk(full))
+    else if (entry.isFile() && entry.name.endsWith('.ts')) out.push(full)
+  }
+  return out
+}
+
+const rel = (file: string): string => relative(REPO_ROOT, file).replace(/\\/g, '/')
+
+function main(): void {
+  const registryText = readFileSync(REGISTRY, 'utf8')
+  const listed = listedKeys(registryText)
+  const arrayBlock = /NON_EXECUTION_INPUT_KEYS\s*=\s*\[([^\]]*)\]/.exec(registryText)?.[1] ?? ''
+  const members = [...arrayBlock.matchAll(/\b([A-Z_]+)\b/g)].map((m) => m[1]!)
+  check(listed.length > 0, `内部键登记表非空（实际 ${JSON.stringify(listed)}）`)
+  check(new Set(listed).size === listed.length, '内部键登记表无重复')
+  check(
+    listed.every((key) => /^_[A-Za-z][A-Za-z0-9_]*$/.test(key)),
+    `内部键均为下划线前缀标识符（${listed.join('、')}）`,
+  )
+  const unresolved = members.filter((name) => !new RegExp(String.raw`export const ${name}\s*=\s*${quotedSource('_[A-Za-z0-9_]+')}`).test(registryText))
+  check(unresolved.length === 0, `排除清单成员全部有字面定义（未解析：${unresolved.join('、') || '无'}）`)
+  check(members.length === listed.length, `排除清单覆盖登记表全部键（清单 ${members.length} / 登记 ${listed.length}）`)
+  // 对抗针：登记表整份翻成双引号/反引号后，键提取必须逐项不变——否则一次格式化就会让
+  // 下方所有「有定义/有写入方」的判定静默失真。
+  const flippedSq = flipStringQuotes(registryText, '"')
+  const flippedBq = flipStringQuotes(registryText, '`')
+  const sameList = (a: string[], b: string[]): boolean => a.length === b.length && a.every((k, i) => k === b[i])
+  check(flippedSq.flipped > 0 && sameList(listedKeys(flippedSq.src), listed) && sameList(listedKeys(flippedBq.src), listed), `登记表引号翻面后键提取逐项相同（${listed.length} 键，双引号翻 ${flippedSq.flipped} 条 / 反引号翻 ${flippedBq.flipped} 条）`)
+
+  const targetsText = readFileSync(TARGETS, 'utf8')
+  const start = targetsText.indexOf('export function effectiveInput')
+  const end = targetsText.indexOf('\n}', start)
+  const body = start >= 0 && end > start ? targetsText.slice(start, end) : ''
+  check(!!body, '找到 effectiveInput 函数体（定位失败时判红，避免空集假绿）')
+  check(body.includes('NON_EXECUTION_INPUT_KEYS'), 'effectiveInput 的排除清单引自同一登记表（不各持一份字面量）')
+  const deleted = [...body.matchAll(new RegExp(String.raw`delete input(?:\[\s*${quotedSource('_[A-Za-z0-9_]+')}\s*\]|\[[^\]]*\])`, 'g'))]
+  check(deleted.length > 0, 'effectiveInput 确实执行删除（未找到任何 delete input）')
+
+  // 源码侧写入面：直接下标写法 + 具名常量键写法（均指向 run.input/settings 内部键）
+  const writePatterns = [new RegExp(String.raw`\[\s*${quotedSource('_[A-Za-z][A-Za-z0-9_]*')}\s*\]\s*=`, 'g'), /\[\s*(AUTO_HEAL_LOG_KEY|RESUME_LOG_KEY|CALLER_KEY)\s*\]\s*[:=]/g]
+  const written = new Set<string>()
+  const constantToKey = new Map<string, string>()
+  for (const [name, key] of exportedStringKeys(registryText)) constantToKey.set(name, key)
+  for (const file of walk(SERVER_SRC)) {
+    const text = readFileSync(file, 'utf8')
+    for (const pattern of writePatterns) {
+      for (const m of text.matchAll(pattern)) {
+        const token = m[1]!
+        written.add(token.startsWith('_') ? token : (constantToKey.get(token) ?? token))
+      }
+    }
+  }
+  check(written.size > 0, `源码写入面非空（实际 ${JSON.stringify([...written])}）`)
+  const allowed = new Set([...listed, ...EXECUTION_INPUT_KEYS.keys(), ...STEP_INPUT_ONLY_KEYS.keys()])
+  const offenders = [...written].filter((key) => !allowed.has(key))
+  check(offenders.length === 0, `所有写入的内部键要么在排除清单、要么在显式执行参数白名单（越界：${offenders.join('、') || '无'}）`)
+  const missingWriters = listed.filter((key) => !written.has(key))
+  check(missingWriters.length === 0, `登记表每个键都有实际写入方（无写入：${missingWriters.join('、') || '无'}）`)
+
+  const definitionsByFile = walk(SERVER_SRC)
+    .filter((file) => file !== REGISTRY)
+    .filter((file) => {
+      const text = readFileSync(file, 'utf8')
+      return listed.some((key) => new RegExp(String.raw`export const [A-Z_]+\s*=\s*${quotedSource(key)}`).test(text))
+    })
+  check(definitionsByFile.length === 0, `内部键字面量只在登记表定义（其它定义处：${definitionsByFile.map(rel).join('、') || '无'}）`)
+
+  // ---- 跨包对账：web 读写的内部键必须与服务端字面量逐一相等 ----
+  // 两包各持一份字面量（服务端写入、web 读取留痕/开关），改名只改一侧会静默断链，故在此钉住。
+  const serverKeys = new Map([...exportedStringKeys(registryText), ...exportedStringKeys(readFileSync(AUTO_HEAL_SERVICE, 'utf8'))])
+  const webKeys = exportedStringKeys(readFileSync(WEB_AUTO_HEAL, 'utf8'))
+  check(webKeys.size > 0, `web 侧内部键表非空（实际 ${JSON.stringify([...webKeys])}）`)
+  for (const name of ['AUTO_HEAL_LOG_KEY', 'AUTO_HEAL_SETTING_KEY'] as const) {
+    const server = serverKeys.get(name)
+    const web = webKeys.get(name)
+    check(!!server && !!web && server === web, `跨包内部键 ${name} 两侧字面量相等（服务端 ${server ?? '无'} / web ${web ?? '无'}）`)
+  }
+  const orphanWebKeys = [...webKeys.entries()].filter(([, value]) => ![...serverKeys.values()].includes(value))
+  check(orphanWebKeys.length === 0, `web 内部键均有服务端同名取值对应（孤立：${orphanWebKeys.map(([name]) => name).join('、') || '无'}）`)
+
+  console.log(`\n合计：passed=${passed} failed=${failed}`)
+  console.log(`排除清单：${listed.join('、')}；执行参数白名单：${[...EXECUTION_INPUT_KEYS.keys()].join('、')}；步骤输入键：${[...STEP_INPUT_ONLY_KEYS.keys()].join('、')}`)
+  process.exit(failed ? 1 : 0)
+}
+
+main()

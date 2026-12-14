@@ -24,10 +24,10 @@ import { bindContinuityResume, continuityRerunInput, type ResumeDecision } from 
 import { isAmbiguousSubmitted } from './creation-chat/recipe'
 import { activatePausedWorkflow } from './creation-chat/run-link'
 import { notifyRunSettled, recountBatch } from './batch'
-import { engine } from '../pipeline/engine'
+import { engine, refreshGlobalConcurrency } from '../pipeline/engine'
 import type { CreationRecipe } from './creation-chat/recipe'
 
-const RESUME_LOG_KEY = '_resumeLog'
+import { RESUME_LOG_KEY } from './internal-run-keys'
 
 export class InPlaceResumeError extends Error {
   constructor(
@@ -173,7 +173,7 @@ export async function claimRunForResume(ex: Executor, runId: number): Promise<Pi
 export interface InPlaceResumeOptions {
   verifiedFailedTaskIds: number[]
   continuity: ResumeDecision
-  source: 'run_detail' | 'creation_retry'
+  source: 'run_detail' | 'creation_retry' | 'auto_heal'
   previousError: string | null
   configRepin?: {
     recipe: CreationRecipe
@@ -305,6 +305,8 @@ export async function resetRunForResume(
 
 /** 提交后启动：先激活暂停链；批次 run 交给批次泵以尊重批内并发上限。 */
 export async function startResumedRunInPlace(run: PipelineRun): Promise<void> {
+  // 与人工续跑同口径：先刷新全局并发缓存，避免陈旧上限把本应延后的 run 立刻拉起。
+  await refreshGlobalConcurrency()
   if (run.workflowId !== null) await activatePausedWorkflow(run.workflowId)
   if (run.batchId !== null) {
     await notifyRunSettled(run.id)

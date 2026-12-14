@@ -18,6 +18,7 @@ import { createLogger } from '../logger'
 import { HttpError } from '../routes/helpers'
 import { clearQualityRowsForRuns } from './entity-references'
 import { RUN_LOGS_DIR } from '../env'
+import { CALLER_KEY } from './internal-run-keys'
 import { join } from 'node:path'
 import { rmSync } from 'node:fs'
 
@@ -42,8 +43,8 @@ export const TERMINAL_RUN_STATUSES = ['completed', 'failed', 'cancelled']
 
 /** 创建期调用方标识请求头（POST run/batch/project 时声明；DELETE 时出示） */
 export const CALLER_HEADER = 'X-Caller-Id'
-/** JSON 内部键归属戳（run.input / projects.settings；`_` 前缀键不进模板入参与预填） */
-export const CALLER_KEY = '_caller'
+/** JSON 内部键归属戳真源在 services/internal-run-keys（与连续性哈希排除清单同源）。 */
+export { CALLER_KEY }
 /** 逐个确认参数名：值必须为 "1"，仅放行本次请求路径上的那一个资源，无全局批量语义 */
 export const CONFIRM_FOREIGN_QUERY = 'confirm_foreign'
 

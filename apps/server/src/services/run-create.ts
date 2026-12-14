@@ -203,6 +203,23 @@ async function insertRun(ex: Executor, p: CreateRunParams, template: Template, n
   return row[0]!
 }
 
+/** 资产 id 入参兼容编排链 token：对话归一按 JSON 串写入，直接按数组取会把 `[3]` 变成 NaN。 */
+function coerceIdList(v: unknown): unknown[] {
+  if (Array.isArray(v)) return v
+  if (typeof v === 'string') {
+    const text = v.trim()
+    if (text.startsWith('[')) {
+      try {
+        const parsed: unknown = JSON.parse(text)
+        if (Array.isArray(parsed)) return parsed
+      } catch {
+        // 非合法 JSON 时退回单值，交给后续整数校验给出可读错误
+      }
+    }
+  }
+  return [v]
+}
+
 /** 按模板 inputs 声明归一化：int/float 转 number、bool 转 boolean、files 保持 id 数组、multi_select 收敛字符串数组、text/select/date 收 string */
 function normalizeInput(defs: TemplateInputDef[], raw: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
@@ -223,14 +240,15 @@ function normalizeInput(defs: TemplateInputDef[], raw: Record<string, unknown>):
       else if (v === 'false' || v === 0 || v === '0') out[def.key] = false
       else throw new InvalidRunInputError('bad_input', `input.${def.key} 需为布尔（true/false）`)
     } else if (def.kind === 'files') {
-      const ids = Array.isArray(v) ? v.map(Number) : [Number(v)]
+      const ids = coerceIdList(v).map(Number)
       if (ids.some((n) => !Number.isInteger(n) || n <= 0)) {
         throw new InvalidRunInputError('bad_input', `input.${def.key} 需为资产 id 数组`)
       }
       out[def.key] = ids
     } else if (def.kind === 'publications') {
-      // 发布记录选择器：保持为正整数 publication id 数组（与 files 同处理，但不做资产归属校验）
-      const ids = Array.isArray(v) ? v.map(Number) : [Number(v)]
+      // 发布记录选择器：与 files 同口径接收数组或 JSON 串形式的 id 列表（链式决策 token 即 JSON 串），
+      // 只校验正整数，不做资产归属校验。
+      const ids = coerceIdList(v).map(Number)
       if (ids.some((n) => !Number.isInteger(n) || n <= 0)) {
         throw new InvalidRunInputError('bad_input', `input.${def.key} 需为发布记录 id 数组`)
       }
