@@ -2,6 +2,7 @@ import { Readable } from 'node:stream'
 import { Hono } from 'hono'
 import {
   cloneCapabilityOf,
+  cloneRetirementNotice,
   createVoiceClone,
   deleteVoiceClone,
   getVoiceClone,
@@ -10,6 +11,7 @@ import {
   synthWithClone,
   CLONE_SAMPLE_MAX_BYTES,
 } from '../services/tts-clone'
+import { modelRetirementRejection } from '../adapters/model-retirement'
 import { createLogger } from '../logger'
 import { HttpError, h, idParam, notFound, wb } from './helpers'
 
@@ -53,6 +55,10 @@ voiceCloneRoutes.post(
     if (!cloneCapabilityOf(providerKey)) {
       throw new HttpError(400, 'unsupported_provider', `供应商「${providerKey || '未指定'}」不支持声音克隆（能力位为灰即未登记协议）`)
     }
+    // 退场入口即拒（在读样本、上传供应商之前）：克隆链依赖的模型已停服且替代协议未发现——
+    // 不让用户提交完样本才撞供应商 400，也不臆造等价通道。
+    const entryDead = cloneRetirementNotice(providerKey)
+    if (entryDead) throw new HttpError(400, 'clone_service_retired', entryDead)
     const fileRaw = form.get('file')
     let sample: Uint8Array | null = null
     let mime: string | null = null
@@ -103,6 +109,9 @@ voiceCloneRoutes.post(
       throw new HttpError(400, 'bad_json', '请求体非合法 JSON')
     })
     const text = (body as { text?: unknown })?.text
+    // 存量音色行绑定的合成型号已停服：试听出网前即拒并给日期事实（可读可解释，不静默换型号）
+    const dead = modelRetirementRejection(row.model)
+    if (dead) throw new HttpError(400, 'clone_service_retired', `试听被拒绝：${dead}`)
     const data = await wb(() => synthWithClone(row, typeof text === 'string' ? text : ''))
     const stream = Readable.toWeb(Readable.from(Buffer.from(data))) as ReadableStream
     return new Response(stream, {

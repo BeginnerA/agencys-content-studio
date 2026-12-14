@@ -64,10 +64,15 @@ export async function run(ctx: M19Ctx): Promise<void> {
       '能力位表自洽：协议均在协议族登记 + 均携默认目标模型',
     )
     const provs = await listCloneProviders()
-    check(provs.some((p) => p.key === 'aliyun_bailian_tts' && p.available === true), 'listCloneProviders：audio 目录内 aliyun 标记 available')
+    // aliyun 克隆链依赖模型（enroll 与默认目标）已命中官方下线名单：能力位仍为真，但入口置灰带停服日期（点了不再撞 400）
+    const aliyunProv = provs.find((p) => p.key === 'aliyun_bailian_tts')
     check(
-      provs.length > 0 && provs.every((p) => p.available === cloneCapabilityOf(p.key)),
-      `listCloneProviders 全量矩阵与能力位一致（${provs.length} 家 audio 供应商）`,
+      aliyunProv?.available === false && !!aliyunProv?.unavailable_reason?.includes('2026-10-10'),
+      'listCloneProviders：aliyun 能力位已登记但链上型号退场 → available=false 且原因带停服日期',
+    )
+    check(
+      provs.length > 0 && provs.every((p) => p.available === (cloneCapabilityOf(p.key) && !tc.cloneRetirementNotice(p.key))),
+      `listCloneProviders 全量矩阵 = 能力位−退场闸一致（${provs.length} 家 audio 供应商）`,
     )
 
     // ---- parseCloneRef / validCloneRef：令牌解析与索引命中 ----

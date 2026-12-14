@@ -59,6 +59,8 @@ export interface DubbingPick {
  * paraformer / SenseVoice / fun-asr（阿里系与硅基流动转写）、以 -asr 结尾的型号名。
  * 只认这些明确成族的转写标识；不在表内的新型号族不在此判（落入 unknown 被排除，
  * 由声明档纠正），配音族名也绝不落入。
+ * ⚠ 职责边界：本组枚举只是「型号名 → 本地能力分类」的兜底推断，不判供应商可用性——
+ * 某族名型号是否仍在服，真源在 adapters/model-retirement（含日期），不得在这里加退场名单。
  */
 const ASR_MODEL_RE = /whisper|paraformer|sense[-_ ]?voice|senseaudio|fun-asr|(^|[\/._-])asr($|[\/._-])/i
 

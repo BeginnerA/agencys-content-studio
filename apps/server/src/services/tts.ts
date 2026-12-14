@@ -1,11 +1,52 @@
 import { eq } from 'drizzle-orm'
 import { resolveEndpoint, type EndpointPin } from '../adapters/provider'
 import { audioBlockedText, pickDubbingInstance } from '../adapters/audio-select'
+import {
+  gatewayVoiceConfigIssue,
+  gatewayVoiceDefault,
+  gatewayVoiceProfile,
+  isOpenAiVoiceModel,
+} from '../adapters/gateway-voice-catalog'
 import { db } from '../db'
 import { apiProviders } from '../db/schema'
-import { synthAliyunQwenSpeech, synthGeminiSpeech, synthMiniMaxSpeech, synthVolcengineSpeech, type ResolvedEndpoint } from '@agencys/ai-provider-kit'
+import { synthAliyunQwenSpeech, synthGeminiSpeech, synthMiniMaxSpeech, synthVolcengineSpeech, resolveTtsVoice as kitResolveTtsVoice, type ResolvedEndpoint } from '@agencys/ai-provider-kit'
 
-export { resolveTtsVoice } from '@agencys/ai-provider-kit'
+/**
+ * 音色解析（宿主覆写 kit 同名函数，网关目录真源见 adapters/gateway-voice-catalog）：
+ * kit 2.x 删除了 OpenAI 兼容网关的逐型号目录后，openai_audio 下任何型号都拿到 provider 级
+ * alloy——非 OpenAI 音色体系（CosyVoice2/qwen 系）因此静默收到必然 400 的令牌。本覆写按型号命中
+ * 宿主目录：显式值永远优先（目录不符时给响亮 issue 而非替换）；未配置时取模型级目录默认，
+ * 网关 text 型与未知型号一律返回空——「无可用默认」交由预检报 missing_voice，不补 alloy。
+ */
+export function resolveTtsVoice(
+  providerKey: string,
+  model: string | undefined,
+  configured: string | undefined,
+): { voice: string | undefined; issue: string | null } {
+  const m = (model ?? '').trim()
+  const v = (configured ?? '').trim()
+  if (v) {
+    // 已配置值永远优先（不替换）；clone: 引用不经端点枚举语义（执行链克隆档换真实 voiceId），目录兼容性不判
+    const issue = v.startsWith('clone:') || !m ? null : gatewayVoiceConfigIssue(m, v)
+    // 目录未命中的形态（如百炼无斜杠 qwen-audio 裸名）回落 kit 已核实族闸判定（只认 qwen3-tts
+    // 跨族令牌、目录外自定义音色不猜）——宿主早返回不得吞掉该 issue，否则跨族假默认从执行链复现
+    return { voice: v, issue: issue ?? (m ? kitResolveTtsVoice(providerKey, m, v).issue : null) }
+  }
+  const profile = m ? gatewayVoiceProfile(m) : null
+  if (profile) {
+    // 命中退场名单：未配置也带响亮 issue（预检据此报「已停服务」而非泛化缺声，无确认通道）
+    if (profile.retirement) return { voice: undefined, issue: profile.help }
+    // 命中网关目录即以模型级事实为准：有核实默认用默认；text 型无默认 → 空（不回落 provider 级）
+    const d = gatewayVoiceDefault(m)
+    return { voice: d ?? undefined, issue: null }
+  }
+  if (providerKey === 'openai_audio' && m && !isOpenAiVoiceModel(m)) {
+    // 带命名空间等明显非 OpenAI 体系、又不在核实目录内的型号，以及 OpenAI 键下的未知用途：
+    // 不能当 OpenAI 音色体系补 alloy（能力/端点事实不足），返回空走响亮缺声
+    return { voice: undefined, issue: null }
+  }
+  return kitResolveTtsVoice(providerKey, m || undefined, v || undefined)
+}
 
 /**
  * TTS 语音合成服务（默认 OpenAI 兼容 /audio/speech）。
@@ -150,7 +191,21 @@ export async function synthSpeech(
     input: text,
     response_format: 'mp3',
   }
-  body.voice = opts.voice ?? 'alloy'
+  // OpenAI 兼容端点的缺省音色只允许落在 OpenAI 官方型号族（tts-1*/gpt-4o*tts）；
+  // 其余型号按宿主目录取模型级默认，无核实默认即响亮拒绝——alloy 静默补位是「非 OpenAI
+  // 音色体系收到必然 400 的令牌」事故的直接成因，不允许在末级复活。
+  if (opts.voice) {
+    body.voice = opts.voice
+  } else {
+    const fb = resolveTtsVoice(ep.providerKey, ep.model, undefined)
+    if (!fb.voice) {
+      throw new Error(
+        `配音被拒绝：端点 ${ep.providerKey}/${ep.model} 不是 OpenAI 音色体系且无已核实的目录默认音色，` +
+          `拒绝静默按 alloy 下发（提交只会被供应商 400 打回）。请在系统设置 → API 实例为该型号配置音色，或在启动参数/项目设置显式指定声线。`,
+      )
+    }
+    body.voice = fb.voice
+  }
   if (opts.emotion) body[opts.emotion.param] = opts.emotion.value
   if (typeof opts.speed === 'number' && opts.speed > 0) body.speed = opts.speed
 

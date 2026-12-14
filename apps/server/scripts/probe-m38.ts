@@ -48,10 +48,12 @@ async function main(): Promise<void> {
 
     const openai = resolveExtraSchema('openai_audio', 'audio').find((f) => f.key === 'voice')
     check(!!openai && openai.type === 'select' && openai.default === 'alloy', 'openai voice：select + 默认 alloy')
-    const poll = resolveExtraSchema('pollinations_audio', 'audio').find((f) => f.key === 'voice')
-    check(!!poll && (poll.options ?? []).some((o) => o.value === 'alloy') && !(poll.options ?? []).some((o) => o.value === 'Cherry') && poll.default === 'alloy', 'pollinations voice：OpenAI 系音色（网关目录 voices 内无 Cherry，混入会被网关拒）+ 默认 alloy')
+    // 迁移后形态（kit 2.2 删除网关 provider 键，目录真源迁至宿主 adapters/gateway-voice-catalog，
+    // 按型号命中而非 provider 键）：pollinations/siliconflow 旧键不再注册 schema，未知键 → 空回退裸透传。
+    const pollVoice = resolveExtraSchema('pollinations_audio', 'audio').find((f) => f.key === 'voice')
+    check(!pollVoice, 'pollinations voice：旧网关键已随 kit 2.2 下线 → 通用透传 schema 无 voice 字段（网关音色目录宿主按型号命中，见 m39/voice-effective）')
     const sfVoice = resolveExtraSchema('siliconflow_audio', 'audio').find((f) => f.key === 'voice')
-    check(!!sfVoice && sfVoice.type === 'text' && sfVoice.default === undefined, 'siliconflow voice：text 无默认（模型:音色 格式，不猜）')
+    check(!sfVoice, 'siliconflow voice：旧网关键已随 kit 2.2 下线 → 通用透传 schema 无 voice 字段（宿主目录钉住「模型:音色」形态与逐型号默认）')
 
     const img = resolveExtraSchema('openai_image', 'image').find((f) => f.key === 'size')
     check(!!img && img.type === 'text' && img.default === '1024x1024', 'image size：text + 默认 1024x1024')
@@ -63,13 +65,13 @@ async function main(): Promise<void> {
     check(volcVideo.some((f) => f.key === 'referenceImageUrls' && f.type === 'url-list') && volcVideo.some((f) => f.key === 'generateAudio' && f.type === 'boolean') && volcVideo.some((f) => f.key === 'watermark' && f.type === 'boolean'), 'volcengine video：参考 URL 列表 + generateAudio/watermark 开关')
     check(!volcVideo.some((f) => f.key === 'creationCapabilities'), 'creationCapabilities 不纳入注册表（由 VideoCapsEditor 专管）')
     const pollVideo = resolveExtraSchema('pollinations_video', 'video')
-    check(pollVideo.some((f) => f.key === 'seed' && f.type === 'number') && pollVideo.some((f) => f.key === 'audio' && f.type === 'boolean'), 'pollinations video：seed 数字 + audio 开关')
+    check(pollVideo.length === 0, 'pollinations video：旧键随 kit 2.2 下线 → schema 空（迁移后形态；未知键统一回退裸 JSON 透传）')
     const miniVideo = resolveExtraSchema('minimax_video', 'video')
     check(miniVideo.every((f) => f.type === 'url-list') && miniVideo.length === 3, 'minimax video：仅三类参考 URL 列表（无 generateAudio/watermark）')
     check(resolveExtraSchema('unknown_provider', 'weird').length === 0, '未知供应商/通道 → 空（回退裸 JSON 透传，不猜）')
 
-    check(defaultVoice('aliyun_bailian_tts') === 'Cherry' && defaultVoice('openai_audio') === 'alloy' && defaultVoice('pollinations_audio') === 'alloy' && defaultVoice('volcengine_audio') === 'zh_female_vv_uranus_bigtts', 'defaultVoice：aliyun→Cherry / openai·pollinations→alloy / volcengine→zh_female_vv_uranus_bigtts（V3）')
-    check(defaultVoice('siliconflow_audio') === '' && defaultVoice('unknown_audio') === '', 'defaultVoice：siliconflow/未知 → 空（无安全默认，不注入占位音色）')
+    check(defaultVoice('aliyun_bailian_tts') === 'Cherry' && defaultVoice('openai_audio') === 'alloy' && defaultVoice('volcengine_audio') === 'zh_female_vv_uranus_bigtts', 'defaultVoice：aliyun→Cherry / openai→alloy / volcengine→zh_female_vv_uranus_bigtts（V3）')
+    check(defaultVoice('siliconflow_audio') === '' && defaultVoice('pollinations_audio') === '' && defaultVoice('unknown_audio') === '', 'defaultVoice：旧网关键与未知键 → 空（无安全默认不注入占位；网关逐型号默认由宿主目录承担，provider 键级 alloy 假默认不再经由旧键外溢）')
   }
 
   // ================= preflight：音色 Tier A 默认兜底 / clone 拒绝 / 无默认仍报错 =================
@@ -85,12 +87,12 @@ async function main(): Promise<void> {
     const mkProject = async (name: string): Promise<number> =>
       (await db.insert(projects).values({ name, genre: 'talking_head', templateKey: 'easy-video', status: 'active', settings: '{}', tags: '[]', createdAt: t, updatedAt: t } as never).returning())[0]!.id
 
-    // slideshow 仅需 llm + audio(+voice) + image（不触 video 档位复杂度）
-    const seed = async (audio: { providerKey: string; voice?: string }): Promise<void> => {
+    // slideshow 仅需 llm + audio(+voice) + image（不触 video 档位复杂度）；audio.model 缺省 probe-tts（未知型号形态）
+    const seed = async (audio: { providerKey: string; voice?: string; model?: string }): Promise<void> => {
       for (const s of ['llm', 'audio', 'image']) await db.delete(apiConfigs).where(eq(apiConfigs.serviceType, s))
       const ins = (v: Record<string, unknown>) => db.insert(apiConfigs).values({ name: String(v.name), providerKey: v.providerKey, serviceType: v.serviceType, apiKeyRef: 'env:PROBE_M38_KEY', baseUrl: 'http://localhost:0/offline', model: v.model, extra: JSON.stringify(v.extra ?? {}), pricing: v.pricing ?? '{}', isActive: 1, isDefault: 1, priority: 0, createdAt: t, updatedAt: t } as never)
       await ins({ name: 'llm', providerKey: 'deepseek_llm', serviceType: 'llm', model: 'probe-llm', pricing: '{"tokens_in":2,"tokens_out":8}' })
-      await ins({ name: 'audio', providerKey: audio.providerKey, serviceType: 'audio', model: 'probe-tts', extra: audio.voice ? { voice: audio.voice } : {}, pricing: '{"char":0.1}' })
+      await ins({ name: 'audio', providerKey: audio.providerKey, serviceType: 'audio', model: audio.model ?? 'probe-tts', extra: audio.voice ? { voice: audio.voice } : {}, pricing: '{"char":0.1}' })
       await ins({ name: 'image', providerKey: 'openai_image', serviceType: 'image', model: 'probe-img', pricing: '{"image":0.1}' })
     }
     const plan = creationPlanSchema.parse({
@@ -104,7 +106,7 @@ async function main(): Promise<void> {
       ],
       refs: [],
     })
-    const run = async (audio: { providerKey: string; voice?: string }, name: string) => {
+    const run = async (audio: { providerKey: string; voice?: string; model?: string }, name: string) => {
       await seed(audio)
       return preflightPlan(await mkProject(name), plan as never)
     }
@@ -113,8 +115,21 @@ async function main(): Promise<void> {
     check(pfAliyun.ready, `aliyun 未配 voice：预检就绪（Tier A 默认兜底，不再强制手填）${pfAliyun.issues.length ? ' 实际 issues=' + JSON.stringify(pfAliyun.issues) : ''}`)
     check(pfAliyun.execution?.voice === 'Cherry', '兜底执行音色 = 供应商真源默认 Cherry')
 
-    const pfOpenai = await run({ providerKey: 'openai_audio' }, 'm38-pf-openai-nodefault')
-    check(pfOpenai.ready && pfOpenai.execution?.voice === 'alloy', 'openai 未配 voice：就绪且默认 alloy')
+    // openai_audio 下的探针未知型号（非 OpenAI 官方语音族）：能力事实不足不猜 alloy，走响亮缺声
+    const pfOpenaiUnknown = await run({ providerKey: 'openai_audio' }, 'm38-pf-openai-unknown-nodefault')
+    check(!pfOpenaiUnknown.ready && pfOpenaiUnknown.issues.some((i) => i.code === 'missing_voice'), 'openai_audio + 未知非 OpenAI 型号未配 voice → missing_voice（不静默补 alloy）')
+
+    // OpenAI 官方语音族（tts-1*）：provider 级 alloy 仍是合法默认，不误伤
+    const pfOpenaiTts1 = await run({ providerKey: 'openai_audio', model: 'tts-1' }, 'm38-pf-openai-tts1')
+    check(pfOpenaiTts1.ready && pfOpenaiTts1.execution?.voice === 'alloy', 'openai_audio + tts-1 未配 voice：就绪且默认 alloy（合法域不误伤）')
+
+    // 网关型号按 model 命中宿主目录（键已归一 openai_audio 也命中）：预检消费面兜底为逐型号默认，不是 alloy。
+    // 12 音色目录属 qwen/qwen-audio-3.0-tts-flash（2026-12-12 在线 models 目录复核）；
+    // qwen/qwen3-tts-flash 的在线目录未声明 voices → text 型，绝不跨型号借用令牌。
+    const pfGatewayQwen = await run({ providerKey: 'openai_audio', model: 'qwen/qwen-audio-3.0-tts-flash' }, 'm38-pf-openai-gateway-qwen30')
+    check(pfGatewayQwen.ready && pfGatewayQwen.execution?.voice === 'longanhuan_v3.6', 'openai_audio + qwen/qwen-audio-3.0-tts-flash 未配 voice：兜底 = 网关目录默认 longanhuan_v3.6（非 alloy）')
+    const pfQwen3 = await run({ providerKey: 'openai_audio', model: 'qwen/qwen3-tts-flash' }, 'm38-pf-openai-gateway-qwen3')
+    check(!pfQwen3.ready && pfQwen3.issues.some((i) => i.code === 'missing_voice'), 'qwen/qwen3-tts-flash（在线目录未声明音色 → text 型）未配 voice：missing_voice 响亮缺声，不借 3.0 的目录补默认')
 
     const pfExplicit = await run({ providerKey: 'openai_audio', voice: 'nova' }, 'm38-pf-explicit')
     check(pfExplicit.ready && pfExplicit.execution?.voice === 'nova', '显式配置 voice=nova：覆盖默认')

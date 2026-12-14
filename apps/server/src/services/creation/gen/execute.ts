@@ -371,7 +371,7 @@ function runComposeFfmpeg(ffmpeg: string, args: string[]): Promise<void> {
   })
 }
 
-/** 音频执行径：声线链（params → settings → 实例 → alloy）→ synthSpeech → 落盘 → succeeded + 用量(tts/char)
+/** 音频执行径：声线链（params → settings → 实例 → 端点模型级目录默认）→ synthSpeech → 落盘 → succeeded + 用量(tts/char)
  * 任一级写 clone:{id} 且音色库命中 → 换 provider 端点 + 克隆绑定模型（无效引用降级同声线链口径） */
 async function executeAudioOnce(taskId: number, canvas: Canvas, node: CanvasNode, spec: NodeSpec, plan: InputPlan): Promise<void> {
   const text = (plan.promptText ?? spec.prompt).trim()
@@ -383,6 +383,8 @@ async function executeAudioOnce(taskId: number, canvas: Canvas, node: CanvasNode
     settingsVoice,
     instanceVoice: endpoint.voice,
     cloneIndex: await loadCloneIndex(),
+    providerKey: endpoint.providerKey,
+    model: endpoint.model,
   })
   if (cloneSkipped.length > 0) log.warn(`canvas node #${node.id} 克隆音色引用未命中（${cloneSkipped.join('、')}）→ 跳过该级继续降级`)
   const ep = clone ? await cloneEndpoint(clone) : endpoint

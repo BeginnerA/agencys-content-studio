@@ -14,10 +14,10 @@
  *     provider 偏好先按执行链三层合并同序取（run 覆盖 > 项目设置 > 模板 defaults），
  *     并经宿主别名表归一 key——模板钉死 provider 时绝不回落到平台默认的其它供应商实例
  *     （否则「本集生效」是对照不出成片的虚值）；
- *   - 候选：从供应商目录真源（kit extra-schema）列出当前音频实例的 voice 枚举，
- *     解析按「型号级 profile 优先」——实例 provider key 未登记该型号时，跨语音键
- *     找同型号已核实目录（OpenAI 兼容网关挂硅基流动 CosyVoice2 等形态的性别标注
- *     不被 provider 键遮蔽）；无枚举的供应商 → 空候选（消费方回退自由文本）；
+ *   - 候选：从供应商目录真源（宿主网关逐型号目录 adapters/gateway-voice-catalog 优先，其次
+ *     kit extra-schema）列出当前音频实例的 voice 枚举，解析按「型号级 profile 优先」——
+ *     OpenAI 兼容网关行 provider key 已归一，硅基流动 CosyVoice2 / qwen 系等被 kit 删除的
+ *     逐型号目录与性别标注由宿主目录按 model 命中兜住；无枚举的供应商 → 空候选（消费方回退自由文本）；
  *   - 人设性别：读角色行 meta.gender（run input 按名命中角色实体），据此从候选中
  *     推导同性别声线（仅采用目录里明确标注性别的候选，不猜）；推导结果注入前须过
  *     可用性闸——实例现配声线在候选集内（目录与该端点实际一致），或与之仅版本后缀
@@ -27,6 +27,9 @@
  *     genderBlocked，面板据此解释而非静默转为待确认；
  *   - 启动闸：生效来源为全局实例/未设置时禁止静默放行——须满足其一：
  *     已有显式声线、性别推导注入、用户确认凭证（_params.audio.ack_default）。
+ *     确认凭证只确认「该端点的有效默认声线」：实例现配音色与型号核实目录不符时确认不放行
+ *     （不放行不兼容令牌），实例未配音色时确认对象解析为模型级目录默认并注入，无核实默认
+ *     即响亮拒绝（不拿其它音色体系的令牌补位）。
  *   - 显式声线核验：显式档（步骤/run/项目/模板默认）的声线也要过目——非 ASCII 令牌
  *     执行链按无效静默丢弃（与男声事故同形的静默回落）、与目录枚举候选不符的令牌供应商
  *     侧只会 400，均在启动前给出可读拒绝；目录无枚举的供应商（自由文本音色）不判。
@@ -45,6 +48,8 @@
 import { and, eq, isNull } from 'drizzle-orm'
 import { listAudioProviderKeys, resolveExtraSchema } from '@agencys/ai-provider-kit'
 import { audioBlockedText, pickDubbingInstance, type AudioBlockedInfo } from '../adapters/audio-select'
+import { gatewayVoiceCandidates, gatewayVoiceRetirementMessage } from '../adapters/gateway-voice-catalog'
+import { modelRetirementRejection } from '../adapters/model-retirement'
 import { createLogger } from '../logger'
 import { db } from '../db'
 import { projects } from '../db/schema'
@@ -52,6 +57,7 @@ import type { CharacterRow } from '../db/schema'
 import type { Template } from '../pipeline/types'
 import { loadCharacterIndex } from './character'
 import { parseJsonObjectColumn } from './json-column'
+import { resolveTtsVoice } from './tts'
 import { validateRunParams } from './run-params'
 import { CLONE_REF_PREFIX, getVoiceClone, parseCloneRef } from './tts-clone'
 
@@ -103,6 +109,10 @@ export interface VoiceInfo {
   audioBlocked: AudioBlockedInfo | null
   /** 人设性别已识别但声线注入被拦的成因（needsAck 场景的解释位；可注入或不涉及 → null） */
   genderBlocked: GenderBlocked | null
+  /** 候选来自按实例型号的核实目录（型号级 profile）——确认闸的未对齐拒绝只据此收紧，provider 级兜底枚举不声称端点全集、不参与拒绝 */
+  modelScoped: boolean
+  /** 实例型号在网关目录登记为已停服务时的响亮拒绝文案（在服/非网关型号 → null）：确认不能确认一个已停服务的型号，闸与显式档核验据此绝对拒绝 */
+  retirement: string | null
 }
 
 /** 声线链是否命中有效值（非空字符串；对齐 resolveVoiceChain 的取值口径） */
@@ -149,13 +159,19 @@ const toCandidates = (options: { value: string; label: string }[]): VoiceCandida
 
 /**
  * 从供应商目录真源提取 voice 候选（型号优先）：
+ * 0. 命中宿主网关目录（adapters/gateway-voice-catalog）→ 型号级候选——OpenAI 兼容网关行的
+ *    provider_key 已归一为 openai_audio，kit 2.x 又删除了网关逐型号 profile，按型号命中是
+ *    硅基流动 CosyVoice2 / qwen 系候选与性别标注的唯一真源通道；
  * 1. 实例自身 provider 传型号后字段形态变化 → 型号级 profile（如豆包/百炼按型号登记的音色族）；
- * 2. 否则跨语音键查找登记了该型号的 profile（型号串本身是事实——OpenAI 兼容网关实例挂
- *    CosyVoice2 等「网关键未登记、原厂商键已登记」形态，性别标注不被 provider 键遮蔽）；
+ * 2. 否则跨语音键查找登记了该型号的 profile；
  * 3. 都未命中 → provider 级枚举；无枚举 → 空候选（消费方回退自由文本）。
  */
 export function voiceCandidatesInfo(providerKey: string, model?: string): VoiceCandidatesInfo {
   const m = (model ?? '').trim()
+  const gw = m ? gatewayVoiceCandidates(m) : null
+  if (gw) {
+    return { candidates: toCandidates(gw), modelScoped: true }
+  }
   const withModel = audioVoiceField(providerKey, m || undefined)
   if (!m) {
     return { candidates: withModel?.options ? toCandidates(withModel.options) : [], modelScoped: false }
@@ -287,6 +303,8 @@ const emptyInfo: VoiceInfo = {
   cloneIssue: null,
   audioBlocked: null,
   genderBlocked: null,
+  modelScoped: false,
+  retirement: null,
 }
 
 /**
@@ -339,6 +357,12 @@ export async function resolveEffectiveVoice(opts: {
   const candInfo = inst
     ? voiceCandidatesInfo(inst.providerKey, inst.model ?? undefined)
     : { candidates: [] as VoiceCandidate[], modelScoped: false }
+  // 退场判定与候选同一消费链（面板/闸/核验都读 info.retirement）：网关形态命中目录名单投影，
+  // 非网关裸名命中全域真源（model-retirement）的「已停服务」精确项；计划下线批现有服务未停，
+  // 不在这里拒绝——命中已停服务型号时闸绝对拒绝、面板显式标注。
+  const retirement = inst?.model
+    ? gatewayVoiceRetirementMessage(inst.model) ?? modelRetirementRejection(inst.model)
+    : null
   const instVoice = inst?.voice ?? null
   // 同族版本对齐：实例现配音色与某候选仅版本后缀不同（同名词干）= 目录族谱内同一声线人设，
   // 该端点真实可服务——以族谱性别进候选并认可可用；目录真源枚举不改，对齐发生在候选推导层。
@@ -382,6 +406,8 @@ export async function resolveEffectiveVoice(opts: {
     cloneIssue,
     audioBlocked,
     genderBlocked,
+    modelScoped: candInfo.modelScoped,
+    retirement,
   }
 }
 
@@ -414,6 +440,10 @@ function cloneIssueReason(issue: CloneIssue): string {
 export function checkExplicitVoice(info: VoiceInfo): string | null {
   const v = info.voice
   if (!v) return null
+  // 型号已停服务：任何显式令牌发过去都是必然失败，先于取值形态核验绝对拒绝
+  if (info.retirement) {
+    return `配音端点无效：${info.retirement}。显式声线「${v}」发往已停服务的型号同样会被拒绝，不允许这样启动（修改位置：系统设置 → API 实例更换在服型号，或本集改用其它配音实例）。`
+  }
   if (!/^[\x20-\x7e]+$/.test(v)) {
     return `显式声线「${v}」含非 ASCII 字符，供应商声线令牌不接受该写法，执行时将静默回落到默认实例声线（等于没指定）。请改用目录候选或供应商文档中的 ASCII 音色名（修改位置：项目设置 → 音频默认声线，或启动表单的本集声线覆盖）。`
   }
@@ -465,6 +495,16 @@ export async function assertLaunchVoice(
   // 判据与白名单同源（validateRunParams.errors 非空 ⇔ 建 run 必拒），不另立形态标准；
   // 批量入口阶段 A 已先跑同一校验，本让位只影响直启预闸的执行顺序。
   if (validateRunParams(input['_params']).errors.length > 0) return { injectVoice: null, error: null }
+  // 平台默认音频实例的型号已停服务：注入与确认都建立在「该端点还能出声」上——确认不能确认
+  // 一个已停服务的型号，与「没有可确认的对象」同一判据，绝对拒绝（不给勾选放行通道）。
+  if (info.retirement) {
+    return {
+      injectVoice: null,
+      error:
+        `${info.retirement}——平台默认音频实例已停服务，勾选确认不能放行一个不成立的端点。` +
+        `请到系统设置 → API 实例改用在服型号并配置音色，或为本集显式选择在服端点支持的配音声线。`,
+    }
+  }
   if (info.genderVoice) return { injectVoice: info.genderVoice, error: null }
   // 配音池经能力过滤后为空（活跃音频行全是转写登记）：确认通道没有可确认的对象——
   // 勾选放行只会把配音请求发给转写端点，与「不得静默挑一个」同判据，绝对拒绝。
@@ -483,7 +523,45 @@ export async function assertLaunchVoice(
     }
   }
   const ack = validateRunParams(input._params).params.audio?.ack_default === true
-  if (ack) return { injectVoice: null, error: null }
+  if (ack) {
+    // 确认凭证的含义是「同意使用该端点的有效默认声线」，不是「同意把任何令牌发给任何模型」：
+    // 型号级核实目录已判定实例现配音色与端点音色体系不符时，确认不放行（alloy 发给
+    // CosyVoice2/qwen 这类必然 400 的假放行正是本闸要堵死的事故形态）。
+    // provider 级兜底枚举不声称端点全集（allowCustom 供应商存在目录外真实音色），不参与该拒绝；
+    // text 型网关目录候选为空 = 枚举未核实，同样不构成「集外」证据——拒绝只在候选非空时成立。
+    const iv = info.instanceVoice
+    if (iv && !iv.startsWith(CLONE_REF_PREFIX) && info.modelScoped && info.candidates.length > 0 && !info.candidates.some((c) => c.value === iv)) {
+      const instDesc = `${info.providerKey ?? '?'}/${info.model ?? '?'}`
+      const list = info.candidates
+        .map((c) => (c.label && c.label !== c.value ? `${c.value}（${c.label}）` : c.value))
+        .join('、')
+      return {
+        injectVoice: null,
+        error:
+          `「确认使用平台默认声线」未通过：平台默认音频实例（${instDesc}）当前配置的声线「${iv}」` +
+          `不在该型号的核实音色目录内，提交会被供应商拒绝，勾选确认不能放行一个不成立的音色。` +
+          `候选：${list}。请到系统设置 → API 实例修正该实例的音色，或在启动表单为本集显式选择候选声线。`,
+      }
+    }
+    if (!iv) {
+      // 完全没有平台默认音频实例：ack 按既有契约放行（执行侧 resolveAudioEndpoint 报未配置实例的可读指引），
+      // 闸不在「无实例」场景新增语义——本闸收紧针对的是「有实例但音色对不上型号」。
+      if (!info.providerKey) return { injectVoice: null, error: null }
+      // 实例未配音色：确认的对象是「该模型的目录默认」——有核实默认则注入固化（执行按 run 档取值），
+      // 无核实默认（未知型号、text 型网关音色）则响亮拒绝，不拿其它音色体系的令牌补位。
+      const fb = resolveTtsVoice(info.providerKey, info.model ?? undefined, undefined)
+      if (fb.voice) return { injectVoice: fb.voice, error: null }
+      const instDesc = `${info.providerKey}/${info.model ?? '?'}`
+      return {
+        injectVoice: null,
+        error:
+          `「确认使用平台默认声线」未通过：${instDesc} 未配置音色，且该型号没有已核实的目录默认音色，` +
+          `没有可确认的对象（未知型号与未核实音色集不能拿其它体系的音色补位）。` +
+          `请到系统设置 → API 实例为该型号配置音色，或在启动表单显式选择配音声线。`,
+      }
+    }
+    return { injectVoice: null, error: null }
+  }
   const instDesc = info.providerKey
     ? `${info.providerKey}/${info.model ?? '?'}${info.instanceVoice ? `（当前默认声线 ${info.instanceVoice}）` : ''}`
     : '尚未配置默认音频实例'

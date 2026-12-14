@@ -293,8 +293,20 @@ runSections({
         template_key: K_NOPIN,
         input: { persona: '小雅', _params: { audio: { ack_default: true } } },
       })
-      check(runG.status === 202, '非同族现配声线仍可经确认沿用现值（闸只拒「注入换声」，不拒知情确认）')
-      await jreq('POST', `/api/v1/runs/${runG.body?.run?.id}/cancel`)
+      // 语义更新：确认凭证的含义是「同意使用该端点的有效默认声线」，不是「同意把任何令牌发给任何模型」——
+      // 型号级核实目录判定集外的现配音色（提交必 400）经确认也不再放行，堵住「alloy 式假放行」同形通道。
+      check(runG.status === 400 && String(JSON.stringify(runG.body ?? '')).includes('核实音色目录'),
+        `集外现配音色经确认仍拒（假放行已堵死；实得 ${runG.status}）`)
+
+      // 知情沿用通道对「目录内现值」仍成立：现配精确命中目录（v3.6）+ 男声人设无同性别候选可注入 →
+      // 确认即沿用现值放行（闸只拦「注入换声」与「集外假放行」，不拦已核实现值的知情确认）
+      await jreq('PUT', `/api/v1/api-configs/${cfgId(aliyun)}`, { extra: { voice: 'longanhuan_v3.6' } })
+      const runG2 = await jreq('POST', `/api/v1/projects/${pid}/runs`, {
+        template_key: K_NOPIN,
+        input: { persona: '大壮', _params: { audio: { ack_default: true } } },
+      })
+      check(runG2.status === 202, `目录内现配音色经确认沿用现值（实得 ${runG2.status}）`)
+      await jreq('POST', `/api/v1/runs/${runG2.body?.run?.id}/cancel`)
 
       // 族判定对抗面：同前缀但后缀不是纯版本号 = 另一个人设变体，不得按前缀对齐——
       // 对齐若退化成 startsWith，会把未核实新变体顶着旧族性别塞进候选（事故同形）。

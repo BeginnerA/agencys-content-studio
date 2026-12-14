@@ -9,6 +9,7 @@ import { createLogger } from '../logger'
 import { probeMediaDuration } from './ffmpeg'
 import { WorkbenchError } from './shot'
 import { resolveAudioEndpoint, synthSpeech, type AudioEndpoint } from './tts'
+import { modelRetirementRejection } from '../adapters/model-retirement'
 
 /**
  * 声音克隆（⑧）：能力位唯一事实源 + DashScope 复刻协议 + 平台音色库 + 声线链引用。
@@ -86,7 +87,9 @@ export interface VoiceCloneProviderSpec {
 }
 
 export const VOICE_CLONE_PROVIDERS: Record<string, VoiceCloneProviderSpec> = {
-  // Qwen3-TTS-VC：声音复刻 + 非实时合成（与既有 aliyun_bailian_tts 合成端点同源，clone 全链可跑通）
+  // Qwen3-TTS-VC：声音复刻 + 非实时合成（与既有 aliyun_bailian_tts 合成端点同源）。
+  // 该链两枚模型已命中官方下线名单——入口可用性由 cloneRetirementNotice 按全域退场真源判定，
+  // 协议登记保留仅为清单事实，替代协议未发现前不得放行新建。
   aliyun_bailian_tts: { protocol: 'dashscope-qwen-enrollment', defaultTargetModel: 'qwen3-tts-vc-2026-01-22' },
 }
 
@@ -95,14 +98,36 @@ export function cloneCapabilityOf(providerKey: string): boolean {
   return providerKey in VOICE_CLONE_PROVIDERS
 }
 
-/** 能力位矩阵（audio 供应商目录全量 + available 标记） */
-export async function listCloneProviders(): Promise<Array<{ key: string; name: string; available: boolean }>> {
+/**
+ * 克隆入口的退场告知（真源在 adapters/model-retirement，本函数只按其判定组合文案）：
+ * 该供应商克隆链路依赖的模型（登记模型或默认目标模型）已被官方下线 → 返回可读拒绝文案；
+ * 未发现替代克隆协议时绝不编造等价通道，样本也不得先上传再失败。
+ */
+export function cloneRetirementNotice(providerKey: string): string | null {
+  const spec = VOICE_CLONE_PROVIDERS[providerKey]
+  if (!spec) return null
+  const enrollModel = VOICE_CLONE_PROTOCOLS[spec.protocol].enrollModel
+  const dead = [enrollModel, spec.defaultTargetModel].map((m) => modelRetirementRejection(m)).filter((s): s is string => !!s)
+  if (dead.length === 0) return null
+  return `声音克隆暂不可用：${dead.join('')}本系统与已接入的供应商适配中均未发现替代克隆协议，不会臆造等价通道；样本不会上传供应商。`
+}
+
+/** 能力位矩阵（audio 供应商目录全量 + available 标记；入口退场时 available 置灰并带原因，不让用户点了撞 400） */
+export async function listCloneProviders(): Promise<Array<{ key: string; name: string; available: boolean; unavailable_reason: string | null }>> {
   const rows = await db
     .select({ key: apiProviders.key, name: apiProviders.name })
     .from(apiProviders)
     .where(eq(apiProviders.serviceType, 'audio'))
     .orderBy(asc(apiProviders.key))
-  return rows.map((r) => ({ key: r.key, name: r.name, available: cloneCapabilityOf(r.key) }))
+  return rows.map((r) => {
+    const retirement = cloneRetirementNotice(r.key)
+    return {
+      key: r.key,
+      name: r.name,
+      available: cloneCapabilityOf(r.key) && !retirement,
+      unavailable_reason: retirement ?? (cloneCapabilityOf(r.key) ? null : '该供应商未登记克隆协议'),
+    }
+  })
 }
 
 // ---------- 纯函数（探针直测） ----------

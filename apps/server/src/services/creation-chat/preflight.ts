@@ -93,9 +93,10 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
     if (configured.startsWith('clone:')) throw new CreationError('missing_voice', '轻松创作不使用克隆声音；请在语音实例选择现成音色', 422)
     const resolvedVoice = audio ? resolveTtsVoice(audio.providerKey, audioModel, configured) : { voice: undefined, issue: null }
     const voice = resolvedVoice.voice
-    if (!dialogue && !voice) throw new CreationError('missing_voice', '该语音供应商无通用默认音色（需「模型:音色」格式），请在语音实例的「音色」中显式填写', 422)
+    // issue 先判：退场型号的解析结论是「无默认 + 已停服务」，泛化缺声文案会淹没「换型号」这一唯一出路；
     // 跨协议音色（如 qwen-audio 配了 qwen3 的 Cherry）在供应商侧只会得到 400：付费提交前拦截并给出改正路径
     if (!dialogue && resolvedVoice.issue) throw new CreationError('voice_incompatible', resolvedVoice.issue, 422)
+    if (!dialogue && !voice) throw new CreationError('missing_voice', '该语音供应商无通用默认音色（需「模型:音色」格式），请在语音实例的「音色」中显式填写', 422)
     const execution: PreparedRecipe = {
       plan, endpoints: audio ? { audio: await snapshot(audio, 'tts', 'char') } : {},
       videoMode: 'none', requestDurations: {}, ...(dialogue ? {} : { voice }), imageSize: '1024x1024', resolution: '720p',

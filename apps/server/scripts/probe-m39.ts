@@ -8,12 +8,15 @@
  *
  * 分节：
  *   - registry：逐模型命中（aliyun qwen3-tts 系专属枚举/默认；未注册模型回落 provider 级 4 音色；
- *     openai 两代音色差异；siliconflow CosyVoice2 候选=合成后「模型:音色」完整串；pollinations qwen 枚举 /
- *     elevenlabs text 无假默认；image 命中族→select 档位或 text 核实约束、未命中→provider 级）；
+ *     openai 两代音色差异；网关声线目录退场后真源迁至宿主 adapters/gateway-voice-catalog——
+ *     只按 model 命中：CosyVoice2 候选=合成后「模型:音色」完整串、qwen-audio-3.0 裸令牌枚举 /
+ *     qwen3-tts-flash 与 elevenlabs text 无假默认；执行链末级 resolveTtsVoice 对未核实型号返回空、不补 alloy；
+ *     image 命中族→select 档位或 text 核实约束、未命中→provider 级）；
  *     defaultVoice / defaultImageSize 回落链（profile→provider 级→空/'1024x1024'）；
- *   - route：extra-schema 带/不带 model 双形态（不带 = 此前行为，旧调用兼容；缺参 400）；
- *   - preflight：音色兜底升级为模型级（siliconflow CosyVoice2 未配 voice → ready 且取模型级默认，
- *     provider 级无默认仍被逐模型事实补上）；未核实音色集（elevenlabs 实例）无默认 → 仍 missing_voice（不猜）；
+ *   - route：extra-schema 带/不带 model 双形态（不带 = 网关目录不干预、出 kit provider 级 OpenAI 真事实；
+ *     缺参 400）；
+ *   - preflight：音色兜底升级为模型级（openai_audio 网关行选中 CosyVoice2 未配 voice → ready 且取模型级默认）；
+ *     未核实音色集（elevenlabs 型号）无默认 → 仍 missing_voice（不猜）；
  *     图像未配 size → 逐模型默认（qwen-image-max 不再注入非法 1024x1024）；[1-4]K 档位透传（wan2.7 系）。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
@@ -52,20 +55,25 @@ async function main(): Promise<void> {
     const oaiTts1 = voiceField('openai_audio', 'tts-1-hd')
     check(!!oaiTts1 && (oaiTts1.options ?? []).length === 9 && !(oaiTts1.options ?? []).some((o) => o.value === 'ballad'), 'tts-1/tts-1-hd：9 音色不含 ballad')
 
-    // SiliconFlow：CosyVoice2 官方 8 预置音色，候选/默认合成「模型:音色」完整串（编辑器零新语义）
-    const cosy = voiceField('siliconflow_audio', 'FunAudioLLM/CosyVoice2-0.5B')
-    check(!!cosy && cosy.type === 'select' && (cosy.options ?? []).every((o) => o.value.startsWith('FunAudioLLM/CosyVoice2-0.5B:')) && (cosy.options ?? []).some((o) => o.value === 'FunAudioLLM/CosyVoice2-0.5B:alex'), 'CosyVoice2：候选为合成后「模型:音色」完整串')
-    check(!!cosy && cosy.default === 'FunAudioLLM/CosyVoice2-0.5B:alex', 'CosyVoice2：模型级默认 alex（官方预置，存库含前缀）')
-    const sfNoModel = voiceField('siliconflow_audio')
-    check(!!sfNoModel && sfNoModel.type === 'text' && sfNoModel.default === undefined, 'siliconflow 不传 model：仍 provider 级 text 无默认（不猜）')
-    const sfOther = voiceField('siliconflow_audio', 'fnlp/MOSS-TTSD-v0.5')
-    check(!!sfOther && sfOther.type === 'text', 'siliconflow 未核实模型（MOSS-TTSD）：回落 provider 级 text')
+    // 网关逐型号声线（宿主目录真源，只按 model 命中——openai_audio 归一行与历史网关键同判）：
+    // CosyVoice2 官方 8 预置音色，候选/默认合成「模型:音色」完整串（编辑器零新语义）
+    const { gatewayVoiceCandidates, gatewayVoiceDefault, gatewayVoiceProfile, isNonOpenAiVoiceModel } =
+      await import('../src/adapters/gateway-voice-catalog')
+    const cosy = gatewayVoiceCandidates('FunAudioLLM/CosyVoice2-0.5B')
+    check(!!cosy && cosy.length === 8 && cosy.every((o) => o.value.startsWith('FunAudioLLM/CosyVoice2-0.5B:')) && cosy.some((o) => o.value === 'FunAudioLLM/CosyVoice2-0.5B:alex'), 'CosyVoice2：候选为合成后「模型:音色」完整串（宿主网关目录）')
+    check(gatewayVoiceDefault('FunAudioLLM/CosyVoice2-0.5B') === 'FunAudioLLM/CosyVoice2-0.5B:alex', 'CosyVoice2：模型级默认 alex（官方预置，存库含前缀）')
+    check(gatewayVoiceProfile(undefined) === null, '不传 model：网关目录按型号命中、无型号不干预（出口回落 kit openai_audio provider 级 OpenAI 真事实）')
+    check(gatewayVoiceProfile('fnlp/MOSS-TTSD-v0.5') === null && isNonOpenAiVoiceModel('fnlp/MOSS-TTSD-v0.5'), '未登记型号（MOSS-TTSD）：不在核实目录，但命名空间形态被识别为非 OpenAI 体系（末级不补 alloy）')
 
-    // Pollinations 网关：qwen 系实测枚举；elevenlabs/kokoro 未核实 → text 无假默认（不注入 alloy 致运行时 400）
-    const polQwen = voiceField('pollinations_audio', 'qwen/qwen3-tts-flash')
-    check(!!polQwen && polQwen.type === 'select' && (polQwen.options ?? []).some((o) => o.value === 'longanhuan_v3.6') && !(polQwen.options ?? []).some((o) => o.value === 'Cherry') && polQwen.default === 'longanhuan_v3.6', 'pollinations qwen/：候选取自网关模型目录 voices 的 CosyVoice 音色、默认 longanhuan_v3.6（Cherry 不在该目录内，不混入）')
-    const polElv = voiceField('pollinations_audio', 'elevenlabs/eleven-flash-v2.5')
-    check(!!polElv && polElv.type === 'text' && polElv.default === undefined, 'pollinations elevenlabs/：text 且无默认（枚举未核实，不猜 alloy 假默认）')
+    // 网关 qwen 系逐型号枚举（2026-12-12 在线 models 目录复核；裸令牌，「模型:音色」前缀会被 400）；
+    // elevenlabs/kokoro 与 qwen3-tts-flash（在线目录未声明音色）→ text 无假默认
+    const polQwen = gatewayVoiceCandidates('qwen/qwen-audio-3.0-tts-flash')
+    check(!!polQwen && polQwen.some((o) => o.value === 'longanhuan_v3.6') && !polQwen.some((o) => o.value === 'Cherry') && polQwen.every((o) => !o.value.includes(':')), 'qwen/qwen-audio-3.0-tts-flash：候选取自网关模型目录 voices 的 CosyVoice 音色 12 项裸令牌（Cherry 不在该目录内，不混入）')
+    check(gatewayVoiceDefault('qwen/qwen-audio-3.0-tts-flash') === 'longanhuan_v3.6', 'qwen/qwen-audio-3.0-tts-flash：模型级默认 longanhuan_v3.6')
+    check(gatewayVoiceProfile('qwen/qwen3-tts-flash')?.kind === 'text' && gatewayVoiceCandidates('qwen/qwen3-tts-flash')?.length === 0 && gatewayVoiceDefault('qwen/qwen3-tts-flash') === null, 'qwen/qwen3-tts-flash：在线目录未声明音色 → text 型（旧 qwen/* 通配的跨型号错配已拆，归属不互借）')
+    check(gatewayVoiceProfile('qwen-audio-3.1-tts-flash') === null, '百炼在用 qwen-audio-3.1-tts-flash（无斜杠）：不在网关目录作用面，音色库 id=32 女声链不受本目录影响')
+    const polElv = gatewayVoiceProfile('elevenlabs/eleven-flash-v2.5')
+    check(polElv?.kind === 'text' && gatewayVoiceCandidates('elevenlabs/eleven-flash-v2.5')?.length === 0 && gatewayVoiceDefault('elevenlabs/eleven-flash-v2.5') === null, 'elevenlabs/：text 且无默认（枚举未核实，不猜 alloy 假默认）')
 
     // 图像：命中族 → select 官方档位 / text 核实约束；未命中 → provider 级通用文本框
     const wanPro = sizeField('aliyun_bailian_image', 'wan2.7-image-pro')
@@ -81,11 +89,12 @@ async function main(): Promise<void> {
     const genericSize = sizeField('openai_image', 'probe-img')
     check(!!genericSize && genericSize.type === 'text' && genericSize.default === '1024x1024', '未注册尺寸族（openai_image）：provider 级通用 1024x1024 文本框')
 
-    // defaultVoice / defaultImageSize 回落链
+    // defaultVoice / defaultImageSize 回落链；网关段的 kit 目录已退场，执行链末级改钉宿主 resolveTtsVoice
     check(defaultVoice('aliyun_bailian_tts', 'qwen3-tts-flash') === 'Cherry' && defaultVoice('openai_audio', 'gpt-4o-mini-tts') === 'alloy', 'defaultVoice：命中 profile 用模型级默认')
-    check(defaultVoice('siliconflow_audio', 'FunAudioLLM/CosyVoice2-0.5B') === 'FunAudioLLM/CosyVoice2-0.5B:alex', 'defaultVoice：CosyVoice2 → 合成后完整串')
-    check(defaultVoice('siliconflow_audio', 'fnlp/MOSS-TTSD-v0.5') === '', 'defaultVoice：未核实模型回落 provider 级（无默认→空，不猜）')
-    check(defaultVoice('pollinations_audio', 'elevenlabs/eleven-flash-v2.5') === '', 'defaultVoice：未核实音色集 → 空（交由显式配置）')
+    const { resolveTtsVoice } = await import('../src/services/tts')
+    check(resolveTtsVoice('openai_audio', 'FunAudioLLM/CosyVoice2-0.5B', undefined).voice === 'FunAudioLLM/CosyVoice2-0.5B:alex', '音色解析：CosyVoice2 未配 voice → 宿主目录模型级完整串（非 kit provider 级 alloy）')
+    check(resolveTtsVoice('openai_audio', 'fnlp/MOSS-TTSD-v0.5', undefined).voice === undefined, '音色解析：openai_audio 下非 OpenAI 体系未核实型号 → 空（响亮 missing_voice，不猜）')
+    check(resolveTtsVoice('openai_audio', 'elevenlabs/eleven-flash-v2.5', undefined).voice === undefined, '音色解析：网关 text 型音色集未核实 → 空（交由显式配置）')
     check(defaultVoice('aliyun_bailian_tts') === 'Cherry' && defaultVoice('unknown_audio') === '', 'defaultVoice：不传 model/未知供应商 = M38 现行为')
     check(defaultImageSize('aliyun_bailian_image', 'qwen-image-plus') === '1664x928', 'defaultImageSize：max/plus → 官方默认档（避开非法 1024x1024）')
     check(defaultImageSize('aliyun_bailian_image', 'wan2.7-image') === '2K' && defaultImageSize('aliyun_bailian_image', 'wan2.6-t2i') === '1024x1024', 'defaultImageSize：2.7 档 2K / 2.6 系 1024x1024')
@@ -105,11 +114,13 @@ async function main(): Promise<void> {
     }
 
     const base = 'http://localhost/api/v1/api-configs/extra-schema'
-    const without = await jget(`${base}?provider_key=siliconflow_audio&service_type=audio`)
-    check(without.status === 200 && without.body?.fields?.find((f: any) => f.key === 'voice')?.type === 'text', '不带 model：与 M38 现行为一致（provider 级 text，旧调用兼容）')
-    const withModel = await jget(`${base}?provider_key=siliconflow_audio&service_type=audio&model=${encodeURIComponent('FunAudioLLM/CosyVoice2-0.5B')}`)
+    // 网关行归一后实例键为 openai_audio；宿主叠加只按 model 命中，不传 model 时出口即 kit provider 级 OpenAI 真事实
+    const without = await jget(`${base}?provider_key=openai_audio&service_type=audio`)
+    const voice0 = without.body?.fields?.find((f: any) => f.key === 'voice')
+    check(without.status === 200 && voice0?.type === 'select' && voice0?.default === 'alloy' && (voice0?.options ?? []).some((o: any) => o.value === 'nova'), '不传 model：网关目录不干预，出 kit openai_audio provider 级 OpenAI 枚举（alloy 默认）')
+    const withModel = await jget(`${base}?provider_key=openai_audio&service_type=audio&model=${encodeURIComponent('FunAudioLLM/CosyVoice2-0.5B')}`)
     const voice = withModel.body?.fields?.find((f: any) => f.key === 'voice')
-    check(withModel.status === 200 && voice?.type === 'select' && (voice?.options ?? []).every((o: any) => String(o.value).includes(':')), '带 model：命中 profile → 合成后「模型:音色」候选')
+    check(withModel.status === 200 && voice?.type === 'select' && (voice?.options ?? []).every((o: any) => String(o.value).includes(':')) && voice?.default === 'FunAudioLLM/CosyVoice2-0.5B:alex', '带 model：命中宿主网关目录 → 候选/默认为合成后「模型:音色」完整串（alloy 假默认被替换）')
     const bad = await jget(`${base}?service_type=audio`)
     check(bad.status === 400, '缺 provider_key → 400（现行为不变）')
   }
@@ -151,29 +162,33 @@ async function main(): Promise<void> {
     }
     const oaiImg = { providerKey: 'openai_image', model: 'probe-img' }
 
-    // 逐模型音色兜底：provider 级无默认的 siliconflow，实例选中 CosyVoice2 → 模型级默认补上（语义的合理演进）
-    const pfCosy = await run({ providerKey: 'siliconflow_audio', model: 'FunAudioLLM/CosyVoice2-0.5B' }, oaiImg, 'm39-pf-cosy')
-    check(pfCosy.ready, `siliconflow+CosyVoice2 未配 voice：预检就绪（逐模型官方默认兜底）${pfCosy.issues.length ? ' 实际 issues=' + JSON.stringify(pfCosy.issues) : ''}`)
+    // 逐模型音色兜底：网关行归一后为 openai_audio（宿主目录只按 model 命中），实例选中 CosyVoice2 → 模型级默认补上
+    const pfCosy = await run({ providerKey: 'openai_audio', model: 'FunAudioLLM/CosyVoice2-0.5B' }, oaiImg, 'm39-pf-cosy')
+    check(pfCosy.ready, `openai_audio+CosyVoice2 未配 voice：预检就绪（逐模型官方默认兜底）${pfCosy.issues.length ? ' 实际 issues=' + JSON.stringify(pfCosy.issues) : ''}`)
     check(pfCosy.execution?.voice === 'FunAudioLLM/CosyVoice2-0.5B:alex', '执行音色 = 模型级默认（含「模型:音色」前缀，适配器可直发）')
 
-    // 未核实音色集仍不猜：elevenlabs 实例（provider 级亦无默认）→ missing_voice
-    const pfElv = await run({ providerKey: 'pollinations_audio', model: 'elevenlabs/eleven-flash-v2.5' }, oaiImg, 'm39-pf-elevenlabs')
+    // 未核实音色集仍不猜：elevenlabs 型号（宿主目录 text 型，kit provider 级 alloy 被宿主覆写拒绝补位）→ missing_voice
+    const pfElv = await run({ providerKey: 'openai_audio', model: 'elevenlabs/eleven-flash-v2.5' }, oaiImg, 'm39-pf-elevenlabs')
     check(pfElv.issues.some((i) => i.code === 'missing_voice'), 'elevenlabs 实例无 voice 且音色集未核实 → 仍 missing_voice（不注入假默认）')
 
-    // provider 级回落不变：未注册 profile 模型沿用此前行为
-    const pfLegacy = await run({ providerKey: 'aliyun_bailian_tts', model: 'qwen-tts' }, oaiImg, 'm39-pf-legacy')
-    check(pfLegacy.ready && pfLegacy.execution?.voice === 'Cherry', 'qwen-tts（无 profile）：回落 provider 级默认 Cherry')
+    // provider 级回落不变：未注册、非退场裸名沿用 kit provider 级默认（目录/全域都不命中才回落）
+    const pfLegacy = await run({ providerKey: 'aliyun_bailian_tts', model: 'MOSS-TTSD' }, oaiImg, 'm39-pf-legacy')
+    check(pfLegacy.ready && pfLegacy.execution?.voice === 'Cherry', `未注册非退场裸名（MOSS-TTSD）：回落 provider 级默认 Cherry${pfLegacy.ready ? '' : ' 实际 issues=' + JSON.stringify(pfLegacy.issues)}`)
+    // 退场收紧（缝③全域派生）：qwen-tts 裸名命中 model-retirement，声线解析给「无默认+已停服务」，
+    // 预检响亮拒绝 voice_incompatible——不再静默注入 Cherry 让 retired 型号从执行链复活
+    const pfRetired = await run({ providerKey: 'aliyun_bailian_tts', model: 'qwen-tts' }, oaiImg, 'm39-pf-retired')
+    check(!pfRetired.ready && pfRetired.issues.some((i) => i.code === 'voice_incompatible' && i.message.includes('停止服务')), `qwen-tts 已退场 → 不回落 provider 默认，预检报「停止服务」响亮拒绝（实际 ready=${pfRetired.ready} issues=${JSON.stringify(pfRetired.issues.map((i) => i.code))}）`)
     const pfExplicit = await run({ providerKey: 'aliyun_bailian_tts', model: 'qwen3-tts-flash', voice: 'Serena' }, oaiImg, 'm39-pf-explicit')
     check(pfExplicit.ready && pfExplicit.execution?.voice === 'Serena', '显式配置 voice=Serena：覆盖逐模型默认')
 
     // 尺寸：未配置 → 逐模型默认（qwen-image-max 官方默认档，1024x1024 对其非法不再注入）
-    const pfMax = await run({ providerKey: 'pollinations_audio', model: 'qwen/qwen3-tts-flash', voice: 'nova' }, { providerKey: 'aliyun_bailian_image', model: 'qwen-image-max' }, 'm39-pf-imagemax')
+    const pfMax = await run({ providerKey: 'openai_audio', model: 'qwen/qwen3-tts-flash', voice: 'freeform-probe-voice' }, { providerKey: 'aliyun_bailian_image', model: 'qwen-image-max' }, 'm39-pf-imagemax')
     check(pfMax.ready && pfMax.execution?.imageSize === '1664x928', `qwen-image-max 未配 size：兜底官方默认 1664x928${pfMax.execution ? '（实际 ' + pfMax.execution.imageSize + '）' : ''}`)
     // [1-4]K 档位合法透传（wan2.7 系，正则不认致静默回落）
-    const pfWan2k = await run({ providerKey: 'pollinations_audio', model: 'qwen/qwen3-tts-flash', voice: 'nova' }, { providerKey: 'aliyun_bailian_image', model: 'wan2.7-image', size: '2K' }, 'm39-pf-wan2k')
+    const pfWan2k = await run({ providerKey: 'openai_audio', model: 'qwen/qwen3-tts-flash', voice: 'freeform-probe-voice' }, { providerKey: 'aliyun_bailian_image', model: 'wan2.7-image', size: '2K' }, 'm39-pf-wan2k')
     check(pfWan2k.ready && pfWan2k.execution?.imageSize === '2K', 'wan2.7 显式 size=2K：官方档位合法透传（正则扩展 [1-4]K）')
     // 未注册族兜底仍 1024x1024（行为不劣于）
-    const pfGeneric = await run({ providerKey: 'pollinations_audio', model: 'qwen/qwen3-tts-flash', voice: 'nova' }, oaiImg, 'm39-pf-generic')
+    const pfGeneric = await run({ providerKey: 'openai_audio', model: 'qwen/qwen3-tts-flash', voice: 'freeform-probe-voice' }, oaiImg, 'm39-pf-generic')
     check(pfGeneric.ready && pfGeneric.execution?.imageSize === '1024x1024', '未注册尺寸族未配 size：通用兜底 1024x1024 不变')
   }
 

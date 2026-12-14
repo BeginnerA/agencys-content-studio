@@ -10,6 +10,7 @@
  */
 import { writeFileSync, readFileSync } from 'node:fs'
 import { resolveEndpoint } from '../adapters/provider'
+import { modelRetirementNotice, modelRetirementRejection } from '../adapters/model-retirement'
 import { getMusicAdapter } from '@agencys/ai-provider-kit'
 import { absPathOf, registerAsset, relPathOf, sha256Hex } from './storage'
 import { labelGeneratedFile } from './compliance-label'
@@ -39,6 +40,16 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?:
   }
   // 模型缺省传空：各适配器自带官方默认（minimax music-3.0 / 百炼 fun-music-v1 / 火山 v5.0）
   const model = pin ? pin.model : (ep.model || (typeof ep.extra['model'] === 'string' ? ep.extra['model'] : ''))
+  // 退场判定（全域真源 model-retirement，判定不在此另立）：
+  // - 已停服型号：出网前即拒并降级库内 auto——绝不静默换型号、绝不向停服端点提交付费请求；
+  // - 计划下线型号：照常放行（停止新购≠停现有服务），但运行日志必须带两个日期，供面板回溯可解释。
+  const retiredMsg = modelRetirementRejection(model)
+  if (retiredMsg) {
+    ctx.log(`AI 生乐被拒绝：${retiredMsg}已降级库内自动选曲，未向停服型号提交请求。`)
+    return null
+  }
+  const scheduledMsg = modelRetirementNotice(model)
+  if (scheduledMsg) ctx.log(`AI 生乐退场提示：${scheduledMsg}`)
   ctx.log(`AI 生成 BGM：${ep.providerKey}/${model || '默认'}（prompt ${prompt.length} 字，纯音乐）…`)
   try {
     const adapter = getMusicAdapter(ep.providerKey)
