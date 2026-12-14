@@ -197,17 +197,24 @@ export function fmtQty(n: number): string {
   return n >= 10000 ? `${(n / 10000).toFixed(1)} 万` : String(Math.round(n))
 }
 
-/** 输入摘要（前 3 键，超 80 字截断；批次内运行的行内标识） */
+/**
+ * 输入摘要（前 3 键，超 80 字截断；批次内运行的行内标识）。
+ * `_` 前缀键是链路内部字段（调用方戳、运行参数包等），不是用户输入的素材——上屏即泄露内部术语，
+ * 一律不进摘要；UI 建的 run 只有 {idea,_params,_caller} 三键时，摘要只剩 idea。
+ */
 export function inputSummary(
   input: Record<string, unknown> | null | undefined,
 ): string {
   if (!input) return '—'
   const s = Object.entries(input)
-    .filter(([, v]) => v !== null && v !== undefined && v !== '')
+    .filter(
+      ([k, v]) =>
+        !k.startsWith('_') && v !== null && v !== undefined && v !== '',
+    )
     .slice(0, 3)
     .map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
     .join(' · ')
-  return s.length > 80 ? s.slice(0, 80) + '…' : s
+  return s.length > 80 ? s.slice(0, 80) + '…' : s || '—'
 }
 
 // ===== 图像检测展示 =====

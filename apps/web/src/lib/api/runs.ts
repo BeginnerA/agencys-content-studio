@@ -57,10 +57,12 @@ export const runApi = {
   gate: (id: number, body: Record<string, unknown>) =>
     api.post<{ run: Run }>(`/api/v1/runs/${id}/gate`, body),
   cancel: (id: number) => api.post<{ run: Run }>(`/api/v1/runs/${id}/cancel`),
-  /** 删除运行记录（仅终态；产物资产与成本记录保留，级联删步骤/子任务） */
-  remove: (id: number) =>
+  /** 删除运行记录（仅终态；产物资产与成本记录保留，级联删步骤/子任务）；
+   * 默认不带确认——非本界面创建时服务端 409 run_not_owned，
+   * 由调用方走二次确认后再以 confirmForeign=true 重试（见 lib/delete-ownership） */
+  remove: (id: number, confirmForeign = false) =>
     api.del<{ ok: boolean; runs: number; steps: number; tasks: number }>(
-      `/api/v1/runs/${id}`,
+      `/api/v1/runs/${id}${confirmForeign ? '?confirm_foreign=1' : ''}`,
     ),
   resume: (id: number, body?: RunResumeBody) =>
     api.post<{ run: Run; mode: 'same_run' | 'derived' }>(

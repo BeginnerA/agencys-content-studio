@@ -3,6 +3,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { assetApi, runApi, shotApi, templateApi } from '../../lib/api'
 import { confirmDialog, confirmRunResume } from '../../lib/confirm'
+import {
+  RUN_FOREIGN_MESSAGE,
+  deleteWithOwnershipRetry,
+} from '../../lib/delete-ownership'
 import { useStudio } from '../../lib/socket'
 import type { StudioEventMap } from '../../lib/socket'
 import type {
@@ -330,14 +334,17 @@ export function useRunDetail(deps: {
   async function deleteRun() {
     const ok = await confirmDialog({
       title: '删除运行',
-      message: `删除 Run #${runId} 的运行记录？步骤与子任务一并删除，不可恢复；产物素材与成本记录保留。`,
+      message: `删除 Run #${runId} 的运行记录？步骤与子任务一并删除，不可恢复；产物素材与成本记录保留。若该记录并非本页面创建，会再弹一道确认由你定夺。`,
       confirmText: '删除运行',
       danger: true,
     })
     if (!ok) return
     busy.value = true
     try {
-      await runApi.remove(runId)
+      await deleteWithOwnershipRetry(
+        (confirmed) => runApi.remove(runId, confirmed),
+        RUN_FOREIGN_MESSAGE,
+      )
       await router.push(`/projects/${run.value?.projectId ?? ''}`)
     } catch (e) {
       err.value = e instanceof Error ? e.message : String(e)

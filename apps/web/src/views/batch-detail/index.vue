@@ -4,6 +4,10 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
 import { batchApi, exportApi, templateApi } from '../../lib/api'
 import { confirmDialog } from '../../lib/confirm'
+import {
+  BATCH_FOREIGN_MESSAGE,
+  deleteWithOwnershipRetry,
+} from '../../lib/delete-ownership'
 import type { BatchDetail, TemplateMeta } from '../../lib/types'
 import {
   runStatus,
@@ -172,7 +176,11 @@ async function deleteBatch() {
   deleting.value = true
   err.value = ''
   try {
-    await batchApi.remove(batchId)
+    // 先不带归属确认删除；服务端判定批内有非本页面创建的记录被拦时，二次确认后再放行重试
+    await deleteWithOwnershipRetry(
+      (confirmed) => batchApi.remove(batchId, confirmed),
+      BATCH_FOREIGN_MESSAGE,
+    )
     await router.push(`/projects/${batch.value?.projectId ?? ''}`)
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e)

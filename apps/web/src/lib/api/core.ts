@@ -24,6 +24,9 @@ function isTimeout(err: unknown): boolean {
   return name === 'TimeoutError' || name === 'AbortError'
 }
 
+/** 本前端的调用方标识（删除归属护栏用）：一处注入，创建打戳与删除出示同源；换界面实例改这里即可 */
+export const UI_CALLER_ID = 'qoder-web-ui'
+
 async function request<T>(
   method: string,
   path: string,
@@ -36,7 +39,9 @@ async function request<T>(
       method,
       signal: AbortSignal.timeout(timeoutMs),
       headers:
-        body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+        body !== undefined
+          ? { 'Content-Type': 'application/json', 'X-Caller-Id': UI_CALLER_ID }
+          : { 'X-Caller-Id': UI_CALLER_ID },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     })
   } catch (err) {

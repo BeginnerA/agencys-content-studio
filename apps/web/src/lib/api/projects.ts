@@ -59,10 +59,12 @@ export const projectApi = {
   /** 归档（逻辑删，可从「已归档」列表恢复） */
   archive: (id: number) =>
     api.del<{ ok: boolean; mode: string }>(`/api/v1/projects/${id}`),
-  /** 彻底删除（事务清库 + 删磁盘文件，不可恢复；有未完成运行时服务端 409 拦截） */
-  purge: (id: number) =>
+  /** 彻底删除（事务清库 + 删磁盘文件，不可恢复；有未完成运行时服务端 409 拦截）。
+   * 默认不带归属确认——非本界面创建时服务端 409 project_not_owned 并按安全默认先归档，
+   * 由调用方走二次确认后再以 confirmForeign=true 重试（见 lib/delete-ownership） */
+  purge: (id: number, confirmForeign = false) =>
     api.del<{ ok: boolean; mode: string; purged: Record<string, number> }>(
-      `/api/v1/projects/${id}?purge=1`,
+      `/api/v1/projects/${id}?purge=1${confirmForeign ? '&confirm_foreign=1' : ''}`,
     ),
   /** 恢复归档项目 */
   restore: (id: number) =>
@@ -185,15 +187,16 @@ export const batchApi = {
   detail: (id: number) => api.get<BatchDetail>(`/api/v1/batches/${id}`),
   cancel: (id: number) =>
     api.post<{ batch: Batch }>(`/api/v1/batches/${id}/cancel`),
-  /** 删除批次（含批内全部运行记录；仅终态可删，产物资产与成本记录保留） */
-  remove: (id: number) =>
+  /** 删除批次（含批内全部运行记录；仅终态可删，产物资产与成本记录保留）；
+   * 批内存在非本界面创建的记录时服务端 409 batch_not_owned，二次确认后带 confirmForeign=true 重试 */
+  remove: (id: number, confirmForeign = false) =>
     api.del<{
       ok: boolean
       batchId: number
       runs: number
       steps: number
       tasks: number
-    }>(`/api/v1/batches/${id}`),
+    }>(`/api/v1/batches/${id}${confirmForeign ? '?confirm_foreign=1' : ''}`),
   /** 批量导出（有产物 run 逐个全量打包；无产物记 skipped） */
   exportAll: (id: number) =>
     api.post<{

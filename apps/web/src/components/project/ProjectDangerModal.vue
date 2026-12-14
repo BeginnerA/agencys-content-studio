@@ -7,6 +7,10 @@ import { computed, ref } from 'vue'
 import Modal from '../common/Modal.vue'
 import Icon from '../common/Icon.vue'
 import { ApiError, projectApi } from '../../lib/api'
+import {
+  PROJECT_FOREIGN_MESSAGE,
+  deleteWithOwnershipRetry,
+} from '../../lib/delete-ownership'
 import type { Project } from '../../lib/types'
 
 const props = defineProps<{
@@ -23,14 +27,19 @@ const nameMatched = computed(
   () => confirmText.value.trim() === props.project.name,
 )
 
-async function run(fn: () => Promise<unknown>, done: () => void) {
+/** onErr 可选拦截：返回 true 表示错误已被消化（走的是正常善后路径，不再上错误文案） */
+async function run(
+  fn: () => Promise<unknown>,
+  done: () => void,
+  onErr?: (e: unknown) => boolean,
+) {
   busy.value = true
   err.value = ''
   try {
     await fn()
     done()
   } catch (e) {
-    err.value = e instanceof ApiError ? e.message : String(e)
+    if (!onErr?.(e)) err.value = e instanceof ApiError ? e.message : String(e)
   } finally {
     busy.value = false
   }
@@ -46,8 +55,22 @@ function doArchive() {
 function doPurge() {
   if (!nameMatched.value) return
   void run(
-    () => projectApi.purge(props.project.id),
+    // 先不带归属确认彻底删除；非本页面创建的项目被拦（服务端已按安全默认归档）时二次确认再放行
+    () =>
+      deleteWithOwnershipRetry(
+        (confirmed) => projectApi.purge(props.project.id, confirmed),
+        PROJECT_FOREIGN_MESSAGE,
+      ),
     () => emit('purged'),
+    // 二次确认点「取消」：首删被归属护栏拦下时服务端已按安全默认归档该项目，
+    // 取消路径同样走「已归档」的关窗+刷新，杜绝列表继续显示活跃的状态失真
+    (e) => {
+      if (e instanceof ApiError && e.code === 'delete_cancelled') {
+        emit('archived')
+        return true
+      }
+      return false
+    },
   )
 }
 </script>

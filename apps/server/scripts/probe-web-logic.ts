@@ -672,10 +672,28 @@ function makeViewportSection(check: Checker['check']): () => Promise<void> {
   }
 }
 
+/** run 输入摘要与项目危险弹窗两条界面契约：`_` 前缀内部键不上屏；purge 取消路径按已归档口径关窗刷新 */
+function makeFormatSection(check: Checker['check']): () => Promise<void> {
+  return async () => {
+    const fmt = loadWebModule<{ inputSummary: (i: Record<string, unknown> | null | undefined) => string }>('lib/format.ts')
+    const uiRun = fmt.inputSummary({ idea: '赛事口播第 3 期', _params: { audio: { voice: 'x' } }, _caller: 'qoder-web-ui' })
+    check(!uiRun.includes('_caller') && !uiRun.includes('_params') && uiRun.includes('idea='), `UI 建 run 的三键形态：内部下划线键不进摘要（实得「${uiRun}」）`)
+    check(fmt.inputSummary({ _params: { a: 1 }, _caller: 'x' }) === '—', '全是内部键 →「—」（不再上屏调用方戳）')
+    check(fmt.inputSummary(null) === '—', '空输入 →「—」')
+    const three = fmt.inputSummary({ a: '1', b: '2', c: '3', d: '4' })
+    check(three === 'a=1 · b=2 · c=3', `前 3 键截断不变（实得「${three}」）`)
+    const long = fmt.inputSummary({ t: 'x'.repeat(100) })
+    check(long.length === 81 && long.endsWith('…'), '超 80 字截断补省略号不变')
+    // 探针不执行 Vue 组件，取消接线以源码形态钉住（lexSource 代码视图排除注释误配）：
+    // 首删被归属护栏拦下时服务端已归档，二次确认点「取消」若仍只报错不刷新，列表会停在活跃态
+    const sfcCode = lexSource(readFileSync(join(REPO_ROOT, 'apps/web/src/components/project/ProjectDangerModal.vue'), 'utf8')).code
+    check(/delete_cancelled'[\s\S]{0,220}?emit\('archived'\)/.test(sfcCode), 'ProjectDangerModal：delete_cancelled 取消路径接 emit archived 关窗刷新（purge 取消后列表不再失真为活跃）')
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* 入口                                                                */
 /* ------------------------------------------------------------------ */
-
 void (async () => {
   const { createLogger } = await import('../src/logger')
   const { validateTemplateText } = await import('../src/pipeline/loader')
@@ -685,7 +703,7 @@ void (async () => {
 
   log.info(`前端纯逻辑回归：模块 ${TARGETS.length} 个，全部经 node:vm 加载（假 DOM 与假定时器，不进真时钟）`)
 
-  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'visible', 'sample', 'viewport'] as const
+  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'visible', 'sample', 'viewport', 'format'] as const
   await runSections({
     log,
     title: '前端纯逻辑',
@@ -702,6 +720,7 @@ void (async () => {
       // 示例模板判据面在 web-sample-audit.ts；校验闸与「创建」按钮背后是同一个函数，探针喂真闸不另写宽松版
       sample: makeSampleSection(check, (rel, opts) => loadWebModule(rel, opts ?? {}), validateTemplateText),
       viewport: makeViewportSection(check),
+      format: makeFormatSection(check),
     },
     cleanup: envCleanup,
   })
