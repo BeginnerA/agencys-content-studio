@@ -2,7 +2,7 @@
  * 统一建 run 的连续性闸门：
  *   - assertRawContinuityIntent：normalize 之前的原始两键闸（先判不支持，不许静默丢键当「关闭」）
  *   - verifyClaimTarget / findBoundRun / claimContext：批准句柄校验 → 幂等复用 → CAS 认领
- *   - bindTargetStep / loadTargetPack：两阶段绑定的第二步（run 级在 claim，步骤级在执行前）
+ *   - loadTargetPack：两阶段绑定的第二步（run 级在 claim，步骤级在执行前）
  *
  * 错误口径：本模块只抛 ContinuityError（services 不依赖路由层）；建 run 入口把
  * 原始闸拒绝映射为 InvalidRunInputError('bad_input')，认领/绑定冲突按既定码透传
@@ -114,15 +114,6 @@ async function bindStepRow(row: ContentContinuityRecord, stepId: number): Promis
   const bound = await db.update(records).set({ stepId, updatedAt: Date.now() })
     .where(and(eq(records.id, row.id), isNull(records.stepId))).returning({ id: records.id })
   if (bound.length === 0) throw new ContinuityError('continuity_context_claimed', 409, row.id)
-}
-
-/** 公开绑定入口（引擎侧与探针共用）：run 无 bound 台账行时静默返回（执行期由调用证据状态机 404 fail-closed）。 */
-export async function bindTargetStep(projectId: number, runId: number, stepId: number): Promise<void> {
-  const [row] = await db.select().from(records).where(and(eq(records.projectId, projectId),
-    eq(records.rowType, 'context'), eq(records.runId, runId), eq(records.status, 'bound')))
-    .orderBy(desc(records.id)).limit(1)
-  if (!row) return
-  await bindStepRow(row, stepId)
 }
 
 export interface TargetPack { doc: ContextDoc; row: ContentContinuityRecord }

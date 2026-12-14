@@ -341,7 +341,7 @@ export async function makeStepContext(story: Awaited<ReturnType<typeof seedStory
   const { withContinuityIO } = await import('../../../src/services/continuity/runtime')
   const { createStepContext } = await import('../../../src/pipeline/context')
   const { createRunRow } = await import('../../../src/services/run-create')
-  const { bindTargetStep } = await import('../../../src/services/continuity/run-binding')
+  const { loadTargetPack } = await import('../../../src/services/continuity/run-binding')
   const template = loadTemplate('m70-fixture-episode')
   const doc = await readContext(story.projectId, approval, db)
   assert.equal(doc.target.request.kind, 'manual')
@@ -364,7 +364,9 @@ export async function makeStepContext(story: Awaited<ReturnType<typeof seedStory
     const inserted = await db.insert(pipelineSteps).values({ runId: run.id, seq: 1, stepKey: def.key, actionKey: def.action,
       title: def.title, status: 'running', createdAt: 1, updatedAt: 1 }).returning()
     step = inserted[0]!
-    await bindTargetStep(story.projectId, run.id, step.id)
+    // 步骤级绑定走生产入口 loadTargetPack（内含目标步骤比对与 CAS），不直调内部实现
+    const stepContext = await createStepContext({ run, step: step!, template, def: template.steps[0]!, input: JSON.parse(run.input) as Record<string, unknown> })
+    await loadTargetPack(stepContext)
     const rows = await db.select().from(pipelineSteps).where(and(eq(pipelineSteps.runId, run.id), eq(pipelineSteps.id, step.id)))
     step = rows[0]!
   }
