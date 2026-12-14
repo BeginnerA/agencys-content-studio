@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { buildRunCanvas, buildTemplateCanvas } from '../services/canvas'
 import { buildCanvasOverview } from '../services/canvas-overview'
+import { budgetGuard } from '../services/budget'
 import { HttpError, h, idParam, notFound } from './helpers'
 
 /**
@@ -35,5 +36,6 @@ canvasRoutes.get('/canvas/overview', h(async (c) => {
   }
   const data = await buildCanvasOverview(projectId)
   if (!data) return notFound(c, `项目 ${projectId}`)
-  return c.json(data)
+  // 编排链首段启动的确认面据此提示预算态（只读，不参与熔断判定）
+  return c.json({ ...data, budgetGuard: await budgetGuard(projectId) })
 }))

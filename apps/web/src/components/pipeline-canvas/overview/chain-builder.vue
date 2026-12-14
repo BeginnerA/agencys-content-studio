@@ -7,6 +7,7 @@
 import { computed, ref, watch } from 'vue'
 import Modal from '../../common/Modal.vue'
 import Icon from '../../common/Icon.vue'
+import BudgetGuardNote from '../../common/BudgetGuardNote.vue'
 import ContinuityPreview from '../../run/ContinuityPreview.vue'
 import { templateApi, workflowApi } from '../../../lib/api'
 import {
@@ -16,9 +17,14 @@ import {
 } from '../../../lib/continuity-entry'
 import { useCreationContinuity } from '../../../views/easy-create/use-creation-continuity'
 import { filterSelectable } from '../../../lib/scene'
-import type { TemplateMeta } from '../../../lib/types'
+import type { BudgetGuard, TemplateMeta } from '../../../lib/types'
 
-const props = defineProps<{ projectId: number; templates: TemplateMeta[] }>()
+const props = defineProps<{
+  projectId: number
+  templates: TemplateMeta[]
+  /** 只读预算态：保存并启动首段的确认面据此提示是否受熔断保护 */
+  budgetGuard?: BudgetGuard | null
+}>()
 const emit = defineEmits<{ close: []; created: [wfId: number] }>()
 
 const name = ref('')
@@ -272,6 +278,8 @@ function cancelStart() {
       <div class="muted mini">
         计费安全：默认关闭自动级联——每段完成仅提示，不自动触发下一段。开启后每跳前仍过项目预算与本链上限，超阈自动暂停。首段启动永远是你点击「启动」。
       </div>
+
+      <BudgetGuardNote :guard="budgetGuard" />
 
       <div v-if="err" class="err-text">{{ err }}</div>
 

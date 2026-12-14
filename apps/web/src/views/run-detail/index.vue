@@ -4,6 +4,7 @@ import AspectDeriveModal from '../../components/run/AspectDeriveModal.vue'
 import GateDialog from '../../components/run/GateDialog.vue'
 import AssetPreviewer from '../../components/asset/previewer/index.vue'
 import Icon from '../../components/common/Icon.vue'
+import BudgetGuardNote from '../../components/common/BudgetGuardNote.vue'
 import ComplianceBlockPanel from './ComplianceBlockPanel.vue'
 import ExportWizardModal from '../../components/run/ExportWizardModal.vue'
 import PublishModal from '../../components/run/PublishModal.vue'
@@ -45,6 +46,7 @@ const {
   gateShots,
   showLog,
   run,
+  detail,
   steps,
   canCancel,
   canResume,
@@ -163,12 +165,6 @@ function revealBoard() {
   })
 }
 
-function openLog() {
-  tab.value = 'cost'
-  // 已在成本 Tab 时 watch 不会触发，这里补一次（showLog 同时是轮询开关）
-  if (!showLog.value) toggleLog()
-}
-
 /** 合规拦截详情 → 打开完整报告 / 跳到参数页调开关 */
 function openComplianceReport(assetId: number) {
   void openAssetPreview([assetId], assetId)
@@ -186,12 +182,9 @@ function goComplianceWordbook() {
 /**
  * 失败原因是合规拦停时，横幅不再直接甩服务端报错原文（含 on_block、asset# 这类内部字段名），
  * 换成一句结论 + 指向下方结构化清单；原文仍可在面板「查看原始报错」与步骤日志里取到。
+ * 判定由面板按实证给出（这一步确实跑过且留下了合规结论），横幅与面板共用一个口径。
  */
-const complianceBlocked = computed(() =>
-  steps.value.some(
-    (s) => s.status === 'failed' && s.actionKey === 'compliance_check',
-  ),
-)
+const complianceBlocked = ref(false)
 
 // ===== 顶栏摘要（全部来自 run 实态，无值不占位） =====
 const headDuration = computed(() => {
@@ -258,16 +251,6 @@ const waitingCount = computed(
 
       <div class="acts">
         <button
-          class="btn"
-          title="在流水线画布中查看（节点状态 / 闸门 / 任务 / 产物，可就地操作）"
-          @click="router.push(`/canvas?run=${runId}`)"
-        >
-          <Icon name="flow" :size="14" /> 画布视图
-        </button>
-        <button class="btn" title="跳到「成本·日志」" @click="openLog">
-          <Icon name="doc" :size="14" /> 运行日志
-        </button>
-        <button
           v-if="canDelete"
           class="btn danger icon"
           :disabled="busy"
@@ -276,6 +259,13 @@ const waitingCount = computed(
           @click="deleteRun"
         >
           <Icon name="trash" :size="14" />
+        </button>
+        <button
+          class="btn"
+          title="在流水线画布中查看（节点状态 / 闸门 / 任务 / 产物，可就地操作）"
+          @click="router.push(`/canvas?run=${runId}`)"
+        >
+          <Icon name="flow" :size="14" /> 画布视图
         </button>
 
         <span class="sep" />
@@ -316,6 +306,9 @@ const waitingCount = computed(
       </div>
     </div>
 
+    <!-- 续跑 / 重出 / 返修等本页付费入口的预算态（未配置时明示不受熔断保护） -->
+    <BudgetGuardNote :guard="detail?.budgetGuard" class="run-budget-note" />
+
     <div v-if="err" class="err-text">{{ err }}</div>
     <div v-if="notice" class="notice-box">
       <Icon name="check" :size="12" /> {{ notice }}
@@ -331,6 +324,7 @@ const waitingCount = computed(
       v-if="run"
       :run="run"
       :steps="steps"
+      @blocked="complianceBlocked = $event"
       @open-report="openComplianceReport"
       @open-asset="openComplianceAsset"
       @go-params="goComplianceParams"
@@ -454,6 +448,7 @@ const waitingCount = computed(
       :step="rerunStep"
       :allow-single="rerunAllowSingle"
       :allow-cascade="rerunAllowCascade"
+      :budget-guard="detail?.budgetGuard"
       @close="rerunStep = null"
       @done="onRerunDone"
     />
@@ -488,6 +483,10 @@ const waitingCount = computed(
   flex-direction: column;
   gap: 12px;
   min-height: 0;
+}
+
+.run-budget-note {
+  margin-top: 4px;
 }
 
 .rd-h {

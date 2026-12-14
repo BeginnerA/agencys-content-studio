@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import BudgetGuardNote from '../../components/common/BudgetGuardNote.vue'
 import { fmtCost } from '../../lib/format'
 import type { CreationReworkTarget } from '../../lib/types'
 import type { useEasyCreate } from './use-creation-chat'
@@ -54,6 +55,8 @@ async function onApply(): Promise<void> {
     <p class="muted">
       写完点「解析返修指令」只会调用一次文本模型定位镜头（计入规划费用），不会启动任何生成；看清预览并确认后才开始重新生成。
     </p>
+    <!-- 解析与确认都会触发付费门禁：先明示预算态，未配置时不制造「已受控」的错觉 -->
+    <BudgetGuardNote :guard="props.s.state.detail?.budgetGuard" />
 
     <label class="ec-rework-label" for="ec-rework-instruction"
       >想改哪一镜？改成什么样</label

@@ -79,6 +79,7 @@ function batchProgress(b: CanvasOverviewBatch): number {
     <WorkflowsSection
       :project-id="data.project.id"
       :workflows="data.workflows"
+      :budget-guard="data.budgetGuard"
       @changed="emit('reload')"
       @open-run="emit('open-run', $event)"
     />

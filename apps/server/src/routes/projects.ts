@@ -33,6 +33,7 @@ import { ContinuityError } from '../services/continuity/contract'
 import { assertContinuityPurgeAllowed } from '../services/continuity/lifecycle'
 import { clearLayeringRowsForProject, clearQualityRowsForRuns } from '../services/entity-references'
 import { validateProjectSettings } from '../services/project-settings'
+import { budgetGuard } from '../services/budget'
 import { CALLER_HEADER, CALLER_KEY, deletionOwnershipOk, foreignPurgeMessage, parseCallerStamp, readCallerId } from '../services/run-delete'
 import { resolveNextSteps } from '../services/next-steps'
 import { OneLinerError, parseOneLiner, type OneLinerClarify } from '../services/one-liner'
@@ -157,6 +158,8 @@ projectsRoutes.get('/projects/:id', h(async (c) => {
     (await db.select({ n: count() }).from(assets).where(and(eq(assets.projectId, id), isNull(assets.deletedAt))))[0]?.n ?? 0,
   )
   return c.json({
+    // 只读预算态：批量创建等确认面据此提示是否受熔断保护（不改变 checkBudget 判定）
+    budgetGuard: await budgetGuard(id),
     project: {
       ...p,
       assetCount,

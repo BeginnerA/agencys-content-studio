@@ -1,5 +1,6 @@
 import type { RunStatus, StepStatus } from './base'
 import type { Batch } from './batch'
+import type { BudgetGuard } from './creation-diagnosis'
 import type { WorkflowStatus } from './workflow'
 
 // ===== 流水线画布（GET /runs/:id/canvas · GET /templates/:key/canvas 契约） =====
@@ -235,6 +236,8 @@ export interface CanvasOverview {
   }
   /** 编排链（旧前端超集兼容；无链 → []） */
   workflows: WorkflowOverviewLite[]
+  /** 只读预算态：编排链首段启动的确认面据此提示是否受熔断保护 */
+  budgetGuard?: BudgetGuard
 }
 
 // ===== 模板画布内编辑（本地草稿层；不参与网络契约） =====

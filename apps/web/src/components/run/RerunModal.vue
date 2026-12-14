@@ -10,7 +10,8 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { stepApi, taskApi } from '../../lib/api'
-import type { ChainRerunPreview, RunStep } from '../../lib/types'
+import type { BudgetGuard, ChainRerunPreview, RunStep } from '../../lib/types'
+import BudgetGuardNote from '../common/BudgetGuardNote.vue'
 import Icon from '../common/Icon.vue'
 import Modal from '../common/Modal.vue'
 
@@ -22,8 +23,10 @@ const props = withDefaults(
     allowSingle?: boolean
     /** 级联重跑是否可用；默认 false（本期仅运行详情页下发） */
     allowCascade?: boolean
+    /** 只读预算态：运行详情页下发后在重跑确认面明示是否受熔断保护 */
+    budgetGuard?: BudgetGuard | null
   }>(),
-  { allowSingle: true, allowCascade: false },
+  { allowSingle: true, allowCascade: false, budgetGuard: null },
 )
 const emit = defineEmits<{ close: []; done: [result: { note: string }] }>()
 
@@ -125,6 +128,8 @@ async function submit() {
         <span class="tt">{{ step.title }}</span>
         <span class="muted mono">{{ step.stepKey }}</span>
       </div>
+
+      <BudgetGuardNote :guard="budgetGuard" />
 
       <!-- 重跑范围（仅两种都可用时供选择） -->
       <div v-if="showScope" class="rr-scope">

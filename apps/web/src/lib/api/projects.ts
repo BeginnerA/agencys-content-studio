@@ -3,6 +3,7 @@ import type {
   Asset,
   Batch,
   BatchDetail,
+  BudgetGuard,
   Episode,
   NextStep,
   OneLinerClarifyBody,
@@ -31,7 +32,9 @@ export const projectApi = {
     tags?: string[]
   }) => api.post<Project>('/api/v1/projects', body),
   detail: (id: number) =>
-    api.get<{ project: ProjectDetail }>(`/api/v1/projects/${id}`),
+    api.get<{ project: ProjectDetail; budgetGuard?: BudgetGuard }>(
+      `/api/v1/projects/${id}`,
+    ),
   update: (
     id: number,
     body: {

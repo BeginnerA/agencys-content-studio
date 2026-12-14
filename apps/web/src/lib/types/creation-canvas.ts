@@ -1,4 +1,5 @@
 import type { ComposeTransition } from './compose'
+import type { BudgetGuard } from './creation-diagnosis'
 
 // ===== 创作画布（写模型；GET /canvases/:id 全量读模型契约） =====
 
@@ -286,6 +287,8 @@ export interface PreviewCanvasResult {
     blocked: number
     busy: number
   }
+  /** 只读预算态：执行确认面据此提示是否受熔断保护 */
+  budgetGuard?: BudgetGuard
 }
 
 /** 导出 zip 结果（creation-export） */

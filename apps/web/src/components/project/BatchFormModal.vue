@@ -2,8 +2,14 @@
 import { computed, ref, watch } from 'vue'
 import Modal from '../common/Modal.vue'
 import Icon from '../common/Icon.vue'
+import BudgetGuardNote from '../common/BudgetGuardNote.vue'
 import TemplateInputFields from '../template/TemplateInputFields.vue'
-import type { Asset, TemplateDetail, TemplateMeta } from '../../lib/types'
+import type {
+  Asset,
+  BudgetGuard,
+  TemplateDetail,
+  TemplateMeta,
+} from '../../lib/types'
 import { batchApi, projectApi, templateApi } from '../../lib/api'
 import { filterSelectable, genreText, groupTemplates } from '../../lib/scene'
 
@@ -32,6 +38,8 @@ const rows = ref<Array<Record<string, unknown>>>([])
 const name = ref('')
 const maxc = ref(1)
 const busy = ref(false)
+/** 只读预算态：批次创建 = 一组新付费承诺，确认面据 project detail 的 budgetGuard 提示 */
+const budgetGuard = ref<BudgetGuard | null>(null)
 
 // 批量粘贴 JSON
 const showPaste = ref(false)
@@ -142,14 +150,20 @@ watch(tplKey, async (key) => {
 async function init() {
   loading.value = true
   try {
-    const [tRes, aRes] = await Promise.all([
+    const [tRes, aRes, guard] = await Promise.all([
       templateApi.list(),
       projectApi.assets(props.projectId, '?limit=200'),
+      // 预算态读不到时不阻断表单，只按未知态不提示
+      projectApi
+        .detail(props.projectId)
+        .then((d) => d.budgetGuard ?? null)
+        .catch(() => null),
     ])
     // 批量运行不呈现轻松创作批准链模板（选它们无 recipe 无法启动）
     const selectable = filterSelectable(tRes.items)
     templates.value = selectable
     assets.value = aRes.items
+    budgetGuard.value = guard
     // [优化] 预选项目默认模板（命中且在列）；否则回退列表第一个
     const initKey = props.defaultTemplateKey
     tplKey.value =
@@ -304,6 +318,7 @@ async function submit() {
       </template>
 
       <div v-if="notice" class="muted" style="margin: 6px 0">{{ notice }}</div>
+      <BudgetGuardNote :guard="budgetGuard" />
       <div v-if="err" class="err-text">{{ err }}</div>
     </template>
 

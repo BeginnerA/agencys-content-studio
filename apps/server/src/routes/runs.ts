@@ -11,7 +11,7 @@ import { ContinuityError, type Approval } from '../services/continuity/contract'
 import { rawContinuityEnabled } from '../services/continuity/run-binding'
 import { prepareContinuityResume, previewContinuityResume,
   type ResumeContinuityRequest, type ResumePreflight } from '../services/continuity/resume'
-import { checkBudget } from '../services/budget'
+import { budgetGuard, checkBudget } from '../services/budget'
 import { loadBgmAsset } from '../services/compose-config'
 import { randomUUID } from 'node:crypto'
 import { describeRunConfigDrift, isAmbiguousSubmitted, isCreationTemplate, recipeOf, remainingUnpriced } from '../services/creation-chat/recipe'
@@ -193,6 +193,8 @@ runsRoutes.get('/runs/:id', h(async (c) => {
   }
   return c.json({
     run: toRunView(run),
+    // 只读预算态：续跑/重出/返修等本页付费入口据此提示是否受熔断保护
+    budgetGuard: await budgetGuard(run.projectId),
     creationSessionId,
     resumeNeedsVerification,
     ambiguousTaskIds,

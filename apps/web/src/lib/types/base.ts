@@ -1,4 +1,5 @@
 // ===== 与后端 routes 响应对齐的领域类型（camelCase）=====
+import type { BudgetGuard } from './creation-diagnosis'
 
 export type RunStatus =
   'queued' | 'running' | 'waiting_input' | 'completed' | 'failed' | 'cancelled'
@@ -121,6 +122,8 @@ export interface RunDetail {
   resumeMode?: 'same_run' | 'derived' | null
   /** 非成功任务清单（含是否可核验重投）；确认面据此把 resubmittable 项并入重投名单 */
   resumeTasks?: ResumeTaskItem[]
+  /** 只读预算态：续跑/重出/返修等本页付费入口据此提示是否受熔断保护 */
+  budgetGuard?: BudgetGuard
 }
 
 /** Gate 文本产物版本链条目（GET /runs/:id/steps/:key/revisions） */

@@ -8,6 +8,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
+import BudgetGuardNote from '../../components/common/BudgetGuardNote.vue'
 import ContinuityPreview from '../../components/run/ContinuityPreview.vue'
 import { seriesApi } from '../../lib/api'
 import { setIdeaPrefill } from './idea-prefill'
@@ -347,14 +348,10 @@ async function onConfirm(): Promise<void> {
       <Icon name="info" :size="13" /> {{ n }}
     </div>
 
-    <div v-if="budgetUnconfigured" class="note warn" role="status">
-      <Icon name="alert" :size="13" />
-      <span>
-        未配置预算上限：本次执行不受预算熔断保护。可在
-        <RouterLink to="/stats?tab=budget">「统计 → 预算」</RouterLink>
-        设置。
-      </span>
-    </div>
+    <BudgetGuardNote
+      v-if="budgetUnconfigured"
+      :guard="props.s.state.detail?.budgetGuard"
+    />
 
     <footer class="pf">
       <button

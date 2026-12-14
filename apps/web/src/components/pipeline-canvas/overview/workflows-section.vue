@@ -7,6 +7,7 @@
  */
 import { onMounted, ref, computed } from 'vue'
 import Icon from '../../common/Icon.vue'
+import BudgetGuardNote from '../../common/BudgetGuardNote.vue'
 import ChainBuilder from './chain-builder.vue'
 import ContinuityPreview from '../../run/ContinuityPreview.vue'
 import { templateApi, workflowApi } from '../../../lib/api'
@@ -20,6 +21,7 @@ import { useCreationContinuity } from '../../../views/easy-create/use-creation-c
 import type { Approval } from '../../../lib/types/continuity'
 import { fmtCost, runStatus, workflowStatus } from '../../../lib/format'
 import type {
+  BudgetGuard,
   TemplateMeta,
   Workflow,
   WorkflowOverviewLite,
@@ -29,6 +31,8 @@ import type {
 const props = defineProps<{
   projectId: number
   workflows: WorkflowOverviewLite[]
+  /** 只读预算态：链首段启动/续跑确认面据此提示是否受熔断保护 */
+  budgetGuard?: BudgetGuard | null
 }>()
 const emit = defineEmits<{ changed: []; 'open-run': [id: number] }>()
 
@@ -211,6 +215,8 @@ function onCreated() {
       </button>
     </div>
 
+    <BudgetGuardNote :guard="budgetGuard" />
+
     <div v-if="err" class="err-text wferr">{{ err }}</div>
 
     <!-- 当前段承接批准面：start/resume 声明承接时先在此冻结；取消不提交 -->
@@ -350,6 +356,7 @@ function onCreated() {
       v-if="showBuilder"
       :project-id="projectId"
       :templates="templates"
+      :budget-guard="budgetGuard"
       @close="showBuilder = false"
       @created="onCreated"
     />

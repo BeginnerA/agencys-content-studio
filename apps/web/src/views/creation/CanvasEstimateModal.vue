@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Modal from '../../components/common/Modal.vue'
+import BudgetGuardNote from '../../components/common/BudgetGuardNote.vue'
 import { fmtCost, fmtQty } from '../../lib/format'
 import type { CanvasViewState } from './use-canvas-view'
 
@@ -36,6 +37,9 @@ const cv = props.cv
         </span>
       </div>
     </div>
+    <!-- 执行前的预算态：未配置时明示不受熔断保护，已配置时列出生效的上限范围 -->
+    <BudgetGuardNote :guard="cv.estimateResult.budgetGuard" />
+
     <div v-if="cv.estimateResult.total.unpriced" class="warn-t mini">
       {{ cv.estimateResult.total.unpriced }} 个节点未配置单价或按量计费（tokens
       不可预知），不计入合计。
