@@ -149,3 +149,15 @@ export class RunCancelledError extends Error {
     this.name = 'RunCancelledError'
   }
 }
+
+/**
+ * run 记录已被物理删除：执行链遇即收口——链按终态退出（一次性日志），
+ * 不回写 failed、不发事件、不再被唤醒重启，防「删后链继续跑 → 每轮抛错刷屏」的循环。
+ * 消息与 requireRun 原查询失败文案逐字一致，保持既有错误面兼容。
+ */
+export class RunGoneError extends Error {
+  constructor(runId: number) {
+    super(`run ${runId} 不存在`)
+    this.name = 'RunGoneError'
+  }
+}

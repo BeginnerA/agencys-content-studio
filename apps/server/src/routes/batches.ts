@@ -7,7 +7,7 @@ import { and, desc, eq, isNull } from 'drizzle-orm'
 import { db } from '../db'
 import { batches, pipelineRuns, projects } from '../db/schema'
 import { cancelBatch, createBatch, summarizeBatch, toBatchView } from '../services/batch'
-import { isRunDeletable, purgeRunRecords, removeRunLogFiles } from '../services/run-delete'
+import { isRunDeletable, purgeRunRecords, removeRunLogFiles, CALLER_HEADER, CALLER_KEY, deletionOwnershipOk, parseCallerStamp, readCallerId, foreignBatchDeleteMessage } from '../services/run-delete'
 import { engine } from '../pipeline/engine'
 import { InvalidRunInputError } from '../services/run-create'
 import { ContinuityError, type Approval } from '../services/continuity/contract'
@@ -51,6 +51,11 @@ batchesRoutes.post('/projects/:id/batches', h(async (c) => {
     continuityApprovals = approvalsRaw.map((a) => (a === null || a === undefined ? null : a as Approval))
   }
   try {
+    // 归属戳：与 POST /projects/:id/runs 同语义，声明了调用方标识则逐组打进 run 快照
+    const callerId = readCallerId(c.req.header(CALLER_HEADER))
+    if (callerId) {
+      for (const raw of inputs as Array<Record<string, unknown>>) raw[CALLER_KEY] = callerId
+    }
     const { batch, runIds } = await createBatch({
       projectId,
       templateKey,
@@ -120,13 +125,22 @@ batchesRoutes.delete('/batches/:id', h(async (c) => {
   const batch = (await db.select().from(batches).where(eq(batches.id, batchId)).limit(1))[0]
   if (!batch) return notFound(c, `批次 ${batchId}`)
   const runs = await db
-    .select({ id: pipelineRuns.id, status: pipelineRuns.status })
+    .select({ id: pipelineRuns.id, status: pipelineRuns.status, input: pipelineRuns.input })
     .from(pipelineRuns)
     .where(eq(pipelineRuns.batchId, batchId))
   const active = runs.filter((r) => !isRunDeletable(r.status, engine.isRunning(r.id)))
   if (active.length) {
     throw new HttpError(409, 'batch_running', `批内还有 ${active.length} 个未完成运行，请先取消批次后再删除`)
   }
+  // 归属护栏：批次 = 多条 run 的批量物理删除面，批内任一 run 归属不明或不属于本次调用方即默认拒绝，
+  // 显式逐个确认参数仅放行本次这一个批次
+  const header = c.req.header(CALLER_HEADER)
+  const unowned = runs.filter((r) => !deletionOwnershipOk(header, parseCallerStamp(r.input), false)).length
+  if (unowned > 0 && c.req.query('confirm_foreign') !== '1') {
+    throw new HttpError(409, 'batch_not_owned', foreignBatchDeleteMessage(batchId, runs.length, unowned, header))
+  }
+  // 删行前摘除内存调度态：与单 run 删除同口径，先同步 active/wakeRequested 再清记录，链残躯一次性收口。
+  engine.detachForDeletion(runs.map((r) => r.id))
   const purged = await purgeRunRecords(runs.map((r) => r.id))
   await db.delete(batches).where(eq(batches.id, batchId))
   removeRunLogFiles(runs.map((r) => r.id))

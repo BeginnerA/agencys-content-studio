@@ -17,12 +17,13 @@ import { currentGlobalMax, refreshGlobalConcurrency } from './concurrency'
 import { actionChainOf } from './chain'
 import { getAction } from './actions'
 import { createStepContext } from './context'
+import { isReleasedForDeletion, markReleasedForDeletion, noteChainEnd, noteChainStart } from './run-release'
 import { stepDeps } from './dag'
 import { rejectGateStep, type StepOutputDoc } from './gate-reject'
 import { templateForRun } from './loader'
 import { evaluateWhen, interpolate, loadStepOutputs, resolveInputs } from './refs'
 import type { Template, TemplateStepDef, StepResult } from './types'
-import { RunCancelledError, StepError } from './types'
+import { RunCancelledError, RunGoneError, StepError } from './types'
 
 // 全局并发上限的解析 / 缓存 / 刷新已拆到 ./concurrency；再导出以保持既有对外可导入名不变。
 export { currentGlobalMax, refreshGlobalConcurrency, resolveConcurrencyMax } from './concurrency'
@@ -59,8 +60,7 @@ const now = (): number => Date.now()
  */
 class PipelineEngine {
   private active = new Set<number>()
-  /** 活跃执行链收到的续跑请求：不能在 gate 收敛出口静默丢失。 */
-  private wakeRequested = new Set<number>()
+  private wakeRequested = new Set<number>() // 活跃执行链收到的续跑请求：不能在 gate 收敛出口静默丢失
   /** 全局补位泵防重入（同刻至多一轮） */
   private pumpingGlobal = false
 
@@ -259,9 +259,27 @@ class PipelineEngine {
       .update(genTasks)
       .set({ status: 'cancelled', errorMsg: 'run cancelled', completedAt: t, updatedAt: t })
       .where(and(eq(genTasks.runId, runId), inArray(genTasks.status, ['pending', 'processing'])))
-    // 取消即终态：直接通知（覆盖 queued 等无活跃执行链的 run；与 runChain finally 的
-    // 重复通知幂等无害——pump 每轮重算）
+    // 取消即终态：内存执行态同步摘除（active + wakeRequested）——删除闸按 isRunning 判「正在执行」，
+    // 只改库不等链收敛会让已取消 run 长期吃 409 run_active，且 wakeRequested 残留会让链在退出时重启自己；
+    // 在途执行链由协作式中断在当前动作完成后最早处收口，不强杀在途动作（动作不可中断语义不变）。
+    this.active.delete(runId)
+    this.wakeRequested.delete(runId)
+    // 取消即终态：直接通知（覆盖 queued 等无活跃执行链的 run；与 runChain finally 的重复通知幂等无害——pump 每轮重算）
     notifySettled(runId)
+  }
+
+  /**
+   * 物理删除前的调度摘除：删除入口 run DELETE / batches DELETE / 项目 purge 三个路由在调用 purgeRunRecords 前各自执行
+   * （服务层不反向依赖引擎，见 services/run-delete.ts）。清 active / wakeRequested，并给确有在途链的 run 打删除标记
+   * （集合与谓词见 run-release.ts；判据是「链在途」而非 active——cancelRun 会提前摘 active，但链还停在动作里，其后续日志追加同样要拦）。
+   * 不中断在途动作：行删后残链第一步 requireRun 即抛 RunGoneError 收口，收口前动作日志不落盘（防删除提交后重建已清的日志文件）；删除方的终态判定以本方法 + isRunning 为准，正在产出且未取消的 run 依旧算活跃。
+   */
+  detachForDeletion(runIds: number[]): void {
+    for (const runId of runIds) {
+      markReleasedForDeletion(runId)
+      this.active.delete(runId)
+      this.wakeRequested.delete(runId)
+    }
   }
 
   // ---------- 内部执行链 ----------
@@ -272,6 +290,8 @@ class PipelineEngine {
    * gate 挂起 = run 级暂停：不启动新就绪步，已启动并行步自然收敛。
    */
   private async runChain(runId: number): Promise<void> {
+    let gone = false // 记录已删标志：置位后链按终态收口——不 failed 回写、不重启唤醒（防删后循环刷屏）
+    noteChainStart(runId)
     try {
       const run0 = await this.requireRun(runId)
       if (['completed', 'cancelled', 'failed'].includes(run0.status)) return
@@ -436,6 +456,12 @@ class PipelineEngine {
         inflight.clear()
       }
     } catch (err) {
+      if (err instanceof RunGoneError) {
+        // run 行已被物理删除：定性终态，一次性 info——不回写 failed、不发事件、finally 不再唤醒重启
+        gone = true
+        log.info(`run ${runId} 执行链收口：记录已删除，链终止`)
+        return
+      }
       if (err instanceof RunCancelledError) return
       // 链级兜底：未在步骤内捕获的异常 → run failed
       const msg = (err as Error).message
@@ -451,8 +477,11 @@ class PipelineEngine {
       emitStudioEvent({ type: 'run.failed', runId, stepKey: '', error: msg })
     } finally {
       this.active.delete(runId)
+      noteChainEnd(runId)
+      // 删后收口的链不得再被 wakeRequested 重启（重启即对已删记录再抛一轮错的刷屏源头）
+      if (gone) this.wakeRequested.delete(runId)
       // 收敛出口与 gate 决策竞争：唤醒若未被循环消费，释放槽位后重新启动，不能静默丢失。
-      if (this.wakeRequested.delete(runId)) this.startRun(runId)
+      else if (this.wakeRequested.delete(runId)) this.startRun(runId)
       // 终态通知（单点）：覆盖全部收敛出口——allDone 完成、失败收敛、链级兜底 catch、
       // executeStep 失败（置 run failed 后循环顶部 break）、调度停滞防御、RunCancelledError。
       // 查库判定而非按分支埋点：waiting_input（gate 挂起）不是终态，不通知。
@@ -546,7 +575,7 @@ class PipelineEngine {
         step: { id: step.id, key: def.key, action: def.action, status: 'running' },
       })
 
-      const ctx = await createStepContext({ run, step, template, def, input, projectSettings })
+      const ctx = await createStepContext({ run, step, template, def, input, projectSettings, isReleasedForDeletion })
       const action = getAction(def.action, actionChainOf(run))
       const result: StepResult = await action(ctx)
 
@@ -595,6 +624,10 @@ class PipelineEngine {
       })
       return 'ok'
     } catch (err) {
+      if (err instanceof RunGoneError) {
+        // 记录已删：步骤/事件/failed 回写全部跳过，由主循环下一步 requireRun 抛同一错误收口（一次性日志）
+        return 'failed'
+      }
       if (err instanceof RunCancelledError) {
         await db
           .update(pipelineSteps)
@@ -655,7 +688,8 @@ class PipelineEngine {
   private async requireRun(runId: number): Promise<PipelineRun> {
     const rows = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)).limit(1)
     const run = rows[0]
-    if (!run) throw new Error(`run ${runId} 不存在`)
+    // 行缺失＝记录已被物理删除：抛 RunGoneError 供执行链定性终态（一次性收口），当普通错误处理会进重试刷屏
+    if (!run) throw new RunGoneError(runId)
     return run
   }
 

@@ -27,11 +27,13 @@ import {
 } from '../db/schema'
 import { RUN_LOGS_DIR } from '../env'
 import { createLogger } from '../logger'
+import { engine } from '../pipeline/engine'
 import { loadTemplate } from '../pipeline/loader'
 import { ContinuityError } from '../services/continuity/contract'
 import { assertContinuityPurgeAllowed } from '../services/continuity/lifecycle'
-import { clearLayeringRowsForProject } from '../services/entity-references'
+import { clearLayeringRowsForProject, clearQualityRowsForRuns } from '../services/entity-references'
 import { validateProjectSettings } from '../services/project-settings'
+import { CALLER_HEADER, CALLER_KEY, deletionOwnershipOk, foreignPurgeMessage, parseCallerStamp, readCallerId } from '../services/run-delete'
 import { resolveNextSteps } from '../services/next-steps'
 import { OneLinerError, parseOneLiner, type OneLinerClarify } from '../services/one-liner'
 import { LlmNotConfiguredError } from '../services/llm'
@@ -111,7 +113,14 @@ projectsRoutes.post('/projects', h(async (c) => {
     const errs = validateProjectSettings(body['settings'])
     if (errs.length > 0) throw new HttpError(400, 'bad_settings', errs.join('；'))
   }
-  const settings = body['settings'] && typeof body['settings'] === 'object' ? JSON.stringify(body['settings']) : '{}'
+  const settings = (() => {
+    // 归属戳：声明了 X-Caller-Id 的创建请求把标识写进 settings 内部键 `_caller`（JSON 列内键，非 schema 字段），
+    // purge 护栏据此认定「本次调用方自建」；未声明 → 不写（项目按归属不明受护栏保护）
+    const obj = body['settings'] && typeof body['settings'] === 'object' ? { ...body['settings'] } : {}
+    const cid = readCallerId(c.req.header(CALLER_HEADER))
+    if (cid) obj[CALLER_KEY] = cid
+    return JSON.stringify(obj)
+  })()
   const tags = Array.isArray(body['tags']) ? JSON.stringify(body['tags'].filter((t: unknown) => typeof t === 'string')) : '[]'
   const t = Date.now()
   const row = await db
@@ -193,7 +202,14 @@ projectsRoutes.patch('/projects/:id', h(async (c) => {
     // settings 写时闸门（与 POST 同口径，已登记字段白名单 + 未登记字段放行）
     const errs = validateProjectSettings(body['settings'])
     if (errs.length > 0) throw new HttpError(400, 'bad_settings', errs.join('；'))
-    patch['settings'] = JSON.stringify(body['settings'])
+    // 整段替换会冲掉创建期盖入的归属戳（调用方未必回传）：旧行有戳而新值无戳时保留旧戳，
+    // 否则编辑一次项目设置就让删除归属护栏对该项目永久退化为「未标记」；新值自带合法戳则以新值为准。
+    const [current] = await db.select({ settings: projects.settings }).from(projects).where(and(eq(projects.id, id), isNull(projects.deletedAt)))
+    const oldCaller = parseCallerStamp(current?.settings)
+    const next = { ...(body['settings'] as Record<string, unknown>) }
+    const newCaller = readCallerId(typeof next[CALLER_KEY] === 'string' ? (next[CALLER_KEY] as string) : null)
+    if (oldCaller && !newCaller) next[CALLER_KEY] = oldCaller
+    patch['settings'] = JSON.stringify(next)
   }
   if (body['tags'] !== undefined && Array.isArray(body['tags'])) patch['tags'] = JSON.stringify(body['tags'])
   if (body['cover_asset_id'] !== undefined) patch['coverAssetId'] = body['cover_asset_id'] === null ? null : Number(body['cover_asset_id'])
@@ -239,7 +255,7 @@ projectsRoutes.post('/projects/:id/one-liner', h(async (c) => {
 projectsRoutes.delete('/projects/:id', h(async (c) => {
   const id = idParam(c)
   const exists = await db
-    .select({ id: projects.id })
+    .select({ id: projects.id, settings: projects.settings })
     .from(projects)
     .where(and(eq(projects.id, id), isNull(projects.deletedAt)))
     .limit(1)
@@ -248,6 +264,27 @@ projectsRoutes.delete('/projects/:id', h(async (c) => {
   if (c.req.query('purge') !== '1') {
     await db.update(projects).set({ status: 'archived', updatedAt: Date.now() }).where(eq(projects.id, id))
     return c.json({ ok: true, mode: 'archived' })
+  }
+
+  // purge 归属护栏（先于一切物理删除）：非自建项目未逐个确认 → 只做与默认路径相同的可恢复归档，
+  // 底层 17 张表数据与磁盘文件零改动，并以 409 报出保留面供诊断
+  const purgeHeader = c.req.header(CALLER_HEADER)
+  const purgeStamp = parseCallerStamp(exists[0].settings)
+  if (!deletionOwnershipOk(purgeHeader, purgeStamp, c.req.query('confirm_foreign') === '1')) {
+    await db.update(projects).set({ status: 'archived', updatedAt: Date.now() }).where(eq(projects.id, id))
+    const [nRuns] = await db.select({ n: count() }).from(pipelineRuns).where(eq(pipelineRuns.projectId, id))
+    const [nAssets] = await db.select({ n: count() }).from(assets).where(eq(assets.projectId, id))
+    const [nPubs] = await db.select({ n: count() }).from(publications).where(eq(publications.projectId, id))
+    throw new HttpError(
+      409,
+      'project_not_owned',
+      foreignPurgeMessage(
+        id,
+        purgeStamp,
+        purgeHeader,
+        `${nRuns?.n ?? 0} 条运行、${nAssets?.n ?? 0} 个资产、${nPubs?.n ?? 0} 条发布记录`,
+      ),
+    )
   }
 
   // 活跃 run 拦截：运行中的引擎仍会向该项目写数据，先取消再删
@@ -264,6 +301,9 @@ projectsRoutes.delete('/projects/:id', h(async (c) => {
   const runIds = (
     await db.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.projectId, id))
   ).map((r) => r.id)
+  // 删前调度摘除（与 purgeRunRecords 同一引擎单点方法）：上方活跃拦截只挡非终态行，
+  // 「取消→删除」窗口内仍在收敛的执行链不在其列，不摘除会在项目级删除后对已删记录补写刷屏。
+  engine.detachForDeletion(runIds)
   // 创作画布归属画布 id（先清边/节点再清画布）
   const canvasIds = (
     await db.select({ id: canvases.id }).from(canvases).where(eq(canvases.projectId, id))
@@ -278,6 +318,10 @@ projectsRoutes.delete('/projects/:id', h(async (c) => {
     // 分层登记与一致性结果两张新表的外键无级联：删 characters/assets/runs 前先清掉引用它们的登记行，
     // 否则项目下任一实体登记过分层图、或任一 run 评过一致性，本次删除就会触发外键约束失败。整批父行同事务消失，无需回跑派生同步。
     await clearLayeringRowsForProject(tx, id)
+    // 质量域四表对 run 的外键均无级联（与 run 删除入口同属无级联清理面）：删 run 行前按事务内最新归属清干净并计入返回计数，
+    // 否则项目下任一 run 有质量评分/门禁/修复记录即整笔 purge 失败。
+    const qRunIds = (await tx.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.projectId, id))).map((r) => r.id)
+    const quality = await clearQualityRowsForRuns(tx, qRunIds)
     const sessions = tx.select({ id: creationSessions.id }).from(creationSessions).where(eq(creationSessions.projectId, id))
     return {
       creationMessages: await cnt(tx.delete(creationMessages).where(inArray(creationMessages.sessionId, sessions)).returning({ id: creationMessages.id })),
@@ -289,6 +333,10 @@ projectsRoutes.delete('/projects/:id', h(async (c) => {
         : 0,
       findings: await cnt(tx.delete(reviewFindings).where(eq(reviewFindings.projectId, id)).returning({ id: reviewFindings.id })),
       runs: await cnt(tx.delete(pipelineRuns).where(eq(pipelineRuns.projectId, id)).returning({ id: pipelineRuns.id })),
+      qualityIssues: quality.issues,
+      qualityScores: quality.scores,
+      qualityGates: quality.gates,
+      repairRuns: quality.repairs,
       tasks: await cnt(tx.delete(genTasks).where(eq(genTasks.projectId, id)).returning({ id: genTasks.id })),
       assets: await cnt(tx.delete(assets).where(eq(assets.projectId, id)).returning({ id: assets.id })),
       batches: await cnt(tx.delete(batches).where(eq(batches.projectId, id)).returning({ id: batches.id })),

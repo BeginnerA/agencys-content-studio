@@ -24,7 +24,7 @@ import { existsSync, openSync, closeSync, fstatSync, readSync } from 'node:fs'
 import { join } from 'node:path'
 import { RUN_LOGS_DIR } from '../env'
 import { HttpError, h, idParam, notFound, wb } from './helpers'
-import { isRunDeletable, purgeRunRecords, removeRunLogFiles } from '../services/run-delete'
+import { isRunDeletable, purgeRunRecords, removeRunLogFiles, CALLER_HEADER, CALLER_KEY, deletionOwnershipOk, foreignRunDeleteMessage, parseCallerStamp, readCallerId } from '../services/run-delete'
 import { recountBatch } from '../services/batch'
 import {
   InPlaceResumeError,
@@ -94,6 +94,10 @@ runsRoutes.post('/projects/:id/runs', h(async (c) => {
   }
   // 可选 continuity_approval（已冻结承接包批准句柄；启用 with_continuity 时必传）
   const approvalRaw = body['continuity_approval']
+  // 归属戳：声明了 X-Caller-Id 的创建请求把标识写入 input 内部键 `_caller`（prepareRunInput 保留），
+  // 删除护栏据此认定「本次调用方自建」免逐个确认；未声明 → 不打戳（数据按归属不明受护栏保护）
+  const callerId = readCallerId(c.req.header(CALLER_HEADER))
+  if (callerId) (input as Record<string, unknown>)[CALLER_KEY] = callerId
   try {
     run = await createRunRow({ projectId, templateKey, input: input as Record<string, unknown>,
       continuityApproval: approvalRaw === undefined || approvalRaw === null ? undefined : approvalRaw as Approval })
@@ -286,6 +290,14 @@ runsRoutes.delete('/runs/:id', h(async (c) => {
   if (!isRunDeletable(run.status, engine.isRunning(runId))) {
     throw new HttpError(409, 'run_active', `未完成或仍在执行的 run（当前 ${run.status}）不可直接删除，请先取消后再删`)
   }
+  // 归属护栏（终态判据之后的第二道闸，先于一切写入）：非自建 run 未逐个确认 → 409 拒绝，零级联写入
+  const stamp = parseCallerStamp(run.input)
+  if (!deletionOwnershipOk(c.req.header(CALLER_HEADER), stamp, c.req.query('confirm_foreign') === '1')) {
+    throw new HttpError(409, 'run_not_owned', foreignRunDeleteMessage(runId, stamp, c.req.header(CALLER_HEADER)))
+  }
+  // 删行前摘除内存调度态：「取消→删除」窗口内链可能仍在收敛，同步摘净 active/wakeRequested 后链残躯抛
+  // RunGoneError 一次性收口，不会再被唤醒重启或对已删记录补写。
+  engine.detachForDeletion([runId])
   const purged = await purgeRunRecords([runId])
   // 批内删除 → 批次计数权威重算（防 total/finished 悬空不收敛）
   if (run.batchId !== null) await recountBatch(run.batchId)

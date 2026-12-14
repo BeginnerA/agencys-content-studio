@@ -11,6 +11,7 @@ import { continuityIO } from './runtime'
 import { resolveUnit } from './scope'
 import { resolveRouteContinuityTarget } from './route-bridge'
 import { resolveWorkflowContinuityTarget } from './workflow-bridge'
+import { CALLER_KEY } from '../run-delete'
 
 export const TARGET_LIMITS = { render: 24_000, input: 160_000 } as const
 const LLM_FALLBACK = { temperature: 0, maxTokens: 24_000, timeoutMs: 600_000 } as const
@@ -79,6 +80,10 @@ export function effectiveInput(template: Template, unit: Unit, raw: Record<strin
   delete input['continuity_context']
   // 同 run 续跑的审计日志不是执行输入：参与 inputHash 会让第二次续跑被自己的历史误判为来源漂移。
   delete input['_resumeLog']
+  // 删除归属护栏的调用方戳同理不是执行输入（判据真源见 services/run-delete 的 CALLER_KEY）：
+  // 带戳创建的 run 若让 _caller 进哈希，非 resume 承接包（manual/route/workflow 从请求侧重导出，
+  // 天然无戳）消费冻结 claim 时必然 continuity_context_changed，删除护栏会把承接链打成 409。
+  delete input[CALLER_KEY]
   if (declaredInput(template, 'episode_number') && input['episode_number'] !== unit.unitOrdinal) invalid()
   if (declaredInput(template, 'with_continuity')) input['with_continuity'] = true
   for (const def of template.inputs) {

@@ -15,8 +15,8 @@ import { validateRunInput } from '../pipeline/refs'
 import type { Template, TemplateInputDef } from '../pipeline/types'
 import { isValidDateInput } from '../pipeline/types'
 import { isCreationTemplate } from './creation-chat/recipe'
-import { SUBTITLE_EDITS_KEY } from './rework/ledger'
 import { RunParamsError, normalizeRunParamsOrThrow, type RunParams } from './run-params'
+import { CALLER_KEY, readCallerId } from './run-delete'
 import { assertLaunchVoice, applyGateVoiceInjection, templateHasTts } from './voice-effective'
 import { ContinuityError, type Approval, type ContextDoc, type Executor } from './continuity/contract'
 import { assertRawContinuityIntent, claimContext, findBoundRun, verifyClaimTarget } from './continuity/run-binding'
@@ -59,6 +59,9 @@ export function prepareRunInput(template: Template, input: Record<string, unknow
     throw new InvalidRunInputError('bad_input', (err as Error).message)
   }
   if (Object.keys(params).length > 0) norm['_params'] = params
+  // 归属戳内部键与 _params 同保留语义：normalizeInput 只留模板声明键，`_caller` 在此固化进 run 快照
+  const caller = readCallerId(typeof input[CALLER_KEY] === 'string' ? (input[CALLER_KEY] as string) : null)
+  if (caller) norm[CALLER_KEY] = caller
   return norm
 }
 
@@ -198,23 +201,6 @@ async function insertRun(ex: Executor, p: CreateRunParams, template: Template, n
     })
     .returning()
   return row[0]!
-}
-
-/**
- * 断点续跑派生新 run 时剥除字幕修订指针（precision-rework：不得盲目跨 run 复制
- * _subtitleEdits；新 run 无成片基准，需重新基准确认）。源 run 指针保留为历史，不删除。
- * 解析失败/无该键 → 原样返回（不改变既有续跑语义）。retryCreation 无需此函数：
- * 其经 createRunRow→prepareRunInput→normalizeInput 只保留模板声明键与 _params，内部指针键天然不随行（_compose 在建好后显式克隆）。
- */
-export function stripResumeSubtitleEdits(inputJson: string): string {
-  try {
-    const o = JSON.parse(inputJson) as Record<string, unknown>
-    if (!o || typeof o !== 'object' || o[SUBTITLE_EDITS_KEY] === undefined) return inputJson
-    delete o[SUBTITLE_EDITS_KEY]
-    return JSON.stringify(o)
-  } catch {
-    return inputJson
-  }
 }
 
 /** 按模板 inputs 声明归一化：int/float 转 number、bool 转 boolean、files 保持 id 数组、multi_select 收敛字符串数组、text/select/date 收 string */
