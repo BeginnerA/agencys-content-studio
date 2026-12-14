@@ -55,7 +55,7 @@ async function main(): Promise<void> {
   const { computeSideCards } = await import('../src/services/creation-chat/side-cards')
   const { preflightDecision, materializeInputSpec } = await import('../src/services/creation-chat/agent-run')
   const { routeDecisionOf } = await import('../src/services/creation-chat/route-execution')
-  const { ROLE_CARDS, resolveRole, getRole, isRegisteredRole, roleCan, renderRolesForPrompt, personaPrompt, FALLBACK_ROLE } = await import('../src/services/creation-chat/agent/roles')
+  const { ROLE_CARDS, resolveRole, getRole, isRegisteredRole, roleCan, renderRolesForPrompt, personaPrompt, rolePersonaBundle, FALLBACK_ROLE } = await import('../src/services/creation-chat/agent/roles')
   const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
 
   const catalog = buildTemplateCatalog()
@@ -237,6 +237,13 @@ async function main(): Promise<void> {
       let personaOk = true
       try { for (const k of keys) personaPrompt(k) } catch { personaOk = false }
       check(personaOk, 'personaPrompt 对全角色不抛（读失败降级空串，不致命）')
+      const { buildAgentSystemMessages } = await import('../src/services/creation-chat/agent-run')
+      const sys = (await buildAgentSystemMessages({ catalog, allowedAssetIds: [] })).map((m) => m.content).join('\n')
+      check(keys.every((k) => sys.includes(`【角色人设｜${k}】`)), '规划 system 消息注入全部角色人设标记')
+      // 期望值取「当前生效人设」（运营可改 role_configs.personaFile），与注入侧同源，避免运营态假 FAIL。
+      const bundle = await rolePersonaBundle()
+      const plannerHead = (bundle.find((b) => b.roleKey === 'planner')?.content ?? '').slice(0, 40)
+      check(!!plannerHead && sys.includes(plannerHead), '注入内容确为人设文件正文（planner 前 40 字命中当前生效人设）')
     },
   }
 

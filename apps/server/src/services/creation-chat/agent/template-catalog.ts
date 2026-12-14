@@ -7,7 +7,7 @@
  * easy-*（visibility: conversation）不进目录：那是 Agent 的 easy 模式专用执行载体，不是调度目标。
  */
 import { listTemplates, loadTemplate, templateFlags } from '../../../pipeline/loader'
-import type { TemplateInputDef, TemplateMeta } from '../../../pipeline/types'
+import type { TemplateInputDef } from '../../../pipeline/types'
 
 export interface CatalogInput {
   key: string
@@ -75,17 +75,4 @@ export function renderCatalogForPrompt(catalog: CatalogEntry[]): string {
     const next = t.next?.length ? `\n  推荐下游: ${t.next.join(', ')}` : ''
     return `- ${t.key} v${t.version}「${t.name}」${t.scene ? `[${t.scene}]` : ''}: ${t.description ?? '（无描述）'}\n  输入: ${inputs}${next}`
   }).join('\n')
-}
-
-/** 会话决策时的目录快照（存进 decision.templateRun/chain.segments[].catalogSnapshot，确认前重验） */
-export function snapshotCatalogEntry(key: string): { key: string; version: number } | null {
-  const meta: TemplateMeta | undefined = listTemplates().find((m) => m.key === key)
-  return meta ? { key: meta.key, version: meta.version } : null
-}
-
-/** 快照一致性核验：模板存在且版本未漂移（漂移即失效，须重新规划，绝不静默用新版执行） */
-export function matchesSnapshot(key: string, snapshot: { key: string; version: number } | null | undefined): boolean {
-  if (!snapshot || snapshot.key !== key) return false
-  const cur = snapshotCatalogEntry(key)
-  return !!cur && cur.version === snapshot.version
 }

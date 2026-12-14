@@ -6,9 +6,11 @@
  * 角色名从服务端随消息下发的 agentRole→roleName 派生（后端注册表为真源，前端不硬编码角色名）。
  */
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
 import ContinuityPreview from '../../components/run/ContinuityPreview.vue'
 import { seriesApi } from '../../lib/api'
+import { setIdeaPrefill } from './idea-prefill'
 import type { Episode } from '../../lib/types'
 import type { useEasyCreate } from './use-creation-chat'
 import type { AgentDecisionView, InputSpecView } from '../../lib/types'
@@ -53,9 +55,29 @@ function roleName(key?: string | null): string {
   return hit?.roleName || key
 }
 const speakerName = computed(() => roleName(decision.value?.roleKey))
-const teamNames = computed(() =>
-  (decision.value?.team ?? []).map((t) => `${roleName(t.roleKey)}｜${t.stage}`),
+const router = useRouter()
+// 预算未配置只提示、不阻断：确认请求体与现状一致，不代写任何配置
+const budgetUnconfigured = computed(
+  () => props.s.state.detail?.budgetGuard?.configured === false,
 )
+/** 原需求：取本会话第一条用户消息，作为重新规划的预填底稿 */
+const originalDemand = computed(() => {
+  const msgs = props.s.state.detail?.messages ?? []
+  return (msgs.find((m) => m.role === 'user')?.content ?? '').trim()
+})
+/** 按升级建议重新规划：只写一次性预填并回首页，不自动发送、不自动计费 */
+function onEscalateReplan(): void {
+  const target = decision.value?.escalateTo
+  if (!target) return
+  const text = [
+    originalDemand.value,
+    `建议改用专业模板「${target.templateKey}」：${target.reason}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+  setIdeaPrefill(text)
+  void router.push('/create')
+}
 
 /** inputSpec 摘要：逐字段展示来源kind + 可读值（只读预览，用户可在对话中改需求重新规划） */
 const specRows = (
@@ -302,22 +324,36 @@ async function onConfirm(): Promise<void> {
       </template>
     </div>
 
-    <!-- 编队 -->
-    <div v-if="teamNames.length" class="blk">
-      <div class="blk-h">智能编队</div>
-      <ul class="team">
-        <li v-for="(t, i) in teamNames" :key="i">{{ t }}</li>
-      </ul>
-    </div>
-
     <!-- 越界升级建议 / 能力回落说明（可见不静默） -->
     <div v-if="decision.escalateTo" class="note warn">
-      <Icon name="alert" :size="13" /> 建议改用「{{
-        decision.escalateTo.templateKey
-      }}」：{{ decision.escalateTo.reason }}
+      <Icon name="alert" :size="13" />
+      <div class="note-body">
+        <span>
+          建议改用「{{ decision.escalateTo.templateKey }}」：{{
+            decision.escalateTo.reason
+          }}
+        </span>
+        <button
+          class="btn sm ghost"
+          type="button"
+          title="把原需求与建议带到首页输入台，由你确认后再发送规划"
+          @click="onEscalateReplan"
+        >
+          <Icon name="refresh" :size="13" /> 按建议重新规划
+        </button>
+      </div>
     </div>
     <div v-for="n in decision.capabilityNotes ?? []" :key="n" class="note">
       <Icon name="info" :size="13" /> {{ n }}
+    </div>
+
+    <div v-if="budgetUnconfigured" class="note warn" role="status">
+      <Icon name="alert" :size="13" />
+      <span>
+        未配置预算上限：本次执行不受预算熔断保护。可在
+        <RouterLink to="/stats?tab=budget">「统计 → 预算」</RouterLink>
+        设置。
+      </span>
     </div>
 
     <footer class="pf">
@@ -417,7 +453,6 @@ async function onConfirm(): Promise<void> {
   color: var(--text);
 }
 .spec,
-.team,
 .chain {
   margin: 0;
   padding: 0;
@@ -470,10 +505,6 @@ async function onConfirm(): Promise<void> {
   font-size: 11.5px;
   color: var(--text-2);
 }
-.team li {
-  font-size: 12.5px;
-  color: var(--text-2);
-}
 .note {
   display: flex;
   gap: 7px;
@@ -489,6 +520,15 @@ async function onConfirm(): Promise<void> {
   color: var(--warn);
   border-color: rgb(245 158 11 / 30%);
   background: var(--warn-weak);
+}
+.note .note-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  align-items: flex-start;
+}
+.note a {
+  color: var(--accent-h);
 }
 .pf {
   display: flex;

@@ -82,7 +82,7 @@ export const agentDecisionSchema = z.object({
   mode: agentModeSchema,
   /** 本条发言角色（注册表 key，归一后恒已注册） */
   roleKey,
-  /** 编队：后续环节由谁规划（可空 = 单角色即可） */
+  /** 编队（仅读兼容存量决策：归一化已固定为空数组，前端不再展示） */
   team: z.array(decisionTeamEntrySchema).max(6).default([]),
   confidence: z.number().min(0).max(1).default(0.5),
   /** 用户可见的规划说明（"我打算这样做，因为…"） */
@@ -103,6 +103,7 @@ export type AgentDecision = z.infer<typeof agentDecisionSchema>
 export const agentRouteReplySchema = z.object({
   kind: z.literal('route'),
   roleKey: roleKey.optional(),
+  /** 仅读兼容存量回复：归一化不再采用 team */
   team: z.array(decisionTeamEntrySchema).max(6).optional(),
   mode: agentModeSchema,
   confidence: z.number().min(0).max(1).optional(),

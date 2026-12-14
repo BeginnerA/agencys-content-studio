@@ -426,7 +426,7 @@ export async function parseOneLiner(opts: { projectId: number; text: string; cla
   let llmFailed: string | null = null
   if (missing.length && oneLinerLlmEnabled()) {
     const messages: ChatMessage[] = [
-      ...buildAgentSystemMessages({ catalog: [entry], allowedAssetIds: [] }),
+      ...(await buildAgentSystemMessages({ catalog: [entry], allowedAssetIds: [] })),
       { role: 'system', content: scopeMessage(template.inputs) },
       {
         role: 'user',

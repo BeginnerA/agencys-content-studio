@@ -108,11 +108,11 @@ export function normalizeAgentReply(reply: AgentReply, catalog: CatalogEntry[], 
   if (reply.kind === 'plan') {
     // easy 主路径零回归：plan 列/planHash 用原样 reply.plan，decision 仅展示旁注
     const role = applyCapability(resolveRole(reply.roleKey), 'easy', [], notes)
-    const team = (reply.team ?? []).filter((t) => getRole(t.roleKey)).map((t) => ({ ...t, roleKey: resolveRole(t.roleKey).key }))
     return agentDecisionSchema.parse({
       mode: 'easy',
       roleKey: role.key,
-      team,
+      // 编队无执行消费，停止产出；schema 保留可选 team 只为读兼容存量决策
+      team: [],
       confidence: 1,
       rationale: reply.message.slice(0, 2000),
       plan: reply.plan,
@@ -132,10 +132,6 @@ export function normalizeAgentReply(reply: AgentReply, catalog: CatalogEntry[], 
   }
   role = applyCapability(role, mode, templateKeys, notes)
   if (role.key !== requested.key) notes.push(`原定发言角色「${requested.name}」能力不覆盖本次执行，已改由「${role.name}」负责`)
-  const team = (reply.team ?? [])
-    .map((t) => ({ entry: t, role: getRole(t.roleKey) }))
-    .filter((x): x is { entry: typeof x.entry; role: RoleCard } => !!x.role)
-    .map((x) => ({ roleKey: x.role.key, stage: x.entry.stage }))
   const escalateTo = reply.escalateTo
     ? (() => {
       const key = typeof reply.escalateTo?.templateKey === 'string' ? reply.escalateTo.templateKey : ''
@@ -150,7 +146,8 @@ export function normalizeAgentReply(reply: AgentReply, catalog: CatalogEntry[], 
   const base = {
     mode,
     roleKey: role.key,
-    team,
+    // 编队无执行消费，停止产出；schema 保留可选 team 只为读兼容存量决策
+    team: [],
     confidence: reply.confidence ?? 0.5,
     rationale: reply.rationale,
     ...(escalateTo ? { escalateTo } : {}),

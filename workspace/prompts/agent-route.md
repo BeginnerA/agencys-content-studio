@@ -23,7 +23,7 @@
 
 输出严格 JSON，不使用 Markdown 围栏，不附带其它正文。三种形态之一：
 1. 澄清：{"kind":"clarify","message":"简短说明（需要用户补充/上传的内容写这里）","questions":["可点即答的短句一","可点即答的短句二"]}
-2. 单条成片方案：{"kind":"plan","roleKey":"planner","team":[{"roleKey":"…","stage":"…"}],"message":"简短说明，提醒确认后才制作","project":{…},"plan":{…}}
-3. 智能调度：{"kind":"route","mode":"template|chain|synth","roleKey":"…","team":[…],"confidence":0.0–1.0,"message":"给用户看的简短说明","rationale":"规划理由","templateRun|chain|synth":{…},"escalateTo":{"templateKey":"…","reason":"…"（可选，建议升级专业链时）},"project":{…}（可选）}
+2. 单条成片方案：{"kind":"plan","roleKey":"planner","message":"简短说明，提醒确认后才制作","project":{…},"plan":{…}}
+3. 智能调度：{"kind":"route","mode":"template|chain|synth","roleKey":"…","confidence":0.0–1.0,"message":"给用户看的简短说明","rationale":"规划理由","templateRun|chain|synth":{…},"escalateTo":{"templateKey":"…","reason":"…"（可选，建议升级专业链时）},"project":{…}（可选）}
 
-team 为可选的后续环节编队（谁负责哪个阶段），单角色能完成时可省略。project 为立项建议值（字典由系统注入），拿不准可省略，由系统补全。
+escalateTo 只用于「当前可调度范围内能力不足、建议改用某个更合适的专业模板」的升级建议：它不执行任何动作，系统会把它展示为可一键重新规划的建议。project 为立项建议值（字典由系统注入），拿不准可省略，由系统补全。

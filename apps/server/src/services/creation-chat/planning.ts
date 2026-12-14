@@ -274,7 +274,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
       ...recent.reverse().map((m) => ({ role: m.role === 'user' ? 'user' as const : 'assistant' as const, content: m.content.slice(0, 6000) })),
     ]
     // agent 模式追加路由上下文（四模式判定 + 可调度目录 + 角色注册表 + 本会话可用素材 id）；legacy 会话不注入，旧提示词逐字不变。
-    if (isAgent) messages.push(...buildAgentSystemMessages({ catalog, allowedAssetIds: [...allowedAssetIds] }))
+    if (isAgent) messages.push(...await buildAgentSystemMessages({ catalog, allowedAssetIds: [...allowedAssetIds] }))
     // 上传素材拼片意图的确定性路由指令（agent 模式）：命中混剪措辞 + 有图片参考 → 显式令模型 route 到 photo-montage 并把原图 id 填进 photos，
     // 兜住「模型把上传图当风格参考、面对『把这些图剪成视频』无所适从吐散文」这一实弹暴露的路由盲区。
     if (isAgent) messages.push(...buildMontageRouteNudge(input.content, effectiveRefs.filter((r) => r.kind === 'image').map((r) => r.assetId)))

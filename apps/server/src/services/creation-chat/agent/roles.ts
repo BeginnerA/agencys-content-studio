@@ -105,6 +105,35 @@ export function personaPrompt(key: string): string {
   }
 }
 
+/** 单角色人设注入上限（字符）：超长截断保留前段，避免挤占规划输出预算 */
+const PERSONA_MAX_CHARS = 1200
+
+/**
+ * 四个注册角色的人设注入包（数据库覆盖文件优先，代码默认文件兜底）：
+ * 一次读取 role_configs 覆盖表，避免逐角色查询；覆盖文件读取失败回落默认人设，
+ * 两者都读不到的角色段省略（能力声明仍由注册表承担）。
+ */
+export async function rolePersonaBundle(): Promise<Array<{ roleKey: string; name: string; content: string }>> {
+  let override = new Map<string, string>()
+  try {
+    const rows = await db.query.roleConfigs.findMany()
+    override = new Map(rows.flatMap((r) => r.personaFile ? [[r.roleKey, r.personaFile] as const] : []))
+  } catch {
+    override = new Map()
+  }
+  return ROLE_CARDS.flatMap((card) => {
+    const file = override.get(card.key) ?? card.personaFile
+    let content = ''
+    try {
+      content = loadPromptTemplate(file)
+    } catch {
+      content = override.has(card.key) ? personaPrompt(card.key) : ''
+    }
+    content = content.trim()
+    return content ? [{ roleKey: card.key, name: card.name, content: Array.from(content).slice(0, PERSONA_MAX_CHARS).join('') }] : []
+  })
+}
+
 /**
  * 从数据库读取角色人设文件引用（动态覆盖）；未配置时回落代码侧默认值。
  * 角色能力声明（modes/templateKeys）仍以代码注册表为真源，数据库仅覆盖 personaFile。
