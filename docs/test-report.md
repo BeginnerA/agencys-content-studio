@@ -773,3 +773,541 @@ runs 路径的归属拒绝**完全只读**：run 9 由 callerA 建并 cancel（�
 
 隔离实例 3911（`health workspace=…\r22b\ws\workspace`）、进程内出网挡板双路自证（`R22B_STUB_LOADED` + 挡板自写 `stub-trail.log` pid=39416）、LLM Key 为占位串；查库一律副本三件套同拷 + 参数绑定（cwd=`apps/server`）；未改 schema；未写真实 `data/studio.db`；未碰 `_acs-db-salvage-20261212/`。
 收尾：杀 PID 39416 后 3911 无监听、3001 仍 `LISTENING 36688`；临时物清零（清理前 `data=51584KB ws=538KB snapA=1252KB snapB=4648KB snapC=4648KB` → 全部「无」，含复制进来的 46M 模型副本）、`%TEMP%\acs-probe-m79-*` 7 → 0；证据保留 `logs/`(43) `scripts/`(10) `bodies/`(16) `fetch-stub.mjs` `env.sh`。仓库写入面仅本文件本节；未 stage／commit／push／tag，未动 `package.json`/lock/`node_modules`，未 install。
+
+# 第十四轮：r30 交付面根门禁 `pnpm ci:check` 静止树验收（2026-12-14，测试验收席）
+
+验收对象：工作树 `44518f9` 之上的未提交改动面（自愈环 / C0 预算可见性 / 簇 A 资产 token / 内部键真源 / clamp 响亮拒绝）。
+本席只验收、未改任何源码或探针；未 commit／add／push；未起 dev 端口；未碰 3001（PID 36688）；未读写真实 `data/studio.db`（唯一一次库读是隔离探针自建的临时库，本席未直插）。
+证据目录（绝对路径，保留未删）：`D:\work\AI\Agent\agencys-content-studio\.superpowers\tmp-audit\`
+
+## 十四-0、树静止性实测（先于一切判据，因为它决定其余数字是否可用）
+
+跑前指纹 `acc-fp-before.txt`（15:34:51）与跑后指纹 `acc-fp-after.txt`（15:42:13）对撞结论：**首轮门禁跑在移动树上**。
+
+| 项 | before(15:34:51) | after(15:42:13) | 判定 |
+|---|---|---|---|
+| HEAD | `44518f9` | `44518f9` | 一致（未发生提交／切分支） |
+| `git diff` md5 | `6f37e538…` | `9322924c…` | **已变**（已跟踪文件被并发改写） |
+| 未跟踪件 | 9 枚 | 13 枚 | **新增 4 枚**：`apps/server/scripts/{autoheal-harness,autoheal-core,autoheal-branches}.ts`、`apps/web/src/components/run/use-run-form-continuity.ts` |
+| `probe-autoheal.ts` md5 | `99d44e21…`（1016 行） | `8170659b…`（75 行） | **同一轮里被拆分成三片** |
+| `RunFormModal.vue` | 807 行 | 726 行（15:41:25 写入） | 拆出 `use-run-form-continuity.ts` 后撞线自消 |
+
+拆分动作的实际时钟（`ls --time-style=full-iso` 取全量日期，勿只取时分秒——见记忆卡同名陷阱）：`autoheal-harness.ts` 15:37:31 → `autoheal-core.ts` 15:38:04 → `autoheal-branches.ts` 15:39:09 → `probe-autoheal.ts` 15:39:21 → `RunFormModal.vue`/`use-run-form-continuity.ts` 15:41:25/15:41:45。**我的首轮 `probe:ci`（15:36:1x–15:39:05）正好夹在中间**，故其中 m26 的红是「拆分进行中」的快照，不是稳定缺陷。
+
+最后一次源文件写入 15:41:45 之后树转静。复跑（`acc-rerun.log`）在 15:45:40 以 45s 观察窗确认 `dirty=0` 起跑，起跑指纹 FP3＝上表 after 列，逐环退出码见十四-1。
+
+## 十四-1、判据 1：根门禁逐环退出码（静止树复跑，每环单独取码）
+
+链命令（原文）：`pnpm -r typecheck && pnpm check:schema && pnpm web:build && pnpm check:comments && pnpm --filter @acs/web format:check && pnpm --filter @acs/server validate:templates && pnpm --filter @acs/server probe:ci`
+
+| 环 | 命令 | 首轮(移动树) | 复跑(静止树) | 判定 |
+|---|---|---|---|---|
+| 1 | `pnpm -r typecheck` | 0 | 0 | 绿（`apps/server typecheck: Done`／`apps/web typecheck: Done`） |
+| 2 | `pnpm check:schema` | 0 | 0 | 绿（`schema parity ok`） |
+| 3 | `pnpm web:build` | 0 | 0 | 绿（`✓ 822 modules transformed`，dist 产出，属允许面） |
+| 4 | `pnpm check:comments` | 0 | 0 | 绿（`注释门禁通过：1003 个文件无外部编号指针… 阈值 500`） |
+| 5 | `pnpm --filter @acs/web format:check` | **1** | **1** | **真失败（两轮同 4 枚文件）** |
+| 6 | `pnpm --filter @acs/server validate:templates` | 0（单跑） | 0 | 绿 |
+| 7 | `pnpm --filter @acs/server probe:ci` | **1** | 见十四-2 | 见十四-2 |
+| — | `pnpm ci:check` 整体 | **1** | — | **非 0：链在第 5 环即终止** |
+
+判据 1 结论：**FAIL（不可交付）**。`ci:check` 退出码 1，第 5 环稳定红；第 5 环之后的两环在链内**从未被执行**（`&&` 截链），故本轮两处红是叠加阻塞而非单点。
+
+### 第 5 环首条 FAIL 原文与最小定位
+
+```
+$ prettier --check src
+Checking formatting...
+[warn] src/components/common/BudgetGuardNote.vue
+[warn] src/lib/auto-heal.ts
+[warn] src/views/project-detail/CreationPanel.vue
+[warn] src/views/run-detail/RunParamsPanel.vue
+[warn] Code style issues found in 4 files. Run Prettier with --write to fix.
+```
+
+- 归因：4 枚全属本轮新增/改写的 web 件（`BudgetGuardNote.vue` 14:46:01、`auto-heal.ts` 14:38:06、`CreationPanel.vue` 15:13:07、`RunParamsPanel.vue` 14:38:32），差异逐块见 `acc-format-diffs.log`——**均为 printWidth 折行类**（模板插值折行、函数参数折行、三元表达式折行），无语义改动。
+- 定性：真失败、非环境抖动——两轮同文件同清单，且 4 文件 mtime 早于首轮起跑 15:34 达 20+ 分钟，说明 prettier 从未在收尾时跑过。
+- 与交付自述冲突：`autoheal-report-r30.md` §4.7 已自陈「其中 4 枚文件 `pnpm format:check` 报 style 警告——属 web 席位收尾面，本席位未代改」；Leader 背景陈述「已由实现席收尾」**在当前树不成立**。
+- 修复交回实现席（本席未代改）：`cd apps/web && npx prettier --write src/components/common/BudgetGuardNote.vue src/lib/auto-heal.ts src/views/project-detail/CreationPanel.vue src/views/run-detail/RunParamsPanel.vue` 后复跑第 5 环。
+
+## 十四-3、判据 3：改动面归属（42 项 = 29 改 + 13 新，按 FP3 静止树清点）
+
+归属依据＝逐项 `git diff -U0` 的增删原文（非按文件名猜）。
+
+### 已跟踪修改（29 枚）
+
+| 文件 | 归属线 | 证据（新增行原文摘要） |
+|---|---|---|
+| `apps/server/src/index.ts` | 自愈环 | `onRunSettled((runId) => { void handleAutoHealSettled(runId)… })` + `await reconcileAutoHealDispatches()` |
+| `apps/server/src/services/run-create.ts` | 簇 A 资产 token | 新增 `function coerceIdList(v: unknown)`（`[3]` JSON 串 → 数组），两处 `coerceIdList(v).map(Number)` |
+| `apps/server/src/services/run-resume.ts` | 自愈环＋断点续跑线 | `source: … \| 'auto_heal'`；`import { RESUME_LOG_KEY } from './internal-run-keys'`；`await refreshGlobalConcurrency()`（判据锚 `docs/records/断点续跑就地继续-design.md:205`） |
+| `apps/server/src/services/run-delete.ts` | 内部键真源 | 本地 `export const CALLER_KEY = '_caller'` 删除，改 `export { CALLER_KEY }` 转发真源 |
+| `apps/server/src/services/continuity/targets.ts` | 内部键真源 | 逐键 `delete input['_resumeLog'] / input[CALLER_KEY]` → `for (const key of NON_EXECUTION_INPUT_KEYS) delete input[key]` |
+| `apps/server/src/services/creation-chat/clamp.ts` | clamp | `describeUnsatisfiable` / `ClampReport.unsatisfiable` / 镜头和越界即 `return { plan, report }`（本席实测见十四-4） |
+| `apps/server/src/services/creation-chat/planning.ts` | clamp | `rejectUnsatisfiablePlan(report)`、`throw new CreationError('plan_unsatisfiable', …, 422)`、`planningFailureMessage(error)` 取代「规划未完成」兜底 |
+| `apps/server/src/routes/runs.ts` | C0 预算 | `budgetGuard: await budgetGuard(run.projectId)` 只读透出 |
+| `apps/server/src/routes/projects.ts` | C0 预算 | `budgetGuard: await budgetGuard(id)` |
+| `apps/server/src/routes/canvas.ts` | C0 预算 | `c.json({ …data, budgetGuard: await budgetGuard(projectId) })` |
+| `apps/server/src/services/creation/gen/preflight.ts` | C0 预算 | `budgetGuard: BudgetGuard` 进 `ExecutionPlan` 出参 |
+| `apps/web/src/views/project-detail/CreationPanel.vue` | 自愈环（开关卡） | 「无人值守失败自愈」卡 + `role="radiogroup" aria-label="失败自愈开关"` + 状态文案「未开启（默认）」 |
+| `apps/web/src/views/run-detail/RunParamsPanel.vue` | 自愈环（台账块） | `失败自愈留痕` 组，渲染 `fmtTime(at)`＋`autoHealDecisionLabel(it.decision)`＋`it.detail` |
+| `apps/web/src/views/easy-create/AgentDecisionCard.vue` | C0 预算（去重） | **删除**卡内硬编码「未配置预算上限：本次执行不受预算熔断保护…」整块，改 `<BudgetGuardNote …>` |
+| `apps/web/src/views/easy-create/CreationRework.vue` | C0 预算 | `<BudgetGuardNote :guard="props.s.state.detail?.budgetGuard" />` |
+| `apps/web/src/views/run-detail/index.vue` | C0 预算＋合规口径 | 引入 `BudgetGuardNote`；删本地 `openLog()` 跳转；`complianceBlocked` 判定改由面板给出 |
+| `apps/web/src/views/run-detail/ComplianceBlockPanel.vue` | 断点续跑/诊断线 | 新增 `blocked: [boolean]` prop；失败合规步骤判据加 `attempts>0`（崩溃恢复把未派发步骤一并置 failed 不算本次失败原因） |
+| `apps/web/src/views/run-detail/RunStepCard.vue` | **悬空候选**（界面滚动骨架） | 产物清单包 `.prods-scroll`、`max-height: 320px; overflow: auto; overscroll-behavior: contain` |
+| `apps/web/src/components/run/RunFormModal.vue` | C0 预算＋拆分 | 43+/112-（含 15:41 拆出连续性 composable，属红线收敛） |
+| `apps/web/src/components/project/BatchFormModal.vue` | C0 预算 | `import BudgetGuardNote`、`BudgetGuard` 进类型 |
+| `apps/web/src/components/run/RerunModal.vue` | C0 预算 | `budgetGuard?: BudgetGuard \| null` prop + `<BudgetGuardNote>` |
+| `apps/web/src/components/pipeline-canvas/overview/{index,workflows-section,chain-builder}.vue` | C0 预算 | 三处 `BudgetGuardNote` 挂载与 `budgetGuard` 透传 |
+| `apps/web/src/views/creation/CanvasEstimateModal.vue` | C0 预算 | `<BudgetGuardNote :guard="cv.estimateResult.budgetGuard" />` |
+| `apps/web/src/lib/api/projects.ts` | C0 预算 | GET 出参类型加 `budgetGuard?: BudgetGuard` |
+| `apps/web/src/lib/types/{base,creation-canvas,pipeline-canvas}.ts` | C0 预算 | 三个入口类型补 `budgetGuard?: BudgetGuard` |
+
+### 未跟踪新增（13 枚，逐枚点名消费方）
+
+| 文件 | 归属线 | 消费方（grep 实测） |
+|---|---|---|
+| `apps/server/src/services/run-autoheal.ts`（523 行） | 自愈环 | `src/index.ts`（settle 钩子＋启动对账）；探针侧经 HTTP 端点间接驱动 |
+| `apps/server/src/services/internal-run-keys.ts` | 内部键真源 | 4 处（`run-delete.ts`、`run-resume.ts`、`continuity/targets.ts`、`run-autoheal.ts`），并被 `probe-run-input-keys.ts` 静态钉 |
+| `apps/server/scripts/probe-autoheal.ts`（75 行，装配入口） | 自愈环探针 | 引 3 枚分片 |
+| `apps/server/scripts/autoheal-harness.ts`（323 行）／`autoheal-core.ts`（229 行）／`autoheal-branches.ts`（476 行） | 自愈环探针分片（15:37–15:39 拆分，刻意不带 `probe-` 前缀以免被跑器自动收录） | 仅 `probe-autoheal.ts` |
+| `apps/server/scripts/probe-plan-clamp.ts` | clamp 探针 | 跑器自动发现（面板内 23 断言） |
+| `apps/server/scripts/probe-run-input-keys.ts` | 内部键真源探针 | 面板内 12 断言 |
+| `apps/server/scripts/probe-budget-guard-coverage.ts` | C0 预算探针 | 面板内 56 断言 |
+| `apps/web/src/lib/budget-state.ts` | C0 预算文案真源 | `BudgetGuardNote.vue` ＋ `probe-budget-guard-coverage.ts` |
+| `apps/web/src/components/common/BudgetGuardNote.vue` | C0 预算共享件 | 9 个 `.vue` 消费（14 处引用） |
+| `apps/web/src/lib/auto-heal.ts` | 自愈环前端真源 | `CreationPanel.vue`、`RunParamsPanel.vue` |
+| `apps/web/src/components/run/use-run-form-continuity.ts`（158 行） | RunFormModal 拆分件 | 仅 `RunFormModal.vue` |
+
+### 悬空改动点名（不属于本轮五条线）
+
+1. **`apps/web/src/views/run-detail/RunStepCard.vue`（单步产物限高内滚）**：全仓 `docs/` grep `限高内滚|prods-scroll|单步结果` **零命中**，无判据文档锚点；形状属既往「运行详情双栏滚动骨架」整改面。**请 Leader 确认归属**（若属该面，需在该面判据里登记；若属本轮夹带，应回到实现席补判据）。
+2. **`run-detail/index.vue` 内 `openLog()` 删除**：与 C0 预算同文件混改，但语义是「成本 Tab 跳转交互」变更，本轮五条线均未声明——同批混改，验收面未覆盖，登记为待确认。
+3. 其余项均可归线（含 `ComplianceBlockPanel.vue` 与 `run-resume.ts` 的并发缓存刷新，两者锚在 `docs/records/断点续跑就地继续-design.md`）。
+
+## 十四-2、判据 2：`probe:ci` 全量面板（静止树复跑，带 `--strict-skip`）
+
+命令：`pnpm --filter @acs/server probe:ci` → 实际执行 `tsx scripts/run-probes.ts --strict-skip`。日志 `.superpowers/tmp-audit/acc-rerun.log`；移动树首轮留档 `acc-probe-ci.log`。
+
+| 读数 | 静止树复跑（15:47 起） | 移动树首轮（15:36 起） |
+|---|---|---|
+| 探针枚数 | **116**（114 绿 + 2 判红） | 116（113 绿 + 3 判红） |
+| 断言总数 | **8907**（8904 通过 / 3 失败） | 8907（8903 通过 / 4 失败） |
+| 跳过 | 19 | 19 |
+| 复跑（Windows 收尾噪声触发的单次复跑） | 0 枚 → 无「靠复跑洗绿」可能 | 0 枚 |
+| 退出码 | **1** | 1 |
+
+### 五枚点名探针逐项（两轮均在面板内且判绿）
+
+| 探针 | 断言 | 静止树 | 首轮 |
+|---|---|---|---|
+| `plan-clamp` | 23 | PASS | PASS |
+| `autoheal` | 78 | PASS | PASS |
+| `arch` | 143 | PASS | PASS |
+| `budget-guard-coverage` | 56 | PASS | PASS |
+| `run-input-keys` | 12 | PASS | PASS |
+| **合计** | **312** | ＝ Leader 亲跑读数 312（`lead-clamp-recheck.log` 15:33，5 枚 EXIT=0） | 同 |
+
+判据 2 的「计数不低于 312 的构成」成立：**312 恰为五枚之和，无缺项、无虚增**（本席从面板表列独立相加核对，非引用他人结论）。
+
+### SKIP 明细（19 枚全部点名，均为探针内登记的「待补」结构性缺口，非本轮判据失败）
+
+- `m24` 12 枚：`buildBilingualSrt 矩阵`／`eval 变体展开`／`params.lang 透传`／`resolveVoiceChain 七级全链`／`summary recall types 过滤`／`summary upsert 幂等保 id`／`summary 钩子开关的跨进程生效面`／`target_lang 默认 zh 回归`／`合规结论写回`／`合规视图`／`翻译契约解析`／`译名命名规范纯函数`
+- `m25` 7 枚：`ASR 接线`／`adapt_audit action 接线`／`epubToText 端到端`／`ffprobe 接线`／`parseDocBuffer 端到端`／`原子覆写落库往返`／`多模态接线`
+- 与本轮五条线（自愈环／C0 预算／簇 A token／clamp／12-12 工作流）无交叉：逐条比对归属，均为既往结构性欠账。
+- 取数方法（可复现）：跑器对判绿探针默认不回显子进程 stdout（`apps/server/scripts/run-probes.ts:93`），首轮日志里 SKIP 词元命中 0 即此因；须 `PROBE_VERBOSE=1 npx tsx scripts/run-probes.ts --only=m24,m25 --strict-skip` 才拿到逐条原文 → `acc-skips-m24-m25.log`。
+- `--strict-skip` 语义复核：该旗标只把**整枚纯 SKIP 探针**判红；m24/m25 各有 124/158 枚真断言，故 19 条跳过不算红（本轮无整枚跳过型探针）。
+
+### 判红两枚的归因（含首条 FAIL 原文）
+
+**(a) `m59` —— 真失败，与树是否静止无关**
+
+```
+FAIL  镜头和 150s → 钳到 90（上限收紧仍有效）
+FAIL  镜头和 20s → 钳回下限 30（下界未放宽，维持轻量定位）
+```
+
+- 归属：本轮 clamp 交付面。`probe-m59.ts` 自 **2026-12-01 16:54** 未改（mtime 用 `ls --time-style=full-iso`／`stat`／`node fs.statSync` 三法交叉核），`clamp.ts` 15:31:13 改 → 红由**实现改了契约、探针仍钉旧契约**造成。
+- 最小定位＋当前实际行为（纯函数复现，零 DB 零网络；`.superpowers/tmp-audit/acc-clamp-repro.ts` → `acc-clamp-repro.log`）：
+  - 钳制后镜头和 150s（10 镜 × 15s）→ `clampPlanToCaps` 返回**入参 plan 原样**（`plan.duration=30`、`report.changed=false`）＋ `report.unsatisfiable={kind:'too_long', maxShotSeconds:15, shotCount:10, sumSeconds:150, ...}`；不再钳到 90。
+  - 镜头和 20s（4 镜 × 5s，入参 `duration=60`）→ 同样原样返回（`plan.duration=60`）＋ `unsatisfiable={kind:'too_short', minShots:2, ...}`；不再钳回 30。
+  - 落点：`apps/server/src/services/creation-chat/clamp.ts:170-175`（越界即 `return { plan, report }`）→ 拒绝出口 `apps/server/src/services/creation-chat/planning.ts:331` 调 `:416-417` 的 `rejectUnsatisfiablePlan` 抛 `plan_unsatisfiable` 422。
+- **本席同时抓到该分支的一处实质缺陷（不是探针陈旧）**：`clamp.ts:66-74` 的 `too_short` 判据只看「钳制后的镜头和 < `PLAN_DURATION_MIN`(30)」，未看「本方案镜头数能否凑到 30」——夹具 4 镜 × 单镜上限 15s **可达 60s ≥ 30s**，却被判不可满足；且文案自称「4 个镜头最多只能凑到 20 秒」（拿 `sumSeconds` 冒充可达上限），给出的出路「请增加镜头数量到至少 2 个」比现有镜头数更少，自相矛盾。根因在 `clamp.ts:154-163` 的钳制只在「镜头时长不在 caps 档位内」时才上取整档（5 ∈ {5,10,15} 故不动），缺一条「总时长不足则逐镜升档」的路径。修复与定级交回实现席。
+- 另一处需实现席确认：不可满足时返回的是**入参 plan**（其 `duration` 与镜头和互不相符，违反 `creationPlanSchema` 不变式）。当前唯一消费点 `planning.ts:331` 立即抛出故不外泄；但 `clampPlanToCaps` 是导出函数，新增调用点若漏调 `rejectUnsatisfiablePlan` 即把非法 plan 交给下游。
+
+**(b) `endpoints-contract` —— 真失败，基线常量未随覆盖面收敛下调**
+
+```
+FAIL  无探针引用端点余量钉死基线（期望 114，实得 113）
+```
+
+- 归属：本轮交付的间接后果（新增 `probe-plan-clamp.ts` 等把一枚端点纳入引用）→ 余量 114 → 113。
+- 定位：`apps/server/scripts/probe-endpoints-contract.ts:46` 的 `const GAP_BASELINE = 114`（文件 mtime 2026-12-12 15:58，未随本轮更新）；推导注释在 `:43`（`114 = 117 − POST /voice-clones − POST /voice-clones/:id/test − DELETE /api-configs/:id`）。
+- 处置：**属允许的收紧方向（余量变小）**，由实现席按该探针自身惯例把常量改为 113 并补一行推导；本席未代改（红线：不许为绿放宽判据——反向的下调也必须由改动方自己确认并留痕）。
+
+**(c) `m26` 首轮判红已定性为移动树快照**：首轮 warn 原文 `[split-audit] 当前 >800 行文件 2 个：probe-autoheal.ts(1016) RunFormModal.vue(807)`；静止树复跑 m26 47 断言全绿（现值 `probe-autoheal.ts` 75／`autoheal-branches.ts` 476／`autoheal-core.ts` 229／`autoheal-harness.ts` 323／`RunFormModal.vue` 726／`use-run-form-continuity.ts` 158，均 ≤ 800）。
+
+## 十四-4、判据 4：评审点位重锚
+
+**缺输入声明（先说清）**：任务书所指「评审席按 14:55 之前旧树给的行号」的**逐条清单不在仓库内**。取证面：`.superpowers/tmp-audit/` 全部子目录（`ctl-recheck/` 只有 5 枚探针日志、`impl-r14/` 为实现侧工件）、`docs/analysis/`、`docs/records/` 内 grep「评审」仅命中 `autoheal-report-r30.md` 与既往历史文档。**故本判据按「缺输入 → 未验证」登记**，需 Leader 把评审条目原文（或所在会话）交回本席，才能逐条重锚并判「消失 ≠ 已修」。
+
+作为可交付的替代基准，本席把**仓库内两份评审/自审工件**引用的全部 `file:line` 点位在当前树重锚，Leader 可直接用这张表把评审条目映射过去：
+
+| 工件点位 | 现树实际位置 | 状态 |
+|---|---|---|
+| r30 §1 `run-autoheal.ts`（437 行） | `apps/server/src/services/run-autoheal.ts` **523 行**（`readAutoHealEnabled` 现 `:68`、`classifyAutoHeal` `:110`、`handleAutoHealSettled` `:220`、新增 `reconcileAutoHealDispatches` `:465`） | **点位位移且有新增语义**：`ambiguousTasks` 全 4xx 才判未受理（`:131`）、启动期「已登记未发出」对账补痕（`index.ts:117`）均为 r30 报告未记载的后续改动 → 评审若按 437 行版给结论，需按 523 行版重看这两处 |
+| r30 §1 `index.ts`（+6） | `apps/server/src/index.ts:94/99/104-105`（三处 `onRunSettled`）＋ `:117` | 位移，且 +6 → 实际 +8；新增启动钩子 `reconcileAutoHealDispatches()` |
+| r30 §1 `probe-autoheal.ts`（540 行 / 8 分节） | 入口现 75 行，分节迁至 `autoheal-harness.ts`／`autoheal-core.ts`／`autoheal-branches.ts` | **点位消失（重构，非删除）**：断言数两轮均 78 → 覆盖面未缩水；但分节名与文件边界全变，评审按旧行号给的针位一律作废 |
+| r30 §4.2「generic 的 `batch_member`／`chain_segment` 跳过面未写独立针」 | `apps/server/scripts/autoheal-branches.ts:260-311`（两节均在），另加 `:322-473` 连续性待批准跳过 | **该缺口已在 15:37–15:39 关闭**（本席 15:36 抓的 r30 报告尚未包含）→ 新针缺变异自证，见十四-6 |
+| r30 §1 `run-create.ts`（+19 `coerceIdList`） | `apps/server/src/services/run-create.ts:207` 定义、`:243`／`:251` 两处消费 | 位移；行数 +21/−3 |
+| gap 文档 `normalize.ts:69` | 真路径 `apps/server/src/services/creation-chat/agent/normalize.ts:69`（`case 'assets': return JSON.stringify(item.assetIds)`），可用集合闸在 `:51-54` | **点位仍在**（文档省了目录段）——产出侧未改，本轮改的是消费侧 |
+| gap 文档 `run-create.ts:226-229`（消费侧） | 现为 `:207-221` 的 `coerceIdList` ＋ `:243`／`:251` | **点位消失于原行号、语义已迁**：簇 A 的 409 由消费侧单点收口，钉它的针在 `autoheal-branches.ts:241-255` 的 `asset-token` 节（3 枚：预检 `ready` → 确认 HTTP 202 → 资产 id 原样落到 `run.input.source`） |
+| gap 文档 `planning.ts:277` | 现 `:278`（`buildAgentSystemMessages` 注入）；新增 `:331` 拒绝闸、`:426` `planningFailureMessage` | 位移 1 行 |
+| gap 文档 `routes/runs.ts:310` | `apps/server/src/routes/runs.ts:310`（注释）／`:312`（`POST /runs/:id/resume`） | 未变 |
+| gap 文档 `index.ts:93-100` | `index.ts:94-105` | 位移 |
+| gap 文档 `agent-run.ts:30-43,71-74,87,102` | 真路径 `apps/server/src/services/creation-chat/agent-run.ts`（本轮未改） | 有效，无需重锚 |
+| gap 文档 `template-catalog.ts:21-31,34-63` | 真路径 `apps/server/src/services/creation-chat/agent/template-catalog.ts`（本轮未改） | 有效 |
+| gap 文档 `route-execution.ts:103-108,114` | `apps/server/src/services/creation-chat/route-execution.ts`（217 行，本轮未改） | 有效 |
+| gap 文档 `diagnosis.ts:103-206` | 真路径 `apps/server/src/services/creation-chat/diagnosis.ts`（本轮未改） | 有效 |
+| gap 文档 `budget.ts:44-54,100-109,115-138` | `apps/server/src/services/budget.ts`（266 行，本轮未改；`budgetGuard` 由消费侧新引） | 有效 |
+| gap 文档 `workflow.ts:352` | 真路径 `apps/server/src/services/workflow.ts`（本轮未改） | 有效 |
+| gap 文档 `actions/index.ts:45-47` | `apps/server/src/pipeline/actions/index.ts`（55 行，本轮未改） | 有效 |
+| gap 文档 `memory-autosummary.ts:10,21` | `apps/server/src/services/memory-autosummary.ts`（128 行，本轮未改） | 有效 |
+
+**本席补充的定级修正**：gap 文档「clamp 不可满足分支未修」在当前树**已被处理**（`clamp.ts:170-175` ＋ `planning.ts:416-417` 的 422 响亮拒绝），但留下十四-2(a) 的 `too_short` 误判——即「旧缺陷已闭合、新缺陷同批产生」，引用旧文档下结论会两头都错。
+
+## 十四-5、判据 5：三条界面文案的真源一致性（只读静态核，未起端口／未截图）
+
+| 界面件 | 单一真源 | 消费点 | 有无第二处可分叉字面量 | 结论 |
+|---|---|---|---|---|
+| 预算「无上限」明示件 | `apps/web/src/lib/budget-state.ts`（`:9` 的「未配置预算上限：本次执行不受预算熔断保护。可在」＋ `BUDGET_SETTINGS_LINK_LABEL`／`BUDGET_UNCONFIGURED_TAIL`／`BUDGET_SCOPE_LABELS`） | `apps/web/src/components/common/BudgetGuardNote.vue` → 9 个 `.vue`（14 处引用） | **无**：全仓 grep「不受预算熔断保护」命中 2 条，另一条是 `apps/web/src/lib/types/creation-chat.ts:620` 的注释；本轮已把 `AgentDecisionCard.vue` 卡内硬编码整块删掉改挂共享件（diff 可见 8 行删除） | **PASS**，且有常驻探针钉住：`probe-budget-guard-coverage.ts` 断言「未配置文案只在 `lib/budget-state.ts` 出现」「共享预算提示组件从单一真源导入文案」＋「调用文件已登记覆盖」（静止树 56 断言全绿） |
+| 自愈环开关卡 | `apps/web/src/lib/auto-heal.ts:6-7`（`AUTO_HEAL_SETTING_KEY='_auto_heal'`、`AUTO_HEAL_LOG_KEY='_autoHeal'`） | `apps/web/src/views/project-detail/CreationPanel.vue:226-258`（卡题「无人值守失败自愈」＋ radiogroup ＋「未开启（默认）」） | 卡内说明文案属该视图专有表述（「仅在供应商明确未受理时自动重投一次」），无跨件复制；键名 web 侧仅 1 处定义 | **PASS（界面内）**，跨包风险见下 |
+| 运行详情自愈台账块 | 同 `lib/auto-heal.ts` 的 `readAutoHealLog` ＋ `DECISION_LABEL`／`autoHealDecisionLabel` | `apps/web/src/views/run-detail/RunParamsPanel.vue:312-340`（`v-if="autoHealLog.length"` → 逐行 `fmtTime(at)` ＋ `autoHealDecisionLabel(it.decision)` ＋ `it.detail`） | 无第二份标签映射；`it.detail` 直出服务端人类可读文本（`run-autoheal.ts:39` 的 `DETAIL_LIMIT=300` 截断），**内部 reason 码不上屏** | **PASS（界面内）** |
+
+「未配置态是否被展示成已受控」专项：`BudgetGuardNote.vue` 用 `props.guard.configured ? 'ok' : 'warn'` 与图标 `configured ? 'shield' : 'alert'` 分派；`configured` 在类型里是**必填 boolean**（`apps/web/src/lib/types/creation-diagnosis.ts:53`），全仓 grep 未见 `configured ?? true` 之类回落；组件根 `v-if="props.guard"` → 端点未下发时**整块静默不渲染**，不会伪装成「已受控」。**PASS**。
+
+残留（非错觉，但要说清）：9 个消费点里若某入口的后端路由忘记下发 `budgetGuard`，界面表现是「无提示」而非「报错」——该面靠 `probe-budget-guard-coverage.ts` 的登记表拦**前端侧**，**端点侧下发没有对账针**（`routes/runs.ts`、`routes/projects.ts`、`routes/canvas.ts`、`services/preflight.ts` 四处透出现在只由本席静态核到）。
+
+**跨包结构风险（本席新发现，建议登记为待办）**：自愈台账键名在服务端真源 `apps/server/src/services/internal-run-keys.ts`（`AUTO_HEAL_LOG_KEY='_autoHeal'`）与前端真源 `apps/web/src/lib/auto-heal.ts` 各写一份字面量，**没有任何门禁钉住两者一致**：`probe-run-input-keys.ts` 只扫 `apps/server/src`（不含 `apps/web`，实测该探针内 grep `apps/web`／`WEB_SRC` 零命中）。当前两侧取值实测相等（`_auto_heal`／`_autoHeal`），语义也一致（两侧均严格 `=== true`；服务端另容 JSON 串形态，属对 DB 列形态的防御，与线上对象形态不冲突）。建议：把 web 侧键名纳入 `probe-run-input-keys.ts` 扫描面，或由 `autoheal` 探针断言前端 `lib/auto-heal.ts` 的键常量等于服务端真源导出值。
+
+## 十四-6、判据 6：负例有牙复核（读日志为主）
+
+| 负例日志 | 时间 | 归属探针／桩 | 实测读数 | 是否「回退修复后同一探针变红」 |
+|---|---|---|---|---|
+| `neg-plan-clamp.log` | 15:31 | `probe-plan-clamp.ts` | `合计：passed=9 failed=14` | **是**。FAIL 集为「钳制报告给出不可满足标记」「不可满足类型为镜头和过短（实际 无）」「规划链抛可诊断拒绝（实际 null）」「拒绝文案不是『规划未完成』兼容兜底」「真实规划面不再落到『规划未完成』兜底」——逐枚对应本轮新契约；同节正向针（`4×8=32 方案原样通过`、`拒绝文案保留计费事实提示`）仍 PASS → 不是整体崩，是有判别力的红 |
+| `neg-A1.log` | 15:22 | `probe-autoheal`（临时库目录名 `acs-probe-autoheal-6ZTl1p` 佐证） | 13 通过 / 2 失败 | **是**。红在「内部审计键不改变连续性输入哈希」「连续性有效输入已剔除全部内部审计键」＝内部键真源排除清单被回退的直接后果 |
+| `neg-A2.log` | 15:22 | `probe-autoheal` | 0 通过 / 4 失败 | **是**，且形状更硬（预算熔断分支被回退时该节整枚塌）：预算熔断时 run 保持失败／零重投／留痕记录预算原因／不留重投痕 |
+| `neg-A4.log` | 15:22 | `probe-autoheal`（easy 转接节） | 8 通过 / 6 失败 | **是**。红在 easy 原地转接、引擎调用次数、会话恢复台账、可见恢复消息、护栏拒绝落 stop 痕、不记成功痕 |
+| r30 §2 变异电池（M1 指纹置空 ＋ M2 开关翻默认开） | 报告自述 | `probe-autoheal` 旧单文件形 | 16 FAIL → 还原后 38/0 | 与上表形状一致，属**旧树**（单文件 540/1016 行版）证据 |
+
+**判据 6 未通过部分（明确记「未验证」而非 PASS）**：
+
+1. **15:37–15:39 拆分后的新分片从未复跑变异电池**：`.superpowers/tmp-audit/` 内 15:35 之后无任何 `neg-*`／变异日志（`find -newermt "2026-12-14 15:35"` 只列出本席 acc-* 工件）→ 现树 `autoheal` 78 断言全绿只证「行为绿」，**不证「有牙」**。要求实现席在静止树上重跑 M1／M2（并新增 M3：把 `reconcileAutoHealDispatches` 与 `ambiguousTasks` 4xx 分支各自回退）后留日志。
+2. **新增三节针无独立变异自证**：`chain_segment`（`autoheal-branches.ts:260-281`）、`batch_member`（`:292-311`）、`continuity_requires_approval`（`:473`）系 r30 §4.2 自陈缺口的补针，本席只看到断言存在（PASS 侧），未见任一针的「回退即红」证据 → **未验证**。
+3. **`too_short` 误判（十四-2(a)）当前无任何负例覆盖**：`probe-plan-clamp.ts` 用的夹具形态与 m59 的 4 镜 × 5s 不同，未钉住「镜头数可达却判不可满足」这一形状 → 补针归实现席。
+4. 端到端 easy 自愈（`retryCreation` 真实链）、真实 LLM 选型质量：r30 §4.1／§4.8 已自陈未跑，本席亦未验 → **未验证**（不属本轮根门禁范围，但属交付面缺口）。
+5. 可见像素面：本轮红线禁起 dev 端口 → 按第十四轮范围**不验**；上一阶段（隔离实例对）结论仍为「四项隐藏画布通过、可见截图 0 张＝未验证」，见第十一轮补充二。
+
+## 十四-7、判定汇总、未验证面与红线自查
+
+（说明：十四-0 → 十四-7 各节按「取证完成顺序」追加，故判据 2 的编号出现在判据 3 之后；阅读顺序不影响判据归属。）
+
+### 六条判据逐条判定
+
+| # | 判据 | 判定 | 关键证据（绝对路径均在 `D:\work\AI\Agent\agencys-content-studio\.superpowers\tmp-audit\`） |
+|---|---|---|---|
+| 1 | 全量根门禁 `pnpm ci:check` 退出码 0 | **FAIL**（退出码 **1**） | `acc-rerun.log`（静止树复跑，逐环码）＋ `acc-ci-check.log`（首轮链）；红在第 5 环 `pnpm --filter @acs/web format:check`，两轮同 4 枚文件 → 真失败非抖动 |
+| 2 | 探针自动发现面（全量 ＋ `--strict-skip`） | **FAIL**（枚数与计数达标，面板有 2 枚判红） | `acc-rerun.log` 第 7 环：116 枚／8907 断言／跳过 19；五枚点名探针 23+78+143+56+12 = **312** 与 Leader 读数一致且两轮全绿；SKIP 全点名见 `acc-skips-m24-m25.log` |
+| 3 | 改动面归属 | **PASS ＋ 2 项悬空待 Leader 确认归属** | 十四-3 表（29 改 ＋ 13 新 ＝ 42 项）；2 枚悬空改动已点名（`RunStepCard.vue` 滚动骨架、`run-detail/index.vue` 的 `openLog()` 删除），无越界改动 |
+| 4 | 评审行号重锚 | **未验证（缺输入）** ＋ 替代基准 PASS | 评审条目清单不在仓库内（取证面见十四-4）；已给出 18 个仓库内工件点位的当前树重锚表，其中 2 处「点位消失＝重构」、1 处「已闭合但引入新缺陷」 |
+| 5 | 三条界面文案真源一致性（只读静态核） | **PASS ＋ 1 条跨包结构风险** | 十四-5 表；预算文案单源且有常驻探针钉；未配置态不会渲染成「已受控」；风险＝`_autoHeal` 键名前后端各一份字面量、无门禁 |
+| 6 | 负例有牙复核（读日志为主） | **部分 PASS，新分片未验证** | 4 份 neg 日志（15:22／15:31）确为「回退后同一探针变红」；15:35 后无变异日志 → 新分片与新增三节针无有牙证据 |
+
+### 未验证面清单（本轮不宣称通过）
+
+1. **判据 4 的评审逐条重锚**：缺评审席条目原文 → 需 Leader 提供清单或会话引用。
+2. **静止树上 `autoheal` 新分片（`autoheal-harness.ts`／`autoheal-core.ts`／`autoheal-branches.ts`）的变异自证**：只有「行为绿」证据，无「回退即红」证据。
+3. **新增三节针 `chain_segment`／`batch_member`／`continuity_requires_approval` 的有牙性**：同上。
+4. **`clamp.ts` `too_short` 分支的可达性判定**：本席已用最小复现钉住误判，但无既有负例覆盖该形状 → 需补针（归实现席）。
+5. **界面可见像素面（三条文案的实际渲染）**：本轮红线禁起 dev 端口，未验；沿用第十一轮补充二的结论（隔离实例对四项隐藏画布通过、可见截图 0 张）。
+6. **端到端 easy 自愈真实链 ＋ 真实 LLM 选型质量**：未跑（付费/非确定性），沿 r30 §4.1／§4.8 自陈缺口。
+7. **19 枚 SKIP 对应的结构性欠账**：均非本轮范围，但仍在面板上可见（`--strict-skip` 不判红的语义已复核）。
+
+### 可交付判定（一句话）
+
+**不可交付**：根门禁 `pnpm ci:check` 在静止全树上退出码 1，阻塞点是第 5 环 `format:check` 的 4 枚未格式化文件（`apps/web/src/components/common/BudgetGuardNote.vue`、`apps/web/src/lib/auto-heal.ts`、`apps/web/src/views/project-detail/CreationPanel.vue`、`apps/web/src/views/run-detail/RunParamsPanel.vue`——全为本轮新写/大改文件），另需实现席处理 `probe:ci` 面板内 2 枚真红（`m59` 的 clamp 契约-探针分叉 ＋ 其中 `too_short` 误判属实质缺陷；`endpoints-contract` 的 `GAP_BASELINE` 应下调 114 → 113 并留推导）。
+
+**交付面本身的质量侧**：五枚点名探针 312 全绿、改动面归属清晰、三条文案真源一致、四份负例日志确有判别力 → 待上述三环闭合即可复审；本席复审只需跑第 5 环 ＋ `--only=m59,endpoints-contract` ＋ 一次全量 `probe:ci` 对账（预计 5 分钟内可判）。
+
+### 红线自查（本席实际动作）
+
+| 红线 | 执行情况 |
+|---|---|
+| 禁 commit／push／发布／部署 | 未执行任何 `git add`／`commit`／`push`。`git status --short` 快照见 `acc-fp-before.txt`／`acc-fp-after.txt`／`acc-rerun.log` 的 FP3／FP4 段 |
+| 禁 git 破坏性动作（`checkout`／`restore`／`reset`／`clean`） | 零命中。取证只读 `rev-parse`／`status`／`diff`／`log` |
+| 禁触碰或重启 3001（PID 36688）／禁写真实 `data/studio.db` | 本轮**未起任何服务、未连 3001、未打开真实库**（判据 5 改走只读静态核）。探针临时库由跑器自建自删（`acs-probe-*`） |
+| `web:build` 只产出 dist，属允许范围 | 第 3 环 EXIT=0，仅写 `apps/web/dist/`；未起 dev 端口 |
+| 日志绝对路径落盘、证据读完不删 | 全部证据在 `D:\work\AI\Agent\agencys-content-studio\.superpowers\tmp-audit\`，含本轮新建 `acc-rerun.sh`／`acc-rerun.log`／`acc-clamp-repro.ts`／`acc-clamp-repro.log`／`acc-skips-m24-m25.log`／`acc-steps-67.log`／`acc-sec-14-2.md`，**均保留未删** |
+| 不放宽/删除任何判据、探针断言或 baseline 计数 | 未改任何 `apps/**` 文件。`GAP_BASELINE` 保持 114（本席只报告实得 113，不代改） |
+| `&&` 串掐掉后续判据 | 关键判据逐环分条跑、各环码单独 `echo *_EXIT=$?` 落盘（`acc-rerun.sh` 即为此写） |
+
+### 本席新建工件（复核用）
+
+- `.superpowers/tmp-audit/acc-rerun.sh`：静默窗轮询（marker ＋ `find -newer`，45s × 最多 10 次）→ FP3 → 七环逐环取码 → FP4。
+- `.superpowers/tmp-audit/acc-clamp-repro.ts`：m59 两红的最小复现（纯函数、零 DB 零网络）。跑法：`cd apps/server && npx tsx "D:\work\AI\Agent\agencys-content-studio\.superpowers\tmp-audit\acc-clamp-repro.ts"`。
+- `.superpowers/tmp-audit/acc-sec-14-2.md`：本报告十四-2～十四-6 节的落盘草稿（因 Git Bash 单引号透传限制改用文件追加，保留以便对账文本一致性）。
+
+### 收尾复核（报告落盘后取）
+
+- 15:42 之后源文件零写入：`find apps -type f \( -name *.ts -o -name *.vue -o -name *.tsx \) -not -path *node_modules* -not -path *dist* -newermt "2026-12-14 15:42"` → **0 命中**。
+- 当前 `git status --short` 与跑后指纹 `acc-fp-after.txt` 的 porcelain 段逐行一致，唯一增项是本席自己写的 `M docs/test-report.md` → 本席改动面仅报告文件；快照另存 `acc-fp-final.txt`。
+- HEAD 仍为 `44518f9`（未发生提交／切分支）。故上述判定对**当前工作树**有效；任何席位再改源码后需按十四-1 的逐环方式复审。
+
+
+# 第十五轮：终判——静止树根门禁（新八环）＋ 上轮三阻塞复核（2026-12-14，测试验收席）
+
+验收对象：工作树 `44518f9` 之上的未提交改动面（自愈环／C0 预算可见性／簇 A 资产 token／内部键真源／clamp 响亮拒绝／**本轮新增：扫描器抗格式改造 ＋ 服务端格式棘轮门禁**）。
+本席只验收、未改任何 `apps/**`；零 git 写操作；未起服务、未连 3001、未读写真实 `data/studio.db`；未起 dev 端口、未做浏览器取证。
+证据目录（绝对路径，读完未删）：`D:\work\AI\Agent\agencys-content-studio\.superpowers\tmp-audit\`
+
+## 十五-0、门禁定义变更与并发写入（先记账，因为它决定哪些数字可用）
+
+跑前 Leader 给的静止判据（`find … -newermt "2026-12-14 16:28:35"` 零命中）本席已独立复核成立：16:30:00 取 `acc-r16-fp-before.txt` → 16:28:35 之后源文件零写入，最后一枚为 `probe-endpoints-contract.ts` 16:27:49。
+
+**但树在本席起跑后立即再次被第三方席位改写，且门禁定义本身被改动：**
+
+| 时刻 | 事件 | 取证 |
+|---|---|---|
+| 16:30:52 | 本席 run#1 起跑 `pnpm ci:check`（当时链定义为**七环**） | `acc-r16-run.log` FP1 段 |
+| 16:33:55–16:33:56 | 8 枚扫描器脚本被 `prettier --write` 改写（`probe-arch`／`probe-lib`／`probe-endpoints-contract`／`probe-run-input-keys`／`autoheal-branches`／`probe-web-logic`／`validate-templates`／`web-dict-audit`） | mtime 逐枚 |
+| 16:34:59 | 新增 `apps/server/scripts/format-baseline.json` | mtime ＋ `?? ` 条目 |
+| 16:35:06–09 | 新增 `apps/server/scripts/check-format-ratchet.ts` | 同上 |
+| 16:35:12–14 | **`apps/server/package.json` 增 `format:check`＝`tsx scripts/check-format-ratchet.ts`；根 `package.json` 的 `ci:check` 由七环扩为八环**（新环插在 web `format:check` 与 `validate:templates` 之间） | `git status` FP1↔FP2 对撞 ＋ 现值 `package.json:21` |
+| 16:36:17 | `probe-plan-clamp.ts` 再次被改写（他席用作棘轮的反例针夹具，见下） | mtime |
+
+FP1（16:30:52）↔FP2（16:36:28）机械对撞：porcelain 段新增 `M package.json`、`M apps/server/package.json`、`?? check-format-ratchet.ts`、`?? format-baseline.json`；「16:28:35 之后写入的源文件」计数 **0 → 10**。
+
+**结论：run#1（`acc-r16-run.log`，链退出码 0、面板 TOTAL 8933／116 探针／跳过 19）作废为终判依据**——它跑的是已被替换的七环定义，且其 `probe:ci` 窗口正压在这 8 枚扫描器被格式化的时刻上，属移动树快照。该日志按纪律保留（不删），只作过程证据；终判数字一律取自静止复跑 `acc-r16-final.log`（十五-1／十五-2）。
+
+> 附带可用的弱证据：面板在读数被并发改写的情况下仍报同一台账 8933／116／跳过 19，与本轮「扫描器抗格式」目标方向一致；但并发时序不可控，本席不把它当判据。
+
+## 十五-4、上轮三阻塞复核 ＋ 新环审查
+
+| 上轮阻塞 | 本轮实测 | 判定 |
+|---|---|---|
+| 第 5 环 `format:check`（web 4 枚） | `apps/web` 侧 `prettier --check src` 在链内与单跑均 **EXIT=0**（见十五-1 逐环表）；4 枚文件（`BudgetGuardNote.vue`／`lib/auto-heal.ts`／`CreationPanel.vue`／`RunParamsPanel.vue`）mtime 16:03–16:04 已格式化 | **闭合** |
+| `m59` clamp 旧回钳钉 | `probe-m59.ts`（16:14:16）clamp 分节 5 枚针已按新契约重写：`① 75s 保持不钳回 60`／`③ 150s → unsatisfiable.kind==='too_long' 且 sumSeconds===150 且原方案原样`／`④ 4×5=20s 但档位最长 15s（可达 60s）→ 补齐到 30s 且 !unsatisfiable`／`⑤ 2×5=10s 且档位最长 10s（真不可达）→ too_short ＋ minShots===3 ＋ 文案「2 个镜头即使都按最长档也只能凑到 20 秒」` | **闭合，且 ④/⑤ 正是上轮本席点出的「可达却判不可满足」形状的正/负双钉** |
+| `endpoints-contract` `GAP_BASELINE` | `apps/server/scripts/probe-endpoints-contract.ts:51 const GAP_BASELINE = 113`，推导注释在 `:49`（`113 = 114 − PUT /settings/budgets（失败自愈环探针的预算闸分节以真实请求补上覆盖）`）；`DECLARED_BASELINE = 336`（`:57`） | **闭合，且带理由注释**（上轮要求「由改动方自改并留推导」满足） |
+
+**clamp 实质缺陷（上轮最小复现抓到）已修**：`apps/server/src/services/creation-chat/clamp.ts:226-260` 现在是「可达性先于拒绝」——`sum < PLAN_DURATION_MIN` 时先判 `shots.length × maxShotSeconds < PLAN_DURATION_MIN`，够短才拒绝；否则按档位向上补齐（优先取恰好补完缺口的最小档，补不满才升最长档），写 `report.shotDurations` ＋ `report.notes` 并置 `changed=true`。文案侧 `describeUnsatisfiable` 已改用**可达上限**而非钳后和。另有 `probe-plan-clamp.ts` 的可达补齐分节（`:190-212` 三枚针）与 `neg-plan-clamp-reach.log`（26 通过／4 失败）作负例。→ 上轮「余留」条目全部落地。
+
+**本轮新增门禁环（服务端格式棘轮）审查**（本席读码 ＋ 独立跑 ＋ 他席针日志）：
+
+- 机制：`apps/server/scripts/check-format-ratchet.ts`（158 行）对 `apps/server/scripts/**/*.ts` 全量跑 `prettier.check`，配置**固定传入** `apps/web/.prettierrc`（`:23`、`:76-79`），prettier 从 `apps/web` 解析（`:66-73`，避免服务端另装一份版本漂移）。未通过且不在 `format-baseline.json` → 判红；基线**只许删行**，`listed.length > max` 即判红（`:100-105`）；已收敛却仍留在基线 → 判红（`:145-148`）；陈旧条目（文件已删/改名）→ 判红（`:120-123`）。
+- 本席独立跑（`acc-r16-ratchet-standalone.log`）：`服务端脚本：292 份 · 通过 18 · 存量基线放行 274 · 基线 274/274` → **EXIT=0**。基线机械自证：`files.length === max === 274`、无重复；本轮改动／新增的 10 枚脚本（`probe-arch`／`probe-lib`／`probe-endpoints-contract`／`probe-m59`／`probe-run-input-keys`／`probe-web-logic`／`validate-templates`／`web-dict-audit`／`autoheal-branches`／`check-format-ratchet`）**均不在基线内** → 与文件头「本轮 9 枚改动脚本已收敛、永久受检」的自述相符（实数 10，含棘轮自身）。
+- 有牙证据（他席留档，本席核对）：`fmt-ratchet-needle-red.log` 把 `probe-plan-clamp.ts` 的格式破坏后棘轮**确实判红**（`❌ 未通过格式检查且不在基线：apps/server/scripts/probe-plan-clamp.ts`），`fmt-ratchet-needle-green.log` 还原后转绿 → 上轮本席要求的「回退即红」范式在这一环成立。
+- 抗格式改造实体（本席读码确认，非只改常量）：`probe-lib.ts` 新增 `quotedSource()`（`['"\`]` 三形等价、恰贡献 1 个捕获组）与 `flipStringQuotes()`（翻转单/双引号定界符、模板字面量与嵌套条目刻意不翻，返回翻转条数且 0 条判针无效）；消费方 8 枚（`probe-arch`／`probe-budget-guard-coverage`／`probe-endpoints-contract`／`probe-lib`／`probe-run-input-keys`／`probe-web-logic`／`validate-templates`／`web-dict-audit`／`autoheal-branches`）。`probe-endpoints-contract.ts:252` 起为**双引号路由/请求夹具分节**（写系统 Temp、`finally` 删除），并含「翻面后逐项对照，不只比总数」的对抗针；该文件头注释把触发条件记成真实事故：一次默认格式化把 method 字面量改成双引号 → 覆盖面凭空少计 6 条、余量 113→119。
+- **本席的残留风险盘点**（按判据优先级）：
+  1. 棘轮只覆盖 `apps/server/scripts`，**`apps/server/src` 不在任何格式门禁内**。本席实测：本轮服务端 src 改动面里 12 枚文件仍不过 `prettier --check`（`index.ts`／`routes/{canvas,projects,runs}.ts`／`continuity/targets.ts`／`creation-chat/planning.ts`／`creation/gen/preflight.ts`／`internal-run-keys.ts`／`run-autoheal.ts`／`run-create.ts`／`run-delete.ts`／`run-resume.ts`）；但**同批文件的 HEAD 版本同样判红**（本席把 9 枚 HEAD blob 抽到 `D:/tmp/acc-r16-head/` 复测：9/9 warn）→ 属既有状态、非本轮回归。差异性质全为 printWidth 折行类（对 `probe-lib.ts` 取差异样本：157 行 diff，无语义改动）。
+  2. 基线内是否仍有「做源码形状识别却不抗格式」的文件 = 潜在静默失真面。本席按 `readFileSync + (matchAll|new RegExp)` 机械筛 274 枚基线文件，命中 1 枚 `probe-m9.ts`；逐条看后**排除**——它 `:540` 读的是 `novel-adapt.yaml` 夹具、`:218` 解析小说章节文本，都不识别 TS 源码形状。**无残留**。
+  3. 根目录新增未跟踪件 **`.prettierrc`（16:26:10）无任何引用方**：本席 grep 全仓，棘轮与 web `format:check` 都用 `apps/web/.prettierrc`，`docs/` 亦无提及；内容与 `apps/web/.prettierrc` 逐字相同（`tr -d '\r' | md5sum` 两侧同为 `066f5017…`，仅 EOL 不同）。它落在仓库根会让**任何从根目录发起的裸 `prettier` 调用静默改用 web 风格**（例如对 `apps/server/src` 手动 `--write`），而该文件既未跟踪、也不在门禁路径上 → 要么随批入库并写明用途，要么删除。定级：低危但属「无主配置」，交 Leader 裁定。（复核实测补记：本席在十五-5 看到项目记忆卡索引行把该件记作「根 .prettierrc 同值补齐」，即意图已留档，但仓库侧仍未跟踪、`docs/` 与代码里零引用——留档与仓库状态不同步，处置结论不变。）
+  4. `format-baseline.json` 里 `max` 与条目数相等（274/274）＝「只降不升」被机械钉住 ✓；但该文件是**未跟踪**新基线，与既有 `GAP_BASELINE` 类常量同属「本地态」——入库时须与 `package.json` 的八环定义同批提交，否则 fresh clone 上 `ci:check` 直接缺环失败（本席未跑 fresh clone，属推断性风险，标注为风险而非事实）。
+
+### 十五-4 补：run#1 那次「m26 判红」的定性（静止树复跑前的独立取证）
+
+run#1 的 s9 补跑面板（16:36:28 起跑、16:40:55 收尾）报 `❌ 1 枚判红(m26) / 2 失败 / 8931 通过`，本席把两枚失败钉到行（`acc-r16-run.log:713-715`，去色码后原文）：
+
+- `FAIL  M26 基建脚本 ≤800: probe-arch.ts（855 行）`
+- `[split-audit] 当前 >800 行文件 4 个：probe-web-logic.ts(1016) probe-endpoints-contract.ts(971) probe-arch.ts(855) autoheal-branches.ts(802)` → `FAIL  split-audit 红线存量归零（当前 4 个 >800…）`
+
+**定性：属移动树快照，非真实回归。** 机制本席已核到底：
+
+1. 棘轮脚本 `apps/server/scripts/check-format-ratchet.ts:28,31,80` 把 `printWidth` 覆盖为 **999**（`const options = { ...resolved, printWidth: PRINT_WIDTH }`，`apps/web/.prettierrc` 本身不含 printWidth）——即「只规范化引号/分号/缩进，不重排长行」。
+2. `:117-120` 仅在 `--write`（对应 `apps/server/package.json` 的 `format` 脚本，`format:check` 不带该旗标）时对不合格文件 `writeFileSync(abs, await prettier.format(…))`。
+3. 第三方席位在 **16:39:49–16:39:50** 对 8 枚脚本跑了这一写入路径（mtime 逐枚：`autoheal-branches.ts`／`probe-arch.ts`／`probe-endpoints-contract.ts`／`probe-lib.ts`／`probe-web-logic.ts`／`validate-templates.ts`／`web-dict-audit.ts`／`check-format-ratchet.ts`）。999 列的重排把原先按 80 列折行的长行压回单行，行数骤降：本席对撞 `git show HEAD:…` 与工作树现值 —— `probe-web-logic.ts` **1016 → 713**、`probe-arch.ts` **855 → 492**、`probe-endpoints-contract.ts` **971 → 586**、`autoheal-branches.ts` **802 → 544**（`HEAD=727/518/486/不存在`，四枚现值全部回到红线内）。
+4. 静止窗后的独立复跑（`acc-r16-target5.log`，16:45 前后，`--strict-skip --only=m26,m59,endpoints-contract,plan-clamp,run-input-keys`）：
+
+   | 探针 | 断言 | 结果 | 16:17 参照面板（`fix-probe-ci-full2.log`） | Δ |
+   |---|---|---|---|---|
+   | m26 | 47 | ✅ PASS | 47 | 0 → **判红已消** |
+   | m59 | 25 | ✅ PASS | 25 | 0 |
+   | endpoints-contract | **108** | ✅ PASS | 98 | **+10**（＝Leader 给的增量） |
+   | plan-clamp | 30 | ✅ PASS | 30 | 0 |
+   | run-input-keys | **17** | ✅ PASS | 16 | **+1**（＝Leader 给的增量） |
+   | **TOTAL** | **227** | ✅ 227 断言全绿 / 5 探针 / 退出码 0 | — | 跳过 0 |
+
+   47+25+108+30+17 = **227** 与面板 TOTAL 一致，无「零断言」行、无纯 SKIP 行。→ 判据 4 的「三阻塞 ＋ 新环」在**当前树**上已实测全绿，且两枚新针增量精确对上；m26 的 47 枚未受棘轮改造影响（其扫描面按现值重算后仍为 47）。
+5. 反向佐证：本席自己数当前全仓 `apps/{server/scripts,server/src,web/src}` 的 `>800` 行文件 = **0 枚**（`wc -l` 全量枚举），与 m26 转绿一致。
+
+> 该定性不等价于「格式棘轮无风险」：棘轮的 `--write` 一次改写 8 枚扫描器、并把 4 枚文件从超限压回线内，说明**行形与格式强耦合**。m26 的 ≤800 红线与棘轮的 printWidth=999 覆盖互为前提——若日后有人把覆盖值改回 80，同一批脚本会重新冲出 4 枚超限件并令 m26 判红。本席建议实现席把这条依赖写进 `check-format-ratchet.ts` 的文件头（现仅写「不重排长行」的动机，未点名 ≤800 闸）。定级：文档性缺口，不阻塞交付。
+
+### 十五-4 补二：新环的实质缺口——本轮新建脚本被放进「存量豁免」清单（判红项，交实现席）
+
+上条已确认棘轮在机械面成立（只降不升、陈旧条目、收敛条目三条都有牙）。本席在本轮后续静止窗里对**清单内容本身**做了逐条溯源，抓到一处实质缺口：
+
+**取证 1（基线 251/251 的未跟踪条目）**：`apps/server/scripts/format-baseline.json` 于 16:40:08 被改写，条目 274 → **251**。本席逐条 `git ls-files --error-unmatch` 反查这 251 条，命中 **5 条本轮新建、至今未跟踪**的文件：
+
+```
+apps/server/scripts/autoheal-core.ts
+apps/server/scripts/autoheal-harness.ts
+apps/server/scripts/probe-autoheal.ts
+apps/server/scripts/probe-budget-guard-coverage.ts
+apps/server/scripts/probe-plan-clamp.ts
+```
+
+**取证 2（这 5 枚确实不合格）**：本席脱离棘轮、用同一份配置与同一覆盖值直跑 `npx prettier --config apps/web/.prettierrc --print-width 999 --check` → `autoheal-core.ts`／`autoheal-harness.ts`／`probe-autoheal.ts`／`probe-budget-guard-coverage.ts`／`probe-plan-clamp.ts` **5/5 全判 warn**（同批 `probe-m59.ts` 也判 warn，但它是 HEAD 既有件、属真正存量；本轮新建件里只有 `probe-run-input-keys.ts` 与 `check-format-ratchet.ts` 干净）。
+**取证 3（闸此刻仍放绿）**：`acc-r16-ratchet-rerun.log` → `服务端脚本：292 份 · 通过 41 · 存量基线放行 251 · 基线 251/251` → **EXIT=0**。
+
+**判定：棘轮存在一条把「新漂移」洗成「存量」的通道，且本轮已经实际用到。** 机制在 `check-format-ratchet.ts:88-95`——防回归只有一条 `listed.length > baseline.max` 的长度比较，而 `max` 与 `files` 同处一份可编辑 JSON 里：
+
+- 新增一行同时把 `max` 从 251 抬到 252 → 长度比较通过；
+- 或如本轮：**新增若干行、同时删掉更多行**（274 → 251，净减 23）→ 长度比较与「只降不升」的字面承诺同时通过。
+
+文件头注释写的是「不许新增行——清单长度超过 max 即判红」，但「新增行」这件事本身没有任何判据；注释自称「本轮 9 枚改动脚本已格式化收敛、不在清单内」对**当轮被重写的那批跟踪件**成立，对本轮**新建件**只成立一半：本席逐条查清单，本轮 10 枚新建／改动脚本里 `probe-run-input-keys.ts`／`check-format-ratchet.ts`／`autoheal-branches.ts` 已收敛（不在清单）、HEAD 既有件 `probe-m59.ts` 属真存量，而另外 5 枚新建件全落进清单——等于自愈环（`probe-autoheal` ＋ harness/core 两分片，正是本轮交付的核心探针）、预算覆盖率、clamp 可达性这三族探针脚本永久不受格式门禁，且它们在 `format-baseline.json` 的 `note` 里被称作「存量漂移」，与事实不符。
+影响面按判据优先级排：这不是「静默失真」级（格式门禁本身不改变语义），但它是本轮新增闸的**首个绕过实例**，且与既有 `GAP_BASELINE` 同属「自证式基线」——闸的强度实际等于评审者看 diff 的强度。
+
+**建议（交实现席，不改判据）**：单点落一条溯源判据即可堵死——基线每条必须是 `git ls-files` 命中件（或带一条「本轮之后不得新增」的日期戳），未跟踪件出现在清单里直接 `fail`。落这条后本轮当场判红 5 枚，属可执行修复。
+
+**同类残留（上条已记，此处不重复）**：`apps/server/src` 不受任何格式门禁；根 `.prettierrc` 无主未跟踪；`format-baseline.json` 与 `package.json` 的八环定义必须同批入库。
+
+> 本节起（十五-1 → 十五-3、十五-5 → 十五-7）按「取证完成顺序」追加：十五-4 依赖的静止树读数在写它时尚未产出，故先写复核与缺口，后补终判数字。阅读顺序不影响判据归属。
+
+## 十五-1、静止树根门禁终判（新八环，退出码 0）
+
+终判依据取自 **run#2**（`.superpowers/tmp-audit/acc-r16-final.sh` → `acc-r16-final.log`，后台任务显式 timeout 7200000ms，实际 16:36:31 起等、16:51:26 收尾）。
+
+**静止性证明（先立此，否则数字不可用）**：
+
+- 静默窗轮询：`poll=1 16:41:32 dirty_in_2min=12` → `poll=2 16:42:32 dirty=1` → `poll=3/4/5 16:43:32·16:44:33·16:45:33 dirty=0`（连续三轮零写入即 `TREE_QUIET`，判据为 `find apps + 三枚 package.json -type f -not node_modules -not dist -mmin -2` 计数）。
+- FP-A `16:45:33` ↔ FP-B `16:51:25` 机械对撞：porcelain **55 → 56 条，唯一差集是 `?? docs/review/`**（评审席 16:46:26 新建目录，不在门禁扫描面），源码面零差集。
+- 两段 `git diff | tr -d '\r' | md5sum` 由 `09bfad68…` 变为 `580905f7…` —— 本席归因并取证到**自身写报告**：`docs/test-report.md` mtime `16:45:50`；决定性证据是 FP-B 全 39 枚跟踪改动件里 **mtime 晚于 16:41:00 的枚数 = 0**（逐件 `date -r` 枚举）。
+- HEAD 全程 `44518f94cdca1fa1b13f962cde8b52acda89eb50`（未提交、未切分支）。
+
+**逐环结果**（`package.json:21` 八环定义；本席把环 1 拆成 server／web 各取一次码）：
+
+| 链序 | 环命令 | 链内 | 单跑补码（s1–s8） | 关键读数（链内＝单跑，逐字一致） |
+|---|---|---|---|---|
+| 1 | `pnpm -r typecheck` | ✅ | `TS_SERVER_EXIT=0`／`TS_WEB_EXIT=0` | `apps/server typecheck$ tsc --noEmit`、`apps/web typecheck$ vue-tsc --noEmit` |
+| 2 | `pnpm check:schema` | ✅ | `SCHEMA_EXIT=0` | `schema parity ok` |
+| 3 | `pnpm web:build` | ✅ | `WEB_BUILD_EXIT=0` | `✓ built in 2.13s`（链内）／`1.77s`（单跑），产物仅 `apps/web/dist/` |
+| 4 | `pnpm check:comments` | ✅ | `COMMENTS_EXIT=0` | `注释门禁通过：1008 个文件无外部编号指针（扫描面 apps/server/src 363 / apps/server/scripts 292 / apps/web/src 353，阈值 500）` |
+| 5 | `pnpm --filter @acs/web format:check` | ✅ | `FORMAT_WEB_EXIT=0` | `All matched files use Prettier code style!` |
+| 6 | `pnpm --filter @acs/server format:check`（本轮新环＝棘轮） | ✅ | `FORMAT_SERVER_EXIT=0` | `服务端脚本：292 份 · 通过 41 · 存量基线放行 251 · 基线 251/251`＋`✅ 服务端脚本格式棘轮通过` |
+| 7 | `pnpm --filter @acs/server validate:templates` | ✅ | `VALIDATE_EXIT=0` | `==== 模板校验：20 份 / 143 步 · 0 错误 · 0 警告 ====` |
+| 8 | `pnpm --filter @acs/server probe:ci` | ✅ | **仅链内跑**（s9 检测到链内已执行 → `SKIP_S9`） | `TOTAL 8933 ✅ 8933 断言全绿 / 116 探针 / 跳过 19` |
+
+**链退出码 `CI_CHECK_EXIT=0`。** 环 1–7 属「链内绿 ＋ 补跑绿」双证；环 8 只有链内绿（本席刻意不重复跑第二次全量面板，避免两次并发争抢 CPU 造成退码噪声——`run-probes.ts` 的 `isExitNoise` 复跑机制在并发下会放大不确定性）。**没有环被 `&&` 短掉**：链一次跑通，八个环的独立补码全部为 0。
+
+## 十五-2、断言总数重推（与 16:17 参照面板逐枚对账）
+
+静止树面板：`TOTAL 8933 855.4s ✅ 8933 断言全绿 / 116 探针 / 跳过 19`。
+
+> `855.4s` 是各探针耗时之和、非墙钟：面板并发跑，链内 16:45:33→16:51:2x 实际约 5 分钟。本席不拿它当串行预算。
+
+**机械对账**（本席脚本：两份日志去色码后 `awk` 抽「探针名＋断言数」→ 排序 → `join`／`comm`）：
+
+| 项 | 16:17 参照（`fix-probe-ci-full2.log`，Leader 称 TOTAL 8922） | 本轮静止树（`acc-r16-final.log`） | 判定 |
+|---|---|---|---|
+| 探针行数 | 116 | 116 | 名称集合 `comm -3` **零差集** → 无新增／删除探针 |
+| 断言合计 | 8922 | **8933** | Δ = **+11** |
+| 逐枚不等的行 | — | `endpoints-contract 98→108`、`run-input-keys 16→17` | **恰好两枚**，其余 114 枚零变动 |
+
+Δ 完全对上 Leader 给的增量（endpoints-contract +10、run-input-keys +1），**无需额外归因、无未解释残差**。累计算式自洽：8907（十四轮 15:47 本席读数）→ +15 → 8922（16:17 他席面板）→ +11 → **8933**（本轮静止树）。
+
+点名探针在静止树上的逐枚读数（`m26 47`／`m59 25`／`endpoints-contract 108`／`plan-clamp 30`／`run-input-keys 17`／`budget-guard-coverage 59`／`arch 143`／`autoheal 78`／`m14 136`／`m15 78`／`m16 132`／`research-pack 39`）全部 ✅ PASS。
+
+## 十五-3、SKIP 面
+
+- 全量面板带跳过计数的是两行：`m24 124 断言 / 12 跳过`、`m25 158 断言 / 7 跳过` → **合计 19，与上轮同值、无新增 SKIP 探针**（本席按 `grep -c 跳过` 枚举链内区段，命中仅这两行 ＋ 两条汇总行 ＋ TOTAL）。
+- 无「⚠️ 纯 SKIP N 枚」警示行 → 不存在整枚只跑出跳过项的探针；`probe:ci` 定义带 `--strict-skip`（`apps/server/package.json`：`tsx scripts/run-probes.ts --strict-skip`），该档下纯跳过行会判红，本轮未判红。
+- 19 枚跳过项对应的结构性欠账（缺字体／缺 git／模型未就绪一类前置缺失）与十四轮清单同源，**不在本轮范围**，本席不重开。
+- 旁证：本席的定向子集复跑（`acc-r16-target5.log`，`--strict-skip --only=m26,m59,endpoints-contract,plan-clamp,run-input-keys`）→ `TOTAL 227 ✅ 227 断言全绿 / 5 探针`，跳过 0，退出码 0。
+
+## 十五-5、改动面归属（终判时刻指纹）
+
+FP-B `16:51:25` 的 `git status --short`：**39 枚 `M` ＋ 16 枚 `??` ＋ `?? docs/review/`（评审席目录）＝ 56 条**。与 run#1 FP1（16:30:52，37 M ＋ 14 ??）的差集恰为本轮新增的格式棘轮装配面：
+
+```
++ M package.json                      （ci:check 由七环扩为八环）
++ M apps/server/package.json          （新增 format:check / format 两条脚本）
++ ?? apps/server/scripts/check-format-ratchet.ts
++ ?? apps/server/scripts/format-baseline.json
+```
+
+**未跟踪件逐个归属与消费方**（本席逐件 `grep -rl` 反查引用，非按文件名推断）：
+
+| 未跟踪件 | 归属线 | 实测消费方 |
+|---|---|---|
+| `apps/server/scripts/autoheal-harness.ts` | 失败自愈环 | `probe-autoheal.ts` ＋ `autoheal-core.ts`／`autoheal-branches.ts` 互引 |
+| `apps/server/scripts/autoheal-core.ts` | 失败自愈环 | `probe-autoheal.ts`／`autoheal-harness.ts` |
+| `apps/server/scripts/autoheal-branches.ts` | 失败自愈环 | `autoheal-harness.ts`、`probe-autoheal.ts` |
+| `apps/server/scripts/probe-autoheal.ts` | 失败自愈环 | 被 `run-probes.ts` 按 `/^probe-.+\.ts$/` 自动发现（三片分片刻意不带 `probe-` 前缀，故面板只有一行 `autoheal 78`，无重复收录） |
+| `apps/server/scripts/probe-budget-guard-coverage.ts` | C0 预算可见性 | 自动发现 → 面板 `budget-guard-coverage 59` |
+| `apps/server/scripts/probe-plan-clamp.ts` | clamp 响亮拒绝 | 自动发现 → 面板 `plan-clamp 30` |
+| `apps/server/scripts/probe-run-input-keys.ts` | 内部键真源 | 自动发现 → 面板 `run-input-keys 17`；`:20,124-135` 跨包对账 `apps/web/src/lib/auto-heal.ts` |
+| `apps/server/scripts/check-format-ratchet.ts` | 服务端格式棘轮 | `apps/server/package.json` 的 `format:check`／`format` |
+| `apps/server/scripts/format-baseline.json` | 服务端格式棘轮 | 仅被上面那枚脚本读取 |
+| `apps/server/src/services/internal-run-keys.ts` | 内部键真源 | `continuity/targets.ts`、`run-autoheal.ts`、`run-delete.ts`、`run-resume.ts` 等 **5 处**引用 |
+| `apps/server/src/services/run-autoheal.ts` | 失败自愈环 | `apps/server/src/index.ts` 挂路由 ＋ 三枚自愈探针 |
+| `apps/web/src/components/common/BudgetGuardNote.vue` | C0 预算可见性 | **10 处**引用（`CreationPanel`／`RunParamsPanel`／`BatchFormModal`／画布 overview 两件等）＋ `probe-budget-guard-coverage.ts` 按名扫描 |
+| `apps/web/src/lib/budget-state.ts` | C0 预算可见性 | `BudgetGuardNote.vue` ＋ `probe-budget-guard-coverage.ts` |
+| `apps/web/src/lib/auto-heal.ts` | 自愈环前端 | `run-autoheal.ts`（键名对账）、`probe-run-input-keys.ts`、`CreationPanel.vue`、`RunParamsPanel.vue` |
+| `apps/web/src/components/run/use-run-form-continuity.ts` | 运行表单连续性逻辑抽取 | `RunFormModal.vue` |
+| `.prettierrc`（仓库根） | 装配面 | **代码零引用**：棘轮与 web `format:check` 都显式指向 `apps/web/.prettierrc`。项目记忆卡 `server-format-ratchet.md` 索引行记为「与 web 同值补齐」的兜底（防从根目录裸跑 prettier 时风格漂移），本席核对两侧去 CR 后 md5 同为 `066f5017…`——**意图可解释，但既未跟踪、也不在任何门禁路径上，属留档与仓库状态不同步**，须随批入库或在 `docs/` 写明用途 |
+| `docs/review/2026-12-14-autonomy-line.md` | 评审席 | 非本线；本席只读未改 |
+
+**Leader 点名的两枚非本线件已核实「本轮（终判窗）未被文本改动」**：
+
+- `apps/web/src/views/run-detail/RunStepCard.vue` mtime **14:59:17**、`apps/web/src/views/run-detail/index.vue` mtime **15:03:56** —— 均早于十四轮取证窗（15:22 起），FP-B 全 39 枚跟踪件里 mtime 晚于 16:41:00 的枚数为 **0**。两件的 `git diff --stat` 与十四轮记录同形（`RunStepCard.vue 19 +-`、`index.vue 41 +-`）。
+- `index.vue` 的 diff 含 **2 行删除带 `openLog`**，且 `grep -rn "openLog" apps --include=*.vue --include=*.ts` 命中 **0** → 十四轮描述的「openLog 删除无残留引用」在当前树仍成立。
+- 除上述两件与 `docs/review/` 外，本席未发现任何越界改动面；本席自身只写 `docs/test-report.md` 与 `.superpowers/tmp-audit/` 下的取证件。
+
+## 十五-6、未验证面清单（本轮不宣称通过）
+
+1. **界面可见像素面**：红线明令「不起 dev 端口、不做浏览器取证」→ 三条文案的实际渲染、预算内联面板与折叠态的可见层**未验证**，沿用第十一轮补充二的结论（隔离实例对四项隐藏画布通过、可见截图 0 张）。
+2. **端到端 easy 自愈真实链 ＋ 真实 LLM 选型质量**：未跑（付费／非确定性），沿 r30 §4.1／§4.8 自陈缺口。
+3. **fresh clone 上的 `ci:check`**：未跑。当前八环定义依赖 `apps/server/scripts/format-baseline.json` 与 `package.json`／`apps/server/package.json` **同批入库**——三者现在都是未提交态（前二者未跟踪），只提交代码而不提交基线会让新克隆仓库在第 6 环直接缺文件失败。属推断性风险，本席以「入库清单缺项」而非「已损坏」记。
+4. **`apps/server/src` 的格式一致性**：不在任何门禁内（棘轮扫描面只有 `apps/server/scripts`）。本席实测该面本轮改动件仍有 12 枚不过 `prettier --check`，但同批件 HEAD 版本 9/9 同样判红 → **既有状态、非本轮回归**；是否扩面交 Leader 裁定。
+5. **19 枚 SKIP 的结构性欠账**：非本轮范围，仍在面板可见。
+
+## 十五-7、判定汇总与红线自查
+
+### 六条判据逐条判定
+
+| # | 判据 | 判定 | 关键证据 |
+|---|---|---|---|
+| 1 | 根门禁 `pnpm ci:check` 退出码与逐环结果 | **PASS（退出码 0）** | `acc-r16-final.log`（静止树 run#2）：八环链一次跑通，环 1–7 另得独立补码全 0，环 8 仅链内绿；无环被 `&&` 短掉 |
+| 2 | 面板枚数与断言总数重推 | **PASS（8933／116／+11 精确归因）** | 十五-2 的 `join`／`comm` 机械对账：名称集合零差集，Δ+11 全落在 `endpoints-contract +10`、`run-input-keys +1` |
+| 3 | SKIP 面仍为 19（m24 12／m25 7）、无新增 | **PASS** | 十五-3；`--strict-skip` 生效、无纯 SKIP 警示行 |
+| 4 | 上轮三阻塞复核 ＋ clamp 复测 | **PASS（三阻塞闭合，且本席另抓到新环一处缺口）** | 十五-4 表 ＋ 十五-4 补（m26 判红定性为移动树快照、现值全 `<800`、定向 5 枚 227 全绿）＋ 十五-4 补二（本轮 5 枚新建脚本被写进「存量」豁免清单） |
+| 5 | 改动面归属 | **PASS** | 十五-5 表（39 M ＋ 16 ?? ＋ `docs/review/`），未跟踪件逐件反查到消费方；两枚非本线件本轮零改动、`openLog` 零残留 |
+| 6 | 可交付／不可交付 | **可交付（附 2 项非阻塞整改）** | 见下 |
+
+### 可交付判定（一句话）
+
+**可交付**：静止全树（HEAD `44518f9` ＋ 39 改 16 新）上根门禁 `pnpm ci:check` 退出码 **0**，八环全绿、面板 **116 枚／8933 断言全绿／跳过 19**，上轮三条阻塞（web `format:check` 4 枚、`m59` 旧回钳钉、`GAP_BASELINE` 114→113）逐条闭合，`clamp.ts` 的「可达却判不可满足」实质缺陷已由正向＋负向双钉（`m59` ④⑤ ＋ `plan-clamp` 可达补齐分节）钉住，改动面归属清晰。
+
+**两项非阻塞整改（交实现席，走 Leader）**：
+
+1. **格式棘轮的豁免清单已把本轮新建脚本算作「存量漂移」**（十五-4 补二）：`autoheal-core`／`autoheal-harness`／`probe-autoheal`／`probe-budget-guard-coverage`／`probe-plan-clamp` 5 枚未跟踪件在 `format-baseline.json` 的 251 条里，且脱离棘轮直跑 `prettier --print-width 999 --check` 5/5 判 warn → 闸此刻仍放绿（`acc-r16-ratchet-rerun.log` EXIT=0）。根因是防回归只有一条 `listed.length > baseline.max` 的长度比较，而 `max` 与 `files` 同处一份可编辑 JSON：**新增行可以靠同批删更多行蒙过「只降不升」**。建议单点补一条溯源判据（基线每条须 `git ls-files` 命中，未跟踪件进清单直接判红），落这条后本轮当场判红 5 枚。
+2. **入库缺项**：`.prettierrc`（根，无代码引用）与 `format-baseline.json` 未跟踪，必须与两枚 `package.json` 同批提交，否则新克隆仓库第 6 环缺文件失败。
+
+### 红线自查（本席终判窗内实际动作）
+
+| 红线 | 执行情况 |
+|---|---|
+| 零 git 写操作 | 未执行 `add`／`commit`／`push`／`checkout`／`restore`／`reset`／`clean`；只读 `rev-parse`／`status`／`diff`／`show`／`ls-files` |
+| 不起服务、不连 3001、不读写真实 `data/studio.db` | 全程未起服务、未连端口、未打开真实库；探针临时库由跑器自建自删（`acs-probe-*`），棘轮的引号形态夹具写系统 Temp 且 `finally` 删除 |
+| 不起 dev 端口、不做浏览器取证 | 未做（判据 5 的界面层因此记为未验证，见十五-6 条 1） |
+| 不改 `apps/**` 任何文件 | 零改动。本席只写 `docs/test-report.md` 与 `.superpowers/tmp-audit/acc-r16-*` |
+| 不放宽判据／断言／基线 | 未改 `GAP_BASELINE`、未改 `format-baseline.json`、未摘任何探针；发现的豁免缺口只报告不代改 |
+| 日志绝对路径落盘、读完不删 | 证据全在 `D:\work\AI\Agent\agencys-content-studio\.superpowers\tmp-audit\`（`acc-r16-fp-before.txt`／`-run.sh`／`-run.log`／`-final.sh`／`-final.log`／`-prettier-server.log`／`-ratchet-standalone.log`／`-ratchet-rerun.log`／`-rikeys.log`／`-target5.log`／`-sec-A/B/C/D.md`），run#1 作废日志按纪律保留 |
+| 电池显式 timeout | run#2 后台任务显式 `timeout=7200000`，实际 `ALL_DONE2 16:51:26` 自然收尾（rc=0） |
+| 关键判据分条跑、不用 `&&` 串 | 八环逐环 `echo *_EXIT=$?` 落盘；断言对账／基线溯源／未跟踪件反查各自单条命令 |
+
+### 本席新建工件（复核用）
+
+- `acc-r16-final.sh`：静默窗轮询（run#1 `ALL_DONE` marker ＋ `-mmin -2` 连续三轮零写入）→ FP-A → 新八环链 → s1–s8 逐环取码 → s9 条件跳过 → FP-B → `ALL_DONE2`。
+- `acc-r16-target5.log`：静止窗前定向 5 枚复跑（`--strict-skip`）＝ 227 断言全绿、跳过 0，用于给 run#1 的 m26 判红定性并提供独立第二读数。
+- `acc-r16-ratchet-rerun.log`：棘轮在当前树单独复跑（292／41／251／251，EXIT=0），用于坐实十五-4 补二里「闸对新件豁免无反应」。
