@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray, isNull, ne } from 'drizzle-orm'
+import { ZodError } from 'zod'
 import { db } from '../../db'
 import { assets, creationMessages, creationSessions, projects, type CreationSession } from '../../db/schema'
 import { chatCompleteDetailed, loadPromptTemplate, type ChatContentPart, type ChatMessage } from '../llm'
@@ -7,7 +8,7 @@ import { absPathOf } from '../storage'
 import { analyzeVideoSource, renderVideoReferenceSummary } from '../../pipeline/actions/video-analyze'
 import { analyzeImageSources } from '../../pipeline/actions/image-analyze'
 import { resolveVideoCaps, type VideoModelCaps } from '../../adapters/video-capabilities'
-import { clampPlanToCaps } from './clamp'
+import { clampPlanToCaps, type ClampReport } from './clamp'
 import { resolveNativeDialogueCaps } from '@agencys/ai-provider-kit'
 import { resolveStrictAsrEndpoint } from '../strict-asr'
 import { resolveDialogueAsrPolicy } from '../dialogue-asr-policy'
@@ -327,6 +328,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     // 方案后置钳制：LLM 可能给出越界时长/画幅/无能力下动态 → clamp 到合法域，同时候选钳制描述追到 assistant message（不静默降级）。
     if (reply.kind === 'plan') {
       const { plan: clampedPlan, report } = clampPlanToCaps(reply.plan, caps, hasVideo)
+      rejectUnsatisfiablePlan(report)
       if (report.changed) reply.plan = clampedPlan
       if (report.notes.length) reply.message = `${reply.message}\n\n（视频能力检查：${report.notes.join('；')}）`
     }
@@ -398,13 +400,40 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     endPlanningProgress(id)
   } catch (error) {
     endPlanningProgress(id)
-    const message = error instanceof CreationError ? error.message : '规划未完成，请检查 AI 配置后发送新消息重试；本次请求可能已计费'
+    const message = planningFailureMessage(error)
     await creationWrite(async () => {
       await db.update(creationSessions).set({ status: 'draft', error: message, preflight: null, updatedAt: Date.now() })
         .where(and(eq(creationSessions.id, id), eq(creationSessions.status, 'planning'), eq(creationSessions.planRevision, claimed.planRevision)))
     })
   }
   return creationDetail(id)
+}
+
+/**
+ * 钳制报告若判定方案在当前模型档位下不可满足，直接以可行动原因拒绝；
+ * 绝不把「镜头和与总时长不一致」的方案交给契约 schema 去抛通用错误（用户只会看到配置问题）。
+ */
+export function rejectUnsatisfiablePlan(report: ClampReport): void {
+  if (report.unsatisfiable) throw new CreationError('plan_unsatisfiable', report.unsatisfiable.message, 422)
+}
+
+/**
+ * 规划失败的唯一人读映射：
+ * - 可诊断的业务拒绝（如能力档位下方案不可满足）保留其自带原因与后续动作；
+ * - 方案契约校验失败点明是哪条约束没过，不与「AI 配置不可用」混成同一句兼容兜底；
+ * - 其余异常才回落为配置/响应异常提示。三者都保留「本次请求可能已计费」的事实。
+ */
+export function planningFailureMessage(error: unknown): string {
+  if (error instanceof CreationError) return error.message
+  if (error instanceof ZodError) {
+    const issues = error.issues.map((issue) => issue.message).filter(Boolean).slice(0, 3)
+    const detail = issues.length ? `：${issues.join('；')}` : ''
+    return (
+      `规划结果未通过方案契约校验${detail}。` +
+      `本次请求可能已计费；请按上述缺项调整描述或缩短方案要求后重新发送。`
+    )
+  }
+  return '规划未完成，请检查 AI 配置后发送新消息重试；本次请求可能已计费'
 }
 
 /** 跨轮参考合并：thisTurn 为空 → 沿用 prior（既有 refinement 行为逐字不变）；

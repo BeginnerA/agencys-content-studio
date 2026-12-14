@@ -17,8 +17,79 @@
  * - **clamp 后仍走 preflightPlan**：若还有病态（如 `caps.aspectRatios=[]`），走原 throw 路径。
  */
 import type { VideoModelCaps } from '../../adapters/video-capabilities'
-import { creationPlanSchema, PLAN_DURATION_MIN, PLAN_DURATION_MAX, type CreationPlan } from './contract'
+import {
+  creationPlanSchema,
+  PLAN_DURATION_MIN,
+  PLAN_DURATION_MAX,
+  PLAN_SHOTS_MAX,
+  type CreationPlan,
+} from './contract'
 import { assertDialogueCapacity } from './dialogue'
+
+/** 钳制后镜头时长和落在成片总时长契约区间之外时的不可满足描述（含用户可读原因）。 */
+export interface ClampUnsatisfiable {
+  /** too_short：镜头和低于最短成片；too_long：超过最长成片；shot_limit：排满镜头上限仍低于最短成片 */
+  kind: 'too_short' | 'too_long' | 'shot_limit'
+  /** 当前模型允许的最长单镜秒数 */
+  maxShotSeconds: number
+  /** 方案镜头数 */
+  shotCount: number
+  /** 按档位钳制后的镜头时长和 */
+  sumSeconds: number
+  minDuration: number
+  maxDuration: number
+  /** 达到最短成片所需的镜头数（shot_limit 时超过可用上限） */
+  minShots: number
+  /** 直接展示给用户的拒绝原因与后续动作 */
+  message: string
+}
+
+function describeUnsatisfiable(
+  sumSeconds: number,
+  shotCount: number,
+  maxShotSeconds: number,
+): ClampUnsatisfiable {
+  const base = {
+    maxShotSeconds,
+    shotCount,
+    sumSeconds,
+    minDuration: PLAN_DURATION_MIN,
+    maxDuration: PLAN_DURATION_MAX,
+  }
+  if (sumSeconds > PLAN_DURATION_MAX) {
+    return {
+      ...base,
+      kind: 'too_long',
+      minShots: 0,
+      message:
+        `当前视频模型的单镜最长 ${maxShotSeconds} 秒，本次方案 ${shotCount} 个镜头合计 ${sumSeconds} 秒，` +
+        `超过成片总时长上限 ${PLAN_DURATION_MAX} 秒。请减少镜头数量或缩短单镜时长后重新规划。` +
+        `本次请求可能已计费。`,
+    }
+  }
+  const minShots = Math.ceil(PLAN_DURATION_MIN / maxShotSeconds)
+  const reachableSeconds = shotCount * maxShotSeconds
+  if (minShots > PLAN_SHOTS_MAX) {
+    return {
+      ...base,
+      kind: 'shot_limit',
+      minShots,
+      message:
+        `当前视频模型的单镜最长 ${maxShotSeconds} 秒，即使排满方案上限 ${PLAN_SHOTS_MAX} 个镜头也只有 ` +
+        `${maxShotSeconds * PLAN_SHOTS_MAX} 秒，达不到成片最短总时长 ${PLAN_DURATION_MIN} 秒。` +
+        `请改用支持更长镜长的视频模型后重新规划。本次请求可能已计费。`,
+    }
+  }
+  return {
+    ...base,
+    kind: 'too_short',
+    minShots,
+    message:
+      `当前视频模型的单镜最长 ${maxShotSeconds} 秒，本次方案 ${shotCount} 个镜头即使都按最长档也只能凑到 ${reachableSeconds} 秒，` +
+      `低于成片最短总时长 ${PLAN_DURATION_MIN} 秒。请增加镜头数量到至少 ${minShots} 个，` +
+      `或改用支持更长镜长的视频模型后重新规划。本次请求可能已计费。`,
+  }
+}
 
 export interface ClampReport {
   /** 每镜钳制明细（LLM 输出 → 钳后值）；未钳制的镜头不列 */
@@ -31,6 +102,8 @@ export interface ClampReport {
   notes: string[]
   /** 是否发生过任何钳制（false = plan 原样返回） */
   changed: boolean
+  /** 钳制后无法同时满足模型档位与成片时长契约：调用方必须拒绝，不得把 plan 交给 schema 碰运气 */
+  unsatisfiable?: ClampUnsatisfiable
 }
 
 /** 就近上取合法档位；若都小于目标值 → 取最大档；空集合 → 原值 */
@@ -53,18 +126,26 @@ export function clampPlanToCaps(
   hasVideo: boolean,
 ): { plan: CreationPlan; report: ClampReport } {
   const report: ClampReport = { shotDurations: [], notes: [], changed: false }
-  let next: CreationPlan = { ...plan, shots: plan.shots.map((s) => ({ ...s })), lines: [...plan.lines] }
+  let next: CreationPlan = {
+    ...plan,
+    shots: plan.shots.map((s) => ({ ...s })),
+    lines: [...plan.lines],
+  }
 
   if (plan.performance === 'dialogue') {
     if (!hasVideo || !caps) {
-      report.notes.push('人物对白需求已保留，当前视频能力未就绪，请检查配置；不会改为旁白或图文')
+      report.notes.push(
+        '人物对白需求已保留，当前视频能力未就绪，请检查配置；不会改为旁白或图文',
+      )
       return { plan, report }
     }
     const durations = [...caps.durations].sort((a, b) => a - b)
     for (const shot of next.shots) {
       const duration = durations.find((d) => d >= shot.duration)
       if (!duration) {
-        report.notes.push(`人物对白镜头 ${shot.id} 超出支持镜长，请调整方案；不能缩短或截断对白`)
+        report.notes.push(
+          `人物对白镜头 ${shot.id} 超出支持镜长，请调整方案；不能缩短或截断对白`,
+        )
         return { plan, report }
       }
       shot.duration = duration
@@ -74,19 +155,33 @@ export function clampPlanToCaps(
       creationPlanSchema.parse(next)
       assertDialogueCapacity(next)
     } catch {
-      report.notes.push('人物对白镜长调整后总时长或台词容量不合法，请修改方案后重新确认')
+      report.notes.push(
+        '人物对白镜长调整后总时长或台词容量不合法，请修改方案后重新确认',
+      )
       return { plan, report }
     }
-    report.shotDurations = next.shots.filter((s, i) => s.duration !== plan.shots[i]!.duration)
-      .map((s, i) => ({ id: s.id, from: plan.shots.find((p) => p.id === s.id)!.duration, to: s.duration }))
+    report.shotDurations = next.shots
+      .filter((s, i) => s.duration !== plan.shots[i]!.duration)
+      .map((s, i) => ({
+        id: s.id,
+        from: plan.shots.find((p) => p.id === s.id)!.duration,
+        to: s.duration,
+      }))
     report.changed = report.shotDurations.length > 0
-    if (report.changed) report.notes.push(`人物对白镜长向上调整，总时长 ${plan.duration}→${next.duration}s`)
+    if (report.changed)
+      report.notes.push(
+        `人物对白镜长向上调整，总时长 ${plan.duration}→${next.duration}s`,
+      )
     return { plan: next, report }
   }
 
   // ① 无 video 实例 → 强制降级 slideshow（有 caps 也不改，因为 hasVideo=false 意味着无 video endpoint）
   if (!hasVideo && next.mode === 'dynamic') {
-    report.mode = { from: 'dynamic', to: 'slideshow', reason: '视频能力未背书（无可用 video 实例）' }
+    report.mode = {
+      from: 'dynamic',
+      to: 'slideshow',
+      reason: '视频能力未背书（无可用 video 实例）',
+    }
     report.notes.push('模式 dynamic→slideshow（未配置视频实例）')
     report.changed = true
     next = { ...next, mode: 'slideshow' }
@@ -99,33 +194,86 @@ export function clampPlanToCaps(
       if (!caps.durations.includes(shot.duration)) {
         const snapped = snapToCapsDuration(shot.duration, caps.durations)
         if (snapped !== shot.duration) {
-          report.shotDurations.push({ id: shot.id, from: shot.duration, to: snapped })
+          report.shotDurations.push({
+            id: shot.id,
+            from: shot.duration,
+            to: snapped,
+          })
           shot.duration = snapped
           report.changed = true
         }
       }
     }
     if (report.shotDurations.length > 0) {
-      const detail = report.shotDurations.map((s) => `${s.id} ${s.from}→${s.to}s`).join('；')
+      const detail = report.shotDurations
+        .map((s) => `${s.id} ${s.from}→${s.to}s`)
+        .join('；')
       report.notes.push(`镜头时长钳制：${detail}`)
     }
     // 总时长重算（superRefine 要求镜头时长和 = duration）
-    const sum = next.shots.reduce((acc, s) => acc + s.duration, 0)
-    if (sum !== next.duration) {
-      // 保持整数（钳到契约总时长范围，与契约真源常数同步）；越界不视为错误，交给 preflight/LLM 处理
-      const rounded = Math.max(PLAN_DURATION_MIN, Math.min(PLAN_DURATION_MAX, Math.round(sum)))
-      if (rounded !== next.duration) {
-        report.notes.push(`成片时长 ${next.duration}→${rounded}s（重算镜头和）`)
-        next = { ...next, duration: rounded }
+    const sortedDurations = [...caps.durations].sort((a, b) => a - b)
+    const maxShotSeconds = sortedDurations.length
+      ? sortedDurations[sortedDurations.length - 1]!
+      : 0
+    let sum = next.shots.reduce((acc, s) => acc + s.duration, 0)
+    if (sum > PLAN_DURATION_MAX) {
+      report.unsatisfiable = describeUnsatisfiable(
+        sum,
+        next.shots.length,
+        maxShotSeconds,
+      )
+      return { plan, report }
+    }
+    if (sum < PLAN_DURATION_MIN) {
+      // 可达性先于拒绝：镜头数 × 模型最长单镜仍够最短成片时，按档位把镜头时长往上补到区间内，
+      // 而不是把「按档位 snap 后的当前和」误当成模型上限去拒绝一份本可满足的方案。
+      if (next.shots.length * maxShotSeconds < PLAN_DURATION_MIN) {
+        report.unsatisfiable = describeUnsatisfiable(
+          sum,
+          next.shots.length,
+          maxShotSeconds,
+        )
+        return { plan, report }
+      }
+      const filled: string[] = []
+      for (const shot of next.shots) {
+        const deficit = PLAN_DURATION_MIN - sum
+        if (deficit <= 0) break
+        const higher = sortedDurations.filter((d) => d > shot.duration)
+        if (!higher.length) continue
+        // 优先取恰好补完缺口的最小档；补不满才升到模型最长档
+        const target =
+          higher.find((d) => d - shot.duration >= deficit) ??
+          higher[higher.length - 1]!
+        const from = shot.duration
+        report.shotDurations.push({ id: shot.id, from, to: target })
+        filled.push(`${shot.id} ${from}→${target}s`)
+        shot.duration = target
+        sum += target - from
+      }
+      if (filled.length) {
+        report.notes.push(
+          `镜头时长补齐到成片最短 ${PLAN_DURATION_MIN} 秒：${filled.join('；')}`,
+        )
         report.changed = true
       }
     }
+    if (sum !== next.duration) {
+      report.notes.push(`成片时长 ${next.duration}→${sum}s（重算镜头和）`)
+      next = { ...next, duration: sum }
+      report.changed = true
+    }
     // 画幅
-    if (next.aspectRatio && !caps.aspectRatios.includes(next.aspectRatio as '9:16' | '16:9' | '1:1')) {
+    if (
+      next.aspectRatio &&
+      !caps.aspectRatios.includes(next.aspectRatio as '9:16' | '16:9' | '1:1')
+    ) {
       const fallback = caps.aspectRatios[0]
       if (fallback) {
         report.aspectRatio = { from: next.aspectRatio, to: fallback }
-        report.notes.push(`画幅 ${next.aspectRatio}→${fallback}（当前模型仅支持 ${caps.aspectRatios.join('/')}）`)
+        report.notes.push(
+          `画幅 ${next.aspectRatio}→${fallback}（当前模型仅支持 ${caps.aspectRatios.join('/')}）`,
+        )
         next = { ...next, aspectRatio: fallback }
         report.changed = true
       }

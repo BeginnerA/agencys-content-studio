@@ -2,7 +2,7 @@ import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '../../../db'
 import { assets, canvasEdges, canvasNodes, genTasks } from '../../../db/schema'
 import type { Canvas, CanvasNode } from '../../../db/schema'
-import { checkBudget } from '../../budget'
+import { budgetGuard, checkBudget, type BudgetGuard } from '../../budget'
 import { resolveLlmEndpoint } from '../../llm'
 import { resolveAudioEndpoint } from '../../tts'
 import { resolveUnitPrice, type UsageKind, type UsageUnit } from '../../usage'
@@ -175,6 +175,8 @@ export interface PreviewNodeItem {
 export interface PreviewCanvasResult {
   nodes: PreviewNodeItem[]
   total: { amount: number; unpriced: number; ready: number; blocked: number; busy: number }
+  /** 只读预算态：执行确认面据此提示是否受熔断保护（与 checkBudget 同源配置，不做判定） */
+  budgetGuard: BudgetGuard
 }
 
 /**
@@ -248,5 +250,5 @@ export async function previewCanvasRun(canvas: Canvas, nodeIds?: unknown): Promi
     blocked: items.filter((it) => !it.ready && !it.busy).length,
     busy: items.filter((it) => it.busy).length,
   }
-  return { nodes: items, total }
+  return { nodes: items, total, budgetGuard: await budgetGuard(canvas.projectId) }
 }
