@@ -42,10 +42,7 @@ export async function dialogueSubtitle(ctx: StepContext): Promise<StepResult> {
       // 不把「同镜不同版本」误判为输入被篡改（改选只走带缓存校验的候选通道，缓存缺失则新镜首次付费转写，符合语义）。
       const old = existing.find((t) => { const p = JSON.parse(t.params); return p.shotId === source.shotId && p.cacheKey === source.cacheKey && p.dialogueHash === source.dialogueHash })
       if (old) return old
-      const [created] = await tx.insert(genTasks).values({ projectId: ctx.run.projectId, runId: ctx.run.id, stepId: ctx.step.id,
-        kind: 'asr', provider: pin.provider, model: pin.model, params: JSON.stringify({ ...source, configId: pin.configId, configHash: pin.configHash }),
-        createdAt: Date.now(), updatedAt: Date.now() }).returning()
-      return created!
+      return ctx.createTask({ tx, kind: 'asr', provider: pin.provider, model: pin.model, params: JSON.stringify({ ...source, configId: pin.configId, configHash: pin.configHash }) })
     })
     try {
       let cached = await findDialogueResponse(ctx.run.projectId, source)

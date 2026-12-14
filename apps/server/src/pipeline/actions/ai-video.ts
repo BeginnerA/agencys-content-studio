@@ -187,25 +187,8 @@ export async function runAiVideo(
     })
     const existingTask = taskByShotId.get(shot.id)
     if (!existingTask) {
-      const t = nowMs()
-      const row = await db
-        .insert(genTasks)
-        .values({
-          projectId: ctx.run.projectId,
-          runId: ctx.run.id,
-          stepId: ctx.step.id,
-          kind: 'video',
-          provider: provider ?? null,
-          model: model ?? null,
-          prompt: promptText,
-          params: paramsJson,
-          status: 'pending',
-          attempts: 0,
-          createdAt: t,
-          updatedAt: t,
-        })
-        .returning()
-      taskByShotId.set(shot.id, row[0]!)
+      const row = await ctx.createTask({ kind: 'video', provider, model, prompt: promptText, params: paramsJson })
+      taskByShotId.set(shot.id, row)
     } else if (existingTask.status !== 'succeeded' && existingTask.status !== 'cancelled') {
       // 未成功任务同步最新 prompt/参数：用户修正分镜（如内容审核改词）或调整
       // 项目 video 设置后，断点续跑/重跑即生效；failed 且有变化 → 归零重排队

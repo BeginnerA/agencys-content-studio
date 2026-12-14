@@ -340,25 +340,8 @@ export async function runAiImage(
       entityIds: matchedEntityIds(shot, indexes),
     })
     if (!existingTask) {
-      const t = nowMs()
-      const row = await db
-        .insert(genTasks)
-        .values({
-          projectId: ctx.run.projectId,
-          runId: ctx.run.id,
-          stepId: ctx.step.id,
-          kind: 'image',
-          provider: provider ?? null,
-          model: model ?? null,
-          prompt: promptText,
-          params: paramsJson,
-          status: 'pending',
-          attempts: 0,
-          createdAt: t,
-          updatedAt: t,
-        })
-        .returning()
-      taskByShotId.set(shot.id, row[0]!)
+      const row = await ctx.createTask({ kind: 'image', provider, model, prompt: promptText, params: paramsJson })
+      taskByShotId.set(shot.id, row)
     } else if (existingTask.status !== 'succeeded' && existingTask.status !== 'cancelled') {
       // 未成功任务同步最新 prompt/参数（修正分镜或调设置后续跑即生效）；
       // failed 且有变化 → 归零重排队；succeeded 保持产物溯源不动

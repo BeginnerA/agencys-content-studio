@@ -32,12 +32,7 @@ export async function strictTts(ctx: StepContext): Promise<StepResult> {
     if (task && task.attempts > 0) throw new Error('配音提交状态需核验，不能自动重发')
     const endpoint = await resolveAudioEndpoint(pin.provider, pin)
     if (!task) {
-      [task] = await db.insert(genTasks).values({
-        projectId: ctx.run.projectId, runId: ctx.run.id, stepId: ctx.step.id,
-        kind: 'audio', provider: pin.provider, model: pin.model, prompt: line.text,
-        params: JSON.stringify({ lineId: line.id, configId: pin.configId }),
-        status: 'pending', createdAt: Date.now(), updatedAt: Date.now(),
-      }).returning()
+      task = await ctx.createTask({ kind: 'audio', provider: pin.provider, model: pin.model, prompt: line.text, params: JSON.stringify({ lineId: line.id, configId: pin.configId }) })
     }
     await db.update(genTasks).set({ status: 'processing', attempts: 1, updatedAt: Date.now() }).where(eq(genTasks.id, task!.id))
     emitStudioEvent({ type: 'task.updated', runId: ctx.run.id, taskId: task!.id, status: 'processing' })
