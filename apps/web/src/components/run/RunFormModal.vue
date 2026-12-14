@@ -4,14 +4,18 @@ import Modal from '../common/Modal.vue'
 import TemplatePicker from '../template/TemplatePicker.vue'
 import TemplateInputFields from '../template/TemplateInputFields.vue'
 import ProvenanceBadge from '../common/ProvenanceBadge.vue'
+import BudgetGuardNote from '../common/BudgetGuardNote.vue'
 import ContinuityPreview from './ContinuityPreview.vue'
 import RunVoicePanel from './RunVoicePanel.vue'
 import { inputVisible } from '../../lib/template-visible'
-import { manualTarget, submitManualRun } from '../../lib/continuity-entry'
-import { useCreationContinuity } from '../../views/easy-create/use-creation-continuity'
+import { submitManualRun } from '../../lib/continuity-entry'
+import {
+  RESERVED_INPUTS,
+  useRunFormContinuity,
+} from './use-run-form-continuity'
 import type {
   Asset,
-  Episode,
+  BudgetGuard,
   PrefillSource,
   Publication,
   TemplateDetail,
@@ -24,7 +28,6 @@ import {
   projectApi,
   publicationApi,
   runApi,
-  seriesApi,
   templateApi,
   type ImageCaps,
 } from '../../lib/api'
@@ -48,45 +51,6 @@ const publications = ref<Publication[]>([])
 const form = ref<Record<string, unknown>>({})
 /** 自动预填来源映射（key → last_run/brief；用户编辑即剔除，驱动字段 chip） */
 const sourceMap = ref<Record<string, PrefillSource>>({})
-// ===== 此前跨集剧情连续性：专用开关默认关；保留槽位隐藏；批准随输入/集号失效 =====
-const RESERVED_INPUTS = ['with_continuity', 'continuity_context']
-const episodes = ref<Episode[]>([])
-const continuity = useCreationContinuity(computed(() => props.projectId))
-const continuityOn = ref(false)
-const showContinuityPreview = ref(false)
-/** 模板声明了 with_continuity（须为 bool 输入）才可启用——与 run-binding 的声明闸门同口径 */
-const supportsContinuity = computed(
-  () =>
-    tpl.value?.inputs.some(
-      (i) => i.key === 'with_continuity' && i.kind === 'bool',
-    ) === true,
-)
-/** 保留槽位（with_continuity/continuity_context）不呈现为普通字段，由专用开关与批准包接管 */
-const displayTpl = computed<TemplateDetail | null>(() =>
-  tpl.value
-    ? {
-        ...tpl.value,
-        inputs: tpl.value.inputs.filter(
-          (i) => !RESERVED_INPUTS.includes(i.key),
-        ),
-      }
-    : null,
-)
-const episodeNumber = computed(() => Number(form.value['episode_number']))
-const episode = computed(
-  () => episodes.value.find((e) => e.number === episodeNumber.value) ?? null,
-)
-/** 无效范围（无合法集 / 项目无该集）先提示建剧集，开关不可用 */
-const continuityRangeHint = computed(() => {
-  if (!supportsContinuity.value) return ''
-  if (!Number.isSafeInteger(episodeNumber.value) || episodeNumber.value <= 0)
-    return '当前集号无效：请先在项目中建立剧集（无效范围不允许启用承接）'
-  if (!episode.value) return '项目中尚无该集：请先建立剧集再启用承接'
-  return ''
-})
-const continuityReady = computed(
-  () => supportsContinuity.value && episode.value !== null,
-)
 /** G8 视频覆盖合法档位（null → 前端回退现硬编码手填） */
 const videoOverride = ref<VideoOverride | null>(null)
 const RES_DEFAULT = ['480p', '720p', '1080p']
@@ -172,6 +136,8 @@ const notice = ref('')
 const busy = ref(false)
 const loading = ref(false)
 const loadingDetail = ref(false)
+/** 只读预算态：启动运行是新建付费承诺，确认面据此提示是否受熔断保护 */
+const budgetGuard = ref<BudgetGuard | null>(null)
 
 // 补齐选择后即时清除预检残留：手输声线或勾选确认后，旧的声线闸拦截提示不应继续挂在表单上
 watch([() => adv.value.voice, voiceAck], ([v, a]) => {
@@ -191,9 +157,7 @@ function onFieldChange(k: string, v: unknown): void {
 /** 第二步：选中模板 → 加载详情 + 回填默认值 */
 async function selectTemplate(key: string) {
   // 换模板 = 换承接目标：旧批准一律作废，专用开关回到默认关
-  continuity.clear()
-  continuityOn.value = false
-  showContinuityPreview.value = false
+  resetContinuity()
   tplKey.value = key
   tpl.value = null
   form.value = {}
@@ -256,9 +220,7 @@ async function selectTemplate(key: string) {
 
 /** 返回第一步（重选模板） */
 function backToPicker() {
-  continuity.clear()
-  continuityOn.value = false
-  showContinuityPreview.value = false
+  resetContinuity()
   tplKey.value = ''
   tpl.value = null
   form.value = {}
@@ -339,62 +301,28 @@ function buildInput(): Record<string, unknown> | null {
   return input
 }
 
-/** 打开共享承接预览面：目标 = 当前模板 + 当前集 + 当前输入（与最终 run input 同源） */
-function openContinuity() {
-  err.value = ''
-  if (!tpl.value) return
-  if (!continuityReady.value || !episode.value) {
-    err.value = continuityRangeHint.value
-    return
-  }
-  const fields = buildInput()
-  if (!fields) return
-  continuity.setTarget(
-    manualTarget({
-      episodeId: episode.value.id,
-      templateKey: tpl.value.key,
-      fields,
-      withContinuity: true,
-    }),
-  )
-  showContinuityPreview.value = true
-  void continuity.state.load()
-}
-
-/** 专用开关（默认关）：关闭清批准；开启即打开预览（不绕过共享批准面） */
-function onContinuityToggle() {
-  err.value = ''
-  if (!continuityOn.value) {
-    showContinuityPreview.value = false
-    continuity.clear()
-    return
-  }
-  if (!continuityReady.value) {
-    continuityOn.value = false
-    err.value = continuityRangeHint.value
-    return
-  }
-  openContinuity()
-}
-
-function onFrozen() {
-  showContinuityPreview.value = false
-  notice.value = '承接包已冻结，可启动本集（批准随输入变化自动失效）'
-}
-
-// 集号 / brief / 任何输入或 _params 变化 → 旧批准立即失效；面板开着重载免费预览
-watch(
-  [form, adv],
-  () => {
-    continuity.invalidate()
-    if (showContinuityPreview.value && continuationTargetExists())
-      void continuity.state.load()
-  },
-  { deep: true },
-)
-function continuationTargetExists(): boolean {
-  return continuity.target.value !== null
-}
+// ===== 跨集剧情连续性簇：开关默认关、保留槽位隐藏、批准随输入/集号失效（接线集中在 composable） =====
+const {
+  continuity,
+  continuityOn,
+  showContinuityPreview,
+  supportsContinuity,
+  displayTpl,
+  continuityRangeHint,
+  resetContinuity,
+  openContinuity,
+  onContinuityToggle,
+  onFrozen,
+  loadEpisodes,
+} = useRunFormContinuity({
+  projectId: computed(() => props.projectId),
+  tpl,
+  form,
+  adv,
+  err,
+  notice,
+  buildInput,
+})
 
 async function submit() {
   if (!tpl.value || busy.value) return
@@ -456,21 +384,23 @@ async function submit() {
 async function init() {
   loading.value = true
   try {
-    const [tRes, aRes, pubRes] = await Promise.all([
+    const [tRes, aRes, pubRes, guard] = await Promise.all([
       templateApi.list(),
       projectApi.assets(props.projectId, '?limit=100'),
       publicationApi.list(`?project_id=${props.projectId}`),
+      // 预算态读不到时不阻断启动表单，只按未知态不提示
+      projectApi
+        .detail(props.projectId)
+        .then((d) => d.budgetGuard ?? null)
+        .catch(() => null),
     ])
-    // 承接开关只在「项目已有合法剧集」时可用：集表失败不阻断启动表单（开关回落不可用 + 提示先建剧集）
-    try {
-      episodes.value = (await seriesApi.get(props.projectId)).episodes
-    } catch {
-      episodes.value = []
-    }
+    // 承接开关只在「项目已有合法剧集」时可用：集表加载与失败回落见 composable 的 loadEpisodes
+    await loadEpisodes()
     // 启动选卡不呈现轻松创作批准链模板（选它们无 recipe 无法启动）
     templates.value = filterSelectable(tRes.items)
     assets.value = aRes.items
     publications.value = pubRes.items
+    budgetGuard.value = guard
     // 接力入口（initialTemplateKey 命中）直达表单；否则停在选卡段（不再自动选中字母序第一个）
     const initKey = props.initialTemplateKey
     if (initKey && tRes.items.some((t) => t.key === initKey))
@@ -662,6 +592,7 @@ init()
         </template>
       </template>
 
+      <BudgetGuardNote :guard="budgetGuard" />
       <div v-if="notice" class="muted" style="margin-top: 8px">
         {{ notice }}
       </div>

@@ -11,7 +11,7 @@ import { continuityIO } from './runtime'
 import { resolveUnit } from './scope'
 import { resolveRouteContinuityTarget } from './route-bridge'
 import { resolveWorkflowContinuityTarget } from './workflow-bridge'
-import { CALLER_KEY } from '../run-delete'
+import { NON_EXECUTION_INPUT_KEYS } from '../internal-run-keys'
 
 export const TARGET_LIMITS = { render: 24_000, input: 160_000 } as const
 const LLM_FALLBACK = { temperature: 0, maxTokens: 24_000, timeoutMs: 600_000 } as const
@@ -78,12 +78,11 @@ function declaredValue(kind: Template['inputs'][number]['kind'], value: unknown)
 export function effectiveInput(template: Template, unit: Unit, raw: Record<string, unknown>): Record<string, unknown> {
   const input: Record<string, unknown> = { ...raw }
   delete input['continuity_context']
-  // 同 run 续跑的审计日志不是执行输入：参与 inputHash 会让第二次续跑被自己的历史误判为来源漂移。
-  delete input['_resumeLog']
-  // 删除归属护栏的调用方戳同理不是执行输入（判据真源见 services/run-delete 的 CALLER_KEY）：
-  // 带戳创建的 run 若让 _caller 进哈希，非 resume 承接包（manual/route/workflow 从请求侧重导出，
-  // 天然无戳）消费冻结 claim 时必然 continuity_context_changed，删除护栏会把承接链打成 409。
-  delete input[CALLER_KEY]
+  // 服务端追加的内部键（续跑审计、自愈审计、归属戳）不是执行输入：参与 inputHash 会让
+  // 承接包被自己的历史误判为来源漂移（续跑改日志、开关改留痕都会触发）。
+  // 清单真源在 services/internal-run-keys；带戳 run 与非 resume 承接包（manual/route/workflow
+  // 从请求侧重导出，天然无戳）共用同一套排除，避免删除护栏把承接链打成 409。
+  for (const key of NON_EXECUTION_INPUT_KEYS) delete input[key]
   if (declaredInput(template, 'episode_number') && input['episode_number'] !== unit.unitOrdinal) invalid()
   if (declaredInput(template, 'with_continuity')) input['with_continuity'] = true
   for (const def of template.inputs) {

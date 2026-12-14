@@ -186,7 +186,9 @@ const {
 
       <details v-if="s.output && assetIds(s).length" class="prods" open>
         <summary>产物（{{ assetIds(s).length }} 项）</summary>
-        <StepArtifacts :asset-ids="assetIds(s)" />
+        <div class="prods-scroll">
+          <StepArtifacts :asset-ids="assetIds(s)" />
+        </div>
       </details>
       <details class="raw">
         <summary>输入 / 输出快照</summary>
@@ -354,10 +356,23 @@ const {
   border-radius: 8px;
   border: 1px solid var(--border);
   padding: 8px 10px;
-  overflow-x: auto;
+  max-height: 320px;
+  overflow: auto;
+  overscroll-behavior: contain;
   white-space: pre-wrap;
   word-break: break-all;
   margin: 4px 0 0;
+}
+
+/*
+ * 单步结果限高内滚：产物清单与输入/输出快照各自滚动到底，
+ * 不在整页文档流里把下方内容推出口（overscroll-behavior 防滚到边界后接着推整页）。
+ */
+.prods-scroll {
+  max-height: 56vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 6px;
 }
 
 /* 记忆/角色徽标：品牌靛蓝，与状态徽标区分 */

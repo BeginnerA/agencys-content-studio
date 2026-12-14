@@ -20,6 +20,8 @@ const emit = defineEmits<{
   'go-params': []
   'go-wordbook': []
   rerun: [step: RunStep]
+  /** 本 run 是否确实被合规拦停（父级失败横幅与面板共用同一判定，不各算一遍） */
+  blocked: [boolean]
 }>()
 
 interface Hit {
@@ -43,15 +45,19 @@ interface Item {
   llm: { verdict: string; items: LlmItem[] } | null
 }
 
-/** 失败的合规步骤（同一 run 至多一个：拦截即终止） */
+/**
+ * 失败的合规步骤（同一 run 至多一个：拦截即终止）。
+ * attempts=0 排除在外：崩溃恢复会把整条链未派发的步骤一并置 failed，
+ * 那种步骤根本没跑过，不是本次失败原因。
+ */
 const failedStep = computed(
   () =>
     props.steps.find(
-      (s) => s.status === 'failed' && s.actionKey === 'compliance_check',
+      (s) =>
+        s.status === 'failed' &&
+        s.attempts > 0 &&
+        s.actionKey === 'compliance_check',
     ) ?? null,
-)
-const visible = computed(
-  () => props.run.status === 'failed' && failedStep.value !== null,
 )
 
 const items = ref<Item[]>([])
@@ -60,6 +66,22 @@ const overall = ref('')
 const loading = ref(false)
 const loadErr = ref('')
 const showRaw = ref(false)
+
+/**
+ * 拦停实证：本步产出过合规报告，或被检内容带过合规标记。
+ * 两者皆无说明这一步没给出合规结论（输入为空、执行异常等失败都属此类），
+ * 此时不按「内容合规检查未通过」解释失败原因。
+ */
+const evidence = computed(
+  () => reportId.value !== null || items.value.length > 0,
+)
+const visible = computed(
+  () =>
+    props.run.status === 'failed' &&
+    failedStep.value !== null &&
+    evidence.value,
+)
+watch(visible, (v) => emit('blocked', v), { immediate: true })
 
 function asHits(v: unknown): Hit[] {
   if (!Array.isArray(v)) return []
