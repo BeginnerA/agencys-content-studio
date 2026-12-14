@@ -22,6 +22,7 @@ import {
   PLAN_DURATION_MIN,
   PLAN_DURATION_MAX,
   PLAN_SHOTS_MAX,
+  PLAN_SHOT_DURATION_MAX,
   type CreationPlan,
 } from './contract'
 import { assertDialogueCapacity } from './dialogue'
@@ -48,6 +49,7 @@ function describeUnsatisfiable(
   sumSeconds: number,
   shotCount: number,
   maxShotSeconds: number,
+  minShotSeconds: number,
 ): ClampUnsatisfiable {
   const base = {
     maxShotSeconds,
@@ -57,13 +59,21 @@ function describeUnsatisfiable(
     maxDuration: PLAN_DURATION_MAX,
   }
   if (sumSeconds > PLAN_DURATION_MAX) {
+    const minSumSeconds = shotCount * minShotSeconds
+    const reachableAtMin = minSumSeconds <= PLAN_DURATION_MAX
+    const reachability = reachableAtMin
+      ? `按当前镜头数把每镜缩到最短档 ${minShotSeconds} 秒可降到 ${minSumSeconds} 秒，仍可达标。`
+      : `${shotCount} 个镜头即使都缩到最短档 ${minShotSeconds} 秒也有 ${minSumSeconds} 秒，仍超过上限。`
+    const advice = reachableAtMin
+      ? `请缩短单镜时长或减少镜头数量后重新规划。`
+      : `请把镜头数量减到至多 ${minShotSeconds > 0 ? Math.floor(PLAN_DURATION_MAX / minShotSeconds) : 0} 个，或改用支持更短单镜档位的视频模型后重新规划。`
     return {
       ...base,
       kind: 'too_long',
       minShots: 0,
       message:
-        `当前视频模型的单镜最长 ${maxShotSeconds} 秒，本次方案 ${shotCount} 个镜头合计 ${sumSeconds} 秒，` +
-        `超过成片总时长上限 ${PLAN_DURATION_MAX} 秒。请减少镜头数量或缩短单镜时长后重新规划。` +
+        `当前视频模型的单镜时长档位 ${minShotSeconds}–${maxShotSeconds} 秒，本次方案 ${shotCount} 个镜头合计 ${sumSeconds} 秒，` +
+        `超过成片总时长上限 ${PLAN_DURATION_MAX} 秒。${reachability}${advice}` +
         `本次请求可能已计费。`,
     }
   }
@@ -106,6 +116,11 @@ export interface ClampReport {
   unsatisfiable?: ClampUnsatisfiable
 }
 
+/** 可供钳制使用的合法档位：剔除契约单镜上界之外的档位（如模型档位写到了 20s） */
+function usableDurations(durations: number[]): number[] {
+  return durations.filter((d) => d > 0 && d <= PLAN_SHOT_DURATION_MAX).sort((a, b) => a - b)
+}
+
 /** 就近上取合法档位；若都小于目标值 → 取最大档；空集合 → 原值 */
 function snapToCapsDuration(target: number, durations: number[]): number {
   if (!durations.length) return target
@@ -139,7 +154,7 @@ export function clampPlanToCaps(
       )
       return { plan, report }
     }
-    const durations = [...caps.durations].sort((a, b) => a - b)
+    const durations = usableDurations(caps.durations)
     for (const shot of next.shots) {
       const duration = durations.find((d) => d >= shot.duration)
       if (!duration) {
@@ -189,10 +204,11 @@ export function clampPlanToCaps(
 
   // ② 有 caps 时按档位钳制（未登记模型跳过，交 preflight fail-closed）
   if (caps) {
+    const sortedDurations = usableDurations(caps.durations)
     // 镜头时长
     for (const shot of next.shots) {
-      if (!caps.durations.includes(shot.duration)) {
-        const snapped = snapToCapsDuration(shot.duration, caps.durations)
+      if (!sortedDurations.includes(shot.duration)) {
+        const snapped = snapToCapsDuration(shot.duration, sortedDurations)
         if (snapped !== shot.duration) {
           report.shotDurations.push({
             id: shot.id,
@@ -211,16 +227,17 @@ export function clampPlanToCaps(
       report.notes.push(`镜头时长钳制：${detail}`)
     }
     // 总时长重算（superRefine 要求镜头时长和 = duration）
-    const sortedDurations = [...caps.durations].sort((a, b) => a - b)
     const maxShotSeconds = sortedDurations.length
       ? sortedDurations[sortedDurations.length - 1]!
       : 0
+    const minShotSeconds = sortedDurations[0] ?? 0
     let sum = next.shots.reduce((acc, s) => acc + s.duration, 0)
     if (sum > PLAN_DURATION_MAX) {
       report.unsatisfiable = describeUnsatisfiable(
         sum,
         next.shots.length,
         maxShotSeconds,
+        minShotSeconds,
       )
       return { plan, report }
     }
@@ -232,6 +249,7 @@ export function clampPlanToCaps(
           sum,
           next.shots.length,
           maxShotSeconds,
+          minShotSeconds,
         )
         return { plan, report }
       }

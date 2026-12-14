@@ -68,6 +68,8 @@ export const PLAN_DURATION_MIN = 30
 export const PLAN_DURATION_MAX = 90
 export const PLAN_SHOTS_MAX = 16
 export const PLAN_LINES_MAX = 48
+/** 单镜时长硬上界（秒）：契约 schema 与 clamp 选档共用此常数，避免模型档位高于契约时钳出非法方案 */
+export const PLAN_SHOT_DURATION_MAX = 15
 
 export const creationPlanSchema = z.object({
   title: text(100),
@@ -83,7 +85,7 @@ export const creationPlanSchema = z.object({
   lines: z.array(z.object({ id, text: text(300), emotion_hint: z.string().trim().min(1).max(200).optional(), speaker: id.optional() }).strict()).min(1).max(PLAN_LINES_MAX),
   shots: z.array(z.object({
     id,
-    duration: z.number().min(1).max(15),
+    duration: z.number().min(1).max(PLAN_SHOT_DURATION_MAX),
     image_prompt: text(1600),
     motion_prompt: text(1200),
     lines: z.array(id).max(12),
