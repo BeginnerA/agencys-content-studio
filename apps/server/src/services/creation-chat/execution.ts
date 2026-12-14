@@ -20,6 +20,7 @@ import { preflightPlan } from './preflight'
 import { projectMetaFromRow, renderMetaNotes, sanitizeProjectMeta } from './project-meta'
 import { activeProject, creationWrite, parseJson, sessionRow } from './store'
 import { confirmRoute, routeDecisionOf } from './route-execution'
+import { assertStartKeyAvailable, mapStartKeyConflict } from './start-key'
 import { setWorkflowStatus } from '../workflow'
 import { resolveAudioEndpoint, resolveTtsVoice } from '../tts'
 import {
@@ -42,9 +43,14 @@ import {
  *  - easy 会话（含 agent 模式 plan 旁注、legacy 无 decision）→ confirmEasy（下列主体逐字原样，零回归）。
  */
 export async function confirmCreation(id: number, raw: unknown): Promise<{ runId: number; workflowId?: number }> {
-  const s = await sessionRow(id)
-  if (routeDecisionOf(s)) return confirmRoute(id, raw)
-  return confirmEasy(id, raw)
+  try {
+    const s = await sessionRow(id)
+    if (routeDecisionOf(s)) return await confirmRoute(id, raw)
+    return await confirmEasy(id, raw)
+  } catch (err) {
+    // 并发跨会话同键由唯一索引兜底：统一映射为 start_key_conflict，不落 503
+    throw mapStartKeyConflict(err)
+  }
 }
 
 async function confirmEasy(id: number, raw: unknown): Promise<{ runId: number }> {
@@ -53,6 +59,7 @@ async function confirmEasy(id: number, raw: unknown): Promise<{ runId: number }>
     const s = await sessionRow(id)
     if (request.planRevision !== s.planRevision || request.planHash !== s.planHash) throw new CreationError('stale_plan', '方案已更新，请刷新并确认最新版本', 409)
     if (s.runId) return { runId: s.runId, start: false }
+    await assertStartKeyAvailable(id, request.idempotencyKey)
     await activeProject(s.projectId)
     if (s.status !== 'ready' || !s.plan || !s.preflight) throw new CreationError('not_ready', '请先完成有效方案和预检', 409)
     const plan = creationPlanSchema.parse(JSON.parse(s.plan))
@@ -181,7 +188,8 @@ export async function retryCreation(
     if (!src || !['failed', 'cancelled'].includes(src.status) || engine.isRunning(src.id)) {
       throw new CreationError('busy', '请等待在途任务结束后恢复', 409)
     }
-    const recipe = recipeOf(src)!
+    const recipe = recipeOf(src)
+    if (!recipe) throw new CreationError('not_resumable_in_session', '该运行不属于轻松创作会话链，请到运行详情处理', 409)
     await assertRecipeSources(src, recipe)
     const previousRecipeHash = recipeHashOf(src)
     const drift: Array<{ service: string; from: string; to: string | null }> = []

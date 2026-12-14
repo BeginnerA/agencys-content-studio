@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm'
 import { sqliteTable, integer, text, real, index, uniqueIndex } from 'drizzle-orm/sqlite-core'
 export { contentContinuityRecords, type ContentContinuityRecord } from './continuity-schema'
 export {
@@ -711,6 +712,8 @@ export const creationSessions = sqliteTable('creation_sessions', {
   uniqueIndex('idx_creation_request').on(t.requestKey),
   index('idx_creation_project').on(t.projectId),
   index('idx_creation_run').on(t.runId),
+  // 启动幂等键跨会话唯一（未启用确认的会话 start_key 为 NULL，不参与唯一性）
+  uniqueIndex('idx_creation_sessions_start_key').on(t.startKey).where(sql`${t.startKey} IS NOT NULL`),
 ])
 
 /** 对话消息；agentRole 为助手发言的注册角色署名 */

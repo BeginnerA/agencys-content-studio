@@ -27,6 +27,7 @@ import { buildTemplateCatalog, preflightDecision } from './agent-run'
 import { materializeRouteInputs } from './route-inputs'
 import { sanitizeProjectMeta, renderMetaNotes } from './project-meta'
 import { activeProject, creationWrite, parseJson, sessionRow } from './store'
+import { assertStartKeyAvailable, mapStartKeyConflict } from './start-key'
 
 const log = createLogger('creation-route')
 
@@ -66,6 +67,8 @@ function routeBaseMeta(project: { name: string; genre: string; templateKey: stri
 function asCreationError(err: unknown): CreationError | ContinuityError {
   if (err instanceof ContinuityError) return err
   if (err instanceof CreationError) return err
+  const conflict = mapStartKeyConflict(err)
+  if (conflict instanceof CreationError) return conflict
   if (err instanceof WorkflowError) return new CreationError(err.code, err.message, 409)
   if (err instanceof InvalidRunInputError) return new CreationError(err.code, err.message, 409)
   return new CreationError('route_start_failed', err instanceof Error ? err.message : '执行启动失败', 503)
@@ -98,6 +101,7 @@ export async function confirmRoute(id: number, raw: unknown): Promise<{ runId: n
     assertRouteApprovalTarget(doc, id, s0.planRevision, s0.decisionHash)
   }
   if (s0.runId) return { runId: s0.runId, ...(s0.workflowId ? { workflowId: s0.workflowId } : {}) }
+  await assertStartKeyAvailable(id, request.idempotencyKey)
   await activeProject(s0.projectId)
   if (s0.status !== 'ready' || s0.decisionHash !== request.decisionHash || s0.planRevision !== request.decisionRevision) {
     throw new CreationError('stale_plan', '执行计划已更新，请刷新并确认最新版本', 409)
@@ -105,7 +109,8 @@ export async function confirmRoute(id: number, raw: unknown): Promise<{ runId: n
   // 结构闸复查：模板目录漂移 / 输入非法 / synth YAML 不过 → 拒绝确认（决策后平台资产可能已变）
   const pf = preflightDecision(decision, buildTemplateCatalog())
   if (!pf.ready) throw new CreationError(pf.issues[0]?.code ?? 'preflight_failed', pf.issues[0]?.message ?? '调度计划预检未通过', 409)
-  // 预算硬闸（项目级 cap；route 无逐项成本模型时至少守全局熔断，与 startWorkflow 首段同口径）
+  // 预算硬闸（项目级 cap；route 无逐项成本模型，因此不带 estimatedCost，语义是「已用额度触顶即拦」；
+  // 首段与段间同口径，未配置上限的可见性由确认卡的提示补偿）
   const budget = await checkBudget({ projectId: s0.projectId })
   if (budget) throw new CreationError(budget.code, budget.message, 409)
 
