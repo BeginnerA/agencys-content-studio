@@ -7,6 +7,7 @@ import { readComposeConfig } from '../compose-config'
 import { creationPlanSchema } from './contract'
 import { isEasyChainRun } from '../../pipeline/chain'
 import { describeRunConfigDrift, recipeSchema, remainingUnpriced, type ResumeConfigDrift } from './recipe'
+import type { RunDiagnosis } from './diagnosis'
 
 type Asset = typeof assets.$inferSelect
 type Step = typeof pipelineSteps.$inferSelect
@@ -212,12 +213,14 @@ export function projectCreation(session: CreationSession, run: PipelineRun, step
   } : null
   return {
     progress: { runId: run.id, status, currentStep: run.currentStepKey, error, review,
+      // 诊断只在详情读取时由 store 统一挂载；投影本身不判诊断，避免列表/纯投影路径产生额外开销。
+      diagnosis: null as RunDiagnosis | null,
       // 字幕烧录当前态（从 run._compose.subtitleBurn 解析，缺省=true）：驱动「已有成果」面板字幕开关回显，与 ffmpeg-merge 同读一份真源。
       subtitleBurn: readComposeConfig(run.input).subtitleBurn !== false,
       needsVerification: settledBad && uncertainTasks.length > 0, uncertainTasks,
       completedShots: stages.find((s) => s.key === (plan?.mode === 'dynamic' ? 'motion' : 'images'))?.completed ?? 0,
       steps: steps.map((s) => ({ key: s.stepKey, title: s.title, status: s.status, error: s.error })), stages,
-      recovery: { resumable: settledBad && ['failed', 'cancelled'].includes(run.status), requiredTaskIds: uncertainTasks.filter((t) => !t.hasExternalId).map((t) => t.id), queryTaskCount: uncertainTasks.filter((t) => t.hasExternalId).length,
+      recovery: { resumable: settledBad && ['failed', 'cancelled'].includes(run.status), resumeVia: 'creation_session' as const, requiredTaskIds: uncertainTasks.filter((t) => !t.hasExternalId).map((t) => t.id), queryTaskCount: uncertainTasks.filter((t) => t.hasExternalId).length,
         resubmitTasks: uncertainTasks
           .filter((t) => t.hasExternalId && ['failed', 'cancelled'].includes(t.status))
           .map((t) => ({ id: t.id, label: t.label })),
@@ -283,9 +286,11 @@ async function projectGenericRun(session: CreationSession, run: PipelineRun, ste
   return {
     progress: {
       runId: run.id, status: run.status, currentStep: run.currentStepKey, error: run.error, review, subtitleBurn: true,
+      diagnosis: null as RunDiagnosis | null,
       needsVerification: false, uncertainTasks: [] as unknown[],
       completedShots: stepsDone, steps: steps.map((s) => ({ key: s.stepKey, title: s.title ?? s.stepKey, status: s.status, error: s.error })), stages,
-      recovery: { resumable: settledBad, requiredTaskIds: [] as number[], queryTaskCount: doneTasks, unpriced: [] as string[], configDrift: [] as ResumeConfigDrift[] },
+      // 通用投影只代表非 easy 执行（route 命中模板 / 专业模板）：续跑入口在运行详情，不在会话内就地重试。
+      recovery: { resumable: settledBad, resumeVia: 'run_detail' as const, requiredTaskIds: [] as number[], queryTaskCount: doneTasks, unpriced: [] as string[], configDrift: [] as ResumeConfigDrift[] },
       issue: settledBad ? { summary: `任务未完成；已完成 ${stepsDone}/${steps.length} 步。`, details: [...new Set(steps.map((s) => s.error).filter((e): e is string => !!e?.trim()))].map((message) => ({ message, scopes: ['制作'] })) } : null,
     },
     artifacts: { shots: [] as unknown[], documents },

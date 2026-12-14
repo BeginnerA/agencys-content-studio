@@ -3,11 +3,12 @@ import { db } from '../../db'
 import { creationMessages, creationSessions, genTasks, pipelineRuns, pipelineSteps, projects, usageRecords, type CreationSession, type PipelineRun } from '../../db/schema'
 import { CreationError, initialDraftSchema } from './contract'
 import { jsonRecord, loadCreationProjection } from './projection'
+import { diagnoseRun } from './diagnosis'
 import { planningProgress } from './planning-progress'
 import { agentDecisionSchema } from './agent/decision-schema'
 import { getRole } from './agent/roles'
 import { computeSideCards } from './side-cards'
-import { checkBudget } from '../budget'
+import { checkBudget, budgetGuard } from '../budget'
 import { readWorkflowContinuityBlock } from '../continuity/workflow-bridge'
 import type { TargetRequest } from '../continuity/contract'
 import { getWorkflow, parseSegments, setWorkflowStatus } from '../workflow'
@@ -33,10 +34,16 @@ export const parseJson = <T>(raw: string | null, fallback: T): T => {
   try { return raw ? JSON.parse(raw) as T : fallback } catch { return fallback }
 }
 
-async function runProjection(session: CreationSession, run: PipelineRun) {
+/**
+ * 诊断挂载点：详情读取时按同一份已加载事实重算（零额外查询、零写入）。
+ * 列表只取 status、不计算诊断，避免列表页承担诊断开销。
+ */
+async function runProjection(session: CreationSession, run: PipelineRun, withDiagnosis = true) {
   const steps = await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, run.id)).orderBy(asc(pipelineSteps.seq))
   const tasks = await db.select().from(genTasks).where(eq(genTasks.runId, run.id))
-  return loadCreationProjection(session, run, steps, tasks)
+  const projection = await loadCreationProjection(session, run, steps, tasks)
+  if (withDiagnosis) projection.progress.diagnosis = diagnoseRun({ run, steps, tasks, progress: projection.progress })
+  return projection
 }
 
 export async function creationDetail(id: number) {
@@ -138,6 +145,8 @@ export async function creationDetail(id: number) {
     result: projection?.result ?? null,
     // 服务端权威卡片流：前端组件注册表按序渲染，显隐裁决权在后端
     sideCards,
+    // 预算是否已配置（只读）：确认面据此提示「未受预算熔断保护」，不代写任何配置
+    budgetGuard: await budgetGuard(session.projectId),
   }
 }
 
@@ -149,7 +158,7 @@ export async function listCreationSessions() {
     .orderBy(desc(creationSessions.updatedAt)).limit(100)
   return Promise.all(rows.map(async ({ session, name, run }) => ({
     id: session.id, projectId: session.projectId, name, status: session.status, runId: session.runId, updatedAt: session.updatedAt,
-    runStatus: run?.projectId !== session.projectId ? null : run.status === 'completed' ? (await runProjection(session, run)).progress.status : run.status,
+    runStatus: run?.projectId !== session.projectId ? null : run.status === 'completed' ? (await runProjection(session, run, false)).progress.status : run.status,
     // 「待确认」须真的可确认：status=ready 但预检未过（缺配置/超预算）时置 false，前端据此改显「待完善配置」，不再误导
     confirmable: session.status === 'ready' && parseJson<{ ready?: boolean } | null>(session.preflight, null)?.ready === true,
   })))

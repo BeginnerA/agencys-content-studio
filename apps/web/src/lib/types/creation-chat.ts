@@ -1,6 +1,7 @@
 // ===== 对话式「一句话成片」领域类型（与 routes/creation-chat.ts + services/creation-chat 响应对齐） =====
 
 import type { ResumeConfigDrift } from './base'
+import type { BudgetGuard, RunDiagnosis } from './creation-diagnosis'
 import type { Approval } from './continuity'
 
 export interface CreationLine {
@@ -497,6 +498,8 @@ export interface CreationProgress {
   }>
   recovery: {
     resumable: boolean
+    /** 续跑入口归属：easy 走会话内恢复，其他执行形态走运行详情 */
+    resumeVia?: 'creation_session' | 'run_detail'
     requiredTaskIds: number[]
     queryTaskCount: number
     /** 有供应商编号且已失败/取消的任务：用户可勾选核验后重投（默认只恢复查询） */
@@ -504,6 +507,8 @@ export interface CreationProgress {
     unpriced: string[]
     configDrift?: ResumeConfigDrift[]
   }
+  /** 失败/挂起诊断；健康或未开启诊断时为 null */
+  diagnosis?: RunDiagnosis | null
   issue: {
     summary: string
     details: Array<{ message: string; scopes: string[] }>
@@ -612,6 +617,8 @@ export interface CreationDetail {
   result: CreationResult | null
   /** 服务端权威卡片流（显隐裁决权在后端，前端组件注册表按序渲染） */
   sideCards?: SideCardView[]
+  /** 预算是否已配置（只读）：未配置时确认卡提示「本次执行不受预算熔断保护」 */
+  budgetGuard?: BudgetGuard
 }
 
 /** 删除会话结果：未立项时连影子项目一并回收；已立项只删记录（项目保留，reason 说明原因） */

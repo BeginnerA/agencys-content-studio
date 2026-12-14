@@ -1,0 +1,206 @@
+/**
+ * 失败/挂起的读派生诊断（零写入、零后台任务、零模型调用）。
+ * 每次读取会话详情按当前库内事实重算，同一库快照必得同一结论（仅 at 不同），
+ * 因此不建表、不写消息、不加锁；所有建议只映射到既有动作，诊断本身不启动任何运行。
+ */
+import type { PipelineRun, genTasks, pipelineSteps } from '../../db/schema'
+import { isEasyChainRun } from '../../pipeline/chain'
+import type { ResumeConfigDrift } from './recipe'
+
+export type DiagnosisState = 'waiting' | 'stalled' | 'failed' | 'cancelled' | 'done'
+export type DiagnosisCause =
+  | 'waiting_review' | 'stalled' | 'config_drift' | 'ambiguous_submission'
+  | 'gate_rejected' | 'delivery_missing' | 'provider_failed' | 'cancelled' | 'unknown'
+
+export interface DiagnosisSuggestion {
+  id: 'open_review' | 'verify_then_resume' | 'accept_config_drift' | 'resume'
+  | 'rework' | 'replan' | 'open_run' | 'settings'
+  label: string
+  detail?: string
+  /** 前端只做导航/聚焦，不新增写动作 */
+  action: 'focus_recovery' | 'open_review' | 'open_run' | 'prefill_replan' | 'open_settings'
+}
+
+export interface RunDiagnosis {
+  at: number
+  state: DiagnosisState
+  cause: { code: DiagnosisCause; title: string; detail: string }
+  facts: string[]
+  suggestions: DiagnosisSuggestion[]
+  hang: { kind: 'waiting_review' | 'stalled'; sinceMs: number; thresholdMs: number } | null
+}
+
+type Step = typeof pipelineSteps.$inferSelect
+type Task = typeof genTasks.$inferSelect
+
+/** 诊断只消费投影已算出的字段，不额外读库；形态与 creationDetail 的 progress 兼容。 */
+export interface DiagnosisProgress {
+  status: string
+  review: { title?: string; stepKey?: string } | null
+  uncertainTasks: readonly unknown[]
+  recovery: { configDrift: ResumeConfigDrift[] }
+}
+
+export interface DiagnosisInput {
+  run: PipelineRun
+  steps: Step[]
+  tasks: Task[]
+  progress: DiagnosisProgress
+}
+
+const MIN = 60_000
+const HOUR = 60 * MIN
+
+/** 步骤输出/模板快照的宽松 JSON 读取：非法或非对象一律回空对象（诊断只读，不抛错）。 */
+function readJsonRecord(raw: string | null | undefined): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(raw ?? '{}')
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  } catch { return {} }
+}
+
+function envMinutes(name: string, fallback: number): number {
+  const n = Number(process.env[name])
+  return Number.isFinite(n) && n > 0 ? n * MIN : fallback
+}
+
+function envHours(name: string, fallback: number): number {
+  const n = Number(process.env[name])
+  return Number.isFinite(n) && n > 0 ? n * HOUR : fallback
+}
+
+/** 开关只影响展示，不影响任何执行闸；显式关闭时返回 null。 */
+export function diagnosisEnabled(): boolean {
+  const v = (process.env.CSTUDIO_DIAGNOSIS ?? '').trim().toLowerCase()
+  return !(v === '0' || v === 'off' || v === 'false')
+}
+
+/** 某步骤输出是否被模板声明 reject:stop 的人工闸拒绝过（成果保留下来的那种终态）。 */
+function gateRejected(run: PipelineRun, steps: Step[]): boolean {
+  const snapshot = readJsonRecord(run.templateSnapshot)
+  if (!Array.isArray(snapshot.steps)) return false
+  const stopKeys = new Set(snapshot.steps.flatMap((def) => {
+    if (!def || typeof def !== 'object') return []
+    const entry = def as { key?: unknown; gate?: { reject?: unknown } }
+    return typeof entry.key === 'string' && entry.gate?.reject === 'stop' ? [entry.key] : []
+  }))
+  if (!stopKeys.size) return false
+  return steps.some((s) => {
+    const gate = readJsonRecord(s.output)['gate']
+    return stopKeys.has(s.stepKey) && !!gate && typeof gate === 'object'
+      && (gate as { decision?: unknown }).decision === 'reject'
+  })
+}
+
+function causeOf(code: DiagnosisCause, title: string, detail: string): RunDiagnosis['cause'] {
+  return { code, title, detail }
+}
+
+/**
+ * 分类按优先级取主因；facts 可并列。无失败/挂起时返回 null，不改变既有卡片流。
+ * 阈值按读取时环境变量解析，非法/缺失回落默认；waiting_input 无论多久都不置败。
+ */
+export function diagnoseRun(input: DiagnosisInput, now = Date.now()): RunDiagnosis | null {
+  if (!diagnosisEnabled()) return null
+  const { run, steps, tasks, progress } = input
+  const lastActivity = Math.max(run.updatedAt, ...steps.map((s) => s.updatedAt), ...tasks.map((t) => t.updatedAt))
+  const idle = Math.max(0, now - lastActivity)
+  const easy = isEasyChainRun(run)
+  const waitingThreshold = envHours('CSTUDIO_HANG_WAITING_HOURS', 24 * HOUR)
+  const queuedThreshold = envMinutes('CSTUDIO_STALL_QUEUED_MINUTES', 10 * MIN)
+  const runningThreshold = envMinutes('CSTUDIO_STALL_RUNNING_MINUTES', 120 * MIN)
+  const days = (ms: number) => (ms >= 2 * 24 * HOUR ? `${Math.floor(ms / (24 * HOUR))} 天` : `${Math.max(1, Math.round(ms / HOUR))} 小时`)
+  const resumeSuggestion = (): DiagnosisSuggestion => easy
+    ? { id: 'resume', label: '按原方案恢复制作', detail: '复用已成功产物，在原运行内继续', action: 'focus_recovery' }
+    : { id: 'open_run', label: '查看制作详情', detail: '在运行详情中处理失败步骤或重新发起', action: 'open_run' }
+  const openRun = (detail?: string): DiagnosisSuggestion =>
+    ({ id: 'open_run', label: '查看制作详情', ...(detail ? { detail } : {}), action: 'open_run' })
+  const base = { at: now, facts: [] as string[], hang: null as RunDiagnosis['hang'] }
+
+  // 1 人工审阅闸等待：等的是用户决策，不是失败
+  if (run.status === 'waiting_input') {
+    const hang = idle > waitingThreshold ? { kind: 'waiting_review' as const, sinceMs: idle, thresholdMs: waitingThreshold } : null
+    const title = progress.review?.title ?? '审阅'
+    const facts = [`当前停留在「${title}」审阅闸`]
+    if (hang) facts.push(`等待人工审阅已 ${days(idle)}`)
+    return { ...base, state: 'waiting', hang,
+      cause: causeOf('waiting_review', '等待人工审阅', '本阶段产物已生成，需要你核对后决定继续或重做。'),
+      facts, suggestions: [{ id: 'open_review', label: '去审阅', action: 'open_review' }] }
+  }
+
+  // 2 排队/运行停滞：只报，不代替引擎处置
+  if (run.status === 'queued' || run.status === 'running') {
+    const threshold = run.status === 'queued' ? queuedThreshold : runningThreshold
+    if (idle > threshold) {
+      return { ...base, state: 'stalled', facts: [`超过 ${Math.round(threshold / MIN)} 分钟没有新的进展`],
+        hang: { kind: 'stalled', sinceMs: idle, thresholdMs: threshold },
+        cause: causeOf('stalled', '长时间无进展', run.status === 'queued'
+          ? '任务仍在排队，尚未开始执行；可到运行详情查看队列与日志。'
+          : '运行尚未落定，可到运行详情查看当前步骤与日志。'),
+        suggestions: [openRun('查看当前步骤、任务与日志')] }
+    }
+    return null
+  }
+
+  const settledBad = ['failed', 'cancelled'].includes(progress.status)
+  if (!settledBad) return null
+
+  // 3 easy 完成但未过交付检查
+  if (run.status === 'completed' && easy) {
+    return { ...base, state: 'failed', facts: ['运行已完成，但未通过基础交付检查'],
+      cause: causeOf('delivery_missing', '完成但未通过交付检查', '基础交付检查未通过，成片或审阅结果尚不可用；已产出的中间成果仍保留。'),
+      suggestions: [openRun('核对成片与交付检查结果'), { id: 'rework', label: '局部返修', detail: '重做未通过的镜头或字幕', action: 'open_run' }] }
+  }
+
+  // 4 已取消
+  if (run.status === 'cancelled') {
+    return { ...base, state: 'cancelled', facts: ['制作已取消，在途请求可能仍已计费'],
+      cause: causeOf('cancelled', '制作已取消', '取消只停止后续提交；已提交的请求仍可能产生费用。'),
+      suggestions: [resumeSuggestion()] }
+  }
+
+  // 5 人工驳回且模板声明 reject:stop：整步重投不安全，建议返修/重新规划
+  if (gateRejected(run, steps)) {
+    const replan: DiagnosisSuggestion = { id: 'replan', label: '按建议重新规划', detail: '复制需求重新规划，方案确认后才开始制作', action: 'prefill_replan' }
+    return { ...base, state: 'failed', facts: ['人工审阅未接受本阶段产物，成果已保留'],
+      cause: causeOf('gate_rejected', '人工未接受本阶段产物', '本阶段被审阅驳回；直接整步重跑可能重复计费，建议只返修有问题的部分或重新规划。'),
+      suggestions: [{ id: 'rework', label: '局部返修', detail: '只重做有问题的镜头或字幕', action: 'open_run' }, replan] }
+  }
+
+  // 6 已批准配置漂移
+  const drift = progress.recovery.configDrift ?? []
+  if (drift.length) {
+    const unavailable = drift.some((d) => d.to === null)
+    return { ...base, state: 'failed',
+      facts: [`${drift.length} 项已批准配置不可用或已变化`, ...(unavailable ? ['批准使用的实例已不可用'] : [])],
+      cause: causeOf('config_drift', '已批准配置已变化', '批准时的实例或型号已不可用，恢复前需重新确认；同型号也可能发生价格或音色变化。'),
+      suggestions: [
+        { id: 'accept_config_drift', label: '接受配置变化并恢复', detail: '按当前配置重钉后原地继续，可能改变模型或费用', action: 'focus_recovery' },
+        { id: 'settings', label: '检查实例与凭据', action: 'open_settings' },
+      ] }
+  }
+
+  // 7 受理/完成状态不明，可能已计费
+  const uncertain = progress.uncertainTasks ?? []
+  if (uncertain.length) {
+    return { ...base, state: 'failed', facts: [`${uncertain.length} 个请求的受理状态不明确，是否已计费尚不确定`],
+      cause: causeOf('ambiguous_submission', '提交结果待核实', '有请求未拿到确定结果；为避免重复计费，需先在供应商侧核实失败再授权重投。'),
+      suggestions: [{ id: 'verify_then_resume', label: '核实后恢复', detail: '在下方逐项勾选已核实失败的任务后恢复', action: 'focus_recovery' }] }
+  }
+
+  // 8 明确的失败任务或失败步骤
+  const failedTasks = tasks.filter((t) => t.status === 'failed')
+  const failedSteps = steps.filter((s) => s.status === 'failed')
+  if (failedTasks.length || failedSteps.length) {
+    return { ...base, state: 'failed',
+      facts: [...(failedTasks.length ? [`${failedTasks.length} 个生成任务失败`] : []), ...(failedSteps.length ? [`${failedSteps.length} 个步骤失败`] : [])],
+      cause: causeOf('provider_failed', '制作未完成', '部分任务或步骤失败；已成功的产物会复用，恢复不会重复生成。'),
+      // 非 easy 的恢复建议本身就落在运行详情，与错误详情同属一条入口，不再并列两条同 id 建议。
+      suggestions: easy ? [resumeSuggestion(), openRun('查看失败任务的错误详情')] : [openRun('查看失败任务的错误详情')] }
+  }
+
+  // 9 其余失败
+  return { ...base, state: 'failed', facts: [progress.review ? '仍有阶段待处理' : '运行未完成'],
+    cause: causeOf('unknown', '制作未完成', '暂未定位到具体原因；可到运行详情查看步骤与日志。'),
+    suggestions: [openRun()] }
+}

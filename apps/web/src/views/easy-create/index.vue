@@ -24,6 +24,7 @@ import type {
 } from '../../lib/types'
 import { useEasyCreate } from './use-creation-chat'
 import { useReverseReuse } from './use-reverse-reuse'
+import { takeIdeaPrefill } from './idea-prefill'
 
 const s = useEasyCreate()
 const router = useRouter()
@@ -249,7 +250,8 @@ const STEPS = ['一句话', '方案', '确认', '成片']
 
 onMounted(() => {
   s.enterHome()
-  idea.value = s.first.state.ticket?.content ?? ''
+  // 诊断/升级建议带来的一次性预填优先于既有草稿文字；取即清除，避免刷新后重复出现
+  idea.value = takeIdeaPrefill() || (s.first.state.ticket?.content ?? '')
   void nextTick(grow)
   void s.loadSessions()
   void loadTopicChips()

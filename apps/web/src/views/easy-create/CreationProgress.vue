@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
 import { runStatus, stepStatus } from '../../lib/format'
 import { configDriftText } from '../../lib/confirm'
+import { setIdeaPrefill } from './idea-prefill'
+import type { DiagnosisSuggestion } from '../../lib/types'
 import type { useEasyCreate } from './use-creation-chat'
 
 const props = defineProps<{ s: ReturnType<typeof useEasyCreate> }>()
 
+const router = useRouter()
 const detail = computed(() => props.s.state.detail)
 const prog = computed(() => detail.value?.progress ?? null)
+const diag = computed(() => prog.value?.diagnosis ?? null)
 const stages = computed(() => prog.value?.stages ?? [])
 const total = computed(
   () => stages.value.filter((s) => s.applicable === true).length,
@@ -30,6 +35,13 @@ const settledBad = computed(
 // 挂起在人工闸：等的是用户决策（上方审阅面板），不是失败也不是「默默运行中」
 const waiting = computed(() => prog.value?.status === 'waiting_input')
 const recovery = computed(() => prog.value?.recovery)
+// 续跑入口归属：只有 easy 会话支持就地恢复；route/专业模板续跑在运行详情，不在会话内暴露会 409 的按钮。
+// 字段缺失即按「不属于会话链」保守拒绝，不回落成会话续跑。
+const sessionResumable = computed(
+  () =>
+    !!recovery.value?.resumable &&
+    recovery.value.resumeVia === 'creation_session',
+)
 const acceptUnpriced = ref(false)
 const acceptConfigDrift = ref(false)
 const configDrift = computed(() => recovery.value?.configDrift ?? [])
@@ -106,6 +118,47 @@ async function onRetry(): Promise<void> {
       acceptConfigDrift.value,
     )
 }
+
+const verifyEl = ref<HTMLElement | null>(null)
+
+/** 重新规划：新建一次创作（原会话不动），把原需求与失败要点写进首页一次性预填 */
+function prefillReplan(): void {
+  const d = detail.value
+  const original =
+    (d?.messages ?? []).find((m) => m.role === 'user')?.content?.trim() ||
+    (d?.session.project?.brief ?? '').trim()
+  const diagnosis = diag.value
+  const lines = [original]
+  if (diagnosis)
+    lines.push(
+      `上次制作未完成：${diagnosis.cause.title}。${diagnosis.facts.join('；')}`,
+    )
+  setIdeaPrefill(lines.filter(Boolean).join('\n\n'))
+  void router.push('/create')
+}
+
+/** 建议只做导航/聚焦，不在此发起任何写请求 */
+function onSuggestion(sg: DiagnosisSuggestion): void {
+  switch (sg.action) {
+    case 'open_review':
+      document
+        .querySelector('[aria-label="等待审阅"]')
+        ?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      break
+    case 'focus_recovery':
+      verifyEl.value?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      break
+    case 'open_run':
+      if (prog.value?.runId) void router.push(`/runs/${prog.value.runId}`)
+      break
+    case 'open_settings':
+      void router.push('/settings')
+      break
+    case 'prefill_replan':
+      prefillReplan()
+      break
+  }
+}
 </script>
 
 <template>
@@ -134,6 +187,42 @@ async function onRetry(): Promise<void> {
       </li>
     </ol>
 
+    <!-- 读派生诊断：原因 + 事实 + 建议；建议只导航/聚焦，不在此启动任何制作 -->
+    <section
+      v-if="diag"
+      class="diag"
+      :class="`diag-${diag.state}`"
+      aria-label="自愈诊断"
+    >
+      <header class="diag-h">
+        <Icon :name="diag.state === 'waiting' ? 'info' : 'alert'" :size="14" />
+        <b>{{ diag.cause.title }}</b>
+      </header>
+      <p class="diag-d">{{ diag.cause.detail }}</p>
+      <ul v-if="diag.facts.length" class="diag-f">
+        <li v-for="f in diag.facts" :key="f">{{ f }}</li>
+      </ul>
+      <div v-if="diag.suggestions.length" class="diag-actions">
+        <button
+          v-for="sg in diag.suggestions"
+          :key="sg.id"
+          class="btn sm"
+          :class="
+            ['resume', 'accept_config_drift', 'verify_then_resume'].includes(
+              sg.id,
+            )
+              ? 'primary'
+              : 'ghost'
+          "
+          type="button"
+          :title="sg.detail"
+          @click="onSuggestion(sg)"
+        >
+          {{ sg.label }}
+        </button>
+      </div>
+    </section>
+
     <div v-if="prog.issue" class="runerr" role="alert">
       <Icon name="alert" :size="13" /> {{ prog.issue.summary }}
     </div>
@@ -144,7 +233,11 @@ async function onRetry(): Promise<void> {
       </p>
     </details>
 
-    <div v-if="settledBad && recovery?.resumable" class="verify">
+    <div
+      v-if="settledBad && sessionResumable && recovery"
+      ref="verifyEl"
+      class="verify"
+    >
       <p class="vt">
         恢复将复用成功产物；{{ recovery.queryTaskCount }}
         个有编号的未完成任务默认恢复查询。后续制作及核实后重新提交可能产生费用，不承诺预算硬封顶。
@@ -222,7 +315,7 @@ async function onRetry(): Promise<void> {
         <Icon name="stop" :size="13" /> 取消制作
       </button>
       <button
-        v-else-if="recovery?.resumable"
+        v-else-if="sessionResumable"
         class="btn primary sm"
         type="button"
         :disabled="s.state.busyAction || !canRetry"
@@ -284,6 +377,57 @@ async function onRetry(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
+}
+.diag {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  border-radius: 9px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.diag-failed,
+.diag-cancelled {
+  border-color: rgb(248 113 113 / 28%);
+  background: var(--bad-weak);
+}
+.diag-waiting,
+.diag-stalled {
+  border-color: rgb(245 158 11 / 30%);
+  background: var(--warn-weak);
+}
+.diag-h {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--text);
+}
+.diag-failed .diag-h .ic,
+.diag-cancelled .diag-h .ic {
+  color: var(--bad);
+}
+.diag-waiting .diag-h .ic,
+.diag-stalled .diag-h .ic {
+  color: var(--warn);
+}
+.diag-d {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.7;
+}
+.diag-f {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.diag-actions {
+  display: flex;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .runerr {
