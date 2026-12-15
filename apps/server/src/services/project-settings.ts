@@ -7,7 +7,7 @@
  * （Tier A 纪律：不取消校验，只在写入前挡），并**保持既有 run-params RULES 白名单同源**。
  *
  * 边界（保守治理，遵「不猜测」）：
- * - 仅治理 **明确会引发运行时错** 的字段（对齐 run-params 已登记的 4 组白名单，另含顶层失败自愈布尔开关）。
+ * - 仅治理 **明确会引发运行时错** 的字段（对齐 run-params 已登记的 4 组白名单，另含 settings 顶层内部开关：失败自愈、规划记忆注入）。
  * - **未登记字段一律放行**（如 `video.fps` / `video.duration_per_shot` / `video.subtitle_style` /
  *   `video.aspect_ratio`，`image.size` 走适配器兜底）——避免破坏既有项目。
  * - 兼容 ffmpeg-merge 的 WxH 语义（`video.resolution` 允许 `480p` **或** `1080x1920` 两种格式），
@@ -105,9 +105,44 @@ const GROUPS = Object.keys(VALIDATORS) as Array<keyof typeof VALIDATORS>
 /** 项目级失败自愈开关键；与 run-autoheal.ts / web auto-heal.ts 的 AUTO_HEAL_SETTING_KEY 同值（探针跨包对账） */
 export const AUTO_HEAL_SETTING_KEY = '_auto_heal'
 
+/**
+ * 规划期项目记忆注入开关；缺省（未出现 / null）即开启，显式 false 关闭。
+ * 与 AUTO_HEAL_SETTING_KEY 一样属于 settings 顶层内部键，键名只在本文件声明。
+ */
+export const MEMORY_CONTEXT_SETTING_KEY = '_memory_context'
+
+/**
+ * 界面拥有写权的 settings 内部键登记表。
+ * `PATCH /projects/:id` 是整段替换语义：调用方带着**过期缓存**回写时，自己没读过的内部键会被静默冲掉
+ * （自愈开关被列表行缓存抹掉就是这一形）。登记表把这些键的合并口径收在一个函数里，
+ * 新增内部键只加一行，不再各写入口自行读-合并-写。
+ */
+export const SETTINGS_UI_KEYS: readonly string[] = [AUTO_HEAL_SETTING_KEY, MEMORY_CONTEXT_SETTING_KEY]
+
 /** 顶层内部开关白名单：与分组字段共用 validateProjectSettings 闸门，不再有「未登记键放行」的缝隙 */
 const TOP_LEVEL_VALIDATORS: Record<string, FieldValidator> = {
   [AUTO_HEAL_SETTING_KEY]: boolField('settings._auto_heal'),
+  [MEMORY_CONTEXT_SETTING_KEY]: boolField('settings._memory_context'),
+}
+
+/**
+ * 内部键合并（POST/PATCH 共用）：
+ * - 登记表内的键在新值里**未出现** → 保留旧值（陈旧缓存回写不再冲掉开关）
+ * - 显式传 `null` → 清除该键（「关掉开关」是显式动作，不靠漏传来表达）
+ * - 其余取值 → 以新值为准
+ * - 非内部键完全按新值走（局部更新语义不变）；归属戳 `_caller` 由路由层单独处理：服务端盖章键，客户端漏传=保留旧戳、改写或清除均无效
+ */
+export function mergeUiOwnedSettings(oldRaw: unknown, incoming: Record<string, unknown>): Record<string, unknown> {
+  const next = { ...incoming }
+  const oldObj = oldRaw && typeof oldRaw === 'object' && !Array.isArray(oldRaw) ? (oldRaw as Record<string, unknown>) : {}
+  for (const key of SETTINGS_UI_KEYS) {
+    if (!(key in next)) {
+      if (key in oldObj) next[key] = oldObj[key]
+      continue
+    }
+    if (next[key] === null) delete next[key]
+  }
+  return next
 }
 
 /**

@@ -233,6 +233,62 @@ async function main(): Promise<void> {
       const okHealPatch = await jpatch(`/api/v1/projects/${okPid}`, { settings: { _auto_heal: true } })
       const patchedHealSettings = typeof okHealPatch.body?.project?.settings === 'string' ? JSON.parse(okHealPatch.body.project.settings) : okHealPatch.body?.project?.settings
       check(okHealPatch.status === 200 && patchedHealSettings?._auto_heal === true, 'PATCH /projects/:id `_auto_heal` 布尔值 → 200 且落库')
+
+      // ---- 内部键并集闸：整段替换语义下，登记表内的键不因调用方回写而静默丢失 ----
+      const readSettings = async (): Promise<Record<string, unknown>> => {
+        const res = await jget(`/api/v1/projects/${okPid}`)
+        const raw = res.body?.project?.settings ?? res.body?.settings
+        return typeof raw === 'string' ? (JSON.parse(raw) as Record<string, unknown>) : ((raw ?? {}) as Record<string, unknown>)
+      }
+      // 陈旧缓存回写：新值只带分组字段、完全没出现内部键 → 旧开关必须留着（整段替换会把它冲掉）
+      const staleWrite = await jpatch(`/api/v1/projects/${okPid}`, { settings: { video: { resolution: '720p' } } })
+      const afterStale = await readSettings()
+      check(staleWrite.status === 200 && afterStale['_auto_heal'] === true, 'PATCH 未出现 `_auto_heal` → 保留旧值（不被陈旧回写冲掉）')
+      // 显式 null = 清除：关掉开关必须是显式动作，不能靠漏传表达
+      const clearHeal = await jpatch(`/api/v1/projects/${okPid}`, { settings: { _auto_heal: null } })
+      const afterClear = await readSettings()
+      check(clearHeal.status === 200 && !('_auto_heal' in afterClear), 'PATCH `_auto_heal: null` → 200 且清除该键（显式关闭可达）')
+      // 规划记忆注入开关同规则（登记表里每个键都走同一个合并出口）
+      const memOff = await jpatch(`/api/v1/projects/${okPid}`, { settings: { _memory_context: false } })
+      const memOffSettings = typeof memOff.body?.project?.settings === 'string' ? JSON.parse(memOff.body.project.settings) : memOff.body?.project?.settings
+      check(memOff.status === 200 && memOffSettings?._memory_context === false, 'PATCH `_memory_context: false` → 200 且落库')
+      const memKept = await jpatch(`/api/v1/projects/${okPid}`, { settings: { audio: { speed: 1.2 } } })
+      check(memKept.status === 200 && (await readSettings())['_memory_context'] === false, 'PATCH 未出现 `_memory_context` → 保留 false（与 `_auto_heal` 同口径）')
+      const memBad = await jpatch(`/api/v1/projects/${okPid}`, { settings: { _memory_context: 'on' } })
+      check(memBad.status === 400 && memBad.body?.error?.code === 'bad_settings', 'PATCH `_memory_context` 非布尔 → 400 bad_settings')
+      // 正控制：合并只覆盖登记表，其它键仍是整段替换（否则「保留」会被误读成全量深合并）
+      const withMarker = await jpatch(`/api/v1/projects/${okPid}`, { settings: { probe_marker_key: 1, _memory_context: true } })
+      check(withMarker.status === 200 && (await readSettings())['probe_marker_key'] === 1, '非登记键按新值写入')
+      const dropMarker = await jpatch(`/api/v1/projects/${okPid}`, { settings: { _memory_context: true } })
+      const afterDrop = await readSettings()
+      check(dropMarker.status === 200 && !('probe_marker_key' in afterDrop) && afterDrop['_memory_context'] === true, '非登记键未出现即被替换掉，登记键保留（并集范围=登记表）')
+      // 登记表与校验白名单同源：新增内部键若没进校验白名单，这里当场判红
+      const { SETTINGS_UI_KEYS } = await import('../src/services/project-settings')
+      const unvalidated = SETTINGS_UI_KEYS.filter((key) => validateProjectSettings({ [key]: 'not-a-boolean' }).length === 0)
+      check(SETTINGS_UI_KEYS.length > 0 && unvalidated.length === 0, `登记的内部键都过顶层布尔闸门（越界键：${unvalidated.join('、') || '无'}）`)
+      // 归属戳 `_caller` 是服务端盖章键（不在登记表内）：整段替换既不能把它冲掉，也不能被客户端改写或凭空盖上
+      const { app: stampApp } = await import('../src/app')
+      const readProjSettings = async (pid: unknown): Promise<Record<string, unknown>> => {
+        const res = await jget(`/api/v1/projects/${pid}`)
+        const raw = res.body?.project?.settings ?? res.body?.settings
+        return typeof raw === 'string' ? (JSON.parse(raw) as Record<string, unknown>) : ((raw ?? {}) as Record<string, unknown>)
+      }
+      const createStamp = await stampApp.request('/api/v1/projects', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'X-Caller-Id': 'acs:probe-m35' },
+        body: JSON.stringify({ name: 'M35-caller-stamp', genre: 'other', template_key: 'quick-video' }),
+      })
+      const createdStamp = (await createStamp.json().catch(() => null)) as { project?: { id?: number } } | null
+      const stampPid = createdStamp?.project?.id
+      check(createStamp.status < 400 && (await readProjSettings(stampPid))['_caller'] === 'acs:probe-m35', '创建声明 X-Caller-Id → 归属戳落进 settings（正控制）')
+      await jpatch(`/api/v1/projects/${stampPid}`, { settings: { video: { resolution: '720p' } } })
+      check((await readProjSettings(stampPid))['_caller'] === 'acs:probe-m35', 'PATCH 未出现 `_caller` → 保留创建期归属戳（编辑设置不让删除护栏退化为未标记）')
+      await jpatch(`/api/v1/projects/${stampPid}`, { settings: { _caller: 'acs:intruder' } })
+      check((await readProjSettings(stampPid))['_caller'] === 'acs:probe-m35', 'PATCH 伪造 `_caller` → 仍按旧戳（归属不可自助改写）')
+      await jpatch(`/api/v1/projects/${stampPid}`, { settings: { _caller: null } })
+      check((await readProjSettings(stampPid))['_caller'] === 'acs:probe-m35', 'PATCH `_caller: null` → 归属戳不被清除（与登记键的显式清除语义刻意不同）')
+      const noStampPatch = await jpatch(`/api/v1/projects/${okPid}`, { settings: { _caller: 'acs:intruder' } })
+      check(noStampPatch.status === 200 && !('_caller' in (await readProjSettings(okPid))), '原本无戳的项目不接受客户端凭空盖章')
     },
 
     // ================= G7：自然语言→模板推荐（离线环境走 keyword 分支；不断言 embedding） =================

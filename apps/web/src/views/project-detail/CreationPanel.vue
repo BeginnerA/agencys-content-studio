@@ -130,7 +130,8 @@ function saveAutoHeal() {
   void persistSettings(
     (settings) => {
       if (autoHealMode.value === 'on') settings[AUTO_HEAL_SETTING_KEY] = true
-      else delete settings[AUTO_HEAL_SETTING_KEY]
+      // 关掉开关是显式动作：服务端对内部键按「未出现=保留旧值」合并，漏传不会再被当成关闭
+      else settings[AUTO_HEAL_SETTING_KEY] = null
     },
     autoHealErr,
     autoHealNotice,

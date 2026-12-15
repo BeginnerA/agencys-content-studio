@@ -32,7 +32,7 @@ import { loadTemplate } from '../pipeline/loader'
 import { ContinuityError } from '../services/continuity/contract'
 import { assertContinuityPurgeAllowed } from '../services/continuity/lifecycle'
 import { clearLayeringRowsForProject, clearQualityRowsForRuns } from '../services/entity-references'
-import { validateProjectSettings } from '../services/project-settings'
+import { mergeUiOwnedSettings, validateProjectSettings } from '../services/project-settings'
 import { budgetGuard } from '../services/budget'
 import { CALLER_HEADER, CALLER_KEY, deletionOwnershipOk, foreignPurgeMessage, parseCallerStamp, readCallerId } from '../services/run-delete'
 import { resolveNextSteps } from '../services/next-steps'
@@ -117,7 +117,7 @@ projectsRoutes.post('/projects', h(async (c) => {
   const settings = (() => {
     // 归属戳：声明了 X-Caller-Id 的创建请求把标识写进 settings 内部键 `_caller`（JSON 列内键，非 schema 字段），
     // purge 护栏据此认定「本次调用方自建」；未声明 → 不写（项目按归属不明受护栏保护）
-    const obj = body['settings'] && typeof body['settings'] === 'object' ? { ...body['settings'] } : {}
+    const obj = mergeUiOwnedSettings(undefined, body['settings'] && typeof body['settings'] === 'object' ? (body['settings'] as Record<string, unknown>) : {})
     const cid = readCallerId(c.req.header(CALLER_HEADER))
     if (cid) obj[CALLER_KEY] = cid
     return JSON.stringify(obj)
@@ -205,13 +205,18 @@ projectsRoutes.patch('/projects/:id', h(async (c) => {
     // settings 写时闸门（与 POST 同口径，已登记字段白名单 + 未登记字段放行）
     const errs = validateProjectSettings(body['settings'])
     if (errs.length > 0) throw new HttpError(400, 'bad_settings', errs.join('；'))
-    // 整段替换会冲掉创建期盖入的归属戳（调用方未必回传）：旧行有戳而新值无戳时保留旧戳，
-    // 否则编辑一次项目设置就让删除归属护栏对该项目永久退化为「未标记」；新值自带合法戳则以新值为准。
+    // 归属戳 `_caller` 是服务端盖章键，客户端只被允许原样回传（读项目 → 改其它设置 → 写回的往返）：
+    // 漏传或显式清除都回落旧戳（编辑一次设置不该让删除护栏对该项目退化为「未标记」），
+    // 与旧戳不同的取值一律按旧戳处理（伪造戳就能自助放行 purge）。原本无戳的项目不接受客户端凭空盖章。
     const [current] = await db.select({ settings: projects.settings }).from(projects).where(and(eq(projects.id, id), isNull(projects.deletedAt)))
     const oldCaller = parseCallerStamp(current?.settings)
-    const next = { ...(body['settings'] as Record<string, unknown>) }
+    // 内部开关按登记表合并（未出现=保留旧值、显式 null=清除），避免带过期缓存的回写把界面另一处刚设好的开关静默冲掉
+    const next = mergeUiOwnedSettings(parseJsonColumn(current?.settings, {}), body['settings'] as Record<string, unknown>)
     const newCaller = readCallerId(typeof next[CALLER_KEY] === 'string' ? (next[CALLER_KEY] as string) : null)
-    if (oldCaller && !newCaller) next[CALLER_KEY] = oldCaller
+    if (newCaller !== oldCaller) {
+      if (oldCaller) next[CALLER_KEY] = oldCaller
+      else delete next[CALLER_KEY]
+    }
     patch['settings'] = JSON.stringify(next)
   }
   if (body['tags'] !== undefined && Array.isArray(body['tags'])) patch['tags'] = JSON.stringify(body['tags'])
