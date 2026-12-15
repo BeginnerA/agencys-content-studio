@@ -21,6 +21,7 @@ import {
 import { probeMediaDuration, resolveFfmpeg, resolveFfprobe } from '../../ffmpeg'
 import { scheduleImageCheck } from '../../image-check'
 import { saveGeneratedMedia } from '../../net'
+import { reconcileVideoTiers, tierAdjustmentNote, type VideoTierReconcile } from '../../video-tier'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sha256Hex, writeTextAsset } from '../../storage'
 import { labelGeneratedFile } from '../../compliance-label'
 import { combineStyleSnippets, resolveProjectStyleSnippets } from '../../style-preset'
@@ -72,6 +73,8 @@ export async function executeOnce(
   let width: number | undefined
   let height: number | undefined
   let thirdPartyTaskId: string | null = null
+  /** 视频节点的实发档位（图片/编辑节点恒 null → 登记回落声明值） */
+  let tier: VideoTierReconcile | null = null
 
   if (spec.edit) {
     // 编辑通道：source → baseImage；mask（inpaint/erase）；adapter.edit（能力声明制）
@@ -187,6 +190,13 @@ export async function executeOnce(
       lastFrameUrl: lastFrameUri,
       ...(!firstFrameUri && refUris.length > 0 ? { extra: { referenceImageUrls: refUris } } : {}),
     })
+    // 档位对账（与流水线 ai_video 同源一套规则）：适配器构造请求体本就会按背书/族级档位静默归一，
+    // 先算出实发值再下发，资产溯源与用量秒数记的就是供应商真正收到的那一档。
+    tier = reconcileVideoTiers(adapter.provider, request.model, { duration: request.duration, resolution: request.resolution })
+    for (const adj of tier.adjustments) log.info(`canvas task ${taskId} 视频档位归一：${tierAdjustmentNote(adj)}`)
+    if (tier.diagnostic) log.warn(`canvas task ${taskId} ${tier.diagnostic}`)
+    request.duration = tier.duration
+    request.resolution = tier.resolution
     const gen = await adapter.generate(request)
     let videoUrl: string | null = gen.kind === 'url' ? gen.url : null
     if (gen.kind === 'poll') {
@@ -210,6 +220,8 @@ export async function executeOnce(
   if (await taskCancelled(taskId)) return
   if (!source) throw new Error('生成结果为空')
 
+  // 实发时长：视频轨按下发档登记（供应商会静默归一），图片/编辑轨回落声明值
+  const billedDuration = tier?.duration ?? spec.duration ?? null
   const asset = await saveGeneratedMedia({
     projectId: canvas.projectId,
     taskId,
@@ -224,13 +236,14 @@ export async function executeOnce(
       model: usedModel,
       taskId: thirdPartyTaskId,
       size: spec.size ?? null,
-      duration: spec.duration ?? null,
+      duration: billedDuration,
+      ...(tier && tier.adjustments.length ? { tierAdjustments: tier.adjustments } : {}),
       edit: spec.edit ? { mode: spec.edit.mode, maskAssetId: spec.edit.maskAssetId ?? null } : null,
     },
     source,
     width,
     height,
-    duration: spec.duration,
+    duration: billedDuration ?? undefined,
   })
   scheduleImageCheck(asset)
   await db
@@ -252,7 +265,7 @@ export async function executeOnce(
       provider: providerKey,
       model: usedModel,
     })
-  } else if (typeof spec.duration === 'number' && spec.duration > 0) {
+  } else if (typeof billedDuration === 'number' && billedDuration > 0) {
     await recordUsage({
       projectId: canvas.projectId,
       runId: null,
@@ -260,7 +273,7 @@ export async function executeOnce(
       assetId: asset.id,
       kind: 'video',
       unit: 'second',
-      quantity: spec.duration,
+      quantity: billedDuration,
       provider: providerKey,
       model: usedModel,
     })

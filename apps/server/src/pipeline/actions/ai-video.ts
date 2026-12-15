@@ -21,6 +21,8 @@ import { RunCancelledError } from '../types'
 import { runCancelled } from '../cancel'
 import { mediaFailure } from '../../services/provider-error'
 import { pinOf } from '../../services/endpoint-pin'
+import { reconcileVideoTiers, tierAdjustmentNote } from '../../services/video-tier'
+import type { VideoParamAdjustment } from '../../adapters/video-capabilities'
 import type { AiVideoApprovedPolicy, AiVideoPolicy, NativeAudioOptions, VideoShotSpec as ShotSpec } from './ai-video/types'
 
 export type { AiVideoApprovedPolicy, AiVideoPolicy, NativeAudioOptions, VideoShotSpec } from './ai-video/types'
@@ -304,6 +306,10 @@ interface VideoSourceResult {
   provider: string
   model: string | null
   thirdPartyTaskId: string | null
+  /** 实发档位（供应商实际收到的时长/分辨率）与归一台账：登记面按此记账，不按请求档 */
+  sentDuration: number | undefined
+  sentResolution: string | undefined
+  tierAdjustments: VideoParamAdjustment[]
 }
 
 /**
@@ -363,6 +369,17 @@ async function acquireVideoSource(
     ...(native ? { extra: { ...native, referenceImageUrls: [], referenceVideoUrls: [], referenceAudioUrls: [] } }
       : setRefUris.length > 0 ? { extra: { referenceImageUrls: setRefUris } } : {}),
   })
+  // 档位对账：适配器构造请求体时本就按背书档静默归一，这里先算同一份实发值再下发，
+  // 使供应商收到的与账上登记（资产溯源 / 用量秒数）是同一个数，并把每次改写留成台账。
+  const tier = reconcileVideoTiers(adapter.provider, request.model, {
+    duration: request.duration,
+    resolution: request.resolution,
+  })
+  for (const adj of tier.adjustments) ctx.log(`shot ${shotId} 档位归一：${tierAdjustmentNote(adj)}`)
+  // 本地轨不夹取（产出全凭运行时裁定）：越界只响亮上报，不改用户要的值
+  if (tier.diagnostic) ctx.log(`shot ${shotId} ${tier.diagnostic}`)
+  request.duration = tier.duration
+  request.resolution = tier.resolution
   // 续跑复用已受理第三方任务：存在 task_id → 只查询不重复提交。
   const gen = task.taskId ? { kind: 'poll' as const, taskId: task.taskId } : await adapter.generate(request)
   let videoUrl: string | null = gen.kind === 'url' ? gen.url : null
@@ -384,7 +401,15 @@ async function acquireVideoSource(
         ? ({ kind: 'url', url: videoUrl } as const)
         : null
   if (!source) throw new Error('第三方返回成功但缺少视频产物（url/base64）')
-  return { source, provider: adapter.provider, model: request.model ?? null, thirdPartyTaskId }
+  return {
+    source,
+    provider: adapter.provider,
+    model: request.model ?? null,
+    thirdPartyTaskId,
+    sentDuration: tier.duration,
+    sentResolution: tier.resolution,
+    tierAdjustments: tier.adjustments,
+  }
 }
 
 /** 单任务执行：提交第三方 → 轮询 → 下载落盘；attempts 续增，达上限后不再重试 */
@@ -442,12 +467,13 @@ async function runOneTask(
           provider: result.provider,
           model: result.model,
           taskId: result.thirdPartyTaskId,
-          duration: parsed.duration ?? null,
-          resolution: parsed.resolution ?? null,
+          duration: result.sentDuration ?? null,
+          resolution: result.sentResolution ?? null,
+          ...(result.tierAdjustments.length ? { tierAdjustments: result.tierAdjustments } : {}),
           ...(native ? { dialogueHash: cfg.approved!.dialogueHashForShot(shotId), audioOptions: native } : {}),
         },
         source,
-        duration: parsed.duration ?? undefined,
+        duration: result.sentDuration ?? undefined,
       })
       await db.update(genTasks).set({ resultAssetId: asset.id, ...(native ? {} : { status: 'succeeded', completedAt: nowMs() }), updatedAt: nowMs() }).where(eq(genTasks.id, task.id))
       task.resultAssetId = asset.id
@@ -455,8 +481,8 @@ async function runOneTask(
         task.status = 'succeeded'
         emitStudioEvent({ type: 'task.updated', runId: ctx.run.id, taskId: task.id, status: 'succeeded' })
       }
-      // 用量记录：视频按请求时长（秒）计；duration 缺省不记录
-      const secs = typeof parsed.duration === 'number' && parsed.duration > 0 ? parsed.duration : null
+      // 用量记录：视频按实发时长（秒）计——供应商按下发档计费，请求档会被静默归一；duration 缺省不记录
+      const secs = typeof result.sentDuration === 'number' && result.sentDuration > 0 ? result.sentDuration : null
       if (secs)
         await recordUsage({
           projectId: ctx.run.projectId,
