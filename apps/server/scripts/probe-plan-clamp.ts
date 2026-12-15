@@ -38,8 +38,8 @@ function check(cond: boolean, msg: string): void {
 
 async function main(): Promise<void> {
   const { clampPlanToCaps } = await import('../src/services/creation-chat/clamp')
-  const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
-  const { planningFailureMessage, rejectUnsatisfiablePlan } = await import('../src/services/creation-chat/planning')
+  const { creationPlanSchema, PLAN_SHOT_DURATION_MAX } = await import('../src/services/creation-chat/contract')
+  const { planningFailureMessage, rejectUnsatisfiablePlan, buildCapsConstraintMessage } = await import('../src/services/creation-chat/planning')
   const { CreationError } = await import('../src/services/creation-chat/contract')
   type VideoModelCaps = import('../src/adapters/video-capabilities').VideoModelCaps
 
@@ -173,6 +173,51 @@ async function main(): Promise<void> {
   const crowdedLong = clampPlanToCaps(narrationPlan([15, 15, 15, 15, 15, 15, 15, 15, 15, 15], 30) as never, crowdedCaps, true)
   const crowdedMsg = crowdedLong.report.unsatisfiable?.message ?? ''
   check(crowdedLong.report.unsatisfiable?.kind === 'too_long' && crowdedMsg.includes('即使都缩到最短档 10 秒也有 100 秒') && crowdedMsg.includes('减到至多 9 个') && crowdedMsg.includes('支持更短单镜档位') && !crowdedMsg.includes('缩短单镜时长'), `too_long 不可达分支不给出自相矛盾的缩镜长建议（${crowdedMsg.slice(0, 100)}…）`)
+
+  // ---- 空可用档位：任何总时长形态都必须响亮拒绝，不得把无档位当成 0 秒档或成功态 ----
+  const badTokens = ['0–0', '最短档 0 秒', '缩到最短档 0 秒', '可降到 0 秒', '缩短单镜时长']
+  const noTierCaps = { ...caps, durations: [20], defaultDuration: 20 } as VideoModelCaps
+  const emptyMid = clampPlanToCaps(narrationPlan([20, 20], 40) as never, noTierCaps, true)
+  const emptyMidMsg = emptyMid.report.unsatisfiable?.message ?? ''
+  check(emptyMid.report.unsatisfiable?.kind === 'no_usable_duration' && emptyMidMsg.includes('20 秒') && emptyMidMsg.includes('15 秒') && emptyMidMsg.includes('视频模型') && emptyMidMsg.includes('档位配置') && emptyMidMsg.includes('可能已计费') && badTokens.every((t) => !emptyMidMsg.includes(t)), `空可用档位在总时长区间内也响亮拒绝且文案自洽（${emptyMidMsg.slice(0, 90)}…）`)
+  const emptyLow = clampPlanToCaps(narrationPlan([10, 10], 20) as never, noTierCaps, true)
+  check(emptyLow.report.unsatisfiable?.kind === 'no_usable_duration' && emptyLow.report.unsatisfiable.sumSeconds === 20, `空可用档位在镜头和低于最短成片时同样拒绝（kind ${emptyLow.report.unsatisfiable?.kind ?? '无'} / 和 ${emptyLow.report.unsatisfiable?.sumSeconds ?? '无'}）`)
+  const emptyOver = clampPlanToCaps(
+    narrationPlan(
+      Array.from({ length: 6 }, () => 20),
+      120,
+    ) as never,
+    noTierCaps,
+    true,
+  )
+  const emptyOverMsg = emptyOver.report.unsatisfiable?.message ?? ''
+  check(emptyOver.report.unsatisfiable?.kind === 'no_usable_duration' && emptyOver.report.unsatisfiable.sumSeconds === 120 && badTokens.every((t) => !emptyOverMsg.includes(t)) && emptyOverMsg.includes('15 秒') && emptyOverMsg.includes('档位配置'), `空可用档位在超上限形态不走 too_long、不拼 0 秒句子（${emptyOverMsg.slice(0, 90)}…）`)
+  let emptyRejected: unknown = null
+  try {
+    rejectUnsatisfiablePlan(emptyMid.report)
+  } catch (err) {
+    emptyRejected = err
+  }
+  check(emptyRejected instanceof CreationError && emptyRejected.code === 'plan_unsatisfiable' && emptyRejected.status === 422, `空可用档位复用既有 plan_unsatisfiable 422 拒绝通道（${emptyRejected instanceof CreationError ? `${emptyRejected.code}/${emptyRejected.status}` : String(emptyRejected)}）`)
+  const emptyOutTierCaps = { ...caps, durations: [16, 20], defaultDuration: 20 } as VideoModelCaps
+  const emptyC = clampPlanToCaps(narrationPlan([16, 16], 32) as never, emptyOutTierCaps, true)
+  const emptyCMsg = emptyC.report.unsatisfiable?.message ?? ''
+  check(emptyC.report.unsatisfiable?.kind === 'no_usable_duration' && emptyCMsg.includes('16 秒、20 秒') && badTokens.every((t) => !emptyCMsg.includes(t)), `档位全越界且含多个值时不返回成功态方案并逐项列出声明档位（${emptyCMsg.slice(0, 90)}…）`)
+  const mixedSnap = clampPlanToCaps(narrationPlan([16, 16, 16, 16], 64) as never, { ...caps, durations: [10, 20] } as VideoModelCaps, true)
+  check(!mixedSnap.report.unsatisfiable && mixedSnap.plan.shots.every((s) => s.duration <= PLAN_SHOT_DURATION_MAX && s.duration === 10) && creationPlanSchema.safeParse(mixedSnap.plan).success, `有可用档且含越界档时镜长落到可用档内（镜头 ${mixedSnap.plan.shots.map((s) => s.duration).join('/')}）`)
+
+  // ---- 提示词档位清单与执行侧同真源：清单 ⊆ 契约可用档位，全部越界时不列不可用清单 ----
+  const mixedPrompt = buildCapsConstraintMessage({ ...caps, durations: [5, 15, 20], defaultDuration: 20 }, true) ?? ''
+  const listedText = /镜头时长档位[^：\n]*：([^\n；]+)/.exec(mixedPrompt)?.[1] ?? ''
+  const listedDurs = listedText
+    .split('/')
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n))
+  const defaultMatch = /默认推荐 (\d+)s/.exec(mixedPrompt)
+  const usableSet = new Set([5, 15])
+  check(listedDurs.length > 0 && listedDurs.every((d) => d <= PLAN_SHOT_DURATION_MAX && usableSet.has(d)) && !!defaultMatch && usableSet.has(Number(defaultMatch[1])), `发给模型的单镜档位集合是契约可用档位的子集（列出 ${listedDurs.join('/') || '无'}，默认 ${defaultMatch?.[1] ?? '无'}s）`)
+  const blockedPrompt = buildCapsConstraintMessage({ ...caps, durations: [20], defaultDuration: 20 }, true) ?? ''
+  check(!!blockedPrompt && blockedPrompt.includes('没有') && blockedPrompt.includes('15') && blockedPrompt.includes('档位配置') && !blockedPrompt.includes('20') && !blockedPrompt.includes('镜头时长档位（秒'), `全部档位越界时提示词不列不可用档位清单且给出可执行出路（${blockedPrompt.slice(0, 90)}…）`)
 
   // ---- 已可满足路径零漂移 ----
   const ok = clampPlanToCaps(narrationPlan([8, 8, 8, 8], 32) as never, caps, true)

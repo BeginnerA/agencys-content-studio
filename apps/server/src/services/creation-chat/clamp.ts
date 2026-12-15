@@ -29,9 +29,9 @@ import { assertDialogueCapacity } from './dialogue'
 
 /** 钳制后镜头时长和落在成片总时长契约区间之外时的不可满足描述（含用户可读原因）。 */
 export interface ClampUnsatisfiable {
-  /** too_short：镜头和低于最短成片；too_long：超过最长成片；shot_limit：排满镜头上限仍低于最短成片 */
-  kind: 'too_short' | 'too_long' | 'shot_limit'
-  /** 当前模型允许的最长单镜秒数 */
+  /** no_usable_duration：模型没有任何满足契约单镜上界的档位；too_short：镜头和低于最短成片；too_long：超过最长成片；shot_limit：排满镜头上限仍低于最短成片 */
+  kind: 'no_usable_duration' | 'too_short' | 'too_long' | 'shot_limit'
+  /** 当前模型声明的单镜最长秒数 */
   maxShotSeconds: number
   /** 方案镜头数 */
   shotCount: number
@@ -116,8 +116,8 @@ export interface ClampReport {
   unsatisfiable?: ClampUnsatisfiable
 }
 
-/** 可供钳制使用的合法档位：剔除契约单镜上界之外的档位（如模型档位写到了 20s） */
-function usableDurations(durations: number[]): number[] {
+/** 可供钳制与档位提示使用的合法档位：剔除契约单镜上界之外的档位（如模型档位写到了 20s） */
+export function usableDurations(durations: number[]): number[] {
   return durations.filter((d) => d > 0 && d <= PLAN_SHOT_DURATION_MAX).sort((a, b) => a - b)
 }
 
@@ -145,6 +145,30 @@ export function clampPlanToCaps(
     ...plan,
     shots: plan.shots.map((s) => ({ ...s })),
     lines: [...plan.lines],
+  }
+
+  // 可用档位为空时先于对话分支与总时长判定响亮拒绝：任何成片时长形态都不得把无档位方案当成功态。
+  if (caps) {
+    const usable = usableDurations(caps.durations)
+    if (!usable.length) {
+      const declared = caps.durations.length
+        ? `声明的单镜时长档位为 ${caps.durations.map((d) => `${d} 秒`).join('、')}`
+        : '未声明任何单镜时长档位'
+      report.unsatisfiable = {
+        kind: 'no_usable_duration',
+        maxShotSeconds: caps.durations.length ? Math.max(...caps.durations) : 0,
+        shotCount: next.shots.length,
+        sumSeconds: next.shots.reduce((acc, s) => acc + s.duration, 0),
+        minDuration: PLAN_DURATION_MIN,
+        maxDuration: PLAN_DURATION_MAX,
+        minShots: 0,
+        message:
+          `当前视频模型${declared}，没有任何可用档位落在契约单镜时长上界 ${PLAN_SHOT_DURATION_MAX} 秒以内。` +
+          `请改用支持单镜时长不超过 ${PLAN_SHOT_DURATION_MAX} 秒档位的视频模型，或调整该模型的单镜档位配置后重新规划。` +
+          `本次请求可能已计费。`,
+      }
+      return { plan, report }
+    }
   }
 
   if (plan.performance === 'dialogue') {
@@ -226,11 +250,9 @@ export function clampPlanToCaps(
         .join('；')
       report.notes.push(`镜头时长钳制：${detail}`)
     }
-    // 总时长重算（superRefine 要求镜头时长和 = duration）
-    const maxShotSeconds = sortedDurations.length
-      ? sortedDurations[sortedDurations.length - 1]!
-      : 0
-    const minShotSeconds = sortedDurations[0] ?? 0
+    // 总时长重算（superRefine 要求镜头时长和 = duration）；空可用档位已在进入钳制前拒绝
+    const maxShotSeconds = sortedDurations[sortedDurations.length - 1]!
+    const minShotSeconds = sortedDurations[0]!
     let sum = next.shots.reduce((acc, s) => acc + s.duration, 0)
     if (sum > PLAN_DURATION_MAX) {
       report.unsatisfiable = describeUnsatisfiable(

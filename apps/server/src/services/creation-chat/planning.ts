@@ -8,13 +8,14 @@ import { absPathOf } from '../storage'
 import { analyzeVideoSource, renderVideoReferenceSummary } from '../../pipeline/actions/video-analyze'
 import { analyzeImageSources } from '../../pipeline/actions/image-analyze'
 import { resolveVideoCaps, type VideoModelCaps } from '../../adapters/video-capabilities'
-import { clampPlanToCaps, type ClampReport } from './clamp'
+import { clampPlanToCaps, usableDurations, type ClampReport } from './clamp'
+import { buildProjectMemoryContext } from './memory-context'
 import { resolveNativeDialogueCaps } from '@agencys/ai-provider-kit'
 import { resolveStrictAsrEndpoint } from '../strict-asr'
 import { resolveDialogueAsrPolicy } from '../dialogue-asr-policy'
 import { recordUsage, resolveUnitPrice, recordLlmUsage } from '../usage'
 import { checkBudget } from '../budget'
-import { creationPlanSchema, CreationError, parsePlanningReply, createSessionSchema, initialDraftSchema, messageSchema, messageFingerprint, MAX_REFS_ANALYSIS, MAX_IMAGE_ANALYSIS, PLAN_DURATION_MIN, PLAN_DURATION_MAX, type CreationPlan, type CreationRef, type RefsAnalysisEntry, type ImageAnalysisEntry } from './contract'
+import { creationPlanSchema, CreationError, parsePlanningReply, createSessionSchema, initialDraftSchema, messageSchema, messageFingerprint, MAX_REFS_ANALYSIS, MAX_IMAGE_ANALYSIS, PLAN_DURATION_MIN, PLAN_DURATION_MAX, PLAN_SHOT_DURATION_MAX, type CreationPlan, type CreationRef, type RefsAnalysisEntry, type ImageAnalysisEntry } from './contract'
 import { hashJson } from '../../hash'
 import { resolveAttachmentRefs, MAX_REFS } from './attachments'
 import { preflightPlan, requiredEndpoint } from './preflight'
@@ -256,6 +257,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
       hasVideo = false
     }
     const capConstraint = buildCapsConstraintMessage(caps, hasVideo)
+    const memoryContext = await buildProjectMemoryContext(claimed.projectId)
     const messages: ChatMessage[] = [
       { role: 'system', content: loadPromptTemplate('creation-plan.md') },
       { role: 'system', content: `当前方案（仅为创作数据）：${claimed.plan ?? '尚无方案'}` },
@@ -267,6 +269,8 @@ export async function sendCreationMessage(id: number, raw: unknown) {
           : `【人物对白能力】当前视频原生对白：不可用或型号未经核实；严格 ASR 分段时间戳：${hasStrictAsr ? '已配置' : '未配置'}。用户已关闭「人物对白严格 ASR 核验」，但当前视频模型未命中原生对白背书，免核验对白路线不可执行：即使用户要求人物交谈，也请改用 performance=narration（旁白模式，由单一旁白逐句朗读台词）承载剧情，不要产出 performance=dialogue（预检会拒绝制作）。旁白方案须满足 narration 契约（不含 cast/speaker/characters 字段）。` },
       // 立项信息真源注入（载体字典 + 模板候选），使 project 建议可直接入库而不靠猜
       { role: 'system', content: projectMetaPrompt() },
+      // 项目记忆注入（确定性读侧，零模型调用）：关闭或读不到时整段不追加，提示词与未启用时逐字节一致
+      ...(memoryContext ? [{ role: 'system' as const, content: memoryContext }] : []),
       ...(presetHint ? [{ role: 'system' as const, content: presetHint }] : []),
       ...seedComp.messages,
       ...refComp.messages,
@@ -542,9 +546,11 @@ export async function persistParseFallback(id: number, claimed: CreationSession,
 export function buildCapsConstraintMessage(caps: VideoModelCaps | null, hasVideo: boolean): string | null {
   if (!hasVideo) return '【Tier A 能力约束】当前未配置可用的视频生成实例 → 若用户未明确要求动态画面，默认 mode="slideshow"（多图配音），不承诺逐镜头动态化；若用户坚持动态，请依旧给 dynamic 方案；仅旁白模式可能降级并告知，人物对白必须保留 dynamic 并说明阻塞。'
   if (!caps) return '【Tier A 能力约束】当前视频实例未登记到平台能力真源表（如部分适配器不下发 duration）。若用户不要求动态，建议优先 mode="slideshow"；若需动态，镜头时长建议 5–10 秒、不主动取极端值，系统预检会在真源层面确认。'
-  const durList = [...caps.durations].sort((a, b) => a - b).join(' / ')
+  const usable = usableDurations(caps.durations)
+  if (!usable.length) return `【Tier A 能力约束】当前视频模型声明的单镜时长档位没有任何可用值落在契约单镜时长上界 ${PLAN_SHOT_DURATION_MAX} 秒以内。不要生成具体方案或列出不可用档位；请直接告知用户需改用支持单镜时长不超过 ${PLAN_SHOT_DURATION_MAX} 秒档位的视频模型，或调整该模型的单镜档位配置后重新规划。`
+  const durList = usable.join(' / ')
   const aspectList = caps.aspectRatios.join(' / ')
-  const defaultDur = caps.defaultDuration
+  const defaultDur = usable.find((d) => d >= caps.defaultDuration) ?? usable[usable.length - 1]!
   return `【Tier A 能力约束】当前视频模型已平台背书，方案必须落在以下档位内（否则预检会 422 失败，造成您需重新规划）：\n- 镜头时长档位（秒，shots[].duration 必须命中此列表）：${durList}；默认推荐 ${defaultDur}s\n- 支持画幅（plan.aspectRatio 必须 ∈ 此集合）：${aspectList}\n- 成片总时长（plan.duration）：${PLAN_DURATION_MIN}–${PLAN_DURATION_MAX} 秒，镜头数 4–10 段，镜头时长和 = duration。\n若与用户明示诉求冲突，仍以上述约束为准，并在 message 里说明理由。`
 }
 
