@@ -15,6 +15,8 @@
  *   - format-baseline.json 是尚未收敛的存量文件显式清单，只许删行；豁免资格由 git 溯源决定：
  *     每条必须命中 `git ls-files`（已被版本库跟踪）。未跟踪的新文件进清单直接判红，必须当场
  *     格式化，不能靠同处可编辑的 max 把「新漂移」洗成「存量」；豁免面大小从已跟踪集合派生；
+ *     且当前清单必须是 HEAD 已提交基线的子集，把新文件提交后再加行同样判红（HEAD 尚无基线文件
+ *     的首次入库放行当前集合并响亮提示；git 仓储不可读或读取失败判红）；
  *   - 基线条目一旦通过检查即判红（提醒删行），陈旧条目（文件已删/改名）同样判红，
  *     不存在把已收敛文件继续留在基线的空间。
  */
@@ -27,6 +29,7 @@ import { REPO_ROOT } from './probe-lib'
 const SCRIPTS_DIR = join(REPO_ROOT, 'apps/server/scripts')
 const CONFIG_FILE = join(REPO_ROOT, 'apps/web/.prettierrc')
 const BASELINE_FILE = join(SCRIPTS_DIR, 'format-baseline.json')
+const BASELINE_REL = 'apps/server/scripts/format-baseline.json'
 /** 不重排行宽的取值：见文件头「printWidth 覆盖」说明 */
 const PRINT_WIDTH = 999
 /** `--write`：只改写不在基线里的文件（基线里的存量不碰，避免顺手全仓重排） */
@@ -53,6 +56,29 @@ function trackedScripts(): Set<string> | null {
       .filter(Boolean)
       .map((p) => p.replace(/\\/g, '/')),
   )
+}
+
+/**
+ * HEAD 已提交的基线集合；null 表示 HEAD 尚无该文件（首次入库，由调用方放行并响亮提示）。
+ * git 不可用、HEAD 不可读或已提交基线内容损坏返回 error，由调用方判红而不是静默放行。
+ */
+function headBaselineFiles(): { files: Set<string> | null } | { error: string } {
+  const head = spawnSync('git', ['-C', REPO_ROOT, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' })
+  if (head.error || head.status !== 0) return { error: '无法读取 git HEAD，不能校验基线相对 HEAD 只减不增' }
+  const tree = spawnSync('git', ['-C', REPO_ROOT, 'ls-tree', '-z', 'HEAD', '--', BASELINE_REL], { encoding: 'utf8' })
+  if (tree.error || tree.status !== 0) return { error: '无法用 git ls-tree 读取 HEAD 中的基线文件' }
+  if (!tree.stdout.trim()) return { files: null }
+  const show = spawnSync('git', ['-C', REPO_ROOT, 'show', `HEAD:${BASELINE_REL}`], { encoding: 'utf8' })
+  if (show.error || show.status !== 0) return { error: '无法用 git show 读取 HEAD 已提交的基线文件' }
+  try {
+    const parsed = JSON.parse(show.stdout) as Baseline
+    if (!Array.isArray(parsed.files) || parsed.files.some((f) => typeof f !== 'string')) {
+      return { error: 'HEAD 已提交基线的 files 必须是字符串数组' }
+    }
+    return { files: new Set(parsed.files as string[]) }
+  } catch {
+    return { error: 'HEAD 已提交基线 JSON 解析失败' }
+  }
 }
 
 function listScripts(dir: string, out: string[] = []): string[] {
@@ -115,6 +141,16 @@ async function main(): Promise<void> {
     fail(`基线豁免面由已跟踪集合派生：已跟踪 ${trackedBaseline.length} 条 / 清单 ${listed.length} 条`)
   }
   const baselineSet = new Set(trackedBaseline)
+  const headBaseline = headBaselineFiles()
+  if ('error' in headBaseline) return fail(headBaseline.error)
+  if (headBaseline.files === null) {
+    console.log('⚠️ HEAD 中尚无 format-baseline.json（首次入库）：放行当前基线集合，后续提交只许递减')
+  } else {
+    const added = (listed as string[]).filter((f) => !headBaseline.files!.has(f))
+    for (const f of added) {
+      fail(`基线相对 HEAD 只许删行，不得新增：${f} → 新文件必须当场格式化，不得进基线`)
+    }
+  }
   const onDisk = new Set(files.map(toRel))
   for (const f of listed as string[]) {
     if (!onDisk.has(f)) fail(`基线条目已不存在（删除或改名）：${f} → 请从基线移除该行`)
