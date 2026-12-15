@@ -157,19 +157,19 @@ async function main(): Promise<void> {
     'g8-caps': async () => {
       const pid = await insertProject('g8', { brief: 'g8' })
 
-      // minimax：输出档位 768P/2K ∉ 输入白名单 → selectable 回落全量、default null（防 400）
+      // minimax：背书档位 768p/2k 如实给出（过去与手抄白名单求交为空 → 回落成一套选不到的假档）
       await setVideoSettings(pid, { provider: 'minimax_video', model: 'MiniMax-H3' })
       const mm = (await svc(pid, T_TB)).overrides.video
       check(!!mm && mm?.providerKey === 'minimax_video', 'settings.video 指定 minimax → 命中 caps（providerKey）')
       check(!!mm && mm.durations.every((d) => d >= 4 && d <= 15) && mm.defaultDuration === 5, 'minimax 时长档位收敛 4–15、默认 5（用于收窄越界手填）')
-      check(!!mm && JSON.stringify(mm.resolutions) === JSON.stringify(['768P', '2K']), 'resolutions 暴露 caps 输出档位（仅展示提示）')
-      check(!!mm && JSON.stringify(mm.selectableResolutions) === JSON.stringify(['480p', '720p', '1080p']), '交集空 → selectableResolutions 回落输入白名单全量（防下拉为空）')
-      check(!!mm && mm.defaultResolution === null, 'defaultResolution ∉ 可选域 → null（防 validateRunParams 400）')
+      check(!!mm && mm.consumption === 'tier', 'minimax 按画质档位消费（值域提示与候选同一来源）')
+      check(!!mm && JSON.stringify(mm.selectableResolutions) === JSON.stringify(['768p', '2k']), 'selectableResolutions = 背书档位（不再回落手抄白名单）')
+      check(!!mm && mm.defaultResolution === '768p', '默认档落在候选内 → 给出推荐（预填选得到的值）')
 
-      // volcengine：480p/720p ∈ 白名单 → selectable 收敛、defaultResolution 720p
+      // volcengine：背书档位仅 480p/720p → 候选收敛，1080p 不再出现在下拉
       await setVideoSettings(pid, { provider: 'volcengine_video', model: 'Seedance-2.0' })
       const vc = (await svc(pid, T_TB)).overrides.video
-      check(!!vc && JSON.stringify(vc.selectableResolutions) === JSON.stringify(['480p', '720p']), 'volcengine selectableResolutions 收敛到合法交集')
+      check(!!vc && JSON.stringify(vc.selectableResolutions) === JSON.stringify(['480p', '720p']), 'volcengine selectableResolutions = 该家背书档位')
       check(!!vc && vc.defaultResolution === '720p', 'volcengine defaultResolution ∈ 可选域 → 给出推荐')
 
       // 未登记模型 → null（不背书，前端回退手填）
@@ -184,7 +184,7 @@ async function main(): Promise<void> {
       await setVideoSettings(pid, null)
       const fb = (await svc(pid, T_TB)).overrides.video
       check(!!fb && fb.providerKey === 'aliyun_bailian_video' && fb.durations.every((d) => d >= 2 && d <= 30), 'settings 无 video → 回落默认 video 实例（万相 2–30）')
-      check(!!fb && JSON.stringify(fb.selectableResolutions) === JSON.stringify(['480p', '720p', '1080p']), '万相三档分辨率均在输入白名单内 → selectable 全保留')
+      check(!!fb && JSON.stringify(fb.selectableResolutions) === JSON.stringify(['480p', '720p', '1080p']) && fb.defaultResolution === '720p', '万相候选 = 三档背书档位且默认落在候选内')
     },
 
     // ================= guards：端点校验 =================

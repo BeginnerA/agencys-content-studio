@@ -39,8 +39,16 @@ function makePlan(mode: 'dynamic' | 'slideshow') {
 }
 
 const ALIYUN = { providerKey: 'aliyun_bailian_video', model: 'Wan3.0-I2V' }
-/** 无自动背书表的在册协议线（ComfyUI 产出由工作流决定，档位须显式声明）：单档 720p，测「声明即固定档」 */
+/**
+ * 有适配器但无平台背书档位的协议线（可灵独立线路：档位未经核实 → 只能靠实例显式声明）：
+ * 单档 720p 用来测「声明即固定档」——候选集来自声明而不是真源全档。
+ */
 const UNBACKED = {
+  providerKey: 'kling_video', model: 'kling-v2-master',
+  extra: { creationCapabilities: { model: 'kling-v2-master', verified: true, modes: ['i2v', 't2v'], durations: [10], aspectRatios: ['9:16', '16:9', '1:1'], resolution: '720p' } },
+}
+/** ComfyUI 画质由工作流图自行决定（只认 WxH 像素串）：显式声明里带档位也不该被登记成候选 */
+const PIXEL_FORM = {
   providerKey: 'comfyui_video', model: 'Wan2.2-I2V-A14B',
   extra: { creationCapabilities: { model: 'Wan2.2-I2V-A14B', verified: true, modes: ['i2v', 't2v'], durations: [10], aspectRatios: ['9:16', '16:9', '1:1'], resolution: '720p' } },
 }
@@ -150,7 +158,7 @@ async function main(): Promise<void> {
       const { recipeOf } = await import('../src/services/creation-chat/recipe')
       await seedEndpoints(ALIYUN)
       const dyn = await makeReadySession('dynamic')
-      check(!!dyn.pf.ready && dyn.pf.resolutionOptions?.choices.join(',') === '480p,720p,1080p' && dyn.pf.resolutionOptions?.default === '720p', '真源表自动背书 → 全档透出且 default=归一后的实际下发值')
+      check(!!dyn.pf.ready && dyn.pf.resolutionOptions?.choices.join(',') === '480p,720p,1080p' && dyn.pf.resolutionOptions?.default === '720p', '真源表自动背书 → 全档透出且 default 与候选同为 canonical 档形')
       const slide = await makeReadySession('slideshow')
       check(slide.pf.resolutionOptions === null, 'slideshow 无视频步 → 无画质候选（不虚构档位）')
 
@@ -158,7 +166,7 @@ async function main(): Promise<void> {
       const before = await sessRow(dyn.sessionId)
       const r0 = await confirmCreation(dyn.sessionId, { planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: 'm43q-def001', acceptUnpriced: false })
       const run0 = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, r0.runId)))[0]!
-      check(recipeOf(run0)!.resolution === '720p', '不选档 → 沿用模型默认档下发（旧会话零回归）')
+      check(recipeOf(run0)!.resolution === '720P', '不选档 → 沿用模型默认档下发（旧会话零回归）：冻结的是该家线上字面量')
 
       // —— 选 1080p：覆写进 recipe 且不作废方案 ——
       const d2 = await makeReadySession('dynamic')
@@ -166,7 +174,7 @@ async function main(): Promise<void> {
       const r2 = await confirmCreation(d2.sessionId, { planRevision: s2.planRevision, planHash: s2.planHash, idempotencyKey: 'm43q-1080-1', acceptUnpriced: false, resolution: '1080p' })
       const run2 = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, r2.runId)))[0]!
       const s2After = await sessRow(d2.sessionId)
-      check(recipeOf(run2)!.resolution === '1080p', '选 1080p → 经 mapResolution 归一后随 recipe 冻结执行')
+      check(recipeOf(run2)!.resolution === '1080P', '选 1080p → 经 mapResolution 换成该家线上字面量后随 recipe 冻结执行')
       check(s2After.planHash === s2.planHash && s2After.planRevision === s2.planRevision, '画质选择不入 planHash：确认不抬版本、不作废方案（价格注册表无档位维度的前提成立）')
 
       // —— 越界与门序（ALIYUN 种子下一律完成，会话哈希自洽）——
@@ -187,9 +195,18 @@ async function main(): Promise<void> {
       // —— 声明式单档：换无背书种子后新建会话（重播种改了 audio/image 行，旧会话必现 configuration_changed，故哈希链须自洽）——
       await seedEndpoints(UNBACKED)
       const fixed = await makeReadySession('dynamic')
-      check(JSON.stringify(fixed.pf.resolutionOptions?.choices) === '["720p"]', '实例显式声明即固定档位：只透出声明档（不放开真源全档）')
+      check(JSON.stringify(fixed.pf.resolutionOptions?.choices) === '["720p"]', `实例显式声明即固定档位：只透出声明档（不放开真源全档）（实得 ${JSON.stringify(fixed.pf.resolutionOptions ?? null)}；ready=${fixed.pf.ready}；issues=${JSON.stringify((fixed.pf.issues ?? []).map((i) => i.message))}）`)
       const fixedS = await sessRow(fixed.sessionId)
       check(await codeOf(() => confirmCreation(fixed.sessionId, { planRevision: fixedS.planRevision, planHash: fixedS.planHash, idempotencyKey: 'm43q-bad-2', acceptUnpriced: false, resolution: '1080p' })) === 'resolution_unsupported', '声明式单档实例携其他档 → 拒绝（choices 取服务端重算的预检，不信前端展示值）')
+
+      // —— 只认像素尺寸的通道：档位声明不升格成候选，recipe 也不记一个不会下发的档 ——
+      await seedEndpoints(PIXEL_FORM)
+      const pixel = await makeReadySession('dynamic')
+      check(pixel.pf.ready && pixel.pf.resolutionOptions === null, `ComfyUI 按 WxH 消费画质 → 无档位候选可给（实得 ${JSON.stringify(pixel.pf.resolutionOptions ?? null)}）`)
+      const pixelS = await sessRow(pixel.sessionId)
+      check(await codeOf(() => confirmCreation(pixel.sessionId, { planRevision: pixelS.planRevision, planHash: pixelS.planHash, idempotencyKey: 'm43q-pixel-1', acceptUnpriced: false, resolution: '720p' })) === 'resolution_unsupported', '像素通道携档位确认 → 响亮拒绝（不吃「声明里正好写过 720p」的巧合）')
+      const rPixel = await confirmCreation(pixel.sessionId, { planRevision: pixelS.planRevision, planHash: pixelS.planHash, idempotencyKey: 'm43q-pixel-2', acceptUnpriced: false })
+      check(recipeOf((await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, rPixel.runId)))[0]!)!.resolution === null, '像素通道的 recipe 记 null：账上不写实际不会下发的档位')
     },
 
     // ============ binding：PATCH 双写 / revision bump / 守卫矩阵 / 再规划保留 / 读链矩阵 ============

@@ -27,21 +27,31 @@ export interface VideoCreationCapabilities {
   modes: Array<'i2v' | 't2v'>
   durations: number[]
   aspectRatios: Array<'9:16' | '16:9' | '1:1'>
-  resolution: '480p' | '720p' | '1080p' | '768P' | '2K'
+  /**
+   * 画质档，可缺省：只认 WxH 像素尺寸或请求体不读该字段的通道没有档位可声明。
+   * 取值域不在此抄写——由 GET /api-configs/video-caps 的 resolutionDomain 给出（canonical 小写档形）。
+   */
+  resolution?: string
 }
+
+/** 分辨率的真实消费形态：档位 / 只认 WxH 像素串 / 请求体压根不读 */
+export type VideoResolutionConsumption = 'tier' | 'wh' | 'ignored'
 
 /**
  * 视频模型能力单一真源表只读查询结果（GET /api-configs/video-caps）。
  * supported=true 时 caps 为平台背书档位（Tier A）——前端据此自动预填、免用户手填核实；
  * supported=false（如 siliconflow / 未知供应商）时前端回退到手填声明表单。
+ * resolutionDomain / resolutionConsumption 无论命中与否都返回：前者是档位唯一值域，
+ * 后者决定这条通道该不该有画质字段（缺档位不等于漏填）。
  */
 export interface VideoModelCaps {
   modes: Array<'i2v' | 't2v'>
   durations: number[]
   aspectRatios: Array<'9:16' | '16:9' | '1:1'>
-  resolutions: Array<'480p' | '720p' | '1080p' | '768P' | '2K'>
+  /** 该模型背书档位集（canonical 小写）；不按档位消费的端点为空数组 */
+  resolutions: string[]
   defaultDuration: number
-  defaultResolution: '480p' | '720p' | '1080p' | '768P' | '2K'
+  defaultResolution: string | null
 }
 
 export interface VideoCapsResult {
@@ -49,6 +59,8 @@ export interface VideoCapsResult {
   providerKey: string
   model: string
   caps?: VideoModelCaps
+  resolutionDomain: string[]
+  resolutionConsumption: VideoResolutionConsumption
 }
 
 /**
@@ -217,15 +229,15 @@ export interface PrefillInputValue {
   source: PrefillSource
 }
 
-/** G8 视频覆盖候选（域对齐：可选项 = caps ∩ 输入白名单，防 400） */
+/** G8 视频覆盖候选（档位候选由服务端能力出口一次给全，前端不再自行求交或回落手抄白名单） */
 export interface VideoOverride {
   providerKey: string
   model: string
   durations: number[]
   defaultDuration: number
-  /** caps 输出档位（仅展示提示） */
-  resolutions: string[]
-  /** 覆盖下拉实际可选项（交集空则回落全量） */
+  /** 该端点的分辨率消费形态：只有 tier 才有档位候选可选 */
+  consumption: VideoResolutionConsumption
+  /** 画质下拉唯一候选（= 背书档位；非档位通道为空数组） */
   selectableResolutions: string[]
   /** 推荐默认（仅 ∈ 可选域时非空） */
   defaultResolution: string | null

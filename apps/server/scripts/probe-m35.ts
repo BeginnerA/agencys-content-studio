@@ -174,8 +174,10 @@ async function main(): Promise<void> {
 
       // 合法：ai-video 输入域
       check(validateProjectSettings({ video: { resolution: '720p' } }).length === 0, 'video.resolution 480p/720p/1080p 放行')
-      // 合法：ffmpeg-merge 输出域（WxH）—— 命名冲突兼容
-      check(validateProjectSettings({ video: { resolution: '1080x1920' } }).length === 0, 'video.resolution WxH（ffmpeg-merge 语义）放行，避免破坏现网')
+      // 合成落盘尺寸另写 output_size：画质档键收到 WxH 会被拒并指路另一键（同键双域曾让档位与尺寸各用错一次）
+      const pxOnTier = validateProjectSettings({ video: { resolution: '1080x1920' } })
+      check(pxOnTier.length === 1 && pxOnTier[0]!.includes('output_size'), `画质档键拒绝 WxH 并指路合成落盘键（实得 ${pxOnTier.join(' / ') || '放行'}）`)
+      check(validateProjectSettings({ video: { output_size: '1080x1920' } }).length === 0, 'video.output_size 放行 WxH 落盘尺寸')
       // 非法：明显越界的分辨率字符串
       const rBad = validateProjectSettings({ video: { resolution: 'ultra-4k' } })
       check(rBad.length === 1 && rBad[0]!.includes('resolution'), '非法 resolution → 单条 error 点名 settings.video.resolution')
@@ -213,7 +215,7 @@ async function main(): Promise<void> {
         name: 'g9-ok',
         genre: 'drama_short',
         brief: '',
-        settings: { video: { resolution: '1080x1920', fps: 24 } },
+        settings: { video: { resolution: '720p', output_size: '1080x1920', fps: 24 } },
       })
       check(okCreate.status === 200 || okCreate.status === 201, 'POST /projects 合法 + 未登记字段混合 → 通过')
       const okPid = (okCreate.body?.id ?? okCreate.body?.project?.id) as number

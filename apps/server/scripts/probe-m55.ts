@@ -69,7 +69,7 @@ await runSections({
     check(notReady === 'VideoProviderNotReadyError', '未注册视频 key 仍走 VideoProviderNotReadyError')
     // —— video-caps 背书档位 ——
     const laCaps = kit.resolveVideoCaps('localai_video', 'any-model')
-    check(!!laCaps && laCaps.modes.includes('i2v') && laCaps.modes.includes('t2v') && laCaps.resolutions.includes('480p'), 'localai_video 保守背书档（i2v/t2v + 480p）')
+    check(!!laCaps && laCaps.modes.includes('i2v') && laCaps.modes.includes('t2v') && laCaps.durations[0] === 2 && laCaps.durations[laCaps.durations.length - 1] === 8 && laCaps.resolutions.length === 0 && laCaps.defaultResolution === null && kit.resolveVideoResolutionConsumption('localai_video') === 'wh', 'localai_video 保守背书档（i2v/t2v + 时长 2–8）；画质只认 WxH 像素串 → 不登记档位、无默认档')
     check(kit.resolveVideoCaps('comfyui_video', 'any') === null, 'comfyui_video 不自动背书（工作流自定义，fail-closed null）')
   },
 

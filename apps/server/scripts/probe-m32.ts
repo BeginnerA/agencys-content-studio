@@ -78,7 +78,7 @@ async function main(): Promise<void> {
     registry: async () => {
       const { resolveVideoCaps } = await import('../src/adapters/video-capabilities')
       const mini = resolveVideoCaps('minimax_video', 'MiniMax-H3')
-      check(!!mini && mini.modes.join() === 'i2v,t2v' && mini.durations[0] === 4 && mini.durations[mini.durations.length - 1] === 15 && mini.resolutions.join() === '768P,2K' && mini.defaultResolution === '768P', 'minimax 背书档位：i2v+t2v / 4–15 秒 / 768P·2K（对齐迁移前约束）')
+      check(!!mini && mini.modes.join() === 'i2v,t2v' && mini.durations[0] === 4 && mini.durations[mini.durations.length - 1] === 15 && mini.resolutions.join() === '768p,2k' && mini.defaultResolution === '768p', 'minimax 背书档位：i2v+t2v / 4–15 秒 / 768p·2k（档位以 canonical 小写形态登记，线上字面量由下发归一负责）')
       const volc = resolveVideoCaps('volcengine_video', 'doubao-seedance-2-0-mini')
       check(!!volc && volc.resolutions.join() === '480p,720p' && volc.defaultResolution === '720p' && volc.durations[0] === 4 && volc.durations[volc.durations.length - 1] === 15, 'volcengine 背书档位：480p·720p / 4–15 秒')
       const aliyun = resolveVideoCaps('aliyun_bailian_video', 'wan3.0-video-prime')

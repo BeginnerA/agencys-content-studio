@@ -15,6 +15,7 @@
 import { spawnSync } from 'node:child_process'
 import { readdirSync, statSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { parsePixelSize } from '../../../adapters/video-capabilities'
 import { resolveFfprobe } from '../../../services/ffmpeg'
 import { round3 } from './util'
 import type { Segment } from './segments'
@@ -108,10 +109,8 @@ export function probeImageSize(file: string): { w: number; h: number } | null {
     const r = spawnSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0:s=x', file],
       { encoding: 'utf8', timeout: 10_000, windowsHide: true })
     if (r.error || r.status !== 0) return null
-    const m = /^(\d+)x(\d+)\s*$/.exec(String(r.stdout ?? '').trim())
-    if (!m) return null
-    const w = Number(m[1]); const h = Number(m[2])
-    return w > 0 && h > 0 ? { w, h } : null
+    const wh = parsePixelSize(String(r.stdout ?? '').trim())
+    return wh ? { w: wh.width, h: wh.height } : null
   } catch {
     return null
   }

@@ -31,6 +31,8 @@ const emit = defineEmits<{
 
 /** 输入字数上限与服务端 one-liner 的 ONE_LINER_TEXT_MAX 同值；跨包无常量共享，改一处必须同步另一处 */
 const TEXT_MAX = 500
+const EXAMPLE_HINT =
+  '例：做一条萌宝短剧成片，第 3 集，720p；或：把这条长文改成口播' // tier-literal-ok 示例句是用户输入形态的演示，档名属句子数据而非前端抄写的档位值域
 const text = ref('')
 const res = ref<OneLinerResult | null>(null)
 const busy = ref(false)
@@ -195,7 +197,7 @@ watch(
       class="ol-input"
       rows="2"
       :maxlength="TEXT_MAX"
-      placeholder="例：做一条萌宝短剧成片，第 3 集，720p；或：把这条长文改成口播"
+      :placeholder="EXAMPLE_HINT"
       aria-label="一句话描述本期任务"
     ></textarea>
 

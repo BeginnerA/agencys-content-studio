@@ -17,6 +17,7 @@ import { db } from '../db'
 import { apiConfigs, pipelineRuns, projects } from '../db/schema'
 import { loadTemplate } from '../pipeline/loader'
 import type { Template, TemplateInputDef } from '../pipeline/types'
+import type { CapsResolution, VideoResolutionConsumption } from '../adapters/video-capabilities'
 import { resolveVideoInstanceCapabilities } from './creation-chat/preflight'
 import { createLogger } from '../logger'
 import { parseJsonObjectColumn } from './json-column'
@@ -32,19 +33,19 @@ export interface PrefillInputValue {
   source: PrefillSource
 }
 
-/** 视频覆盖候选（域对齐：可选下拉 = caps ∩ 输入白名单，防 validateRunParams 400） */
+/** 视频覆盖候选（域对齐：可选项 = 能力真源背书档位，不再与手抄白名单求交后回落） */
 export interface VideoOverride {
   providerKey: string
   model: string
   /** 合法时长档位（秒，升序）——用于收窄时长数字输入 min/max */
   durations: number[]
   defaultDuration: number
-  /** caps 输出档位（仅展示性提示） */
-  resolutions: string[]
-  /** 覆盖下拉实际可选项 = caps ∩ {480p,720p,1080p}；交集空则回落全量 */
-  selectableResolutions: string[]
+  /** 该端点如何消费画质：tier=按档位、wh=只认像素尺寸、ignored=请求体不读该字段 */
+  consumption: VideoResolutionConsumption
+  /** 覆盖下拉实际可选项 = 能力背书档位；非档位端点为空集（界面不提供档位选择，也不虚构档位） */
+  selectableResolutions: CapsResolution[]
   /** 推荐默认（仅当 ∈ selectableResolutions 否则 null） */
-  defaultResolution: string | null
+  defaultResolution: CapsResolution | null
   source: 'caps_suggest'
 }
 
@@ -75,9 +76,6 @@ export class PrefillError extends Error {
     this.name = 'PrefillError'
   }
 }
-
-/** run-params video.resolution 输入白名单域（与 services/run-params RULES 对齐） */
-const RESOLUTION_WHITELIST = ['480p', '720p', '1080p']
 
 /** 连续性保留键：预填永不复用（with_continuity 一律重置 false；continuity_context 为 files 已被媒体排除，双保险） */
 const CONTINUITY_KEYS = ['with_continuity', 'continuity_context'] as const
@@ -177,18 +175,20 @@ async function resolveVideoOverride(
   }
   if (!providerKey || !model) return null
 
-  const caps = resolveVideoInstanceCapabilities(providerKey, model, extra).modelCaps
+  const capability = resolveVideoInstanceCapabilities(providerKey, model, extra)
+  const caps = capability.modelCaps
   if (!caps) return null // 未登记模型且无合法实例声明 → 不背书（前端回退手填）
 
-  const intersect = caps.resolutions.filter((r) => RESOLUTION_WHITELIST.includes(r))
-  const selectable = intersect.length ? intersect : [...RESOLUTION_WHITELIST]
-  const defaultResolution = intersect.includes(caps.defaultResolution) ? caps.defaultResolution : null
+  // 不按档位消费的端点（像素尺寸/请求体不读该字段）没有「合法档位」可给：给空集而不是拿全量档冒充。
+  const tierConsuming = capability.resolutionConsumption === 'tier'
+  const selectable = tierConsuming ? [...caps.resolutions] : []
+  const defaultResolution = caps.defaultResolution && selectable.includes(caps.defaultResolution) ? caps.defaultResolution : null
   return {
     providerKey,
     model,
     durations: caps.durations,
     defaultDuration: caps.defaultDuration,
-    resolutions: caps.resolutions,
+    consumption: capability.resolutionConsumption,
     selectableResolutions: selectable,
     defaultResolution,
     source: 'caps_suggest',

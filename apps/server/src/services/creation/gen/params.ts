@@ -1,4 +1,5 @@
 import type { ImageEditRequest } from '../../../adapters/types'
+import { requireComposePixelSize } from '../../../adapters/video-capabilities'
 import type { InputPlan, NodeSpec } from '../spec'
 
 // ---------- 纯函数（供探针直接断言） ----------
@@ -87,10 +88,5 @@ export interface ComposeSize {
 
 /** resolution 解析（格式 WxH，对齐 ffmpeg-merge 约定；libx264 yuv420p 要求宽高为正偶数） */
 export function parseResolution(res: string): ComposeSize {
-  const m = /^(\d{2,5})x(\d{2,5})$/.exec(res.trim())
-  if (!m) throw new Error(`resolution 非法: ${res}（需 WxH 如 1080x1920）`)
-  const width = Number(m[1])
-  const height = Number(m[2])
-  if (width % 2 !== 0 || height % 2 !== 0) throw new Error(`resolution 非法: ${res}（宽高需为正偶数）`)
-  return { width, height }
+  return requireComposePixelSize(res)
 }

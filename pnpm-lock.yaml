@@ -112,8 +112,8 @@ importers:
   apps/server:
     dependencies:
       '@agencys/ai-provider-kit':
-        specifier: https://gitee.com/agencys/ai-provider-kit.git#v2.3.0
-        version: git+https://gitee.com/agencys/ai-provider-kit.git#c02b533743a93f3b602b12d4cfd8d24dccaf794f
+        specifier: https://gitee.com/agencys/ai-provider-kit.git#v2.3.1
+        version: git+https://gitee.com/agencys/ai-provider-kit.git#b7084d9ca7d6eb3526953054ec81a6c5a9cca21c
       '@hono/node-server':
         specifier: ^2.1.1
         version: 2.1.1(hono@4.13.7)
@@ -209,9 +209,9 @@ importers:
 
 packages:
 
-  '@agencys/ai-provider-kit@git+https://gitee.com/agencys/ai-provider-kit.git#c02b533743a93f3b602b12d4cfd8d24dccaf794f':
-    resolution: {commit: c02b533743a93f3b602b12d4cfd8d24dccaf794f, repo: https://gitee.com/agencys/ai-provider-kit.git, type: git}
-    version: 2.3.0
+  '@agencys/ai-provider-kit@git+https://gitee.com/agencys/ai-provider-kit.git#b7084d9ca7d6eb3526953054ec81a6c5a9cca21c':
+    resolution: {commit: b7084d9ca7d6eb3526953054ec81a6c5a9cca21c, repo: https://gitee.com/agencys/ai-provider-kit.git, type: git}
+    version: 2.3.1
     engines: {node: '>=22'}
 
   '@babel/helper-string-parser@7.29.7':
@@ -2211,7 +2211,7 @@ packages:
 
 snapshots:
 
-  '@agencys/ai-provider-kit@git+https://gitee.com/agencys/ai-provider-kit.git#c02b533743a93f3b602b12d4cfd8d24dccaf794f': {}
+  '@agencys/ai-provider-kit@git+https://gitee.com/agencys/ai-provider-kit.git#b7084d9ca7d6eb3526953054ec81a6c5a9cca21c': {}
 
   '@babel/helper-string-parser@7.29.7': {}
 

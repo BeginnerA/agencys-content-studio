@@ -21,6 +21,8 @@ interface FieldDef {
   key: string
   ph: string
   numeric?: boolean
+  /** 只有含该 action 的 run 才露出此字段（其余 run 改了不生效，属死字段） */
+  needAction?: string
 }
 interface ParamLogEntry {
   at: number
@@ -45,7 +47,12 @@ const GROUPS: Array<{ key: string; label: string; fields: FieldDef[] }> = [
     fields: [
       { key: 'provider', ph: '如 dashscope' },
       { key: 'model', ph: '覆盖模板默认模型' },
-      { key: 'resolution', ph: '480p/720p/1080p' },
+      { key: 'resolution', ph: '画质档（数字+p，发给供应商）' },
+      {
+        key: 'output_size',
+        ph: '合成落盘尺寸 宽x高（如 1080x1920）',
+        needAction: 'ffmpeg_merge',
+      },
       { key: 'duration', ph: '1–30 秒', numeric: true },
     ],
   },
@@ -119,6 +126,15 @@ const shownGroups = computed(() =>
   GROUPS.filter((g) => (visibleGroupKeys.value as string[]).includes(g.key)),
 )
 
+/** 组内字段过滤：与组可见性同一口径——步骤未加载时不过滤，避免拿不到 actionKeys 就少显示字段 */
+const actionKeySet = computed(() => new Set(props.actionKeys ?? []))
+function fieldsOf(g: { fields: FieldDef[] }): FieldDef[] {
+  if (!actionKeySet.value.size) return g.fields
+  return g.fields.filter(
+    (f) => !f.needAction || actionKeySet.value.has(f.needAction),
+  )
+}
+
 const curParams = computed<Record<string, Record<string, unknown>>>(() => {
   const raw = props.run.input?._params
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
@@ -171,7 +187,7 @@ let hintTimer: number | undefined
 function buildParams(): Record<string, Record<string, unknown>> | null {
   const out: Record<string, Record<string, unknown>> = {}
   for (const g of shownGroups.value) {
-    for (const f of g.fields) {
+    for (const f of fieldsOf(g)) {
       const raw = (form[fk(g.key, f.key)] ?? '').trim()
       if (!raw) continue
       if (f.numeric) {
@@ -276,7 +292,7 @@ onBeforeUnmount(() => {
       <div v-for="g in shownGroups" :key="g.key" class="pp-grp">
         <div class="pp-gl">{{ g.label }}</div>
         <div class="pp-fields">
-          <label v-for="f in g.fields" :key="f.key" class="pp-field">
+          <label v-for="f in fieldsOf(g)" :key="f.key" class="pp-field">
             <span class="pp-fl mono">{{ f.key }}</span>
             <input
               v-model="form[fk(g.key, f.key)]"

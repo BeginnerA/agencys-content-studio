@@ -6,6 +6,7 @@ import { createLogger } from '../logger'
 import type { Template, TemplateInputDef, TemplateMeta, TemplateStepDef } from './types'
 import { isValidDateInput } from './types'
 import { parseWhenExpr, whenRefs } from './refs'
+import { validateSettingsBlock } from '../services/project-settings'
 
 const log = createLogger('loader')
 
@@ -422,11 +423,15 @@ export function validateTemplateText(text: string, expectKey?: string): Template
   }
   try {
     const tpl = validate(rawObj, key)
+    // 模板默认值与项目设置同形同闸：`defaults.video` 写错档位/尺寸的修法与后果都一样，
+    // 判定复用服务层的字段白名单，只把报错前缀换成 `defaults`。落在文本校验而不是 loadTemplate，
+    // 是为了让保存 / 发布 / Agent 合成 / CI 四条写路径都被拦住，而历史文件仍能加载执行（不误伤存量 run）。
+    errors.push(...validateSettingsBlock(rawObj['defaults'], 'defaults'))
     for (const miss of missingPromptsOf(tpl)) warnings.push(`params.prompt_tpl 引用的提示词文件不存在: ${miss}`)
     for (const nk of tpl.next ?? []) {
       if (!templateFileOf(nk)) warnings.push(`next 引用的模板不存在: ${nk}`)
     }
-    return { ok: true, errors, warnings, template: tpl }
+    return { ok: errors.length === 0, errors, warnings, template: tpl }
   } catch (err) {
     return { ok: false, errors: [(err as Error).message], warnings }
   }

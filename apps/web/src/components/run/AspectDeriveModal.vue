@@ -92,7 +92,7 @@ function paramsOf(a: Asset): Record<string, unknown> {
 function aspectOf(a: Asset): AspectValue | null {
   const p = paramsOf(a)
   if (isKnownAspect(p['aspect'])) return p['aspect']
-  const slug = (a.tags ?? []).find((t) => /^\d+x\d+$/.test(t))
+  const slug = (a.tags ?? []).find((t) => /^\d+x\d+$/.test(t)) // wh-dialect-ok 标签里的画幅缩写（如 9x16），不是像素尺寸域
   return slug ? aspectOfSlug(slug) : null
 }
 

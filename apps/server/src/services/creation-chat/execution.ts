@@ -71,11 +71,12 @@ async function confirmEasy(id: number, raw: unknown): Promise<{ runId: number }>
     if (hashJson({ plan, execution: pf.execution }) !== s.planHash) throw new CreationError('configuration_changed', '配置或价格已变化，请重新预检并确认最新方案', 409)
     if (pf.estimate.unpriced.length && !request.acceptUnpriced) throw new CreationError('unpriced', '存在未知价格，请显式接受未计价项后再确认', 409)
     // 画质选择：防篡改 hash 校验（默认档位）之后才覆写——选档不豁免配置漂移复查；
-    // 仅预检透出的已背书档可选（无视频能力/越界一律拒绝，不静默回落），经适配器同源归一后随 recipe 冻结执行。
+    // 入参已在契约层按等价写法归成 canonical 档形，此处只判是否落在预检透出的候选内。
+    // 无候选有两种原因（端点不按档位消费画质 / 档位未获背书），都不静默回落，合用一条可行动拒绝。
     if (request.resolution) {
       const opts = pf.resolutionOptions
       const vp = pf.execution.endpoints.video
-      if (!opts || !vp || !opts.choices.includes(request.resolution)) throw new CreationError('resolution_unsupported', '该画质档不在当前视频模型的已背书档位内，请刷新后重选', 422)
+      if (!opts || !vp || !opts.choices.includes(request.resolution)) throw new CreationError('resolution_unsupported', '当前视频端点不提供该画质档选择（可能按像素尺寸输出或该档未获背书），请刷新后重选', 422)
       pf.execution.resolution = mapResolution(vp.provider, request.resolution, vp.model)
     }
     return db.transaction(async (tx) => {

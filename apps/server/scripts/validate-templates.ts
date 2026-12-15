@@ -4,6 +4,7 @@
  *
  * 以 pipeline loader 全量加载 workspace/templates/*.yaml，逐份纯文本校验（不落盘、不执行、不触网）：
  *   - errors（致命）：YAML 语法 / 结构 / key 非法 / action 未注册（KNOWN_ACTIONS）/
+ *     defaults 块的登记字段越域（画质档写成 WxH 等，判定与项目设置同源，由 loader 一并给出）/
  *     连续性声明（非法 role、多目标/batch 目标、目标输入缺声明、渲染上限只能下调）
  *   - warnings（非致命）：prompt_tpl 提示词文件缺失 / next 引用模板不存在（编辑期放行，运行时才致命）
  * 任一 errors → 退出码非零（CI 阻断）；warnings 仅打印不阻断。

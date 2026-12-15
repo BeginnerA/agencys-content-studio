@@ -25,7 +25,8 @@ export const recipeSchema = z.object({
   endpoints: z.object({ image: endpointSnapshotSchema.optional(), video: endpointSnapshotSchema.optional(), audio: endpointSnapshotSchema.optional(), music: endpointSnapshotSchema.optional() }),
   videoMode: z.enum(['i2v', 't2v', 'none']),
   requestDurations: z.record(z.string(), z.number().positive()),
-  voice: z.string().min(1).optional(), imageSize: z.string(), resolution: z.string(),
+  // resolution=null = 该实例不按档位消费画质（像素尺寸或忽略档位的通道），非「未填」占位
+  voice: z.string().min(1).optional(), imageSize: z.string(), resolution: z.string().nullable(),
   templateHash: z.string().length(64),
   sources: z.array(z.object({ id: z.number().int().positive(), hash: z.string().length(64) })).min(3).max(3),
   // 参考素材指纹（PreparedRecipe 随之携带 → hashJson({plan,execution}) 天然含参考 → 编辑/删除即停机）

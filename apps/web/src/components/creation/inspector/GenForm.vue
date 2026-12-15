@@ -98,7 +98,7 @@ const form = props.form
           <input
             v-model="form.fResolution"
             type="text"
-            placeholder="如 480p / 768p（留空走默认）"
+            placeholder="画质档（数字+p）或宽x高，留空走默认"
           />
         </div>
         <div class="frow">

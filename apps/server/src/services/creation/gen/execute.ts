@@ -6,6 +6,7 @@ import { assets, genTasks, projects } from '../../../db/schema'
 import type { Canvas, CanvasNode, GenTask } from '../../../db/schema'
 import { buildImageRequest, getImageAdapter, resolveImageRoute } from '../../../adapters/provider'
 import { buildVideoRequest } from '../../../adapters/video'
+import { parsePixelSize } from '../../../adapters/video-capabilities'
 import { resolveVoiceChain } from '../../../pipeline/actions/tts'
 import { createLogger } from '../../../logger'
 import { assetToDataUri } from '../../asset-ref'
@@ -342,12 +343,10 @@ function probeVideoSize(file: string): ComposeSize | null {
       { encoding: 'utf8', timeout: 10_000, windowsHide: true },
     )
     if (r.error || r.status !== 0) return null
-    const m = /^(\d+)x(\d+)/.exec(String(r.stdout ?? '').trim())
-    if (!m) return null
-    const width = Number(m[1])
-    const height = Number(m[2])
-    if (width <= 0 || height <= 0) return null
-    return { width: width - (width % 2), height: height - (height % 2) }
+    const wh = parsePixelSize(String(r.stdout ?? '').trim())
+    if (!wh) return null
+    // 探测到奇数不判错：编码尺寸按向下取偶收敛（yuv420p 只吃偶数）
+    return { width: wh.width - (wh.width % 2), height: wh.height - (wh.height % 2) }
   } catch {
     return null
   }

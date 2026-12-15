@@ -6,6 +6,8 @@
  *   已可满足的 4×8=32 形状、人物对白分支（自身重算总时长）、未登记模型（caps=null）路径零漂移。
  * - 真实规划面：离线 LLM 桩 + 默认视频实例（档位上限 8 秒）走真实创建会话端点，确认用户看到的是
  *   可行动原因而不是兼容兜底；同一路径下 4×8=32 方案仍正常产出可确认方案。
+ * - 声明的写侧闸：实例 creationCapabilities 的越界/失效形状在保存入口（POST/PUT /api-configs）就 400，
+ *   文案与读侧 issue 同源；读侧兜底改用直插库夹具覆盖（历史脏数据仍要在预检被响亮拒绝）。
  *
  * 退出码：0 = 全部断言通过；1 = 有 FAIL。
  */
@@ -88,15 +90,17 @@ async function main(): Promise<void> {
   const badDeclarationResolution = resolveVideoInstanceCapabilities('minimax_video', 'MiniMax-H3', {
     creationCapabilities: { ...minimaxDeclared, resolution: '480p' },
   })
-  check(badDeclarationResolution.kind === 'declared' && badDeclarationResolution.issue?.code === 'capabilities_unverified' && badDeclarationResolution.issue?.status === 422 && badDeclarationResolution.issue?.message === '声明分辨率超出适配器支持档位（768P/2K），请校正', '声明分辨率越出背书表时拒绝码/状态/文案与抽取前逐位一致')
+  check(badDeclarationResolution.kind === 'declared' && badDeclarationResolution.issue?.code === 'capabilities_unverified' && badDeclarationResolution.issue?.status === 422 && badDeclarationResolution.issue?.message === '声明分辨率超出适配器支持档位（768p/2k），请校正', '声明分辨率越出背书表时拒绝码/状态/文案点名该模型的真实档位集')
   const endorsedFallback = resolveVideoInstanceCapabilities('minimax_video', 'MiniMax-H3', {})
-  check(endorsedFallback.kind === 'endorsed' && endorsedFallback.caps.durations.length === 12 && endorsedFallback.caps.durations[0] === 4 && endorsedFallback.caps.resolution === '768P' && endorsedFallback.modelCaps.defaultResolution === '768P', '无实例声明时回落平台背书表且档位/默认分辨率不变')
+  check(endorsedFallback.kind === 'endorsed' && endorsedFallback.caps.durations.length === 12 && endorsedFallback.caps.durations[0] === 4 && endorsedFallback.caps.resolution === '768p' && endorsedFallback.modelCaps.defaultResolution === '768p', '无实例声明时回落平台背书表，档位以 canonical 小写形态登记（线上大写由下发归一负责）')
   const mismatchedFallback = resolveVideoInstanceCapabilities('minimax_video', 'MiniMax-H3', {
     creationCapabilities: { ...minimaxDeclared, model: 'other-model' },
   })
   check(mismatchedFallback.kind === 'endorsed' && mismatchedFallback.modelCaps.durations.length === 12, '声明 model 不匹配当前实例时回落平台背书表')
   const unverifiedCaps = resolveVideoInstanceCapabilities('comfyui_video', 'probe-workflow', {})
-  check(unverifiedCaps.kind === 'unverified' && unverifiedCaps.error.code === 'capabilities_unverified' && unverifiedCaps.error.status === 422 && unverifiedCaps.error.message === '视频模型能力待核实：该模型暂无平台背书档位，请在实例扩展参数 creationCapabilities 中声明精确 model、verified、modes、durations、aspectRatios 和 resolution，或更换已支持模型', '无声明且无背书表时 capabilities_unverified 拒绝码/状态/文案与抽取前逐位一致')
+  check(unverifiedCaps.kind === 'unverified' && unverifiedCaps.error.code === 'capabilities_unverified' && unverifiedCaps.error.status === 422 && unverifiedCaps.error.message === '视频模型能力待核实：该模型暂无平台背书档位，请在实例扩展参数 creationCapabilities 中声明精确 model、verified、modes、durations、aspectRatios（该通道不按档位消费画质，无需声明 resolution），或更换已支持模型', '无声明且无背书表时 capabilities_unverified 拒绝码/状态一致，文案按通道消费形态说话（像素通道不再索要档位）')
+  const unverifiedTierHint = resolveVideoInstanceCapabilities('unknown_video', 'probe-x', {})
+  check(unverifiedTierHint.kind === 'unverified' && unverifiedTierHint.error.message.includes('和 resolution（可选档：'), '按档位消费的未核实通道仍被要求声明 resolution（提示与值域同源）')
   const declared20 = resolveVideoInstanceCapabilities('comfyui_video', 'probe-workflow', {
     creationCapabilities: { model: 'probe-workflow', verified: true, modes: ['t2v'], durations: [20], aspectRatios: ['9:16'], resolution: '720p' },
   })
@@ -109,6 +113,42 @@ async function main(): Promise<void> {
     creationCapabilities: { model: 'Wan2.2-I2V-A14B', verified: true, modes: ['i2v', 't2v'], durations: [10], aspectRatios: ['9:16'], resolution: '720p' },
   })
   check(siliconflowSingle.kind === 'declared' && siliconflowSingle.issue === null, '硅基流动单档位声明通过能力校验')
+
+  // ---- 声明的写侧闸门：保存实例时就判，不再等 run 在预检里炸（那时请求可能已计费） ----
+  const pfModule: Record<string, unknown> = await import('../src/services/creation-chat/preflight')
+  const gate = pfModule.videoCapsDeclarationIssues as ((p: string, m: string | null | undefined, raw: unknown) => string[]) | undefined
+  check(typeof gate === 'function', '实例能力声明有写侧闸出口（videoCapsDeclarationIssues 已就位）')
+  const declareIssues = (p: string, m: string | null | undefined, raw: unknown): string[] => (gate ? gate(p, m, raw) : ['写侧闸未就位'])
+  if (gate) {
+    check(declareIssues('minimax_video', 'MiniMax-H3', undefined).length === 0, '未声明合法（回落平台背书表，写侧不该拦）')
+    const legalWrite = declareIssues('minimax_video', 'MiniMax-H3', minimaxDeclared)
+    check(legalWrite.length === 0, `落在背书档位内的合法声明可保存（实得 ${legalWrite.join('；') || '放行'}）`)
+    const inertWrite = declareIssues('minimax_video', 'MiniMax-H3', { ...minimaxDeclared, model: 'other-model' })
+    check(
+      inertWrite.some((e) => e.includes('other-model') && e.includes('MiniMax-H3')),
+      `声明 model 与实例不符在保存时就点名（过去读侧静默回落，实得 ${inertWrite.join('；') || '放行'}）`,
+    )
+    const overWrite = declareIssues('minimax_video', 'MiniMax-H3', { ...minimaxDeclared, durations: [20] })
+    check(
+      overWrite.some((e) => e.includes('请校正能力声明')),
+      `越界时长在写侧复用读侧同一文案（实得 ${overWrite.join('；') || '放行'}）`,
+    )
+    const shapeWrite = declareIssues('minimax_video', 'MiniMax-H3', { ...minimaxDeclared, verified: false })
+    check(shapeWrite.length > 0, `结构非法（verified 非 true）保存被拒（实得 ${shapeWrite.join('；') || '放行'}）`)
+    const whWrite = declareIssues('comfyui_video', 'probe-workflow', { model: 'probe-workflow', verified: true, modes: ['t2v'], durations: [20], aspectRatios: ['9:16'], resolution: '720p' })
+    check(
+      whWrite.some((e) => e.includes('resolution')),
+      `像素通道记画质档位在写侧被点名（读侧本就会置空，实得 ${whWrite.join('；') || '放行'}）`,
+    )
+    const noModelWrite = declareIssues('minimax_video', '', minimaxDeclared)
+    check(noModelWrite.length > 0, `实例未填模型时声明不生效，写侧拒绝而非留一根死配置（实得 ${noModelWrite.join('；') || '放行'}）`)
+  }
+  const cfgRouteSrc = lexSource(readFileSync(new URL('../src/routes/api-configs.ts', import.meta.url), 'utf8')).code
+  const entries = (cfgRouteSrc.match(/\bassertVideoCapsOrThrow\s*\(/g) ?? []).length
+  const judges = (cfgRouteSrc.match(/\bvideoCapsDeclarationIssues\s*\(/g) ?? []).length
+  // 接线按入口计数（定义处那次不算）：判定调用只有一处，任何第二个入口想自己再判一遍都会改变这两个数
+  check(entries - 1 === 2 && judges === 1, `新建与更新两个入口都过同一声明闸且判定单点（实得 ${entries - 1} 个入口 / ${judges} 处判定调用）`)
+  check(!/\bvideoCapabilitiesSchema\b/.test(cfgRouteSrc), '路由不自行解析声明结构（判定单点在能力解析出口）')
 
   const narrationPlan = (durations: number[], duration: number, mode: 'slideshow' | 'dynamic' = 'slideshow'): Record<string, unknown> => {
     const lines = durations.map((_, i) => ({
@@ -480,7 +520,6 @@ async function main(): Promise<void> {
       modes: ['i2v', 't2v'],
       durations: [8],
       aspectRatios: ['9:16'],
-      resolution: '480p',
     }
     const validUpdate = await put(`/api/v1/api-configs/${videoConfigId}`, { extra: { creationCapabilities: validCaps } })
     if (validUpdate.status >= 400) throw new Error(`声明配置写入失败：HTTP ${validUpdate.status} ${JSON.stringify(validUpdate.json)}`)
@@ -501,11 +540,21 @@ async function main(): Promise<void> {
     const prefillRes = await app.request(`/api/v1/templates/mengbao-episode/prefill?project_id=${okSession?.projectId}`)
     const prefillJson: any = await prefillRes.json().catch(() => null)
     const prefillVideo = prefillJson?.overrides?.video
-    check(prefillRes.status === 200 && prefillVideo?.providerKey === 'localai_video' && prefillVideo?.model === 'fake-video' && JSON.stringify(prefillVideo?.durations) === '[8]' && prefillVideo?.defaultDuration === 8 && JSON.stringify(prefillVideo?.resolutions) === '["480p"]' && prefillVideo?.defaultResolution === '480p', `预填视频覆盖消费同一实例声明出口（期望档位 8/默认 8，实得 ${JSON.stringify(prefillVideo?.durations ?? null)}/默认 ${prefillVideo?.defaultDuration ?? '无'}）`)
+    check(prefillRes.status === 200 && prefillVideo?.providerKey === 'localai_video' && prefillVideo?.model === 'fake-video' && JSON.stringify(prefillVideo?.durations) === '[8]' && prefillVideo?.defaultDuration === 8 && prefillVideo?.consumption === 'wh' && JSON.stringify(prefillVideo?.selectableResolutions) === '[]' && prefillVideo?.defaultResolution === null, `预填视频覆盖消费同一实例声明出口，且像素通道不给档位候选（期望时长档 [8]/默认 8/候选空，实得 ${JSON.stringify(prefillVideo?.durations ?? null)}/默认 ${prefillVideo?.defaultDuration ?? '无'}/候选 ${JSON.stringify(prefillVideo?.selectableResolutions ?? null)}）`)
 
+    // 越界声明现在在保存入口就被拒（写侧闸与读侧同源文案）；读侧兜底仍要覆盖，
+    // 故绕开入口直插库模拟历史脏数据 / 手工改库，验证预检依旧响亮拒绝而不是静默放行。
     const badCaps = { ...validCaps, durations: [20] }
     const badUpdate = await put(`/api/v1/api-configs/${videoConfigId}`, { extra: { creationCapabilities: badCaps } })
-    if (badUpdate.status >= 400) throw new Error(`越界声明配置写入失败：HTTP ${badUpdate.status} ${JSON.stringify(badUpdate.json)}`)
+    const badWriteMsg = String(badUpdate.json?.error?.message ?? '')
+    check(badUpdate.status === 400 && badUpdate.json?.error?.code === 'bad_capabilities' && badWriteMsg.includes('请校正能力声明'), `越界声明在保存入口按 400 拒绝并复用读侧文案（HTTP ${badUpdate.status}，码 ${badUpdate.json?.error?.code ?? '无'}）`)
+    const { db } = await import('../src/db')
+    const { apiConfigs } = await import('../src/db/schema')
+    const { eq } = await import('drizzle-orm')
+    await db
+      .update(apiConfigs)
+      .set({ extra: JSON.stringify({ creationCapabilities: badCaps }) })
+      .where(eq(apiConfigs.id, videoConfigId))
     const badCapability = resolveVideoInstanceCapabilities('localai_video', 'fake-video', { creationCapabilities: badCaps })
     const badIssue = badCapability.kind === 'declared' ? badCapability.issue : null
     planningReply = {
@@ -599,9 +648,10 @@ async function main(): Promise<void> {
     check(planningCallLine.length > 0 && commentedPlanning !== planningSrc && !capabilityOutletWired(preflightSrc, commentedPlanning), '结构针负例：把规划侧调用行替换成同文注释必须判红（注释不冒充真实消费）')
     const wrongFieldPlanning = planningSrc.replace(/\.modelCaps\b/g, '.caps')
     check(wrongFieldPlanning !== planningSrc && !capabilityOutletWired(preflightSrc, wrongFieldPlanning), '结构针负例：规划侧改回消费 .caps 必须判红（锁定 .modelCaps 语义）')
-    const preflightCallLine = preflightSrc.split(/\r?\n/).find((line) => line.includes('resolveVideoInstanceCapabilities(') && !/\bexport\s+(?:function|const)\b/.test(line)) ?? ''
-    const commentedPreflight = preflightCallLine.length > 0 ? preflightSrc.replace(preflightCallLine, `// ${preflightCallLine}`) : preflightSrc
-    check(preflightCallLine.length > 0 && commentedPreflight !== preflightSrc && !capabilityOutletWired(commentedPreflight, planningSrc), '结构针负例：预检侧不再调用该出口必须判红（两端口径不得分叉）')
+    // 预检侧的调用可能有多处（读侧消费 + 写侧声明闸共用同一出口），逐行只注掉一处不算「不再调用」
+    const preflightCallLines = preflightSrc.split(/\r?\n/).filter((line) => line.includes('resolveVideoInstanceCapabilities(') && !/\bexport\s+(?:function|const)\b/.test(line))
+    const commentedPreflight = preflightCallLines.reduce((src, line) => src.replace(line, `// ${line}`), preflightSrc)
+    check(preflightCallLines.length > 0 && commentedPreflight !== preflightSrc && !capabilityOutletWired(commentedPreflight, planningSrc), '结构针负例：预检侧不再调用该出口必须判红（两端口径不得分叉）')
     const arrowPreflight = preflightSrc.replace(/export\s+function\s+resolveVideoInstanceCapabilities\s*\(([\s\S]*?)\)\s*:\s*VideoCapabilityResolution\s*\{/, 'export const resolveVideoInstanceCapabilities = ($1): VideoCapabilityResolution => {')
     check(arrowPreflight !== preflightSrc && capabilityOutletWired(arrowPreflight, planningSrc), '结构针等价重构自证：export function 改写成 export const 箭头函数仍通过')
     const quoteFlippedPreflight = flipStringQuotes(preflightSrc, '"')

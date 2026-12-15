@@ -178,7 +178,7 @@ async function main(): Promise<void> {
     check(validateRunParams({ image: { provider: '' } }).params.image === undefined, '空串剔除 → 组省略')
     check(validateRunParams({ image: { unknown_key: 'x' } }).errors.length === 1, '未知字段 → 错误')
     check(validateRunParams({ video: { resolution: '720p' } }).params.video!.resolution === '720p', 'video.resolution 720p 合法')
-    check(validateRunParams({ video: { resolution: '720P' } }).params.video!.resolution === '720P', 'video.resolution 720P 合法（大小写）')
+    check(validateRunParams({ video: { resolution: '720P' } }).params.video!.resolution === '720p', 'video.resolution 720P 合法并就地归一为 canonical 档形')
     check(validateRunParams({ video: { resolution: '360p' } }).errors.length === 1, 'video.resolution 非法 → 错误')
     check(validateRunParams({ video: { duration: 0 } }).params.video!.duration === 1, 'video.duration clamp 下限 1')
     check(validateRunParams({ video: { duration: 99 } }).params.video!.duration === 30, 'video.duration clamp 上限 30')

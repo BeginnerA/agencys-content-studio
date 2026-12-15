@@ -8,6 +8,8 @@
  * - 无 _params 的 run：readRunParams 返回 {}，三层叠加逐字等价现行为。
  */
 
+import { parseComposePixelSize, parsePixelSize, parseTierSpelling, RESOLUTION_DOMAIN_HINT } from '../adapters/video-capabilities'
+
 /** 校验失败（路由层转 400 bad_params；services 不依赖路由层） */
 export class RunParamsError extends Error {
   constructor(message: string) {
@@ -45,18 +47,28 @@ const RULES: Record<ParamGroup, Record<string, FieldRule>> = {
     size: {
       kind: 'string',
       transform: (s) => s.trim(),
-      test: (s) => /^\d{2,5}x\d{2,5}$/i.test(s),
+      test: (s) => parsePixelSize(s) !== null,
       hint: '需为 宽x高（如 832x1248）',
     },
   },
   video: {
     provider: { kind: 'string', transform: (s) => s.trim() },
     model: { kind: 'string', transform: (s) => s.trim() },
+    // 档名按真源解析并就地归形（`720P` / `720` 存成 `720p`），值域提示与档位同源；
+    // 像素串（WxH）在此拒掉并指路另一键：本键只发供应商，合成落盘尺寸是另一件事。
     resolution: {
       kind: 'string',
+      transform: (s) => parseTierSpelling(s) ?? s.trim(),
+      test: (s) => parseTierSpelling(s) !== null,
+      hint: `需为 ${RESOLUTION_DOMAIN_HINT}（WxH 是合成落盘尺寸，请写 video.output_size）`,
+    },
+    // 合成落盘尺寸：ffmpeg-merge 读序里排在项目设置同键之上，热调改这一键才改得到成片分辨率。
+    // 偶数边长是 libx264/yuv420p 的编码域要求，不是审美偏好。
+    output_size: {
+      kind: 'string',
       transform: (s) => s.trim(),
-      test: (s) => /^(480|720|1080)p$/i.test(s),
-      hint: '需为 480p/720p/1080p',
+      test: (s) => parseComposePixelSize(s) !== null,
+      hint: '需为 宽x高 且边长为正偶数（如 1080x1920）；画质档位请写 video.resolution',
     },
     duration: { kind: 'number', lo: 1, hi: 30 },
   },

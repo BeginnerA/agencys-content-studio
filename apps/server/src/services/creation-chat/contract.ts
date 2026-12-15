@@ -1,16 +1,29 @@
 import { z } from 'zod'
 import { hashJson } from '../../hash'
+import { CAPS_RESOLUTIONS, parseTierSpelling, type CapsResolution } from '../../adapters/video-capabilities'
 
 const id = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/)
 const text = (max: number) => z.string().trim().min(1).max(max)
 /** 参考解析产物条目上限（每个已采纳视频内容参考至多一条，与 refs 总上限同量级，服务端 slice 收口后进 schema） */
 export const MAX_REFS_ANALYSIS = 12
 
-// 视频分辨率档位（与 @agencys/ai-provider-kit CapsResolution 六档同源，预检 videoCapabilitiesSchema 同引用）。
-// 确认级可选但不入 planHash 的成立前提：价格注册表无 resolution 维度（视频按秒单价，档位不改变预估）；
+// 视频分辨率档位的值域只有一个出口（kit 的 CAPS_RESOLUTIONS）：宿主各处曾各抄一份数组，
+// 值域加了档而抄写面没跟上，于是用户选不到的档照样被下发、选得到的档反被拒。zod 要非空 tuple 形态，
+// 值域恒非空，故这里只做形态收窄、不新增成员。
+// 确认级档位可选但不入 planHash 的成立前提：价格注册表无 resolution 维度（视频按秒单价，档位不改变预估）；
 // 若未来注册表加分档定价，此字段必须改随方案入 hash（改档位即改价格，旧确认必须作废）。
-export const CREATION_VIDEO_RESOLUTIONS = ['480p', '720p', '1080p', '480P', '768P', '2K'] as const
-export type CreationVideoResolution = (typeof CREATION_VIDEO_RESOLUTIONS)[number]
+const [firstResolution, ...restResolutions] = CAPS_RESOLUTIONS
+export const CREATION_VIDEO_RESOLUTIONS = [firstResolution, ...restResolutions] as [CapsResolution, ...CapsResolution[]]
+export type CreationVideoResolution = CapsResolution
+
+/**
+ * 档位宽容读、严格写：`480P` / `480` 这类等价写法先归成 canonical 档再进枚举；
+ * 像素串（`1280x720`）与值域外档名解析不出 → 原样交给枚举报错，不猜最近档。
+ */
+export const resolutionTierSchema = z.preprocess(
+  (v) => (typeof v === 'string' ? (parseTierSpelling(v) ?? v) : v),
+  z.enum(CREATION_VIDEO_RESOLUTIONS),
+)
 
 // 对话式参考输入：受方案约束的参考素材（上传后编译进 refs → 进 planHash，确认即执行）。
 // role 语义：style 风格参考 / first_frame 首帧 / subject 主体一致性 / content 视频内容解析 / bgm 背景乐。
@@ -211,7 +224,7 @@ export const confirmationSchema = z.object({
   reviewGate: z.boolean().default(false),
   // 画质选择：仅 ∈ 预检透出的已背书档位（resolutionOptions.choices）可确认；缺省 = 模型默认档，
   // 请求体与旧版逐字一致。与 reviewGate 的先例差异：画质是执行数据，但不作废方案的唯一理由是预估不随档变（见文件头注）。
-  resolution: z.enum(CREATION_VIDEO_RESOLUTIONS).optional(),
+  resolution: resolutionTierSchema.optional(),
   // 品牌叠加开关：默认 true = 轻松创作成片继承平台/项目已配品牌（水印/片头尾/字幕样式）；
   // 仅显式传 false 时确认卡逐次关闭。与 reviewGate/resolution 同一先例：是启动方式而非执行数据，
   // 不入 planHash（改开关不作废已确认方案）；缺省 true 时请求体与旧版逐字一致。

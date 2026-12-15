@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { effectiveImageRefCap, getImageAdapter, resolveEndpoint, resolveImageModelCaps, type ResolvedEndpoint } from '../../adapters/provider'
 import { getVideoAdapter } from '../../adapters/video'
-import { mapResolution, resolveVideoCaps, type VideoModelCaps } from '../../adapters/video-capabilities'
+import { canonicalizeResolution, mapResolution, parseVendorPixelSize, RESOLUTION_DOMAIN_HINT, resolveVideoCaps, resolveVideoResolutionConsumption, type CapsResolution, type VideoModelCaps, type VideoResolutionConsumption } from '../../adapters/video-capabilities'
 import { loadTemplate } from '../../pipeline/loader'
 import { resolveFfmpeg, resolveFfprobe } from '../ffmpeg'
 import { defaultImageSize } from '@agencys/ai-provider-kit'
@@ -9,7 +9,7 @@ import { defaultTtsModel, resolveTtsVoice } from '../tts'
 import { checkBudget } from '../budget'
 import { resolveBrandConfig } from '../brand-config'
 import { resolveUnitPrice, type UsageKind, type UsageUnit } from '../usage'
-import { CREATION_VIDEO_RESOLUTIONS, CreationError, type CreationPlan, type CreationRef } from './contract'
+import { CreationError, resolutionTierSchema, type CreationPlan, type CreationRef } from './contract'
 import { hashJson } from '../../hash'
 import type { CreationRecipe, EndpointSnapshot } from './recipe'
 import { snapshotStrictAsr } from '../strict-asr'
@@ -17,28 +17,32 @@ import { resolveDialogueAsrPolicy } from '../dialogue-asr-policy'
 import { assertDialogueCapacity, dialogueAudioOptions } from './dialogue'
 import { countBgmCandidates } from '../smart-bgm'
 
-/** 声明绑定精确模型；仅记录经供应商文档/实测核实的能力，不按名称推测。 */
+/** 声明绑定精确模型；仅记录经供应商文档/实测核实的能力，不按名称推测。档位按等价写法归一后入库。
+ *  resolution 可缺省：只认像素尺寸或请求体不读该字段的通道没有档位可声明，写一个档位反而是记假账。 */
 export const videoCapabilitiesSchema = z.object({
   model: z.string().min(1), verified: z.literal(true),
   modes: z.array(z.enum(['i2v', 't2v'])).min(1),
   durations: z.array(z.number().int().min(1).max(30)).min(1).max(30),
   aspectRatios: z.array(z.enum(['9:16', '16:9', '1:1'])).min(1),
-  resolution: z.enum(CREATION_VIDEO_RESOLUTIONS),
+  resolution: resolutionTierSchema.optional(),
 }).strict()
 type DeclaredCaps = z.infer<typeof videoCapabilitiesSchema>
 
-export type VideoCapabilityResolution =
-  | { kind: 'declared'; caps: DeclaredCaps; issue: CreationError | null; modelCaps: VideoModelCaps }
-  | { kind: 'endorsed'; caps: DeclaredCaps; endorsed: VideoModelCaps; modelCaps: VideoModelCaps }
-  | { kind: 'unverified'; error: CreationError; modelCaps: null }
+/** 生效档位集：不按档位消费的端点（只认像素尺寸或压根不读该字段）没有档位可给，故可为 null */
+export type EffectiveVideoCaps = Omit<DeclaredCaps, 'resolution'> & { resolution: CapsResolution | null }
 
-function modelCapsOfDeclared(caps: DeclaredCaps): VideoModelCaps {
+export type VideoCapabilityResolution =
+  | { kind: 'declared'; caps: EffectiveVideoCaps; issue: CreationError | null; modelCaps: VideoModelCaps; resolutionConsumption: VideoResolutionConsumption }
+  | { kind: 'endorsed'; caps: EffectiveVideoCaps; endorsed: VideoModelCaps; modelCaps: VideoModelCaps; resolutionConsumption: VideoResolutionConsumption }
+  | { kind: 'unverified'; error: CreationError; modelCaps: null; resolutionConsumption: VideoResolutionConsumption }
+
+function modelCapsOfDeclared(caps: EffectiveVideoCaps): VideoModelCaps {
   const durations = [...new Set(caps.durations)].sort((a, b) => a - b)
   return {
     modes: caps.modes,
     durations,
     aspectRatios: caps.aspectRatios,
-    resolutions: [caps.resolution],
+    resolutions: caps.resolution ? [caps.resolution] : [],
     defaultDuration: durations.find((d) => d >= 5) ?? durations[durations.length - 1] ?? 5,
     defaultResolution: caps.resolution,
   }
@@ -57,20 +61,31 @@ export function resolveVideoInstanceCapabilities(
   extra: Record<string, unknown>,
 ): VideoCapabilityResolution {
   const declared = resolveVideoCaps(providerKey, model)
+  const resolutionConsumption = resolveVideoResolutionConsumption(providerKey)
   const stored = videoCapabilitiesSchema.safeParse(extra.creationCapabilities)
   if (stored.success && stored.data.model === model) {
-    const caps = stored.data
+    const raw = stored.data
     let issue: CreationError | null = null
     if (declared) {
-      if (caps.durations.some((d) => !declared.durations.includes(d))) {
+      if (raw.durations.some((d) => !declared.durations.includes(d))) {
         issue = new CreationError('duration_unsupported', `声明时长超出「${providerKey} / ${model}」适配器支持档位（${declared.durations.join('/')} 秒），请校正能力声明`, 422)
-      } else if (!declared.resolutions.includes(caps.resolution)) {
+      } else if (declared.resolutions.length && raw.resolution && !declared.resolutions.includes(raw.resolution)) {
+        // 背书表无档位 = 这家不按档位消费（只认像素尺寸或压根不读该字段）；此时空集不得把任何声明判成越界
         issue = new CreationError('capabilities_unverified', `声明分辨率超出适配器支持档位（${declared.resolutions.join('/')}），请校正`, 422)
       }
-    } else if (providerKey === 'siliconflow_video' && caps.durations.length !== 1) {
+    } else if (providerKey === 'siliconflow_video' && raw.durations.length !== 1) {
       issue = new CreationError('duration_unsupported', '当前硅基流动适配器不下发 duration，仅允许声明一个经核实的固定产出时长', 422)
     }
-    return { kind: 'declared', caps, issue, modelCaps: modelCapsOfDeclared(caps) }
+    // 生效档顺序：实例声明档 → 背书表默认档 → null（无档可记）。非档位通道一律 null——
+    // 记一个不会下发的档位，会让资产溯源上的画质与实际产物各说各话。
+    const effectiveTier: CapsResolution | null =
+      resolutionConsumption === 'tier' ? (raw.resolution ?? declared?.defaultResolution ?? null) : null
+    // 缺档只在「这条通道确实按档位消费」时才是缺口：既不猜一个档填上，也不让像素通道为凑字段记假档
+    if (!issue && resolutionConsumption === 'tier' && !effectiveTier) {
+      issue = new CreationError('capabilities_unverified', `该通道按画质档位消费，但能力声明未给 resolution（可选档：${RESOLUTION_DOMAIN_HINT}），请补齐声明或改用已背书模型`, 422)
+    }
+    const caps: EffectiveVideoCaps = { ...raw, resolution: effectiveTier }
+    return { kind: 'declared', caps, issue, modelCaps: modelCapsOfDeclared(caps), resolutionConsumption }
   }
   if (declared) {
     return {
@@ -78,13 +93,45 @@ export function resolveVideoInstanceCapabilities(
       caps: { model, verified: true, modes: declared.modes, durations: declared.durations, aspectRatios: declared.aspectRatios, resolution: declared.defaultResolution },
       endorsed: declared,
       modelCaps: declared,
+      resolutionConsumption,
     }
   }
   return {
     kind: 'unverified',
-    error: new CreationError('capabilities_unverified', '视频模型能力待核实：该模型暂无平台背书档位，请在实例扩展参数 creationCapabilities 中声明精确 model、verified、modes、durations、aspectRatios 和 resolution，或更换已支持模型', 422),
+    error: new CreationError('capabilities_unverified', `视频模型能力待核实：该模型暂无平台背书档位，请在实例扩展参数 creationCapabilities 中声明精确 model、verified、modes、durations、aspectRatios${resolutionConsumption === 'tier' ? `和 resolution（可选档：${RESOLUTION_DOMAIN_HINT}）` : '（该通道不按档位消费画质，无需声明 resolution）'}，或更换已支持模型`, 422),
     modelCaps: null,
+    resolutionConsumption,
   }
+}
+/**
+ * 实例能力声明的写侧闸门（保存 api-configs 时调用，零副作用）。
+ * 读侧一直按这份声明工作，但写侧过去一律放行：越界时长、绑错型号、给像素通道记一个不下发的档位，
+ * 都要等用户起 run 才在预检里炸——那时规划请求可能已经计费，而「声明 model 与实例不符」更是
+ * 连炸都不炸（读侧静默回落背书表），配置等于白填。这里复用同一个能力解析出口，不另抄判定规则。
+ * 返回 errors 列表（空 = 可保存）；未声明（缺键 / null）合法，语义就是「回落平台背书表」。
+ */
+export function videoCapsDeclarationIssues(providerKey: string, model: string | null | undefined, raw: unknown): string[] {
+  if (raw === undefined || raw === null) return []
+  const parsed = videoCapabilitiesSchema.safeParse(raw)
+  if (!parsed.success) {
+    const detail = parsed.error.issues.map((i) => `${i.path.join('.') || '声明'}: ${i.message}`).join('；')
+    return [`能力声明结构非法（${detail}）`]
+  }
+  const current = typeof model === 'string' ? model.trim() : ''
+  if (!current) return ['实例未填模型，能力声明按「声明 model == 实例 model」才生效——先补模型，或删掉这条声明（留着等于没填）']
+  if (parsed.data.model !== current) {
+    return [`能力声明绑定模型「${parsed.data.model}」与实例模型「${current}」不一致：读侧会当作未声明静默回落背书表，请改成同名或删掉声明`]
+  }
+  const errors: string[] = []
+  const resolutionConsumption = resolveVideoResolutionConsumption(providerKey)
+  const resolved = resolveVideoInstanceCapabilities(providerKey, current, { creationCapabilities: raw })
+  if (resolved.kind !== 'declared') return ['能力声明对本实例不生效（读侧判为未核实），请核对供应商键与模型是否对应']
+  if (resolved.issue) errors.push(resolved.issue.message)
+  // 档位记在不按档位消费的通道上，读侧会把它清成 null：与其让账上留一条不下发的档位，不如保存时就说明
+  if (resolutionConsumption !== 'tier' && parsed.data.resolution) {
+    errors.push(`「${providerKey}」通道${resolutionConsumption === 'wh' ? '按像素尺寸（WxH）下发画质' : '请求体不读分辨率字段'}，声明的画质档位不会下发（读侧一律置空），请删掉 resolution`)
+  }
+  return errors
 }
 export type PreparedRecipe = Omit<CreationRecipe, 'sessionId' | 'sources'>
 export interface CreationPreflight {
@@ -93,10 +140,11 @@ export interface CreationPreflight {
   execution: PreparedRecipe | null
   estimate: { knownCost: number; unpriced: string[]; imageCount: number; videoSeconds: number; voiceChars: number; refCount: number; videoAnalysisCount: number; asrSeconds?: number }
   planningModel: { provider: string; model: string } | null
-  /** 确认卡画质候选：仅 dynamic 且视频档位可背书时非 null。
+  /** 确认卡画质候选：仅 dynamic 且该端点按档位消费画质时非 null（像素端点与忽略档位的端点一律 null）。
    *  只在 pf 顶层透出（planHash = hashJson({plan, execution}) 仅含 execution）：顶层加法不改任何现存会话哈希。
-   *  档位越界不猜：无真源表且无显式声明 → null（无可选，维持现状）。 */
-  resolutionOptions: { choices: string[]; default: string } | null
+   *  档位越界不猜：无真源表且无显式声明 → null（无可选，维持现状）。
+   *  choices 与 default 同为 canonical 档形（小写），不是供应商线上字面量。 */
+  resolutionOptions: { choices: CapsResolution[]; default: CapsResolution } | null
   /** 品牌叠加摘要（仅确认卡信息透出）：available = 平台/项目已配任一叠加（水印/片头/片尾/字幕）。
    *  与 resolutionOptions 同一先例：只在 pf 顶层透出，不进 execution → 不改 planHash；未配品牌 available=false。 */
   brandSummary: { available: boolean; watermark: boolean; intro: boolean; outro: boolean; subtitle: boolean } | null
@@ -159,7 +207,7 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
     if (!dialogue && !voice) throw new CreationError('missing_voice', '该语音供应商无通用默认音色（需「模型:音色」格式），请在语音实例的「音色」中显式填写', 422)
     const execution: PreparedRecipe = {
       plan, endpoints: audio ? { audio: await snapshot(audio, 'tts', 'char') } : {},
-      videoMode: 'none', requestDurations: {}, ...(dialogue ? {} : { voice }), imageSize: '1024x1024', resolution: '720p',
+      videoMode: 'none', requestDurations: {}, ...(dialogue ? {} : { voice }), imageSize: '1024x1024', resolution: null,
       templateHash: hashJson(loadTemplate(dialogue ? 'easy-dialogue' : 'easy-video')),
       ...(asr ? { asr } : {}),
       ...(estimatedDialogue ? { estimatedDialogue: true as const } : {}),
@@ -180,13 +228,18 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
       if (video.providerKey === 'siliconflow_video' && execution.videoMode === 'i2v' && !/i2v/i.test(video.model!)) throw new CreationError('first_frame_unsupported', '当前硅基流动适配器要求明确的 I2V 模型', 422)
       // 首帧参考不可用即停机：能力不支持图生视频首帧时，绝不静默降级为文生
       if (execution.videoMode !== 'i2v' && plan.refs.some((r) => r.role === 'first_frame')) throw new CreationError('first_frame_unsupported', '方案含首帧参考但当前能力不支持图生视频首帧，请改用图文模式或更换支持 i2v 的实例', 422)
-      // 实际下发分辨率由单一真源表归一（minimax 按 H3/H3-Max 分档、volcengine 收敛档位，其余透传）——与适配器 normalize 同源
-      execution.resolution = mapResolution(video.providerKey, c.resolution, video.model) || c.resolution
-      // 画质候选：自动背书时取真源表全档；实例显式声明（model 匹配命中上行分支）即固定档位（越界已在上方 422），仅本档可选。
-      // default = 归一后的实际下发值（诚实展示）；各档经 mapResolution 仍落在 choices 内（表形态即归一形态）
-      result.resolutionOptions = capability.kind === 'declared'
-        ? { choices: [c.resolution], default: execution.resolution }
-        : { choices: [...capability.endorsed.resolutions], default: execution.resolution }
+      // 只有按档位消费的端点才有档位可登记：像素端点（只认 WxH）与请求体不读该字段的端点一律记 null，
+      // 免得账上写着 720p、产物却由工作流或模型默认决定——实发档由真源表归一，与适配器 normalize 同源。
+      execution.resolution = capability.resolutionConsumption === 'tier' && c.resolution
+        ? (mapResolution(video.providerKey, c.resolution, video.model) || c.resolution)
+        : null
+      // 画质候选 = 能力出口的档位集（背书态给全档，实例显式声明态只给所声明那一档，越界已在上方 422）。
+      // default 取实发档的 canonical 形态，与 choices 同形，界面「模型默认」标注才可能对上。
+      const tiers = capability.modelCaps.resolutions
+      const defaultTier = canonicalizeResolution(execution.resolution)
+      result.resolutionOptions = capability.resolutionConsumption === 'tier' && defaultTier
+        ? { choices: [...tiers], default: defaultTier }
+        : null
       const durations = [...c.durations].sort((a, b) => a - b)
       for (const shot of plan.shots) {
         const duration = durations.find((n) => n >= shot.duration)
@@ -210,7 +263,8 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
       execution.endpoints.image = await snapshot(image, 'image', 'image')
       // 尺寸合法性扩展官方档位形态 [1-4]K（万相 2.7 系）；未配置/非法时兜底改逐模型默认（qwen-image-max/plus 仅固定 5 档，1024x1024 对其非法）
       const rawSize = typeof image.extra.size === 'string' ? image.extra.size.trim() : ''
-      execution.imageSize = /^\d{2,4}[x*]\d{2,4}$/.test(rawSize) || /^[1-4]K$/i.test(rawSize)
+      // 乘号写法（`1024*1024`）只在这条读供应商配置的路径上容错，原样保留入库值；方言判定共用接入层出口
+      execution.imageSize = parseVendorPixelSize(rawSize) !== null || /^[1-4]K$/i.test(rawSize)
         ? rawSize
         : defaultImageSize(image.providerKey, image.model)
       result.estimate.imageCount = plan.shots.length

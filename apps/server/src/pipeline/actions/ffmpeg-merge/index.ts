@@ -1,5 +1,6 @@
 import { existsSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
+import { requireComposePixelSize } from '../../../adapters/video-capabilities'
 import { probeMediaDuration, resolveFfmpeg } from '../../../services/ffmpeg'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf } from '../../../services/storage'
 import { loadSfxAssets, readComposeConfig, readMultiAspect } from '../../../services/compose-config'
@@ -11,6 +12,7 @@ import { buildAssBurnPaths, parseSrtCues } from './subtitle-ass'
 import { parseM61SubtitleParams } from './title-card'
 import { maybeInsertTitleCard } from './title-card-compose'
 import { isSameAspect, resolveAspectSize } from './aspect'
+import { resolveMergeOutputSize } from './output-size'
 import { computeShotSegments, loadPerShotDurations, shotIdOfAsset, lineIdOfVoiceAsset, buildClipDurByShotId } from './segments'
 import { loadShotAlignShots, planBestEffortTimeline, planAudioDrivenShotDurations } from './align'
 import { buildTransitionPlan } from './transition'
@@ -92,17 +94,12 @@ export async function runFfmpegMerge(
   const dialogue = approved?.dialogue === true
   const vidCfg = (ctx.settings.video ?? {}) as Record<string, unknown>
   const fps = numParam(params['fps'] ?? vidCfg['fps'], 25)
-  const resolution = approved ? approved.resolution :
-    (typeof params['resolution'] === 'string' && params['resolution'])
-    || (typeof vidCfg['resolution'] === 'string' && vidCfg['resolution'])
-    || '1080x1920'
+  const resolution = resolveMergeOutputSize({ approved: approved?.resolution, stepValue: params['resolution'], videoCfg: vidCfg })
   const wantCover = params['cover'] === true
   const durationPerShot = numParam(params['duration_per_shot'] ?? vidCfg['duration_per_shot'], 4)
 
-  const m = /^(\d+)x(\d+)$/.exec(resolution)
-  if (!m) throw new Error(`resolution 非法: ${resolution}（需 WxH 如 1080x1920）`)
-  const width = Number(m[1])
-  const height = Number(m[2])
+  // 奇数宽高过去一路带到 ffmpeg，只在编码阶段报 yuv420p 失败；这里按合成域规则就地拒掉
+  const { width, height } = requireComposePixelSize(resolution)
 
   // 镜头段：images（静态）与 motion_clips（动效）双输入；混剪：混排（或显式 montage=true）时
   // 按 photos→clips 拼接序统一段列（kind 分流），否则保持单路互斥现状（存量模板误写双输入仍拒）

@@ -10,11 +10,14 @@
  * - 仅治理 **明确会引发运行时错** 的字段（对齐 run-params 已登记的 4 组白名单，另含 settings 顶层内部开关：失败自愈、规划记忆注入）。
  * - **未登记字段一律放行**（如 `video.fps` / `video.duration_per_shot` / `video.subtitle_style` /
  *   `video.aspect_ratio`，`image.size` 走适配器兜底）——避免破坏既有项目。
- * - 兼容 ffmpeg-merge 的 WxH 语义（`video.resolution` 允许 `480p` **或** `1080x1920` 两种格式），
- *   这是 ai-video 与 ffmpeg-merge 的历史命名冲突（同为 `settings.video.resolution`、异语义）。
+ * - 一套键只放一个值域：`video.resolution` 是发给供应商的画质档位（`480p`/`720p`/…），
+ *   合成落盘尺寸另写 `video.output_size`（`1080x1920` 这类 WxH）。两键同名时代码曾把档位
+ *   当尺寸、把尺寸当档位各用一次，写侧按形态互相指路，让填错的人在写入处就看到另一键的名字。
  * - clamp 而非拒绝（duration / max_tokens）：与 run-params 语义一致（越界钳到区间），避免用户被硬错。
  * - 值语义与原 `JSON.stringify(settings)` 完全一致：本服务不改写、只校验，errors 非空即 400。
  */
+
+import { parseComposePixelSize, parsePixelSize, parseTierSpelling, RESOLUTION_DOMAIN_HINT } from '../adapters/video-capabilities'
 
 /** 校验失败：路由层转 400 bad_settings（services 不依赖路由层） */
 export class ProjectSettingsError extends Error {
@@ -47,15 +50,33 @@ const numField = (label: string, lo: number, hi: number, opts: { int?: boolean }
   return null
 }
 
-/** 分辨率：兼容 ai-video 输入域（480p/720p/1080p）与 ffmpeg-merge 输出域（WxH） */
-const resolutionField = (label: string): FieldValidator => (v) => {
+/**
+ * 画质档位键（发给供应商的画质档）：档名不手抄，等价写法由档位真源解析（大小写 / 裸高度 / `2K` 都能认），
+ * 提示文案与值域同源。像素串在这里就拒掉并指路同块的合成键——把 `1080x1920` 当档位收下，
+ * 它会原样出现在只认档位的通道的请求体里，而合成侧再也拿不到这个尺寸。
+ */
+const tierField = (label: string, crossLabel: string): FieldValidator => (v) => {
   if (v === undefined || v === null) return null
   if (typeof v !== 'string') return `${label} 需为字符串`
   const s = v.trim()
   if (!s) return null
-  if (/^(480|720|1080)p$/i.test(s)) return null
-  if (/^\d{2,5}x\d{2,5}$/i.test(s)) return null
-  return `${label} 需为 480p/720p/1080p 或 832x1248 类 WxH（收到 ${JSON.stringify(v)}）`
+  if (parsePixelSize(s)) return `${label} 只收画质档位（${RESOLUTION_DOMAIN_HINT}）；合成落盘尺寸请写 ${crossLabel}（收到 ${JSON.stringify(v)}）`
+  if (parseTierSpelling(s)) return null
+  return `${label} 需为 ${RESOLUTION_DOMAIN_HINT}（收到 ${JSON.stringify(v)}）`
+}
+
+/**
+ * 合成落盘尺寸（ffmpeg 输出的像素宽高）：WxH 且宽高为正偶数——libx264 `yuv420p` 吃不下奇数，
+ * 过去让奇数一路带到编码阶段才报错。档位写在这里同样拒掉并指路同块的画质档位键。
+ */
+const outputSizeField = (label: string, crossLabel: string): FieldValidator => (v) => {
+  if (v === undefined || v === null) return null
+  if (typeof v !== 'string') return `${label} 需为字符串`
+  const s = v.trim()
+  if (!s) return null
+  if (parseComposePixelSize(s)) return null
+  if (parsePixelSize(s)) return `${label} 的 WxH 宽高需为偶数（收到 ${JSON.stringify(v)}）`
+  return `${label} 需为 宽x高（如 1080x1920）；画质档位请写 ${crossLabel}（收到 ${JSON.stringify(v)}）`
 }
 
 /** 布尔开关字段：未设置（undefined/null）放行，其余必须是严格布尔值 */
@@ -70,37 +91,41 @@ const imageSizeField = (label: string): FieldValidator => (v) => {
   if (typeof v !== 'string') return `${label} 需为字符串`
   const s = v.trim()
   if (!s) return null
-  return /^\d{2,5}x\d{2,5}$/i.test(s) ? null : `${label} 需为 宽x高（如 832x1248，收到 ${JSON.stringify(v)}）`
+  return parsePixelSize(s) ? null : `${label} 需为 宽x高（如 832x1248，收到 ${JSON.stringify(v)}）`
 }
 
 /**
  * 已登记字段白名单（与 run-params.ts RULES 对齐 + 兼容现网 settings 消费点）。
  * 未知字段一律放行；不做「设置 schema 收紧」。
+ * 按「块名」生成：项目 `settings` 与模板 `defaults` 是同一批字段、同一批判定，只有报错前缀不同
+ * ——抄第二份规则必然出现「一处改了另一处没改」，模板里的档位/尺寸错位就是这么活下来的。
  */
-const VALIDATORS: Record<'video' | 'image' | 'audio' | 'llm', Record<string, FieldValidator>> = {
+type SettingGroups = 'video' | 'image' | 'audio' | 'llm'
+const GROUPS: SettingGroups[] = ['video', 'image', 'audio', 'llm']
+
+const buildValidators = (root: string): Record<SettingGroups, Record<string, FieldValidator>> => ({
   video: {
-    provider: strField('settings.video.provider'),
-    model: strField('settings.video.model'),
-    resolution: resolutionField('settings.video.resolution'),
-    duration: numField('settings.video.duration', 1, 30),
+    provider: strField(`${root}.video.provider`),
+    model: strField(`${root}.video.model`),
+    resolution: tierField(`${root}.video.resolution`, `${root}.video.output_size`),
+    output_size: outputSizeField(`${root}.video.output_size`, `${root}.video.resolution`),
+    duration: numField(`${root}.video.duration`, 1, 30),
   },
   image: {
-    provider: strField('settings.image.provider'),
-    model: strField('settings.image.model'),
-    size: imageSizeField('settings.image.size'),
+    provider: strField(`${root}.image.provider`),
+    model: strField(`${root}.image.model`),
+    size: imageSizeField(`${root}.image.size`),
   },
   audio: {
-    provider: strField('settings.audio.provider'),
-    voice: strField('settings.audio.voice'),
-    speed: numField('settings.audio.speed', 0.1, 4),
+    provider: strField(`${root}.audio.provider`),
+    voice: strField(`${root}.audio.voice`),
+    speed: numField(`${root}.audio.speed`, 0.1, 4),
   },
   llm: {
-    temperature: numField('settings.llm.temperature', 0, 2),
-    max_tokens: numField('settings.llm.max_tokens', 256, 65536, { int: true }),
+    temperature: numField(`${root}.llm.temperature`, 0, 2),
+    max_tokens: numField(`${root}.llm.max_tokens`, 256, 65536, { int: true }),
   },
-}
-
-const GROUPS = Object.keys(VALIDATORS) as Array<keyof typeof VALIDATORS>
+})
 
 /** 项目级失败自愈开关键；与 run-autoheal.ts / web auto-heal.ts 的 AUTO_HEAL_SETTING_KEY 同值（探针跨包对账） */
 export const AUTO_HEAL_SETTING_KEY = '_auto_heal'
@@ -146,27 +171,28 @@ export function mergeUiOwnedSettings(oldRaw: unknown, incoming: Record<string, u
 }
 
 /**
- * 校验项目 settings 对象。返回 errors 列表（空 = 合法）。
+ * 校验一块「分组 → 字段」设置（`root` 是它在报错里的路径前缀：项目传 `settings`，模板传 `defaults`）。
  * - 非对象 / 数组 / null → 报错
  * - 分组非对象 → 报错
  * - 已登记字段违规 → 收集错误
- * - 未登记字段（如 video.fps、video.subtitle_style）→ 放行
+ * - 未登记字段（如 video.fps、video.subtitle_style、continuity）→ 放行
  */
-export function validateProjectSettings(raw: unknown): string[] {
+export function validateSettingsBlock(raw: unknown, root: string): string[] {
   if (raw === undefined || raw === null) return []
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    return ['settings 需为对象（{ video|image|audio|llm: {...} }）']
+    return [`${root} 需为对象（{ video|image|audio|llm: {...} }）`]
   }
   const obj = raw as Record<string, unknown>
+  const validators = buildValidators(root)
   const errors: string[] = []
   for (const group of GROUPS) {
     const value = obj[group]
     if (value === undefined || value === null) continue
     if (typeof value !== 'object' || Array.isArray(value)) {
-      errors.push(`settings.${group} 需为对象`)
+      errors.push(`${root}.${group} 需为对象`)
       continue
     }
-    const rules = VALIDATORS[group]
+    const rules = validators[group]
     for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
       const rule = rules[key]
       if (!rule) continue // 未登记字段放行（保守治理）
@@ -174,6 +200,17 @@ export function validateProjectSettings(raw: unknown): string[] {
       if (err) errors.push(err)
     }
   }
+  return errors
+}
+
+/**
+ * 校验项目 settings 对象（含 settings 顶层内部开关）。返回 errors 列表（空 = 合法）。
+ * 顶层开关只属于项目设置：模板 defaults 里它们不参与四组叠加，故不在块校验里判。
+ */
+export function validateProjectSettings(raw: unknown): string[] {
+  const errors = validateSettingsBlock(raw, 'settings')
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return errors
+  const obj = raw as Record<string, unknown>
   for (const [key, rule] of Object.entries(TOP_LEVEL_VALIDATORS)) {
     const err = rule(obj[key])
     if (err) errors.push(err)

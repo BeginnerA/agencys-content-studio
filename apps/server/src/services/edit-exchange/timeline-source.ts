@@ -8,6 +8,7 @@
  *   指定资产必须属于该 run 的 final_video，拒绝跨 run/跨用途携带。
  */
 import { readFileSync } from 'node:fs'
+import { parsePixelSize } from '../../adapters/video-capabilities'
 import { collectRunAssets } from '../export'
 import { absPathOf } from '../storage'
 import { probeMediaDuration } from '../ffmpeg'
@@ -50,8 +51,9 @@ function parseFps(v: unknown): number {
 }
 
 function parseResolution(v: unknown): { width: number; height: number } {
-  const m = typeof v === 'string' ? /^(\d+)x(\d+)$/.exec(v) : null
-  return { width: m ? Number(m[1]) : 1080, height: m ? Number(m[2]) : 1920 }
+  // 存量成片可能没有可用的 resolution：读不到就退回竖屏默认，不因此判整条时间轴不可用
+  const wh = typeof v === 'string' ? parsePixelSize(v) : null
+  return { width: wh?.width ?? 1080, height: wh?.height ?? 1920 }
 }
 
 function numOr(v: unknown, fb: number): number {

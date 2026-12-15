@@ -1,4 +1,5 @@
 import { writeFileSync } from 'node:fs'
+import { parsePixelSize } from '../../adapters/video-capabilities'
 import { probeMediaDuration } from '../../services/ffmpeg'
 import { loadPromptTemplate, chatCompleteDetailed, resolveLlmEndpoint } from '../../services/llm'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf } from '../../services/storage'
@@ -90,9 +91,9 @@ export async function runSubtitle(ctx: StepContext, strictPolicy?: SubtitleStric
     if ((smartOn || cardOn) && source.titleLines > 0) {
       assetParams.title_lines = source.titleLines
       if (smartOn) {
-        const rm = /^(\d+)x(\d+)$/.exec(typeof ctx.input['resolution'] === 'string' ? ctx.input['resolution'] : '')
-        const cw = rm ? Number(rm[1]) : 1920
-        const chh = rm ? Number(rm[2]) : 1080
+        const rm = parsePixelSize(typeof ctx.input['resolution'] === 'string' ? ctx.input['resolution'] : '')
+        const cw = rm?.width ?? 1920
+        const chh = rm?.height ?? 1080
         const roles = timed.map((t, i) => ({ text: t.text, role: (i < source.titleLines ? 'title' : 'body') as 'title' | 'body' }))
         let rulePlan = planTitleStyle(roles, { width: cw, height: chh })
         let styleSource: 'rule' | 'llm' = 'rule'

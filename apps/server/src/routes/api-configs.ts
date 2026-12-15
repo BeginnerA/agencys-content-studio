@@ -7,13 +7,14 @@ import { assertBudgetAllows, GLOBAL_ONLY_PROJECT_ID } from '../services/budget'
 import { recordUsage } from '../services/usage'
 import { vendorPriorityRank } from '../db/seed'
 import { providerDefaultUrl } from '../services/llm'
-import { resolveVideoCaps } from '../adapters/video-capabilities'
+import { CAPS_RESOLUTIONS, resolveVideoCaps, resolveVideoResolutionConsumption } from '../adapters/video-capabilities'
 import { resolveModelPricing, type PricingServiceType } from '../adapters/pricing-capabilities'
 // 连通测试用例 + 模型目录拉取直连 kit（协议实现与用例服务已抽包，adapters/ 下不再有对应实现文件）
 import { fetchModelList, listMusicAdapterKeys, resolveExtraSchema, testConnection } from '@agencys/ai-provider-kit'
 import { defaultTtsModel, resolveTtsVoice, synthSpeech } from '../services/tts'
 import { gatewayVoiceRetirementMessage, overlayGatewayVoiceSchema } from '../adapters/gateway-voice-catalog'
 import { modelRetirementNotice, modelRetirementRejection, modelRetirementStatus } from '../adapters/model-retirement'
+import { videoCapsDeclarationIssues } from '../services/creation-chat/preflight'
 import { HttpError, h, idParam, notFound } from './helpers'
 import { parseJsonColumn } from '../services/json-column'
 
@@ -36,6 +37,19 @@ function jsonObjectField(body: Record<string, unknown>, key: string): string | n
   if (v === null) return '{}'
   if (Array.isArray(v) || typeof v !== 'object') throw new HttpError(400, `bad_${key}`, `${key} 需为 JSON 对象`)
   return JSON.stringify(v)
+}
+
+/**
+ * 实例能力声明的写侧接线：新建与更新两个入口共用，判定本身在能力解析出口里，这里只做取数与抛错。
+ * 读侧一直按 `extra.creationCapabilities` 工作，写侧过去一律放行——越界时长、绑错型号要等起 run
+ * 才在预检里炸（那时规划请求可能已经计费），而「声明 model 与实例不符」连炸都不炸（静默回落背书表）。
+ * 非视频实例不带这份声明，跳过。
+ */
+function assertVideoCapsOrThrow(serviceType: string, providerKey: string, model: unknown, extraJson: string | null): void {
+  if (serviceType !== 'video') return
+  const extra = parseJsonColumn<Record<string, unknown>>(extraJson, {})
+  const issues = videoCapsDeclarationIssues(providerKey, typeof model === 'string' ? model : null, extra['creationCapabilities'])
+  if (issues.length > 0) throw new HttpError(400, 'bad_capabilities', issues.join('；'))
 }
 
 type ApiConfigRow = typeof apiConfigs.$inferSelect
@@ -174,6 +188,8 @@ apiRoutes.post('/api-configs', h(async (c) => {
   // 计划下线批停新购≠停现有服务，窗口内照常放行；标注经 configView 出口呈现给面板。
   const retiredMsg = modelRetirementRejection(body['model'])
   if (retiredMsg) throw new HttpError(400, 'model_retired', `已下线型号拒绝新建：${retiredMsg}`)
+  const extraJson = jsonObjectField(body, 'extra')
+  assertVideoCapsOrThrow(serviceType as string, providerKey, body['model'], extraJson)
 
   // credential_id 优先；否则回退到 per-instance key 逻辑
   const credentialId = typeof body['credential_id'] === 'number' ? body['credential_id'] : null
@@ -199,7 +215,7 @@ apiRoutes.post('/api-configs', h(async (c) => {
       baseUrl: typeof body['base_url'] === 'string' && body['base_url'] ? body['base_url'] : null,
       apiKeyRef,
       model: typeof body['model'] === 'string' ? body['model'] : null,
-      extra: jsonObjectField(body, 'extra') ?? '{}',
+      extra: extraJson ?? '{}',
       pricing: jsonObjectField(body, 'pricing') ?? '{}',
       priority: typeof body['priority'] === 'number' ? body['priority'] : 0,
       isDefault: body['is_default'] === true ? 1 : 0,
@@ -275,13 +291,16 @@ apiRoutes.post('/api-configs/fetch-models', h(async (c) => {
 
 // GET /api-configs/video-caps?provider_key=&model= —— 视频模型能力单一真源表只读查询
 // 命中：{ supported:true, caps }（前端据此自动背书、去「已核实」勾选）；未命中：{ supported:false }（回退手填声明）。
+// 两分支都带 resolutionDomain / resolutionConsumption：前端档位下拉与占位文案据此派生，不再各抄一份档名数组
+// （域是值域常量，与「该型号是否已背书」无关，未命中时同样要能渲染合法档）。
 apiRoutes.get('/api-configs/video-caps', h(async (c) => {
   const providerKey = c.req.query('provider_key') ?? ''
   const model = c.req.query('model') ?? ''
   if (!providerKey) throw new HttpError(400, 'bad_provider', 'provider_key 必填')
+  const domain = { resolutionDomain: [...CAPS_RESOLUTIONS], resolutionConsumption: resolveVideoResolutionConsumption(providerKey) }
   const caps = resolveVideoCaps(providerKey, model)
-  if (!caps) return c.json({ supported: false, providerKey, model })
-  return c.json({ supported: true, providerKey, model, caps })
+  if (!caps) return c.json({ supported: false, providerKey, model, ...domain })
+  return c.json({ supported: true, providerKey, model, caps, ...domain })
 }))
 
 // GET /api-configs/extra-schema?provider_key=&service_type=&model= —— 扩展参数单一真源只读查询
@@ -344,6 +363,10 @@ apiRoutes.put('/api-configs/:id', h(async (c) => {
   }
   const extraPatch = jsonObjectField(body, 'extra')
   if (extraPatch !== null) patch['extra'] = extraPatch
+  // 声明闸在 extra 与 model 都定下来之后跑：只改型号也可能让原声明失效（声明按 model 精确匹配才生效）
+  if (extraPatch !== null || body['model'] !== undefined) {
+    assertVideoCapsOrThrow(cfg.serviceType, cfg.providerKey, (patch['model'] as string | null | undefined) ?? cfg.model, extraPatch !== null ? extraPatch : cfg.extra)
+  }
   const pricingPatch = jsonObjectField(body, 'pricing')
   if (pricingPatch !== null) patch['pricing'] = pricingPatch
   if (body['priority'] !== undefined) patch['priority'] = Number(body['priority']) || 0

@@ -51,14 +51,29 @@ const publications = ref<Publication[]>([])
 const form = ref<Record<string, unknown>>({})
 /** 自动预填来源映射（key → last_run/brief；用户编辑即剔除，驱动字段 chip） */
 const sourceMap = ref<Record<string, PrefillSource>>({})
-/** G8 视频覆盖合法档位（null → 前端回退现硬编码手填） */
+/** G8 视频覆盖合法档位（null = 能力表未命中且实例无有效声明 → 前端回退手填，不另抄档位表） */
 const videoOverride = ref<VideoOverride | null>(null)
-const RES_DEFAULT = ['480p', '720p', '1080p']
-const resolutionOptions = computed(() =>
-  videoOverride.value?.selectableResolutions?.length
-    ? videoOverride.value.selectableResolutions
-    : RES_DEFAULT,
+/** 画质档候选＝服务端按能力真源收窄的可选项；非档位通道为空集（不是「没取到」） */
+const resolutionOptions = computed<string[]>(
+  () => videoOverride.value?.selectableResolutions ?? [],
 )
+/** 画质输入的三态：有背书档→下拉；能力未命中→手填交服务端裁决；像素/忽略档位通道→无档可覆盖 */
+const advResolutionMode = computed<'select' | 'text' | 'none'>(() => {
+  const vo = videoOverride.value
+  if (!vo) return 'text'
+  if (vo.consumption !== 'tier' || !vo.selectableResolutions.length)
+    return 'none'
+  return 'select'
+})
+const advResolutionNote = computed(() => {
+  const vo = videoOverride.value
+  if (!vo) return ''
+  if (vo.consumption === 'wh')
+    return '该视频通道画质按像素尺寸（宽x高）下发，无画质档可覆盖；成片落盘尺寸请写项目设置 video.output_size 或合成步骤参数 resolution。'
+  if (vo.consumption === 'ignored')
+    return '该通道的请求体不读分辨率，画质档覆盖不会下发，故不提供选择。'
+  return '该模型暂无背书档位（能力表未命中且实例未声明画质档），留空走项目设置。'
+})
 const durationMin = computed(() => videoOverride.value?.durations?.[0] ?? 1)
 const durationMax = computed(() => {
   const d = videoOverride.value?.durations
@@ -270,7 +285,9 @@ function buildInput(): Record<string, unknown> | null {
   if (showImage.value && adv.value.imageSize.trim())
     p.image = { size: adv.value.imageSize.trim() }
   if (showVideo.value) {
-    const resolution = adv.value.resolution
+    // 无档可覆盖的通道不提交画质键（残留手填值不静默下发，时长覆盖不受影响）
+    const resolution =
+      advResolutionMode.value === 'none' ? '' : adv.value.resolution
     const duration = adv.value.duration.trim()
       ? Number(adv.value.duration)
       : undefined
@@ -549,7 +566,9 @@ init()
                   placeholder="宽x高，如 832x1248（默认用项目设置）"
                 />
               </label>
-              <label v-if="showVideo" class="fld"
+              <label
+                v-if="showVideo && advResolutionMode === 'select'"
+                class="fld"
                 >视频清晰度
                 <select v-model="adv.resolution">
                   <option value="">默认</option>
@@ -562,6 +581,21 @@ init()
                   {{ videoOverride.model }}）</span
                 >
               </label>
+              <label
+                v-else-if="showVideo && advResolutionMode === 'text'"
+                class="fld"
+                >视频清晰度
+                <input
+                  v-model="adv.resolution"
+                  placeholder="画质档（留空=项目设置）"
+                />
+                <span class="cap-hint"
+                  >该模型未取到平台背书档位：填写需与供应商实际支持的档位一致，非法值启动会被服务端拒绝</span
+                >
+              </label>
+              <p v-else-if="showVideo" class="cap-hint adv-resolution-none">
+                {{ advResolutionNote }}
+              </p>
               <label v-if="showVideo" class="fld"
                 >单镜时长（秒）
                 <input
@@ -688,6 +722,12 @@ init()
   font-size: 11px;
   font-style: normal;
   color: var(--accent-h);
+}
+
+/* 画质无档可覆盖的说明独占一格：段落默认外边距会把网格行高撑开 */
+.adv-resolution-none {
+  margin: 0;
+  align-self: center;
 }
 
 .cont {

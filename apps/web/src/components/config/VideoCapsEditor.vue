@@ -9,7 +9,11 @@ import { computed, ref, watch } from 'vue'
 import { configApi } from '../../lib/api'
 import ProvenanceBadge from '../common/ProvenanceBadge.vue'
 import FieldHelp from '../common/FieldHelp.vue'
-import type { VideoCreationCapabilities, VideoModelCaps } from '../../lib/types'
+import type {
+  VideoCreationCapabilities,
+  VideoModelCaps,
+  VideoResolutionConsumption,
+} from '../../lib/types'
 
 const props = defineProps<{
   providerKey: string
@@ -20,11 +24,14 @@ const props = defineProps<{
   initial?: unknown | null
 }>()
 
-const CAP_RESOLUTIONS = ['480p', '720p', '1080p', '768P', '2K'] as const
 type CapsMode = 'auto' | 'manual'
 const capsMode = ref<CapsMode>('auto')
 const capsSupported = ref(false)
 const autoCaps = ref<VideoModelCaps | null>(null)
+/** 画质档唯一值域（服务端 CAPS_RESOLUTIONS 真源，前端不另抄一份） */
+const resolutionDomain = ref<string[]>([])
+/** 该通道的分辨率消费形态：只有 tier 才需要、也才可以在声明里填档位 */
+const resolutionConsumption = ref<VideoResolutionConsumption>('tier')
 const capsFetching = ref(false)
 const capsModel = ref('')
 const capsModes = ref<string[]>([])
@@ -34,6 +41,57 @@ const capsResolution = ref('')
 const capsErr = ref('')
 
 const modelStr = computed(() => props.model ?? '')
+
+/** 该通道是否需要（且才能）在能力声明里选画质档 */
+const resolutionFieldNeeded = computed(
+  () => resolutionConsumption.value === 'tier',
+)
+
+/** 画质下拉候选：命中背书用该模型背书档位集，未命中回落到平台唯一值域；像素/忽略档位通道无候选 */
+const resolutionChoices = computed<string[]>(() => {
+  if (!resolutionFieldNeeded.value) return []
+  const endorsed = autoCaps.value?.resolutions ?? []
+  return endorsed.length ? [...endorsed] : [...resolutionDomain.value]
+})
+
+/**
+ * 下拉真正渲染的档位：候选之外，已保存却不在候选里的旧声明也占一项。
+ * select 找不到匹配 option 时渲染空白，会把「这里已经有一条声明」的现场藏起来。
+ */
+const resolutionSelectOptions = computed<string[]>(() => {
+  const cur = capsResolution.value
+  if (!cur || resolutionChoices.value.includes(cur))
+    return [...resolutionChoices.value]
+  return [...resolutionChoices.value, cur]
+})
+
+/** 声明里填了档但该通道不按档消费 → 保存时会被清除，先说清楚再清 */
+const capsResolutionIgnored = computed(
+  () => !!capsResolution.value && !resolutionFieldNeeded.value,
+)
+
+/** 档位说明按通道形态说话，避免对像素通道索要档位、也避免对忽略档位的通道留空误导 */
+const resolutionNote = computed(() => {
+  if (resolutionConsumption.value === 'wh')
+    return '该通道画质按像素尺寸（宽x高）下发，能力声明不含画质档；运行时在视频参数里填尺寸即可。'
+  if (resolutionConsumption.value === 'ignored')
+    return '该通道请求体不读分辨率，声明任何画质档都不会下发，故不提供档位选择。'
+  return ''
+})
+
+/** 自动背书摘要里的分辨率一行：无档位可背的通道如实说明，不渲染成空值加「默认 null」 */
+const autoResolutionSummary = computed(() => {
+  const c = autoCaps.value
+  if (!c) return ''
+  if (resolutionConsumption.value === 'wh')
+    return '按像素尺寸（宽x高）下发，无画质档可选'
+  if (resolutionConsumption.value === 'ignored')
+    return '请求体不读分辨率，画质档不生效'
+  if (!c.resolutions.length) return '暂无背书档位（改为手动声明可自行核实）'
+  return c.defaultResolution
+    ? `${c.resolutions.join(' / ')}（默认 ${c.defaultResolution}）`
+    : c.resolutions.join(' / ')
+})
 
 /** 能力声明模型与实例所选模型不一致（预检会拒绝执行）——实时提示，不等提交 */
 const capsModelMismatch = computed(() => {
@@ -102,11 +160,15 @@ async function refreshVideoCaps(): Promise<void> {
     )
     capsSupported.value = res.supported && !!res.caps
     autoCaps.value = res.supported ? (res.caps ?? null) : null
+    resolutionDomain.value = res.resolutionDomain ?? []
+    resolutionConsumption.value = res.resolutionConsumption ?? 'tier'
     if (!capsSupported.value) capsMode.value = 'manual'
     else if (!manualHasContent()) capsMode.value = 'auto'
   } catch {
     capsSupported.value = false
     autoCaps.value = null
+    resolutionDomain.value = []
+    resolutionConsumption.value = 'tier'
     if (!manualHasContent()) capsMode.value = 'manual'
   } finally {
     capsFetching.value = false
@@ -154,7 +216,13 @@ function buildVideoCaps():
       x === '9:16' || x === '16:9' || x === '1:1',
   )
   if (!ar.length) return { ok: false, error: '画幅至少勾选一项' }
-  if (!capsResolution.value) return { ok: false, error: '请选择输出分辨率' }
+  if (resolutionFieldNeeded.value && !capsResolution.value)
+    return {
+      ok: false,
+      error: resolutionChoices.value.length
+        ? `请选择输出分辨率（可选档：${resolutionChoices.value.join('/')}）`
+        : '未取到画质档值域（能力表查询未成功），请重试后再声明',
+    }
   return {
     ok: true,
     value: {
@@ -163,8 +231,10 @@ function buildVideoCaps():
       modes,
       durations,
       aspectRatios: ar,
-      resolution:
-        capsResolution.value as VideoCreationCapabilities['resolution'],
+      // 像素/忽略档位通道不写 resolution：该值实际不会下发，写进声明只是留一条误导记录
+      resolution: resolutionFieldNeeded.value
+        ? capsResolution.value || undefined
+        : undefined,
     },
   }
 }
@@ -176,7 +246,7 @@ function applyCapsPreset(): void {
     capsModes.value = [...autoCaps.value.modes]
     capsDurations.value = autoCaps.value.durations.join(', ')
     capsAspectRatios.value = [...autoCaps.value.aspectRatios]
-    capsResolution.value = autoCaps.value.defaultResolution
+    capsResolution.value = autoCaps.value.defaultResolution ?? ''
     return
   }
   capsAspectRatios.value = ['9:16', '16:9', '1:1']
@@ -184,12 +254,12 @@ function applyCapsPreset(): void {
   if (props.providerKey === 'siliconflow_video') {
     capsModes.value = /i2v/i.test(m) ? ['i2v'] : ['t2v']
     capsDurations.value = '4'
-    capsResolution.value = '720p'
   } else {
     capsModes.value = ['t2v']
     capsDurations.value = '5, 10'
-    capsResolution.value = '720p'
   }
+  // 画质档不预填：未背书通道该填哪一档属用户核实范围，替用户猜一档会把猜测写成声明
+  capsResolution.value = ''
 }
 
 /** 「改为手动声明」：切手动态并按平台/保守起点预填（命名方法，避免多语句内联表达式解析歧义） */
@@ -290,10 +360,7 @@ watch(
         </div>
         <div>
           <dt>分辨率</dt>
-          <dd>
-            {{ autoCaps.resolutions.join(' / ') }}（默认
-            {{ autoCaps.defaultResolution }}）
-          </dd>
+          <dd>{{ autoResolutionSummary }}</dd>
         </div>
         <div>
           <dt>画幅</dt>
@@ -392,15 +459,26 @@ watch(
         </div>
       </div>
 
-      <label class="fld">
+      <label v-if="resolutionFieldNeeded" class="fld">
         输出分辨率
         <select v-model="capsResolution">
           <option value="">—— 选择 ——</option>
-          <option v-for="r in CAP_RESOLUTIONS" :key="r" :value="r">
-            {{ r }}
+          <option v-for="r in resolutionSelectOptions" :key="r" :value="r">
+            {{ resolutionChoices.includes(r) ? r : `${r}（不在当前候选内）` }}
           </option>
         </select>
+        <span class="note">
+          候选取自{{
+            autoCaps ? '该模型的平台背书档位' : '平台画质档值域'
+          }}；声明的档位需与该模型实际产出一致，否则预检拒绝执行。
+        </span>
       </label>
+      <p v-else class="note caps-hint">{{ resolutionNote }}</p>
+      <p v-if="capsResolutionIgnored" class="note warn">
+        已声明的画质档「{{
+          capsResolution
+        }}」在该通道不会下发，保存时将随声明一并清除。
+      </p>
 
       <p v-if="capsHint" class="note caps-hint">{{ capsHint }}</p>
       <span v-if="capsErr" class="note warn caps-err">{{ capsErr }}</span>

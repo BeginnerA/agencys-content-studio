@@ -139,7 +139,15 @@ async function main(): Promise<void> {
       check(rNoDefault.body?.suggestDefault === undefined, '该类型已有实例 → 不再 suggestDefault')
       // 视频命中 caps（minimax 无参考定价，但 caps 命中 → supported）
       const rCaps = await jget('/api/v1/api-configs/model-suggest?provider_key=minimax_video&service_type=video&model=MiniMax-H3')
-      check(rCaps.body?.supported === true && !!rCaps.body?.caps && rCaps.body?.caps?.resolutions?.join() === '768P,2K', 'video 命中 → 带 caps（复用 M32 真源表）')
+      check(rCaps.body?.supported === true && !!rCaps.body?.caps && rCaps.body?.caps?.resolutions?.join() === '768p,2k', 'video 命中 → 带 caps（复用视频能力真源表，档位为 canonical 形态）')
+      const rDomain = await jget('/api/v1/api-configs/video-caps?provider_key=minimax_video&model=MiniMax-H3')
+      const rDomainMiss = await jget('/api/v1/api-configs/video-caps?provider_key=mystery_video&model=x')
+      check(
+        rDomain.body?.resolutionDomain?.join(',') === rDomainMiss.body?.resolutionDomain?.join(',') &&
+          rDomain.body?.resolutionDomain?.length === 6 &&
+          rDomainMiss.body?.resolutionConsumption === 'tier',
+        `未命中背书的响应也带同一份档位值域与消费形态（命中 ${rDomain.body?.resolutionDomain?.join('|') ?? '缺'} / 未命中 ${rDomainMiss.body?.resolutionDomain?.join('|') ?? '缺'}）`,
+      )
       check(rCaps.body?.pricing === undefined, 'minimax 视频未登记定价 → pricing 缺席（不猜价）')
       // 全未命中：已有 video 实例 + 未背书供应商/模型 → supported:false
       await seedConfig({ serviceType: 'video', providerKey: 'minimax_video', model: 'MiniMax-H3' })

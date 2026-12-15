@@ -5,8 +5,12 @@
  * 不夹取的轨（LocalAI 原值透传、ComfyUI 由工作流自定）只出诊断，不改值。
  */
 import {
+  isPixelSizeForm,
   localAIVideoDurationDiagnostic,
   normalizeVideoRequestParams,
+  parseTierSpelling,
+  RESOLUTION_DOMAIN_HINT,
+  resolveVideoResolutionConsumption,
   type VideoParamAdjustment,
 } from '../adapters/video-capabilities'
 
@@ -17,8 +21,28 @@ export interface VideoTierReconcile {
   resolution: string | undefined
   /** 逐字段改写台账（无改写为空数组） */
   adjustments: VideoParamAdjustment[]
-  /** 越界但不改值的轨道诊断语；其余轨道为 null */
+  /** 越界或键语义错位但不改值的轨道诊断语（多条以「；」拼接）；无诊断项为 null */
   diagnostic: string | null
+}
+
+/**
+ * 画质键语义诊断：值形（档位 / WxH 像素）与该通道消费方式不匹配时响亮上报。
+ * 只报不改——改成哪一档或哪个尺寸要用户决定，静默换语义会让账上登记的与实际产物各说各话。
+ */
+export function resolutionConsumptionDiagnostic(providerKey: string, raw?: string | null): string | null {
+  const value = String(raw ?? '').trim()
+  if (!value) return null
+  const consumption = resolveVideoResolutionConsumption(providerKey)
+  if (consumption === 'tier' && isPixelSizeForm(value)) {
+    return `画质参数 ${value} 是像素尺寸，但该通道按档位消费画质（${RESOLUTION_DOMAIN_HINT}）：将原样下发，供应商侧可能拒绝或忽略`
+  }
+  if (consumption === 'wh' && parseTierSpelling(value)) {
+    return `画质参数 ${value} 是档位，但该通道只接受 WxH 像素尺寸：实际输出尺寸由本地运行时裁定，档位不会生效`
+  }
+  if (consumption === 'ignored') {
+    return `画质参数 ${value} 不会下发：该通道请求体不读分辨率，产物规格由模型或服务端默认裁定`
+  }
+  return null
 }
 
 export function reconcileVideoTiers(
@@ -27,11 +51,15 @@ export function reconcileVideoTiers(
   params: { duration?: number; resolution?: string },
 ): VideoTierReconcile {
   const normalized = normalizeVideoRequestParams(providerKey, model, params)
+  const notes = [
+    providerKey === 'localai_video' ? localAIVideoDurationDiagnostic(params.duration) : null,
+    resolutionConsumptionDiagnostic(providerKey, params.resolution),
+  ].filter((n): n is string => !!n)
   return {
     duration: normalized.duration,
     resolution: normalized.resolution,
     adjustments: normalized.adjustments,
-    diagnostic: providerKey === 'localai_video' ? localAIVideoDurationDiagnostic(params.duration) : null,
+    diagnostic: notes.length ? notes.join('；') : null,
   }
 }
 
