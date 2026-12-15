@@ -11,6 +11,7 @@ import { eq } from 'drizzle-orm'
 import { db } from '../db'
 import { repairRuns } from '../db/schema'
 import { scoreQuality, type QualityScoreResult } from './eval-quality'
+import { emitRepairUpdated } from './repair-service'
 import { createLogger } from '../logger'
 
 const log = createLogger('repair-executor')
@@ -107,6 +108,7 @@ export async function executeRepair(repairRunId: string): Promise<RepairExecutio
 
   // 3. 更新状态为 running
   await updateRepairStatus(repairRunId, 'running')
+  emitRepairUpdated(repairRun, 'running')
 
   try {
     // 4. 记录修复前分数：调用 scoreQuality 获取当前质量评分
@@ -142,6 +144,7 @@ export async function executeRepair(repairRunId: string): Promise<RepairExecutio
     const finalScore = ctx.previousOverallScore
     await updateRepairStatus(repairRunId, 'completed', ctx.stopReason)
     await updateRepairResult(repairRunId, ctx.attemptCount, ctx.totalCost, ctx.scoreBefore, finalScore)
+    emitRepairUpdated(repairRun, 'completed')
 
     log.info('executeRepair: completed', {
       repairRunId,
@@ -165,6 +168,7 @@ export async function executeRepair(repairRunId: string): Promise<RepairExecutio
     // 异常 → 标记失败
     const message = error instanceof Error ? error.message : String(error)
     await updateRepairStatus(repairRunId, 'failed', `执行异常: ${message}`)
+    emitRepairUpdated(repairRun, 'failed')
 
     log.error('executeRepair: failed', { repairRunId, error: message })
 

@@ -6,7 +6,7 @@
  * 修复状态机：proposed → approved → running → completed/cancelled/failed → accepted
  * 所有操作均通过 REST 端点，不调用真实付费模型。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from '../common/Icon.vue'
 import {
   repairsApi,
@@ -17,6 +17,8 @@ import {
 } from '../../lib/api/runs'
 import { ApiError } from '../../lib/api/core'
 import { dimensionLabel } from '../../lib/quality-gate-labels'
+import { studioOff, studioOn } from '../../lib/socket'
+import type { StudioEventMap } from '../../lib/socket'
 
 // ─── 属性 ────────────────────────────────────────────────────────────────────
 
@@ -43,8 +45,12 @@ const proposing = ref(false)
 const operating = ref(false)
 const errText = ref('')
 
-/** 轮询定时器（修复执行中定时刷新状态） */
+/** 兜底轮询定时器（事件通道丢失或断线时仍收敛；进入非执行态即停） */
 let pollTimer: ReturnType<typeof setInterval> | null = null
+/** 事件合并刷新定时器 */
+let eventTimer: ReturnType<typeof setTimeout> | null = null
+/** 兜底轮询周期：状态跃迁由 repair.updated 即时触发，此处只兜丢失事件/断线 */
+const FALLBACK_POLL_MS = 10_000
 
 // ─── 计算属性 ────────────────────────────────────────────────────────────────
 
@@ -147,9 +153,11 @@ const estimatedCost = computed(() => {
  * 已有 repairId 时按其查询；没有时按 runId + episodeIdx 恢复最近一次修复，
  * 否则刷新页面后记录只剩在数据库里，界面无从继续批准或采纳。
  */
-async function loadRepair(): Promise<void> {
-  loading.value = true
-  errText.value = ''
+async function loadRepair(silent = false): Promise<void> {
+  if (!silent) {
+    loading.value = true
+    errText.value = ''
+  }
   try {
     if (repairId.value) {
       const res = await repairsApi.get(repairId.value)
@@ -162,6 +170,7 @@ async function loadRepair(): Promise<void> {
       proposal.value = null
     }
     if (isRunning.value) startPolling()
+    else stopPolling()
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
       repair.value = null
@@ -170,7 +179,7 @@ async function loadRepair(): Promise<void> {
       errText.value = err instanceof Error ? err.message : '加载修复记录失败'
     }
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -269,26 +278,32 @@ async function doReject(): Promise<void> {
   }
 }
 
-// ─── 轮询 ────────────────────────────────────────────────────────────────────
+// ─── 实时刷新与兜底轮询 ──────────────────────────────────────────────────────
 
-/** 启动轮询（每 3 秒刷新修复状态，直到进入终态） */
-function startPolling(): void {
-  if (pollTimer != null) return
-  pollTimer = setInterval(async () => {
-    await loadRepair()
-    if (
-      repair.value &&
-      (repair.value.status === 'completed' ||
-        repair.value.status === 'cancelled' ||
-        repair.value.status === 'failed' ||
-        repair.value.status === 'accepted')
-    ) {
-      stopPolling()
-    }
-  }, 3000)
+/** 同一修复的高频状态事件合并为 250ms 后的一次静默重拉 */
+function scheduleEventRefresh(): void {
+  if (eventTimer != null) return
+  eventTimer = setTimeout(() => {
+    eventTimer = null
+    void loadRepair(true)
+  }, 250)
 }
 
-/** 停止轮询 */
+function onRepairEvent(p: StudioEventMap['repair.updated']): void {
+  if (p.runId !== props.runId || p.episodeIdx !== props.episodeIdx) return
+  if (repairId.value && p.repairId !== repairId.value) return
+  scheduleEventRefresh()
+}
+
+/** 启动兜底轮询（每 10 秒静默刷新；状态进入非执行态由 loadRepair 停止） */
+function startPolling(): void {
+  if (pollTimer != null) return
+  pollTimer = setInterval(() => {
+    void loadRepair(true)
+  }, FALLBACK_POLL_MS)
+}
+
+/** 停止兜底轮询 */
 function stopPolling(): void {
   if (pollTimer != null) {
     clearInterval(pollTimer)
@@ -299,7 +314,17 @@ function stopPolling(): void {
 // ─── 生命周期 ────────────────────────────────────────────────────────────────
 
 onMounted(() => {
-  loadRepair()
+  studioOn('repair.updated', onRepairEvent)
+  void loadRepair()
+})
+
+onBeforeUnmount(() => {
+  studioOff('repair.updated', onRepairEvent)
+  stopPolling()
+  if (eventTimer != null) {
+    clearTimeout(eventTimer)
+    eventTimer = null
+  }
 })
 
 // runId 或 episodeIdx 变化时重新加载
@@ -307,10 +332,14 @@ watch(
   () => [props.runId, props.episodeIdx],
   () => {
     stopPolling()
+    if (eventTimer != null) {
+      clearTimeout(eventTimer)
+      eventTimer = null
+    }
     repairId.value = null
     repair.value = null
     proposal.value = null
-    loadRepair()
+    void loadRepair()
   },
 )
 </script>

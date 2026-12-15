@@ -209,6 +209,7 @@ async function loadLists(): Promise<void> {
 const { logText, loadLog } = useCanvasRealtime({
   tab,
   runId,
+  projectId,
   drawerOpen,
   loadRun,
   loadOverview,

@@ -241,7 +241,7 @@ function pct(n: number): string {
 
     <!-- 排产 Tab -->
     <div v-show="activeTab === 'schedule'" role="tabpanel">
-      <ScheduleCalendar />
+      <ScheduleCalendar :active="activeTab === 'schedule'" />
       <!-- 按节奏批量排期（克隆现有计划 + 纯日期展开） -->
       <ScheduleCadence />
     </div>

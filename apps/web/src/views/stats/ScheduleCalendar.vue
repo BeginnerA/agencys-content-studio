@@ -10,6 +10,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
 import ScheduleFormModal from './ScheduleFormModal.vue'
 import { useScheduleForm } from './use-schedule-form'
+import { useScheduleRealtime } from './use-schedule-realtime'
 import { projectApi, scheduleApi, templateApi } from '../../lib/api'
 import { confirmDialog } from '../../lib/confirm'
 import { filterSelectable } from '../../lib/scene'
@@ -22,6 +23,9 @@ import { fmtTime } from '../../lib/format'
 
 const router = useRouter()
 const route = useRoute()
+const props = withDefaults(defineProps<{ active?: boolean }>(), {
+  active: true,
+})
 const loading = ref(true)
 const err = ref('')
 const items = ref<ScheduleCalendarItem[]>([])
@@ -125,9 +129,11 @@ function goToday() {
   viewDate.value = new Date()
 }
 
-async function load() {
-  loading.value = true
-  err.value = ''
+async function load(silent = false) {
+  if (!silent) {
+    loading.value = true
+    err.value = ''
+  }
   try {
     const d = viewDate.value
     const from = new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime()
@@ -137,11 +143,18 @@ async function load() {
     const res = await scheduleApi.calendar(`?${qs.join('&')}`)
     items.value = res.items
   } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e)
+    if (!silent) err.value = e instanceof Error ? e.message : String(e)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
+
+const { failedNotice } = useScheduleRealtime({
+  active: () => props.active,
+  projectId,
+  projects,
+  load,
+})
 
 async function loadMeta() {
   try {
@@ -330,6 +343,16 @@ const monthStats = computed<MonthStats>(() => {
       </div>
 
       <div v-if="err" class="err-text">{{ err }}</div>
+      <div v-if="failedNotice" class="err-text sched-fail">
+        <span>
+          排产「{{ failedNotice.name }}」触发失败（{{ failedNotice.code }}）：{{
+            failedNotice.message
+          }}
+        </span>
+        <button type="button" class="btn sm" @click="failedNotice = null">
+          关闭
+        </button>
+      </div>
       <div v-if="loading && !items.length" class="empty">加载中…</div>
 
       <!-- 日历网格 -->
@@ -435,6 +458,13 @@ const monthStats = computed<MonthStats>(() => {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.sched-fail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* ── KPI 概览条 ── */

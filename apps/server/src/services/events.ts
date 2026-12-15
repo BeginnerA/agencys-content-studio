@@ -20,6 +20,8 @@ export type StudioEvent =
   | { type: 'workflow.completed'; workflowId: number; projectId: number }
   | { type: 'schedule.triggered'; runId: number | null; scheduleId: number; projectId: number; batchId: number }
   | { type: 'schedule.failed'; runId: number | null; scheduleId: number; projectId: number; name: string; code: string; message: string }
+  | { type: 'repair.updated'; runId: number; repairId: string; episodeIdx: number; status: string }
+  | { type: 'autoheal.updated'; runId: number; projectId: number; decision: string; reason: string }
 
 type Handler = (e: StudioEvent) => void
 

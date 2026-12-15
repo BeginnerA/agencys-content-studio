@@ -12,11 +12,12 @@ import type { StudioEventMap } from '../../lib/socket'
 export function useCanvasRealtime(opts: {
   tab: Ref<'run' | 'template' | 'overview'>
   runId: Ref<number | null>
+  projectId: Ref<number | null>
   drawerOpen: Ref<boolean>
   loadRun: (silent?: boolean) => Promise<void>
   loadOverview: (silent?: boolean) => Promise<void>
 }) {
-  const { tab, runId, drawerOpen, loadRun, loadOverview } = opts
+  const { tab, runId, projectId, drawerOpen, loadRun, loadOverview } = opts
 
   // ===== 实时（350ms 防抖 + in-flight 合并；数据全量替换，视图状态独立）=====
   let refreshTimer: number | null = null
@@ -64,6 +65,52 @@ export function useCanvasRealtime(opts: {
     else leaveRunRoom()
   })
 
+  // 项目房间：编排链事件只投递到 project:{id}（桥接按房间路由，run 房间收不到）
+  let joinedProject: number | null = null
+  function joinProjectRoom(id: number): void {
+    if (joinedProject === id) return
+    if (joinedProject != null) socket.emit('leave', `project:${joinedProject}`)
+    socket.emit('join', `project:${id}`)
+    joinedProject = id
+  }
+  function leaveProjectRoom(): void {
+    if (joinedProject != null) {
+      socket.emit('leave', `project:${joinedProject}`)
+      joinedProject = null
+    }
+  }
+  watch(
+    projectId,
+    (id) => {
+      if (id != null) joinProjectRoom(id)
+      else leaveProjectRoom()
+    },
+    { immediate: true },
+  )
+
+  // 全景低频兜底：事件丢失或断线时仍能收敛；仅全景 tab 且页面可见时拉取，切回可见立即补一次
+  const OVERVIEW_FALLBACK_POLL_MS = 15_000
+  let overviewTimer: number | null = null
+  function syncOverviewPoll(): void {
+    const should = tab.value === 'overview' && projectId.value != null
+    if (should && overviewTimer == null) {
+      overviewTimer = window.setInterval(() => {
+        if (document.hidden) return
+        if (tab.value === 'overview' && projectId.value != null)
+          scheduleRefresh()
+      }, OVERVIEW_FALLBACK_POLL_MS)
+    } else if (!should && overviewTimer != null) {
+      window.clearInterval(overviewTimer)
+      overviewTimer = null
+    }
+  }
+  watch([tab, projectId], syncOverviewPoll, { immediate: true })
+  function onVisibilityChange(): void {
+    if (document.hidden) return
+    syncOverviewPoll()
+    if (tab.value === 'overview' && projectId.value != null) scheduleRefresh()
+  }
+
   function onRunEvent(p: { runId: number }): void {
     if (runId.value != null && p.runId === runId.value) scheduleRefresh()
     else if (tab.value === 'overview') scheduleRefresh()
@@ -76,6 +123,12 @@ export function useCanvasRealtime(opts: {
   /** 批次头变更（计数/状态）→ 全景对账 */
   function onBatchEvent(): void {
     if (tab.value === 'overview') scheduleRefresh()
+  }
+  /** 编排链推进/受阻/完成——仅当前项目且处于全景视面时对账 */
+  function onWorkflowEvent(p: { projectId: number }): void {
+    if (tab.value !== 'overview') return
+    if (projectId.value == null || p.projectId !== projectId.value) return
+    scheduleRefresh()
   }
   function onLogEvent(p: StudioEventMap['step.log']): void {
     if (runId.value != null && p.runId === runId.value && drawerOpen.value)
@@ -116,6 +169,11 @@ export function useCanvasRealtime(opts: {
     studioOn('task.updated', onTaskEvent)
     studioOn('step.log', onLogEvent)
     studioOn('batch.updated', onBatchEvent)
+    studioOn('workflow.segment_done', onWorkflowEvent)
+    studioOn('workflow.advanced', onWorkflowEvent)
+    studioOn('workflow.blocked', onWorkflowEvent)
+    studioOn('workflow.completed', onWorkflowEvent)
+    document.addEventListener('visibilitychange', onVisibilityChange)
   })
 
   onBeforeUnmount(() => {
@@ -126,7 +184,17 @@ export function useCanvasRealtime(opts: {
     studioOff('task.updated', onTaskEvent)
     studioOff('step.log', onLogEvent)
     studioOff('batch.updated', onBatchEvent)
+    studioOff('workflow.segment_done', onWorkflowEvent)
+    studioOff('workflow.advanced', onWorkflowEvent)
+    studioOff('workflow.blocked', onWorkflowEvent)
+    studioOff('workflow.completed', onWorkflowEvent)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
     leaveRunRoom()
+    leaveProjectRoom()
+    if (overviewTimer != null) {
+      window.clearInterval(overviewTimer)
+      overviewTimer = null
+    }
     if (refreshTimer != null) window.clearTimeout(refreshTimer)
     if (logTimer != null) window.clearTimeout(logTimer)
   })

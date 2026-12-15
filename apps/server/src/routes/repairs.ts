@@ -17,7 +17,7 @@ import { Hono } from 'hono'
 import { and, desc, eq } from 'drizzle-orm'
 import { db } from '../db'
 import { pipelineRuns, repairRuns, type RepairRun } from '../db/schema'
-import { proposeRepair } from '../services/repair-service'
+import { proposeRepair, emitRepairUpdated } from '../services/repair-service'
 import { executeRepair } from '../services/repair-executor'
 import { HttpError, h, idParam, notFound } from './helpers'
 import { parseJsonColumn } from '../services/json-column'
@@ -73,6 +73,7 @@ repairsRoutes.post('/runs/:id/repair', h(async (c) => {
     createdAt: now,
     updatedAt: now,
   })
+  emitRepairUpdated({ id: repairId, sourceRunId: runId, episodeIdx }, 'proposed')
 
   return c.json({ repairId, proposal }, 202)
 }))
@@ -142,6 +143,7 @@ repairsRoutes.post('/repairs/:id/approve', h(async (c) => {
     .update(repairRuns)
     .set({ status: 'approved', updatedAt: now })
     .where(eq(repairRuns.id, repairId))
+  emitRepairUpdated(repair, 'approved')
 
   // 异步执行修复（不等待完成）
   executeRepair(repairId).catch((err) => {
@@ -172,6 +174,7 @@ repairsRoutes.post('/repairs/:id/cancel', h(async (c) => {
     .update(repairRuns)
     .set({ status: 'cancelled', stopReason: 'user_cancelled', updatedAt: now })
     .where(eq(repairRuns.id, repairId))
+  emitRepairUpdated(repair, 'cancelled')
 
   return c.json({ success: true })
 }))
@@ -196,6 +199,7 @@ repairsRoutes.post('/repairs/:id/accept', h(async (c) => {
     .update(repairRuns)
     .set({ status: 'accepted', updatedAt: now })
     .where(eq(repairRuns.id, repairId))
+  emitRepairUpdated(repair, 'accepted')
 
   return c.json({ success: true })
 }))
@@ -219,6 +223,7 @@ repairsRoutes.post('/repairs/:id/reject', h(async (c) => {
     .update(repairRuns)
     .set({ status: 'cancelled', stopReason: 'user_rejected', updatedAt: now })
     .where(eq(repairRuns.id, repairId))
+  emitRepairUpdated(repair, 'cancelled')
 
   return c.json({ success: true })
 }))

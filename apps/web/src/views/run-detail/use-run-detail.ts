@@ -401,6 +401,9 @@ export function useRunDetail(deps: {
   function onLog(p: StudioEventMap['step.log']) {
     if (showLog.value) scheduleLogRefresh()
   }
+  function onAutoHeal(p: StudioEventMap['autoheal.updated']) {
+    if (p.runId === runId) scheduleDetailRefresh()
+  }
 
   onMounted(() => {
     void runDetailRefresh()
@@ -411,6 +414,7 @@ export function useRunDetail(deps: {
     studio.on('run.failed', onTerminal)
     studio.on('run.gate', onGate)
     studio.on('step.log', onLog)
+    studio.on('autoheal.updated', onAutoHeal)
     logTimer = window.setInterval(() => {
       if (showLog.value && active.value) void loadLog()
     }, 2500)

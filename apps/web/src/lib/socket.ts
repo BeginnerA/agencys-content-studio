@@ -42,7 +42,7 @@ export interface StudioEventMap {
     status: string
     error?: string
   }
-  /** 编排链推进面（与 server services/events.ts 同名分支逐字段对齐；消费方接入时再订阅） */
+  /** 编排链推进面（与 server services/events.ts 同名分支逐字段对齐；消费方：views/canvas/use-canvas-realtime.ts 全景概览订阅四枚并成对退订） */
   'workflow.segment_done': {
     workflowId: number
     projectId: number
@@ -77,6 +77,20 @@ export interface StudioEventMap {
     name: string
     code: string
     message: string
+  }
+  /** 修复状态跃迁（状态机任一步）：按 runId 投递 run 房间；客户端以 REST 重拉修复记录对账 */
+  'repair.updated': {
+    runId: number
+    repairId: string
+    episodeIdx: number
+    status: string
+  }
+  /** 自愈决策留痕（dispatch/retry/result/skip/stop）：事务提交后发；客户端重拉 run 详情对账 */
+  'autoheal.updated': {
+    runId: number
+    projectId: number
+    decision: string
+    reason: string
   }
 }
 

@@ -15,9 +15,27 @@ import {
   pipelineRuns,
 } from '../db/schema'
 import { scoreQuality, type QualityScoreResult } from './eval-quality'
+import { emitStudioEvent } from './events'
 import { createLogger } from '../logger'
 
 const log = createLogger('repair-service')
+
+/**
+ * 修复状态跃迁事件统一出口：payload 带 runId 供 run 房间投递，带 repairId/episodeIdx 供前端定位。
+ * 路由与执行器都经此发射，避免两侧字段形状漂移。
+ */
+export function emitRepairUpdated(
+  repair: { id: string; sourceRunId: number; episodeIdx: number },
+  status: string,
+): void {
+  emitStudioEvent({
+    type: 'repair.updated',
+    runId: repair.sourceRunId,
+    repairId: repair.id,
+    episodeIdx: repair.episodeIdx,
+    status,
+  })
+}
 
 // ─── 公开类型 ────────────────────────────────────────────────────────────────
 

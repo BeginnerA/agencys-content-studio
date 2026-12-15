@@ -57,6 +57,7 @@ export function useCanvasView() {
   // ===== 生命周期 =====
   onMounted(() => {
     studioOn('canvas.changed', onCanvasEvent)
+    runs.mountRunEvents()
     void loadLists()
   })
   onBeforeUnmount(() => {
