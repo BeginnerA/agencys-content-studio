@@ -9,9 +9,10 @@
  *
  * 退出码：0 = 全部断言通过；1 = 有 FAIL。
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isolatedEnv } from './probe-lib'
+import { flipStringQuotes, isolatedEnv, quotedSource } from './probe-lib'
+import { lexSource } from './lex-source'
 
 // 立项信息归一需要真实出厂模板目录来解析专业默认模板；模板只读使用，不写桥接目录。
 const { cleanup } = isolatedEnv('plan-clamp', {
@@ -36,10 +37,26 @@ function check(cond: boolean, msg: string): void {
   }
 }
 
+function capabilityOutletWired(preflightSrc: string, planningSrc: string): boolean {
+  const pf = lexSource(preflightSrc).code
+  const pl = lexSource(planningSrc).code
+  const declared = /\bexport\s+(?:async\s+)?(?:function|const)\s+resolveVideoInstanceCapabilities\b/.test(pf)
+  const preflightCalls = /\bresolveVideoInstanceCapabilities\s*\([^)]*\.providerKey\b/.test(pf)
+  const preflightDeclaredGuard = new RegExp(`\\bcapability\\.kind\\s*===\\s*${quotedSource('declared')}`).test(pf)
+  const preflightUnverifiedGuard = new RegExp(`\\bcapability\\.kind\\s*===\\s*${quotedSource('unverified')}`).test(pf)
+  const planningCalls = /\bresolveVideoInstanceCapabilities\s*\([^)]*\.providerKey\b/.test(pl)
+  const inlineToModelCaps = /\bresolveVideoInstanceCapabilities\s*\([^)]*\)\s*\.\s*modelCaps\b/.test(pl)
+  const bound = /\b(?:const|let)\s+(\w+)\s*=\s*resolveVideoInstanceCapabilities\s*\(/.exec(pl)?.[1] ?? ''
+  const boundConsumes = !!bound && new RegExp(`\\b${bound}\\s*\\.\\s*modelCaps\\b`).test(pl)
+  const noInlineParse = !/\bresolveVideoCaps\s*\(/.test(pl)
+  return declared && preflightCalls && preflightDeclaredGuard && preflightUnverifiedGuard && planningCalls && (inlineToModelCaps || boundConsumes) && noInlineParse
+}
+
 async function main(): Promise<void> {
   const { clampPlanToCaps } = await import('../src/services/creation-chat/clamp')
   const { creationPlanSchema, PLAN_SHOT_DURATION_MAX } = await import('../src/services/creation-chat/contract')
   const { planningFailureMessage, rejectUnsatisfiablePlan, buildCapsConstraintMessage } = await import('../src/services/creation-chat/planning')
+  const { preflightPlan, resolveVideoInstanceCapabilities } = await import('../src/services/creation-chat/preflight')
   const { CreationError } = await import('../src/services/creation-chat/contract')
   type VideoModelCaps = import('../src/adapters/video-capabilities').VideoModelCaps
 
@@ -52,7 +69,48 @@ async function main(): Promise<void> {
     defaultResolution: '480p',
   } as VideoModelCaps
 
-  const narrationPlan = (durations: number[], duration: number): Record<string, unknown> => {
+  // ---- 能力解析单一出口：预检与规划钳制抽取前后判定逐位等价 ----
+  const minimaxRange = Array.from({ length: 12 }, (_, i) => i + 4).join('/')
+  const minimaxDeclared = {
+    model: 'MiniMax-H3',
+    verified: true,
+    modes: ['i2v', 't2v'],
+    durations: [4, 5],
+    aspectRatios: ['9:16'],
+    resolution: '768P',
+  }
+  const declaredHit = resolveVideoInstanceCapabilities('minimax_video', 'MiniMax-H3', { creationCapabilities: minimaxDeclared })
+  check(declaredHit.kind === 'declared' && declaredHit.issue === null && declaredHit.caps.durations.join('/') === '4/5' && declaredHit.modelCaps.durations.join('/') === '4/5', '能力解析命中实例显式声明并透出声明档位给规划钳制')
+  const badDeclarationDuration = resolveVideoInstanceCapabilities('minimax_video', 'MiniMax-H3', {
+    creationCapabilities: { ...minimaxDeclared, durations: [20] },
+  })
+  check(badDeclarationDuration.kind === 'declared' && badDeclarationDuration.issue instanceof CreationError && badDeclarationDuration.issue.code === 'duration_unsupported' && badDeclarationDuration.issue.status === 422 && badDeclarationDuration.issue.message === `声明时长超出「minimax_video / MiniMax-H3」适配器支持档位（${minimaxRange} 秒），请校正能力声明`, `声明时长越出背书表时拒绝码/状态/文案与抽取前逐位一致（${badDeclarationDuration.kind === 'declared' ? (badDeclarationDuration.issue?.code ?? '无') : badDeclarationDuration.kind}）`)
+  const badDeclarationResolution = resolveVideoInstanceCapabilities('minimax_video', 'MiniMax-H3', {
+    creationCapabilities: { ...minimaxDeclared, resolution: '480p' },
+  })
+  check(badDeclarationResolution.kind === 'declared' && badDeclarationResolution.issue?.code === 'capabilities_unverified' && badDeclarationResolution.issue?.status === 422 && badDeclarationResolution.issue?.message === '声明分辨率超出适配器支持档位（768P/2K），请校正', '声明分辨率越出背书表时拒绝码/状态/文案与抽取前逐位一致')
+  const endorsedFallback = resolveVideoInstanceCapabilities('minimax_video', 'MiniMax-H3', {})
+  check(endorsedFallback.kind === 'endorsed' && endorsedFallback.caps.durations.length === 12 && endorsedFallback.caps.durations[0] === 4 && endorsedFallback.caps.resolution === '768P' && endorsedFallback.modelCaps.defaultResolution === '768P', '无实例声明时回落平台背书表且档位/默认分辨率不变')
+  const mismatchedFallback = resolveVideoInstanceCapabilities('minimax_video', 'MiniMax-H3', {
+    creationCapabilities: { ...minimaxDeclared, model: 'other-model' },
+  })
+  check(mismatchedFallback.kind === 'endorsed' && mismatchedFallback.modelCaps.durations.length === 12, '声明 model 不匹配当前实例时回落平台背书表')
+  const unverifiedCaps = resolveVideoInstanceCapabilities('comfyui_video', 'probe-workflow', {})
+  check(unverifiedCaps.kind === 'unverified' && unverifiedCaps.error.code === 'capabilities_unverified' && unverifiedCaps.error.status === 422 && unverifiedCaps.error.message === '视频模型能力待核实：该模型暂无平台背书档位，请在实例扩展参数 creationCapabilities 中声明精确 model、verified、modes、durations、aspectRatios 和 resolution，或更换已支持模型', '无声明且无背书表时 capabilities_unverified 拒绝码/状态/文案与抽取前逐位一致')
+  const declared20 = resolveVideoInstanceCapabilities('comfyui_video', 'probe-workflow', {
+    creationCapabilities: { model: 'probe-workflow', verified: true, modes: ['t2v'], durations: [20], aspectRatios: ['9:16'], resolution: '720p' },
+  })
+  check(declared20.kind === 'declared' && declared20.issue === null && declared20.modelCaps.durations.join('/') === '20', '无背书表供应商的合法显式声明被规划钳制看见')
+  const siliconflowMulti = resolveVideoInstanceCapabilities('siliconflow_video', 'Wan2.2-I2V-A14B', {
+    creationCapabilities: { model: 'Wan2.2-I2V-A14B', verified: true, modes: ['i2v', 't2v'], durations: [8, 10], aspectRatios: ['9:16'], resolution: '720p' },
+  })
+  check(siliconflowMulti.kind === 'declared' && siliconflowMulti.issue?.code === 'duration_unsupported' && siliconflowMulti.issue?.status === 422 && siliconflowMulti.issue?.message === '当前硅基流动适配器不下发 duration，仅允许声明一个经核实的固定产出时长', '硅基流动多档位声明的固定时长拒绝与抽取前逐位一致')
+  const siliconflowSingle = resolveVideoInstanceCapabilities('siliconflow_video', 'Wan2.2-I2V-A14B', {
+    creationCapabilities: { model: 'Wan2.2-I2V-A14B', verified: true, modes: ['i2v', 't2v'], durations: [10], aspectRatios: ['9:16'], resolution: '720p' },
+  })
+  check(siliconflowSingle.kind === 'declared' && siliconflowSingle.issue === null, '硅基流动单档位声明通过能力校验')
+
+  const narrationPlan = (durations: number[], duration: number, mode: 'slideshow' | 'dynamic' = 'slideshow'): Record<string, unknown> => {
     const lines = durations.map((_, i) => ({
       id: `l${i + 1}`,
       text: `第${i + 1}句旁白`,
@@ -64,7 +122,7 @@ async function main(): Promise<void> {
       duration,
       aspectRatio: '9:16',
       language: 'zh-CN',
-      mode: 'slideshow',
+      mode,
       style: '探针风格',
       script: lines.map((l) => l.text).join('。'),
       lines,
@@ -224,6 +282,26 @@ async function main(): Promise<void> {
   check(!ok.report.unsatisfiable && ok.report.changed === false && ok.plan.duration === 32, `4×8=32 方案原样通过（duration ${ok.plan.duration}）`)
   check(creationPlanSchema.safeParse(ok.plan).success, '4×8=32 钳制结果满足契约')
 
+  // 声明合法且严格窄于背书表：实例只声明 2 秒档，16 镜 × 2 秒 = 32 秒恰好过最短成片 30 秒；
+  // 有意选定为按声明档位照常通过（4 秒等背书档位不得偷偷补回，也不得误判不可满足）。
+  const narrowCapsModel = { ...caps, durations: [2], defaultDuration: 2 } as VideoModelCaps
+  const narrowClamped = clampPlanToCaps(
+    narrationPlan(
+      Array.from({ length: 16 }, () => 2),
+      32,
+      'dynamic',
+    ) as never,
+    narrowCapsModel,
+    true,
+  )
+  check(!narrowClamped.report.unsatisfiable && narrowClamped.report.changed === false && narrowClamped.plan.duration === 32 && narrowClamped.plan.shots.length === 16 && narrowClamped.plan.shots.every((s) => s.duration === 2), `声明严格窄于背书表时只按声明档位钳制（16×2=32，镜头 ${narrowClamped.plan.shots.map((s) => s.duration).join('/')}）`)
+  check(creationPlanSchema.safeParse(narrowClamped.plan).success, '声明严格窄于背书表的钳制结果满足方案契约')
+
+  // 声明单画幅：模型只支持 1:1 时把 9:16 方案改写为 1:1 并在 notes 留痕（有意选定：可见降级而非硬拒重规划）。
+  const aspectOnlyCaps = { ...caps, aspectRatios: ['1:1'] } as VideoModelCaps
+  const aspectClamped = clampPlanToCaps(narrationPlan([8, 8, 8, 8], 32, 'dynamic') as never, aspectOnlyCaps, true)
+  check(!aspectClamped.report.unsatisfiable && aspectClamped.report.changed === true && aspectClamped.plan.aspectRatio === '1:1' && aspectClamped.report.notes.some((n) => n.includes('画幅 9:16→1:1') && n.includes('当前模型仅支持 1:1')), `声明单画幅触发画幅改写并记入 notes（${aspectClamped.plan.aspectRatio} / ${aspectClamped.report.notes.join('；')}）`)
+
   const dialogue = clampPlanToCaps(dialoguePlan([8, 8, 8, 8], 32) as never, caps, true)
   check(!dialogue.report.unsatisfiable && dialogue.plan.duration === 32, `人物对白分支重算总时长不变（duration ${dialogue.plan.duration}）`)
   check(creationPlanSchema.safeParse(dialogue.plan).success, '人物对白钳制结果满足契约')
@@ -287,6 +365,31 @@ async function main(): Promise<void> {
       }
       return { status: res.status, json }
     }
+    const put = async (path: string, body: unknown): Promise<{ status: number; json: any }> => {
+      const res = await app.request(path, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      let json: any = null
+      try {
+        json = await res.json()
+      } catch {
+        json = null
+      }
+      return { status: res.status, json }
+    }
+    const get = async (path: string): Promise<any> => {
+      const res = await app.request(path)
+      return res.json()
+    }
+    const badJson = await app.request('/api/v1/creation-sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{not-json',
+    })
+    const badJsonBody = (await badJson.json()) as { error?: { code?: string } }
+    check(badJson.status === 400 && badJsonBody.error?.code === 'bad_json', '端点夹具经由 HTTP 路由入口：畸形 JSON 由路由 bad_json 拒绝而非直达服务函数')
     const configs = [
       {
         provider_key: 'deepseek_llm',
@@ -328,9 +431,11 @@ async function main(): Promise<void> {
         is_default: true,
       },
     ]
+    let videoConfigId = 0
     for (const cfg of configs) {
       const reg = await post('/api/v1/api-configs', cfg)
       if (reg.status >= 400) throw new Error(`实例注册失败：HTTP ${reg.status} ${JSON.stringify(reg.json)}`)
+      if (cfg.service_type === 'video') videoConfigId = Number(reg.json?.config?.id)
     }
 
     planningReply = {
@@ -342,23 +447,177 @@ async function main(): Promise<void> {
       content: '做一个 30 秒咖啡科普短片。',
       requestKey: `planclampshort${Date.now()}`,
     })
-    const shortSession = shortRun.json?.session
-    check(shortRun.status < 400 && shortSession?.status === 'draft' && !shortSession?.planHash, `不可满足方案不被采纳（HTTP ${shortRun.status}，状态 ${shortSession?.status ?? '无'}）`)
-    const userErr = String(shortSession?.error ?? '')
-    check(userErr.includes('8') && userErr.includes('3 个镜头') && userErr.includes('30') && userErr.includes('增加镜头') && userErr.includes('模型'), `真实规划面给出可行动原因（${userErr.slice(0, 80)}…）`)
-    check(!userErr.includes('规划未完成'), '真实规划面不再落到「规划未完成」兜底')
+    const shortMessage = String(shortRun.json?.error?.message ?? '')
+    check(shortRun.status === 422 && shortRun.json?.error?.code === 'plan_unsatisfiable', `不可满足方案由端点按 422 plan_unsatisfiable 拒绝（HTTP ${shortRun.status}，码 ${shortRun.json?.error?.code ?? '无'}）`)
+    check(shortMessage.includes('8') && shortMessage.includes('3 个镜头') && shortMessage.includes('30') && shortMessage.includes('增加镜头') && shortMessage.includes('模型'), `真实规划面给出可行动原因（${shortMessage.slice(0, 80)}…）`)
+    check(!shortMessage.includes('规划未完成'), '真实规划面不再落到「规划未完成」兜底')
+    check(shortMessage.includes('本次请求可能已计费'), '不可满足拒绝文案保留「本次请求可能已计费」提示')
+    const shortId = Number(shortRun.json?.error?.sessionId)
+    check(Number.isInteger(shortId) && shortId > 0, `422 响应体的 error 携带可回读的会话 id（实得 ${shortRun.json?.error?.sessionId ?? '无'}）`)
+    const shortDetail = Number.isInteger(shortId) && shortId > 0 ? await get(`/api/v1/creation-sessions/${shortId}`) : null
+    const shortSession = shortDetail?.session
+    check(shortSession?.id === shortId && shortSession?.status === 'draft' && shortSession?.error === shortMessage && shortSession?.planHash == null && shortSession?.runId == null && shortSession?.preflight == null, `按 422 响应会话 id 回读 draft、error 与响应逐字一致且清 planHash/runId/preflight（状态 ${shortSession?.status ?? '无'} / id ${shortSession?.id ?? '无'}）`)
+    const draftConfirm = await post(`/api/v1/creation-sessions/${shortId}/confirm`, {
+      planRevision: shortSession?.planRevision,
+      planHash: '0'.repeat(64),
+      idempotencyKey: `planclampcf${Date.now()}`,
+      acceptUnpriced: true,
+    })
+    check(draftConfirm.status === 422 && draftConfirm.json?.error?.code === 'invalid_request', `规划失败草稿上 confirm 被拒（HTTP ${draftConfirm.status}，码 ${draftConfirm.json?.error?.code ?? '无'}）`)
+    const draftRetry = await post(`/api/v1/creation-sessions/${shortId}/retry`, {
+      runId: 1,
+      planRevision: shortSession?.planRevision,
+      planHash: '0'.repeat(64),
+      idempotencyKey: `planclamprt${Date.now()}`,
+    })
+    check(draftRetry.status === 422 && draftRetry.json?.error?.code === 'invalid_request', `规划失败草稿上 retry 被拒（HTTP ${draftRetry.status}，码 ${draftRetry.json?.error?.code ?? '无'}）`)
+    const draftAfter = await get(`/api/v1/creation-sessions/${shortId}`)
+    check(draftAfter?.session?.status === 'draft' && draftAfter?.session?.runId == null && draftAfter?.session?.error === shortMessage, '规划失败草稿上 confirm/retry 不启动 run（会话仍为 draft 且无 runId）')
 
+    const validCaps = {
+      model: 'fake-video',
+      verified: true,
+      modes: ['i2v', 't2v'],
+      durations: [8],
+      aspectRatios: ['9:16'],
+      resolution: '480p',
+    }
+    const validUpdate = await put(`/api/v1/api-configs/${videoConfigId}`, { extra: { creationCapabilities: validCaps } })
+    if (validUpdate.status >= 400) throw new Error(`声明配置写入失败：HTTP ${validUpdate.status} ${JSON.stringify(validUpdate.json)}`)
+    const dynamicPlan32 = narrationPlan([8, 8, 8, 8], 32, 'dynamic')
     planningReply = {
       kind: 'plan',
       message: '方案已生成，确认后开始制作',
-      plan: narrationPlan([8, 8, 8, 8], 32),
+      plan: dynamicPlan32,
     }
     const okRun = await post('/api/v1/creation-sessions', {
       content: '做一个 32 秒咖啡科普短片。',
       requestKey: `planclampok${Date.now()}`,
     })
     const okSession = okRun.json?.session
-    check(okRun.status < 400 && okSession?.status === 'ready' && !!okSession?.planHash, `4×8=32 方案在同一模型档位下正常产出（状态 ${okSession?.status ?? '无'}${okSession?.error ? `，原因 ${String(okSession.error).slice(0, 120)}` : ''}）`)
+    check(okRun.status < 400 && okSession?.status === 'ready' && !!okSession?.planHash && okSession?.preflight?.ready === true, `落在背书表内的实例声明下 4×8=32 方案照常产出（状态 ${okSession?.status ?? '无'}${okSession?.error ? `，原因 ${String(okSession.error).slice(0, 120)}` : ''}）`)
+    const aspectPf = await preflightPlan(okSession?.projectId, creationPlanSchema.parse({ ...dynamicPlan32, aspectRatio: '16:9' }))
+    check(!aspectPf.ready && aspectPf.issues[0]?.code === 'aspect_unsupported' && aspectPf.issues[0]?.message === '已核实的视频模型不支持本方案画幅，请修改方案', `画幅拒绝的码与文案与抽取前逐位一致（${aspectPf.issues[0]?.code ?? '无'}：${aspectPf.issues[0]?.message ?? '无'}）`)
+    const prefillRes = await app.request(`/api/v1/templates/mengbao-episode/prefill?project_id=${okSession?.projectId}`)
+    const prefillJson: any = await prefillRes.json().catch(() => null)
+    const prefillVideo = prefillJson?.overrides?.video
+    check(prefillRes.status === 200 && prefillVideo?.providerKey === 'localai_video' && prefillVideo?.model === 'fake-video' && JSON.stringify(prefillVideo?.durations) === '[8]' && prefillVideo?.defaultDuration === 8 && JSON.stringify(prefillVideo?.resolutions) === '["480p"]' && prefillVideo?.defaultResolution === '480p', `预填视频覆盖消费同一实例声明出口（期望档位 8/默认 8，实得 ${JSON.stringify(prefillVideo?.durations ?? null)}/默认 ${prefillVideo?.defaultDuration ?? '无'}）`)
+
+    const badCaps = { ...validCaps, durations: [20] }
+    const badUpdate = await put(`/api/v1/api-configs/${videoConfigId}`, { extra: { creationCapabilities: badCaps } })
+    if (badUpdate.status >= 400) throw new Error(`越界声明配置写入失败：HTTP ${badUpdate.status} ${JSON.stringify(badUpdate.json)}`)
+    const badCapability = resolveVideoInstanceCapabilities('localai_video', 'fake-video', { creationCapabilities: badCaps })
+    const badIssue = badCapability.kind === 'declared' ? badCapability.issue : null
+    planningReply = {
+      kind: 'plan',
+      message: '方案已生成，确认后开始制作',
+      plan: dynamicPlan32,
+    }
+    const badRun = await post('/api/v1/creation-sessions', {
+      content: '做一个 32 秒咖啡科普短片。',
+      requestKey: `planclampbad${Date.now()}`,
+    })
+    const badMessage = String(badRun.json?.error?.message ?? '')
+    check(badCapability.kind === 'declared' && !!badIssue && badIssue.code === 'duration_unsupported' && badIssue.message.includes('2/3/4/5/6/7/8 秒') && badIssue.message.includes('请校正能力声明'), `越界声明的预检 issue 点名适配器合法档位与校正动作（${badIssue?.message ?? '无'}）`)
+    check(badRun.status === 422 && badRun.json?.error?.code === 'plan_unsatisfiable', `实例声明档位全越界时端点按 422 plan_unsatisfiable 拒绝（HTTP ${badRun.status}，码 ${badRun.json?.error?.code ?? '无'}）`)
+    check(!!badIssue && badMessage.includes(badIssue.message) && badMessage.includes('2/3/4/5/6/7/8 秒') && badMessage.includes('本次请求可能已计费') && !badMessage.includes('15 秒') && !badMessage.includes('规划未完成'), `越界声明拒绝透出与预检同源的可行动文案而非契约上界（${badMessage.slice(0, 110)}…）`)
+    const badId = Number(badRun.json?.error?.sessionId)
+    check(Number.isInteger(badId) && badId > 0 && badId !== shortId, `越界声明 422 响应体的 error 携带可直接回读的会话 id（实得 ${badRun.json?.error?.sessionId ?? '无'}）`)
+    const badDetail = Number.isInteger(badId) && badId > 0 ? await get(`/api/v1/creation-sessions/${badId}`) : null
+    const badSession = badDetail?.session
+    check(badSession?.id === badId && badSession?.status === 'draft' && badSession?.error === badMessage && badSession?.planHash == null && badSession?.runId == null && badSession?.preflight == null, `越界声明拒绝后按响应 id 回读会话为 draft、error 逐字一致且清 planHash/runId/preflight（状态 ${badSession?.status ?? '无'} / id ${badSession?.id ?? '无'}）`)
+    const badConfirm = await post(`/api/v1/creation-sessions/${badId}/confirm`, {
+      planRevision: badSession?.planRevision,
+      planHash: '0'.repeat(64),
+      idempotencyKey: `planclampbadcf${Date.now()}`,
+      acceptUnpriced: true,
+    })
+    check(badConfirm.status === 422 && badConfirm.json?.error?.code === 'invalid_request', `越界声明拒绝态上 confirm 不启动 run（HTTP ${badConfirm.status}，码 ${badConfirm.json?.error?.code ?? '无'}）`)
+    const badRetry = await post(`/api/v1/creation-sessions/${badId}/retry`, {
+      runId: 1,
+      planRevision: badSession?.planRevision,
+      planHash: '0'.repeat(64),
+      idempotencyKey: `planclampbadrt${Date.now()}`,
+    })
+    check(badRetry.status === 422 && badRetry.json?.error?.code === 'invalid_request', `越界声明拒绝态上 retry 不启动 run（HTTP ${badRetry.status}，码 ${badRetry.json?.error?.code ?? '无'}）`)
+    const badAfter = await get(`/api/v1/creation-sessions/${badId}`)
+    check(badAfter?.session?.status === 'draft' && badAfter?.session?.runId == null && badAfter?.session?.error === badMessage, '越界声明拒绝后 confirm/retry 保持 draft 且无 runId')
+
+    // 声明合法且严格窄于背书表：只声明 2 秒档，16 镜 × 2 秒 = 32 秒压过最短成片 30 秒；
+    // 有意选定为按声明照常产出可确认方案（声明是实例事实，不被背书表更宽档位覆盖，也不误判不可满足）。
+    const narrowCaps = { ...validCaps, durations: [2] }
+    const narrowUpdate = await put(`/api/v1/api-configs/${videoConfigId}`, { extra: { creationCapabilities: narrowCaps } })
+    if (narrowUpdate.status >= 400) throw new Error(`窄声明配置写入失败：HTTP ${narrowUpdate.status} ${JSON.stringify(narrowUpdate.json)}`)
+    planningReply = {
+      kind: 'plan',
+      message: '方案已生成，确认后开始制作',
+      plan: narrationPlan(
+        Array.from({ length: 16 }, () => 2),
+        32,
+        'dynamic',
+      ),
+    }
+    const narrowRun = await post('/api/v1/creation-sessions', {
+      content: '做一个 32 秒咖啡科普短片。',
+      requestKey: `planclampnarrow${Date.now()}`,
+    })
+    const narrowSession = narrowRun.json?.session
+    const narrowDetail = narrowSession?.id !== undefined ? await get(`/api/v1/creation-sessions/${narrowSession.id}`) : null
+    const narrowPlan = narrowDetail?.session?.plan
+    check(narrowRun.status < 400 && narrowSession?.status === 'ready' && narrowSession?.error == null && narrowSession?.preflight?.ready === true, `声明严格窄于背书表时 16×2=32 照常产出可确认方案而非 422（HTTP ${narrowRun.status}，状态 ${narrowSession?.status ?? '无'}）`)
+    check(narrowPlan?.shots?.length === 16 && narrowPlan.shots.every((s: { duration: number }) => s.duration === 2) && narrowPlan.duration === 32, `窄声明方案不被背书档位改写也不被误判不可满足（镜头 ${narrowPlan?.shots?.map((s: { duration: number }) => s.duration).join('/') ?? '无'}）`)
+
+    // 声明单画幅：实例只声明 1:1，9:16 方案由 clamp 改写为 1:1 并在 assistant message 留 note；
+    // 有意选定为可见降级而非旧的 preflight 硬拒重规划（实例声明是唯一真源，改写结果与 note 同源）。
+    const aspectCaps = { ...validCaps, aspectRatios: ['1:1'] }
+    const aspectUpdate = await put(`/api/v1/api-configs/${videoConfigId}`, { extra: { creationCapabilities: aspectCaps } })
+    if (aspectUpdate.status >= 400) throw new Error(`单画幅声明配置写入失败：HTTP ${aspectUpdate.status} ${JSON.stringify(aspectUpdate.json)}`)
+    planningReply = {
+      kind: 'plan',
+      message: '方案已生成，确认后开始制作',
+      plan: dynamicPlan32,
+    }
+    const aspectRun = await post('/api/v1/creation-sessions', {
+      content: '做一个 32 秒咖啡科普短片。',
+      requestKey: `planclampaspect${Date.now()}`,
+    })
+    const aspectSession = aspectRun.json?.session
+    const aspectDetail = aspectSession?.id !== undefined ? await get(`/api/v1/creation-sessions/${aspectSession.id}`) : null
+    const aspectAssistant = (aspectDetail?.messages ?? [])
+      .filter((m: { role?: string }) => m.role === 'assistant')
+      .map((m: { content?: string }) => String(m.content ?? ''))
+      .join('\n')
+    check(aspectRun.status < 400 && aspectSession?.status === 'ready' && aspectSession?.preflight?.ready === true && aspectDetail?.session?.plan?.aspectRatio === '1:1', `声明单画幅时方案画幅被改写为 1:1 且预检通过（HTTP ${aspectRun.status}，画幅 ${aspectDetail?.session?.plan?.aspectRatio ?? '无'}）`)
+    check(aspectAssistant.includes('画幅 9:16→1:1') && aspectAssistant.includes('当前模型仅支持 1:1'), '声明单画幅改写会在 assistant 消息留可追溯 note（不静默降级）')
+
+    // ---- 能力解析出口结构针：走词法代码视图（注释/字面量不参与），自带负例与形态无关自证 ----
+    const preflightSrc = readFileSync(new URL('../src/services/creation-chat/preflight.ts', import.meta.url), 'utf8')
+    const planningSrc = readFileSync(new URL('../src/services/creation-chat/planning.ts', import.meta.url), 'utf8')
+    check(capabilityOutletWired(preflightSrc, planningSrc), '结构：预检与规划钳制消费同一个能力解析出口（规划侧实际消费 .modelCaps 且不内联背书表解析）')
+    const planningCallLine = /^.*\bresolveVideoInstanceCapabilities\s*\(.*$/m.exec(planningSrc)?.[0] ?? ''
+    const commentedPlanning = planningCallLine.length > 0 ? planningSrc.replace(planningCallLine, `// ${planningCallLine}`) : planningSrc
+    check(planningCallLine.length > 0 && commentedPlanning !== planningSrc && !capabilityOutletWired(preflightSrc, commentedPlanning), '结构针负例：把规划侧调用行替换成同文注释必须判红（注释不冒充真实消费）')
+    const wrongFieldPlanning = planningSrc.replace(/\.modelCaps\b/g, '.caps')
+    check(wrongFieldPlanning !== planningSrc && !capabilityOutletWired(preflightSrc, wrongFieldPlanning), '结构针负例：规划侧改回消费 .caps 必须判红（锁定 .modelCaps 语义）')
+    const preflightCallLine = preflightSrc.split(/\r?\n/).find((line) => line.includes('resolveVideoInstanceCapabilities(') && !/\bexport\s+(?:function|const)\b/.test(line)) ?? ''
+    const commentedPreflight = preflightCallLine.length > 0 ? preflightSrc.replace(preflightCallLine, `// ${preflightCallLine}`) : preflightSrc
+    check(preflightCallLine.length > 0 && commentedPreflight !== preflightSrc && !capabilityOutletWired(commentedPreflight, planningSrc), '结构针负例：预检侧不再调用该出口必须判红（两端口径不得分叉）')
+    const arrowPreflight = preflightSrc.replace(/export\s+function\s+resolveVideoInstanceCapabilities\s*\(([\s\S]*?)\)\s*:\s*VideoCapabilityResolution\s*\{/, 'export const resolveVideoInstanceCapabilities = ($1): VideoCapabilityResolution => {')
+    check(arrowPreflight !== preflightSrc && capabilityOutletWired(arrowPreflight, planningSrc), '结构针等价重构自证：export function 改写成 export const 箭头函数仍通过')
+    const quoteFlippedPreflight = flipStringQuotes(preflightSrc, '"')
+    const quoteFlippedPlanning = flipStringQuotes(planningSrc, '"')
+    check(quoteFlippedPreflight.flipped > 0 && quoteFlippedPlanning.flipped > 0 && capabilityOutletWired(quoteFlippedPreflight.src, quoteFlippedPlanning.src), `结构针形态无关：单双引号翻面后仍通过（翻面 ${quoteFlippedPreflight.flipped}/${quoteFlippedPlanning.flipped} 处）`)
+    const lfPreflight = preflightSrc.replace(/\r\n/g, '\n')
+    const lfPlanning = planningSrc.replace(/\r\n/g, '\n')
+    const crlfPreflight = lfPreflight.replace(/\n/g, '\r\n')
+    const crlfPlanning = lfPlanning.replace(/\n/g, '\r\n')
+    check(lfPreflight !== crlfPreflight && capabilityOutletWired(lfPreflight, lfPlanning) && capabilityOutletWired(crlfPreflight, crlfPlanning), '结构针形态无关：LF 与 CRLF 换行形态下均通过')
+    const withSemicolons = (src: string): string => src.replace(/\)(?=\r?\n)/g, ');')
+    const semicolonPreflight = withSemicolons(preflightSrc)
+    const semicolonPlanning = withSemicolons(planningSrc)
+    check(semicolonPreflight !== preflightSrc && semicolonPlanning !== planningSrc && capabilityOutletWired(semicolonPreflight, semicolonPlanning), '结构针形态无关：语句尾追加分号后仍通过')
+    const brokenPlanning = planningSrc.replace(/(resolveVideoInstanceCapabilities\s*\()/, '$1\n    ').replace(/\bcapability\s*\.\s*modelCaps\b/, 'capability\n      .modelCaps')
+    check(brokenPlanning !== planningSrc && capabilityOutletWired(preflightSrc, brokenPlanning), '结构针形态无关：调用参数与属性链断行后仍通过')
   } finally {
     globalThis.fetch = origFetch
   }

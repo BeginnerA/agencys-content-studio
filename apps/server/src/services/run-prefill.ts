@@ -17,7 +17,7 @@ import { db } from '../db'
 import { apiConfigs, pipelineRuns, projects } from '../db/schema'
 import { loadTemplate } from '../pipeline/loader'
 import type { Template, TemplateInputDef } from '../pipeline/types'
-import { resolveVideoCaps } from '../adapters/video-capabilities'
+import { resolveVideoInstanceCapabilities } from './creation-chat/preflight'
 import { createLogger } from '../logger'
 import { parseJsonObjectColumn } from './json-column'
 import { validateRunParams } from './run-params'
@@ -133,7 +133,7 @@ function usableScalar(v: unknown): boolean {
   return true
 }
 
-/** 解析有效视频实例档位（project.settings.video 优先，回落默认 video 实例），复用 resolveVideoCaps */
+/** 解析有效视频实例档位（project.settings.video 优先，回落默认 video 实例），消费与规划/预检同一能力解析出口 */
 async function resolveVideoOverride(
   template: Template,
   settingsVideo: Record<string, unknown> | null,
@@ -143,25 +143,42 @@ async function resolveVideoOverride(
 
   let providerKey = ''
   let model = ''
+  let extra: Record<string, unknown> = {}
   if (settingsVideo && typeof settingsVideo.provider === 'string' && typeof settingsVideo.model === 'string') {
     providerKey = settingsVideo.provider.trim()
     model = settingsVideo.model.trim()
   }
   if (!providerKey || !model) {
     const [inst] = await db
-      .select({ providerKey: apiConfigs.providerKey, model: apiConfigs.model })
+      .select({ providerKey: apiConfigs.providerKey, model: apiConfigs.model, extra: apiConfigs.extra })
       .from(apiConfigs)
       .where(and(eq(apiConfigs.serviceType, 'video'), eq(apiConfigs.isDefault, 1)))
       .limit(1)
     if (inst) {
       providerKey = inst.providerKey
       model = inst.model ?? ''
+      extra = parseJsonObjectColumn<Record<string, unknown>>(inst.extra, {})
     }
+  } else {
+    // settings.video 指向具体 provider/model 时也回查同型号实例的扩展参数，实例声明优先于平台背书表
+    const [inst] = await db
+      .select({ extra: apiConfigs.extra })
+      .from(apiConfigs)
+      .where(
+        and(
+          eq(apiConfigs.serviceType, 'video'),
+          eq(apiConfigs.providerKey, providerKey),
+          eq(apiConfigs.model, model),
+        ),
+      )
+      .orderBy(desc(apiConfigs.isDefault), desc(apiConfigs.isActive))
+      .limit(1)
+    if (inst) extra = parseJsonObjectColumn<Record<string, unknown>>(inst.extra, {})
   }
   if (!providerKey || !model) return null
 
-  const caps = resolveVideoCaps(providerKey, model)
-  if (!caps) return null // 未登记模型 → 不背书（前端回退手填）
+  const caps = resolveVideoInstanceCapabilities(providerKey, model, extra).modelCaps
+  if (!caps) return null // 未登记模型且无合法实例声明 → 不背书（前端回退手填）
 
   const intersect = caps.resolutions.filter((r) => RESOLUTION_WHITELIST.includes(r))
   const selectable = intersect.length ? intersect : [...RESOLUTION_WHITELIST]

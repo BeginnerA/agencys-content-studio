@@ -7,7 +7,7 @@ import { assetToDataUri } from '../asset-ref'
 import { absPathOf } from '../storage'
 import { analyzeVideoSource, renderVideoReferenceSummary } from '../../pipeline/actions/video-analyze'
 import { analyzeImageSources } from '../../pipeline/actions/image-analyze'
-import { resolveVideoCaps, type VideoModelCaps } from '../../adapters/video-capabilities'
+import type { VideoModelCaps } from '../../adapters/video-capabilities'
 import { clampPlanToCaps, usableDurations, type ClampReport } from './clamp'
 import { buildProjectMemoryContext } from './memory-context'
 import { resolveNativeDialogueCaps } from '@agencys/ai-provider-kit'
@@ -18,7 +18,7 @@ import { checkBudget } from '../budget'
 import { creationPlanSchema, CreationError, parsePlanningReply, createSessionSchema, initialDraftSchema, messageSchema, messageFingerprint, MAX_REFS_ANALYSIS, MAX_IMAGE_ANALYSIS, PLAN_DURATION_MIN, PLAN_DURATION_MAX, PLAN_SHOT_DURATION_MAX, type CreationPlan, type CreationRef, type RefsAnalysisEntry, type ImageAnalysisEntry } from './contract'
 import { hashJson } from '../../hash'
 import { resolveAttachmentRefs, MAX_REFS } from './attachments'
-import { preflightPlan, requiredEndpoint } from './preflight'
+import { preflightPlan, requiredEndpoint, resolveVideoInstanceCapabilities } from './preflight'
 import { projectMetaPrompt, renderMetaNotes, resolveDefaultTemplateKey, sanitizeProjectMeta } from './project-meta'
 import { deriveRouteHint, wantsReverseIntent, wantsPhotoMontage } from './route-hint'
 import { normalizeRefsAnalysis, normalizeImageAnalysis, parseStoryboardDraft, renderStoryboardDraft, renderImageReverseBrief, renderReverseFacts, renderReverseFactsLine, type StoryboardDraftShot } from './refs-analysis'
@@ -248,13 +248,23 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     // 未命中 → 维持路 A 降级旁白（唯一可交付路径）。默认 ON 时逐字维持现状（不得降级，strict 执行链仍冻结）。
     const asrPolicy = await resolveDialogueAsrPolicy(claimed.projectId)
     const asrStrictOff = asrPolicy.strict === false
+    let videoEp: Awaited<ReturnType<typeof requiredEndpoint>> | null = null
     try {
-      const videoEp = await requiredEndpoint('video')
+      videoEp = await requiredEndpoint('video')
       hasVideo = true
-      caps = resolveVideoCaps(videoEp.providerKey, videoEp.model ?? '')
       hasNativeDialogue = !!resolveNativeDialogueCaps(videoEp.providerKey, videoEp.model ?? '')
     } catch {
       hasVideo = false
+    }
+    // 实例显式声明的越界配置属于用户可自行校正的配置错误：必须放在上面的 try/catch 之外判定并响亮拒绝；
+    // 放进 try 会被吞成「无视频能力」而跳过钳制，把同一个错误方案放行到后续流程。
+    // 文案直接复用预检同一解析出口给出的 issue（点名合法档位与校正动作），并复用 plan_unsatisfiable 422 通道透出。
+    if (videoEp) {
+      const capability = resolveVideoInstanceCapabilities(videoEp.providerKey, videoEp.model ?? '', videoEp.extra)
+      if (capability.kind === 'declared' && capability.issue) {
+        throw new CreationError('plan_unsatisfiable', `${capability.issue.message}。本次请求可能已计费。`, 422)
+      }
+      caps = capability.modelCaps
     }
     const capConstraint = buildCapsConstraintMessage(caps, hasVideo)
     const memoryContext = await buildProjectMemoryContext(claimed.projectId)
@@ -406,9 +416,17 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     endPlanningProgress(id)
     const message = planningFailureMessage(error)
     await creationWrite(async () => {
-      await db.update(creationSessions).set({ status: 'draft', error: message, preflight: null, updatedAt: Date.now() })
+      await db.update(creationSessions).set({ status: 'draft', error: message, preflight: null, planHash: null, runId: null, updatedAt: Date.now() })
         .where(and(eq(creationSessions.id, id), eq(creationSessions.status, 'planning'), eq(creationSessions.planRevision, claimed.planRevision)))
     })
+    // 方案在当前视频能力档位下不可满足属于确定的用户可见拒绝：会话行保留原因后交路由层按 422 返回；
+    // 其余规划失败（配置缺失、预算、模型输出解析等）维持既有回落，由会话详情的 error 字段承载给界面。
+    if (error instanceof CreationError && error.code === 'plan_unsatisfiable') {
+      // 会话行已按 draft 落库；把会话 id 并入既有 errorExtra 通道，让 422 调用方能直接回读这条草稿，
+      // 不必列举全量会话做差集查找，也不新增顶层响应字段。
+      error.extra = { ...(error.extra ?? {}), sessionId: id }
+      throw error
+    }
   }
   return creationDetail(id)
 }

@@ -49,8 +49,9 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 114 = 117 − POST /voice-clones − POST /voice-clones/:id/test − DELETE /api-configs/:id
  * （退场显式化探针的 http 节以真实请求补上覆盖，2026-12-12）。
  * 113 = 114 − PUT /settings/budgets（失败自愈环探针的预算闸分节以真实请求补上覆盖）。
+ * 112 = 113 − POST /creation-sessions/:id/retry（方案钳制探针的 422 端点分节真实请求）；逐条差集见审计目录归因日志。
  */
-const GAP_BASELINE = 113
+const GAP_BASELINE = 112
 /**
  * 声明面总数基线：covered + gap === total 在扫描面漏项时仍能自洽（两侧同时少计），
  * 故总数另钉一条，路由文件读不到或声明形态变化都会判红。

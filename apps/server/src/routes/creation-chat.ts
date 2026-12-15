@@ -34,7 +34,9 @@ function route(fn: (c: Context) => Promise<Response>) {
   return async (c: Context) => {
     try { return await fn(c) }
     catch (error) {
-      if (error instanceof CreationError) return jsonError(c, error.status, error.code, error.message)
+      if (error instanceof CreationError) {
+        return jsonError(c, error.status, error.code, error.message, { errorExtra: error.extra })
+      }
       // 连续性错误在 CreationError 边界原样保留 404/409/413 与 operationId（绝不落默认 503）
       if (error instanceof ContinuityError) {
         return jsonError(c, error.status, error.code, error.message, {

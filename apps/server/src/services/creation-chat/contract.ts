@@ -314,7 +314,13 @@ export function parsePlanningReply(content: string, finishReason?: string | null
 }
 
 export class CreationError extends Error {
-  constructor(public code: string, message: string, public status: 400 | 403 | 404 | 409 | 422 | 503 = 400) {
+  constructor(
+    public code: string,
+    message: string,
+    public status: 400 | 403 | 404 | 409 | 422 | 503 = 400,
+    /** 路由层原样并入 error 对象的附加字段（如 422 拒绝指向已落库的草稿会话 id） */
+    public extra?: Record<string, unknown>,
+  ) {
     super(message)
     this.name = 'CreationError'
   }

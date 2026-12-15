@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { effectiveImageRefCap, getImageAdapter, resolveEndpoint, resolveImageModelCaps, type ResolvedEndpoint } from '../../adapters/provider'
 import { getVideoAdapter } from '../../adapters/video'
-import { mapResolution, resolveVideoCaps } from '../../adapters/video-capabilities'
+import { mapResolution, resolveVideoCaps, type VideoModelCaps } from '../../adapters/video-capabilities'
 import { loadTemplate } from '../../pipeline/loader'
 import { resolveFfmpeg, resolveFfprobe } from '../ffmpeg'
 import { defaultImageSize } from '@agencys/ai-provider-kit'
@@ -26,6 +26,66 @@ export const videoCapabilitiesSchema = z.object({
   resolution: z.enum(CREATION_VIDEO_RESOLUTIONS),
 }).strict()
 type DeclaredCaps = z.infer<typeof videoCapabilitiesSchema>
+
+export type VideoCapabilityResolution =
+  | { kind: 'declared'; caps: DeclaredCaps; issue: CreationError | null; modelCaps: VideoModelCaps }
+  | { kind: 'endorsed'; caps: DeclaredCaps; endorsed: VideoModelCaps; modelCaps: VideoModelCaps }
+  | { kind: 'unverified'; error: CreationError; modelCaps: null }
+
+function modelCapsOfDeclared(caps: DeclaredCaps): VideoModelCaps {
+  const durations = [...new Set(caps.durations)].sort((a, b) => a - b)
+  return {
+    modes: caps.modes,
+    durations,
+    aspectRatios: caps.aspectRatios,
+    resolutions: [caps.resolution],
+    defaultDuration: durations.find((d) => d >= 5) ?? durations[durations.length - 1] ?? 5,
+    defaultResolution: caps.resolution,
+  }
+}
+
+/**
+ * 视频实例当前生效的单镜能力唯一读侧真源（预检与规划钳制共用，零副作用）：
+ * - 实例显式声明的 creationCapabilities 且 model 精确匹配 → 命中声明；
+ * - 有效声明须落在平台背书表内（否则附带可行动的配置拒绝 issue，供预检原样抛出）；
+ * - 无有效声明回落平台背书表；两者皆无判为未核实（附原 capabilities_unverified 拒绝）。
+ * 规划钳制按 modelCaps 判断方案可满足性，预检按 issue 拒绝越界配置。
+ */
+export function resolveVideoInstanceCapabilities(
+  providerKey: string,
+  model: string,
+  extra: Record<string, unknown>,
+): VideoCapabilityResolution {
+  const declared = resolveVideoCaps(providerKey, model)
+  const stored = videoCapabilitiesSchema.safeParse(extra.creationCapabilities)
+  if (stored.success && stored.data.model === model) {
+    const caps = stored.data
+    let issue: CreationError | null = null
+    if (declared) {
+      if (caps.durations.some((d) => !declared.durations.includes(d))) {
+        issue = new CreationError('duration_unsupported', `声明时长超出「${providerKey} / ${model}」适配器支持档位（${declared.durations.join('/')} 秒），请校正能力声明`, 422)
+      } else if (!declared.resolutions.includes(caps.resolution)) {
+        issue = new CreationError('capabilities_unverified', `声明分辨率超出适配器支持档位（${declared.resolutions.join('/')}），请校正`, 422)
+      }
+    } else if (providerKey === 'siliconflow_video' && caps.durations.length !== 1) {
+      issue = new CreationError('duration_unsupported', '当前硅基流动适配器不下发 duration，仅允许声明一个经核实的固定产出时长', 422)
+    }
+    return { kind: 'declared', caps, issue, modelCaps: modelCapsOfDeclared(caps) }
+  }
+  if (declared) {
+    return {
+      kind: 'endorsed',
+      caps: { model, verified: true, modes: declared.modes, durations: declared.durations, aspectRatios: declared.aspectRatios, resolution: declared.defaultResolution },
+      endorsed: declared,
+      modelCaps: declared,
+    }
+  }
+  return {
+    kind: 'unverified',
+    error: new CreationError('capabilities_unverified', '视频模型能力待核实：该模型暂无平台背书档位，请在实例扩展参数 creationCapabilities 中声明精确 model、verified、modes、durations、aspectRatios 和 resolution，或更换已支持模型', 422),
+    modelCaps: null,
+  }
+}
 export type PreparedRecipe = Omit<CreationRecipe, 'sessionId' | 'sources'>
 export interface CreationPreflight {
   ready: boolean
@@ -109,27 +169,10 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
     if (plan.mode === 'dynamic') {
       const video = await requiredEndpoint('video')
       if (dialogue) dialogueAudioOptions(video.providerKey, video.model!)
-      // Tier A：优先采用实例显式声明的 creationCapabilities（后向兼容既有 run 与探针）；
-      // 缺失/未背书时按单一真源表自动背书——系统负责核实，用户仅在预览卡确认。
-      const declared = resolveVideoCaps(video.providerKey, video.model ?? '')
-      const stored = videoCapabilitiesSchema.safeParse(video.extra.creationCapabilities)
-      let c: DeclaredCaps
-      if (stored.success && stored.data.model === video.model) {
-        c = stored.data
-        // 档位合法性 = 声明须落在真源表内（消除按供应商硬编码的时长分支；否则预估秒数与真实请求不同）。
-        // 注：modes 不在此校验——图生/文生能力以 adapter.firstFrame 为唯一真源（见下方 videoMode 推导），
-        // 越界的 i2v 声明会自然落到 first_frame_unsupported（比通用「未核实」更可行动）。
-        if (declared) {
-          if (c.durations.some((d) => !declared.durations.includes(d))) throw new CreationError('duration_unsupported', `声明时长超出「${video.providerKey} / ${video.model}」适配器支持档位（${declared.durations.join('/')} 秒），请校正能力声明`, 422)
-          if (!declared.resolutions.includes(c.resolution)) throw new CreationError('capabilities_unverified', `声明分辨率超出适配器支持档位（${declared.resolutions.join('/')}），请校正`, 422)
-        } else if (video.providerKey === 'siliconflow_video' && c.durations.length !== 1) {
-          throw new CreationError('duration_unsupported', '当前硅基流动适配器不下发 duration，仅允许声明一个经核实的固定产出时长', 422)
-        }
-      } else if (declared) {
-        c = { model: video.model!, verified: true, modes: declared.modes, durations: declared.durations, aspectRatios: declared.aspectRatios, resolution: declared.defaultResolution }
-      } else {
-        throw new CreationError('capabilities_unverified', '视频模型能力待核实：该模型暂无平台背书档位，请在实例扩展参数 creationCapabilities 中声明精确 model、verified、modes、durations、aspectRatios 和 resolution，或更换已支持模型', 422)
-      }
+      const capability = resolveVideoInstanceCapabilities(video.providerKey, video.model ?? '', video.extra)
+      if (capability.kind === 'unverified') throw capability.error
+      if (capability.kind === 'declared' && capability.issue) throw capability.issue
+      const c = capability.caps
       if (!c.aspectRatios.includes(plan.aspectRatio)) throw new CreationError('aspect_unsupported', '已核实的视频模型不支持本方案画幅，请修改方案', 422)
       const adapter = getVideoAdapter(video.providerKey)
       execution.videoMode = c.modes.includes('i2v') && adapter.firstFrame === 'base64' ? 'i2v' : c.modes.includes('t2v') ? 't2v' : 'none'
@@ -141,9 +184,9 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
       execution.resolution = mapResolution(video.providerKey, c.resolution, video.model) || c.resolution
       // 画质候选：自动背书时取真源表全档；实例显式声明（model 匹配命中上行分支）即固定档位（越界已在上方 422），仅本档可选。
       // default = 归一后的实际下发值（诚实展示）；各档经 mapResolution 仍落在 choices 内（表形态即归一形态）
-      result.resolutionOptions = stored.success && stored.data.model === video.model
+      result.resolutionOptions = capability.kind === 'declared'
         ? { choices: [c.resolution], default: execution.resolution }
-        : { choices: declared ? [...declared.resolutions] : [c.resolution], default: execution.resolution }
+        : { choices: [...capability.endorsed.resolutions], default: execution.resolution }
       const durations = [...c.durations].sort((a, b) => a - b)
       for (const shot of plan.shots) {
         const duration = durations.find((n) => n >= shot.duration)
