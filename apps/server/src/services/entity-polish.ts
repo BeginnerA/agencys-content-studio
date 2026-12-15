@@ -1,4 +1,5 @@
 import type { CharacterRow } from '../db/schema'
+import { assertBudgetAllows } from './budget'
 import {
   assertNotTruncated,
   chatCompleteDetailed,
@@ -41,6 +42,8 @@ export async function polishAppearance(
     summary: row.summary,
     negative: row.negative,
   })
+  // 熔断闸贴着出网那一步：全局素材没有项目归属（projectId 为 null），仍受全局档约束
+  await assertBudgetAllows({ projectId: row.projectId })
   const result = await chatCompleteDetailed(
     [
       { role: 'system', content: system },

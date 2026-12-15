@@ -16,6 +16,10 @@ import type {
   BudgetUsage,
   Project,
 } from '../../lib/types'
+import {
+  UNATTRIBUTED_USAGE_LABEL,
+  isUnattributedUsage,
+} from '../../lib/usage-scope'
 
 export function useBudgetPanel() {
   const loading = ref(true)
@@ -157,6 +161,8 @@ export function useBudgetPanel() {
   }
 
   function projName(id: number) {
+    // 台账保留槽不是项目：与成本面板共用同一真源，不渲染成负数编号
+    if (isUnattributedUsage(id)) return UNATTRIBUTED_USAGE_LABEL
     return projects.value.find((p) => p.id === id)?.name ?? `#${id}`
   }
 

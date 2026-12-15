@@ -8,6 +8,7 @@
  *   不生成假建议）。
  * 建议式红线：仅返回建议文本，不执行任何操作（执行式属另一范畴）。
  */
+import { assertBudgetAllows } from '../budget'
 import { chatCompleteDetailed, loadPromptTemplate } from '../llm'
 import { recordLlmUsage } from '../usage'
 import { buildCanvasDoc } from './doc'
@@ -183,6 +184,8 @@ export async function canvasAdvice(canvasId: number): Promise<CanvasAdviceResult
   const doc = await buildCanvasDoc(canvasId)
   if (!doc) return null
   const summary = buildCanvasSummary(doc)
+  // 摘要拼装零成本，闸只需挡在真正出网的这次建议补全之前
+  await assertBudgetAllows({ projectId: doc.canvas.projectId })
   // [推理预算修复] 原 3000 在 deepseek 系推理模型下被 reasoning_content 独占（实测 18-19K token）→ 正文为空，
   // 表层报「LLM 响应为空：模型仅输出推理未产出正文」；对齐 rework 轻量档 24000，长思维链超时放宽到 10 分钟
   const res = await chatCompleteDetailed(

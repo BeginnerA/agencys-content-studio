@@ -17,7 +17,10 @@ const MIME_TO_EXT: Record<string, string> = {
   'video/webm': 'webm',
 }
 
-/** 下载远程文件（图片/视频产物）为 Buffer；超时兜底 */
+/**
+ * 下载远程文件（图片/视频产物）为 Buffer；超时兜底。
+ * 预算口径（有意裁定）：下载的是已生成完成、已计费过的产物，不产生新付费承诺，不设调用前熔断闸——耗尽态放行是有意裁定。
+ */
 export async function fetchBuffer(url: string, timeoutMs = 120_000): Promise<Uint8Array> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)

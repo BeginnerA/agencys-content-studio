@@ -375,6 +375,17 @@ async function main(): Promise<void> {
           new Function('require', 'exports', js)(fakeRequire, local)
           return local
         }
+        // 归属标签（哨兵项目 → 「无项目归属」）收在 lib 单点真源里，这里装载真实模块而不是给桩：
+        // 桩会让面板判据钉在被伪造的标签函数上，跨包键名漂移就没人拦了。
+        if (id.endsWith('/usage-scope')) {
+          const libFile = join(dirname(file), '..', '..', 'lib', 'usage-scope.ts')
+          const libJs = ts.transpileModule(readFileSync(libFile, 'utf8'), {
+            compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+          }).outputText
+          const libLocal: Record<string, unknown> = {}
+          new Function('require', 'exports', libJs)(fakeRequire, libLocal)
+          return libLocal
+        }
         throw new Error(`面板意外依赖：${id}`)
       }
       new Function('require', 'exports', compiled)(fakeRequire, exportsObj)

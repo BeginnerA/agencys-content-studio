@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { WorkbenchError } from '../services/shot'
+import { BudgetBlockedError } from '../services/budget'
 import { jsonError } from '../services/http-error'
 
 /** 路径 :id 参数解析（非法/缺 → 400 或 404） */
@@ -28,6 +29,10 @@ export function ok<T extends Record<string, unknown>>(c: Context, data: T, statu
 export function fail(c: Context, err: unknown): Response {
   if (err instanceof HttpError) {
     return jsonError(c, err.status, err.code, err.message)
+  }
+  // 预算熔断拒绝单点映射（与批量启动/连续性入口既有 409 口径同源）：稳定 budget_* 码 + 人读文案，不落 500
+  if (err instanceof BudgetBlockedError) {
+    return jsonError(c, 409, err.code, err.message)
   }
   // 模板/引擎领域错误（引用解析、模板非法、缺配置等）统一 400 语义
   return jsonError(c, 400, 'bad_request', (err as Error).message)

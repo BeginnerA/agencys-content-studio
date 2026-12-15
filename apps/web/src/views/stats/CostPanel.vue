@@ -3,10 +3,15 @@
  * 成本聚合增强面板（B6）
  * 三维度分解：按 provider:model / 按项目 / 按 kind
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { statsApi } from '../../lib/api'
 import type { CostBreakdown, CostItem } from '../../lib/types'
 import { fmtCost, fmtQty } from '../../lib/format'
+import {
+  UNATTRIBUTED_USAGE_LABEL,
+  attributedCount,
+  projectUsageLabel,
+} from '../../lib/usage-scope'
 
 const loading = ref(true)
 const err = ref('')
@@ -37,6 +42,28 @@ function setDays(d: number) {
 function maxCost(items: CostItem[]): number {
   return Math.max(1, ...items.map((i) => i.cost))
 }
+
+/**
+ * 项目维度行：无主桶（台账保留槽）显示成「无项目归属」，
+ * 不能渲染成「项目 #-1」——库里没有、也不该有编号为负的项目。
+ */
+const projectRows = computed<Array<CostItem & { label: string }>>(() =>
+  (data.value?.byProject.items ?? []).map((it) => ({
+    ...it,
+    label: projectUsageLabel(it.key, it.unattributed),
+  })),
+)
+const projectCount = computed(() =>
+  attributedCount(data.value?.byProject.items ?? []),
+)
+const orphanCount = computed(
+  () => projectRows.value.length - projectCount.value,
+)
+const orphanHint = computed(() =>
+  orphanCount.value
+    ? ` · 另有 ${orphanCount.value} 项花费${UNATTRIBUTED_USAGE_LABEL}`
+    : '',
+)
 </script>
 
 <template>
@@ -113,20 +140,20 @@ function maxCost(items: CostItem[]): number {
       <div class="panel block">
         <div class="bh">
           <span class="bt">按项目</span>
-          <span class="muted">{{ data.byProject.items.length }} 个项目</span>
+          <span class="muted">{{ projectCount }} 个项目{{ orphanHint }}</span>
         </div>
         <table class="tbl">
           <thead>
             <tr>
-              <th>项目 ID</th>
+              <th>项目 / 归属</th>
               <th>调用</th>
               <th>成本</th>
               <th>占比</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="it in data.byProject.items" :key="it.key">
-              <td>项目 #{{ it.key }}</td>
+            <tr v-for="it in projectRows" :key="it.key">
+              <td>{{ it.label }}</td>
               <td class="mono">{{ fmtQty(it.count) }}</td>
               <td class="mono">{{ fmtCost(it.cost) }}</td>
               <td>
@@ -134,8 +161,7 @@ function maxCost(items: CostItem[]): number {
                   <div
                     class="mini-fill"
                     :style="{
-                      width:
-                        (it.cost / maxCost(data.byProject.items)) * 100 + '%',
+                      width: (it.cost / maxCost(projectRows)) * 100 + '%',
                     }"
                   />
                 </div>

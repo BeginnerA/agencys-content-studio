@@ -22,6 +22,7 @@ import { projects } from '../db/schema'
 import { loadTemplate } from '../pipeline/loader'
 import { applyAutoInputs, applyInputDefaults, inputVisible } from '../pipeline/refs'
 import { isValidDateInput, type Template, type TemplateInputDef } from '../pipeline/types'
+import { assertBudgetAllows } from './budget'
 import { chatCompleteDetailed, LlmNotConfiguredError, type ChatMessage } from './llm'
 import { recordLlmUsage } from './usage'
 import { recommendTemplates, type RecommendSource } from './template-recommend'
@@ -425,6 +426,9 @@ export async function parseOneLiner(opts: { projectId: number; text: string; cla
   // ④ 模型层（只补必填缺口；非必填留默认，省一次成本也少一处编造面）
   let llmFailed: string | null = null
   if (missing.length && oneLinerLlmEnabled()) {
+    // 熔断闸只挡「确实要调模型补缺口」这条路径（缺口已齐或模型层关闭时本就不出网，不受影响）；
+    // 写在 try 之外：命中是响亮拒绝，不能被下面的降级 catch 吞成一条「模型补全失败」备注
+    await assertBudgetAllows({ projectId: opts.projectId })
     const messages: ChatMessage[] = [
       ...(await buildAgentSystemMessages({ catalog: [entry], allowedAssetIds: [] })),
       { role: 'system', content: scopeMessage(template.inputs) },

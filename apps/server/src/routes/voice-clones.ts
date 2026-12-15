@@ -12,6 +12,8 @@ import {
   CLONE_SAMPLE_MAX_BYTES,
 } from '../services/tts-clone'
 import { modelRetirementRejection } from '../adapters/model-retirement'
+import { assertBudgetAllows, GLOBAL_ONLY_PROJECT_ID } from '../services/budget'
+import { recordUsage } from '../services/usage'
 import { createLogger } from '../logger'
 import { HttpError, h, idParam, notFound, wb } from './helpers'
 
@@ -73,6 +75,8 @@ voiceCloneRoutes.post(
     }
     const sampleUrl = field('sample_url')
     if (!sample && !sampleUrl) throw new HttpError(400, 'no_file', '未收到样本（字段名 file，或公网音频地址 sample_url）')
+    // 此处不设预算闸：唯一登记克隆协议的依赖型号命中全域退场，入口在样本上传前即拒（不出网）；
+    // 退场放开、注册真的派发出去时，必须在这一行之前补上出网前熔断。
     const res = await wb(() =>
       createVoiceClone(providerKey, {
         name,
@@ -98,7 +102,7 @@ voiceCloneRoutes.delete(
   }),
 )
 
-// POST /voice-clones/:id/test —— 试听（≤200 字，返回 audio/mpeg 流；不落资产、不记账）
+// POST /voice-clones/:id/test —— 试听（≤200 字，返回 audio/mpeg 流；不落资产，按配音链同口径的字符数记账）
 voiceCloneRoutes.post(
   '/voice-clones/:id/test',
   h(async (c) => {
@@ -109,10 +113,15 @@ voiceCloneRoutes.post(
       throw new HttpError(400, 'bad_json', '请求体非合法 JSON')
     })
     const text = (body as { text?: unknown })?.text
+    const say = typeof text === 'string' ? text : ''
     // 存量音色行绑定的合成型号已停服：试听出网前即拒并给日期事实（可读可解释，不静默换型号）
     const dead = modelRetirementRejection(row.model)
     if (dead) throw new HttpError(400, 'clone_service_retired', `试听被拒绝：${dead}`)
-    const data = await wb(() => synthWithClone(row, typeof text === 'string' ? text : ''))
+    // 平台音色库不隶属项目：没有项目归属时闸走全局档（全局月度/总额照样拦得住）
+    await assertBudgetAllows()
+    const data = await wb(() => synthWithClone(row, say))
+    // 花费真实发生就必须进台账（保留槽），否则反复试听永不推高花费，闸对本站点失明
+    await recordUsage({ projectId: GLOBAL_ONLY_PROJECT_ID, kind: 'tts', unit: 'char', quantity: say.length, provider: row.providerKey, model: row.model })
     const stream = Readable.toWeb(Readable.from(Buffer.from(data))) as ReadableStream
     return new Response(stream, {
       status: 200,

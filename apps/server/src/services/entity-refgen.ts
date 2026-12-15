@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../db'
 import { characters, genTasks, projects, type CharacterRow, type GenTask } from '../db/schema'
 import { buildImageRequest } from '../adapters/provider'
+import { assertBudgetAllows, BudgetBlockedError } from './budget'
 import { resolveImageCaps, capsResolutionFailure } from './image-caps'
 import { createLogger } from '../logger'
 import { assetToDataUri } from './asset-ref'
@@ -188,6 +189,9 @@ export async function startEntityRefGen(
     )
   }
 
+  // 熔断闸在落任务行之前：每个任务都必然发一次出图请求，超限入队只会留下注定失败的队列垃圾，
+  // 且此刻还能把拒绝同步回给发起方（执行期那道闸兜住「入队后预算才被别处花光」的窗口）
+  await assertBudgetAllows({ projectId })
   const cfg = await readImageConfig(projectId)
   const now = nowMs()
   const tasks: Array<{ id: number; entityId: number }> = []
@@ -319,6 +323,12 @@ export async function runEntityRefTask(taskId: number): Promise<void> {
       } catch (err) {
         if (err instanceof RefGenCancelled) return
         const msg = (err as Error).message
+        // 预算熔断是稳定结论而非瞬时故障：重试只会再撞同一道闸，直接落终态留痕（errorMsg 供素材页可见）
+        if (err instanceof BudgetBlockedError) {
+          await failTask(task, parsed.entity_id, msg)
+          log.warn(`ref-gen task ${taskId} 被预算熔断拦截：${msg}`)
+          return
+        }
         if (attempts >= MAX_ATTEMPTS) {
           await failTask(task, parsed.entity_id, msg)
           log.warn(`ref-gen task ${taskId} failed: ${msg}`)
@@ -370,6 +380,8 @@ async function executeOnce(
     const failure = capsResolutionFailure(caps)
     log.info(failure ?? `供应商「${cfg.provider ?? '默认'}」不支持参考图注入，纯文本锚定出图（asset 候选 ${refIds.length} 张）`)
   }
+  // 排队期间预算可能已被其它运行花光：出图请求发出前再判一次，命中即弃任务不外发
+  await assertBudgetAllows({ projectId: task.projectId })
   const { adapter: used, request } = await buildImageRequest({
     prompt,
     provider: cfg.provider,

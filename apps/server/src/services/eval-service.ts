@@ -7,6 +7,7 @@ import { createBatch } from './batch'
 import { chatCompleteDetailed, loadPromptTemplate, type ChatContentPart } from './llm'
 import { recordLlmUsage } from './usage'
 import { assetToDataUri } from './asset-ref'
+import { assertBudgetAllows } from './budget'
 import { writeTextAsset } from './storage'
 import { aggregateEvalMatrix, parseEvalScores, renderEvalReport, type EvalGroup, type EvalScore } from './eval'
 
@@ -132,6 +133,8 @@ export async function scoreConsistencyEval(body: Record<string, unknown>): Promi
   }
   parts.push({ type: 'text', text: `共 ${allIds.length} 张待评图，asset_id 集合：[${allIds.join(', ')}]。请按契约输出 scores JSON（每 asset_id 恰好一条）。` })
 
+  // 熔断闸在图都读完之后：资产校验与 data URI 装配是本地活，只有这次逐图评分调用花钱
+  await assertBudgetAllows({ projectId })
   const res = await chatCompleteDetailed([
     { role: 'system', content: loadPromptTemplate('eval-consistency.md') },
     { role: 'user', content: parts },

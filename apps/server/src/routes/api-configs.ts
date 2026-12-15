@@ -3,6 +3,8 @@ import { and, asc, count, desc, eq, inArray, ne } from 'drizzle-orm'
 import { db } from '../db'
 import { apiConfigs, apiProviders, vendorCredentials } from '../db/schema'
 import { deleteSecret, resolveApiKey, writeSecret } from '../services/secrets'
+import { assertBudgetAllows, GLOBAL_ONLY_PROJECT_ID } from '../services/budget'
+import { recordUsage } from '../services/usage'
 import { vendorPriorityRank } from '../db/seed'
 import { providerDefaultUrl } from '../services/llm'
 import { resolveVideoCaps } from '../adapters/video-capabilities'
@@ -396,6 +398,8 @@ apiRoutes.post('/api-configs/:id/test', h(async (c) => {
     // 退场型号在本地先拒（网关目录单点判定）：不给已停服务的型号再发一次请求
     const retired = gatewayVoiceRetirementMessage(testModel)
     if (retired) throw new HttpError(400, 'voice_retired', retired)
+    // 供应商实例隶属平台而非某个项目：没有项目归属时闸走全局档（全局月度/总额照样拦得住）
+    await assertBudgetAllows()
     const buf = await synthSpeech('ping', {
       providerKey: cfg.providerKey,
       baseUrl: testBaseUrl,
@@ -404,6 +408,8 @@ apiRoutes.post('/api-configs/:id/test', h(async (c) => {
       voice,
       extra,
     }, { voice, timeoutMs: 30_000 })
+    // 探测同样产生真实供应商花费：按配音链同口径的字符数进台账（保留槽），否则反复连通测试永不推高花费
+    await recordUsage({ projectId: GLOBAL_ONLY_PROJECT_ID, kind: 'tts', unit: 'char', quantity: 'ping'.length, provider: cfg.providerKey, model: testModel })
     // 回显按请求体实际取值：显式配置值优先；未配置时为 synthSpeech 同一来源（宿主目录按型号）解析出的默认——
     // 此前无条件回显 alloy 会在网关型号上声称一个从未发送过的音色
     const echoVoice = voice ?? resolveTtsVoice(cfg.providerKey, testModel, undefined).voice ?? null
@@ -435,6 +441,10 @@ apiRoutes.post('/api-configs/:id/test', h(async (c) => {
     presetModels = presets.filter((m): m is string => typeof m === 'string' && !!m)
   }
 
+  // 连通测试的「最小生成」同样计费：出网前过全局档闸（上面各 501/400 早退分支不出网，不受影响）
+  // 台账豁免（有意裁定）：kit testConnection 不回传用量对象，宿主无可靠计价口径，不臆造金额入账；
+  // 该站点花费不进熔断台账，靠出网点前的全局档闸与其余记账域越限联动兜底。kit 若未来透出 usage 再补记。
+  await assertBudgetAllows()
   const res = await testConnection({
     serviceType,
     providerKey: cfg.providerKey,

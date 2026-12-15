@@ -94,13 +94,47 @@ export class BudgetBlockedError extends Error {
 }
 
 /**
+ * 没有项目归属的出网点走哪一档判定：真实项目 id 都是自增正整数，取 -1 让项目档在配置里必然查不到，
+ * 于是只剩全局月度/全局总额两档参与判定。「拿不到项目」收窄成「只判全局」，不是放行。
+ * 同样用作无项目归属花费的台账保留槽：全局求和走全表（保留槽计入全局合计），
+ * 项目档一律经 projectTier 排除哨兵键——两侧都不会误配、也不会让全局花费被某个项目替买单。
+ */
+export const GLOBAL_ONLY_PROJECT_ID = -1
+
+type TierBudget = { monthly?: number; total?: number }
+
+/**
+ * 项目档配置查询的唯一入口。预算配置是可直接改写的 JSON，`"-1"` / `"0"` / 负数 / 非整数这类
+ * 键不得被当成某个真实项目——命中即视为「没有项目档」，只剩全局档参与判定与告警。
+ * 判定（checkBudget）、告警（checkAlerts）、护栏清单（budgetGuard）三条通道必须同源于此，
+ * 否则同一份配置在三个面上会得出不同结论。
+ */
+function projectTier(cfg: BudgetConfig, projectId: number | null | undefined): TierBudget | undefined {
+  return typeof projectId === 'number' && Number.isInteger(projectId) && projectId > 0 ? cfg.projects?.[String(projectId)] : undefined
+}
+
+/**
+ * 付费出网前的断言出口——「不通过就抛」这件事只有这一处实现。
+ * 内部只做两件事：调 checkBudget 读判定结论 → 命中即抛 BudgetBlockedError；不抛即代表放行。
+ * 宿主出网点（润色 / 参考图 / 一句话解析 / 画风提取 / 一致性评分 / 画布建议 / 提示词扩写 /
+ * 记忆摘要 / 供应商连通测试 / 音色试听）一律接这里，不要再各自写一遍命中判断。
+ * - 带 projectId：项目档 + 全局档（与 checkBudget 同序）
+ * - 不带 projectId（全局素材、平台级音色、供应商实例、运行期钩子）：只判全局档
+ */
+export async function assertBudgetAllows(q: { projectId?: number | null; estimatedCost?: number } = {}): Promise<void> {
+  const pid = Number.isInteger(q.projectId) && Number(q.projectId) > 0 ? Number(q.projectId) : GLOBAL_ONLY_PROJECT_ID
+  const hit = await checkBudget({ projectId: pid, estimatedCost: q.estimatedCost })
+  if (hit) throw new BudgetBlockedError(hit.code, hit.message)
+}
+
+/**
  * 该项目实际可命中的预算上限清单（只读配置，不查用量、不写配置）。
  * 用于让「没有熔断在生效」在确认面可见；不改变 checkBudget 的拦截语义。
  */
 export async function budgetGuard(projectId: number): Promise<BudgetGuard> {
   const cfg = await loadBudget()
   const scopes: BudgetGuard['scopes'] = []
-  const project = cfg.projects?.[String(projectId)]
+  const project = projectTier(cfg, projectId)
   if (project?.monthly !== undefined) scopes.push('project_monthly')
   if (project?.total !== undefined) scopes.push('project_total')
   if (cfg.global?.monthly !== undefined) scopes.push('global_monthly')
@@ -118,8 +152,11 @@ export async function checkBudget(q: { projectId: number; estimatedCost?: number
 } | null> {
   const cfg = await loadBudget()
   const est = Math.max(0, q.estimatedCost ?? 0)
+  // 项目档正整数前提由 projectTier 单点把关：预算配置是用户可手改的 JSON，写进 "-1"/"0" 这类哨兵键
+  // 不得被无主出网判定误命中——脏键静默不参与，而不是反向放行全局档。
+  const projBudget = projectTier(cfg, q.projectId)
   const scopes = [
-    { projectId: q.projectId, budget: cfg.projects?.[String(q.projectId)], prefix: '', label: '项目' },
+    { projectId: projBudget ? q.projectId : undefined, budget: projBudget, prefix: '', label: '项目' },
     { projectId: undefined, budget: cfg.global, prefix: 'global_', label: '全局' },
   ]
   for (const scope of scopes) {
@@ -128,6 +165,8 @@ export async function checkBudget(q: { projectId: number; estimatedCost?: number
       if (limit === undefined) continue
       const spent = await getSpent({ projectId: scope.projectId, monthly: kind === 'monthly' })
       // 预检独立于告警阈值；低用量的大任务同样可能超预算。
+      // 放行边界（与 run 入口同源，勿单点改动）：estimatedCost 省略按 0 计（只判既有花费）；
+      // spent 恰好等于 limit 仍放行，spent+est 严格大于 limit 才拦。
       if (spent + est > limit) return {
         code: `budget_${scope.prefix}${kind}_exceeded`,
         message: `${scope.label}${kind === 'monthly' ? '月度' : '总'}预算 ${limit} 元，已用 ${spent.toFixed(2)} 元，本次已知预计 ${est.toFixed(2)} 元将超限`,
@@ -148,8 +187,8 @@ export async function checkAlerts(q: { projectId: number }): Promise<void> {
 
   const checks: Array<{ scope: 'project' | 'global'; scopeId: number | null; kind: 'monthly' | 'total'; budget: number }> = []
 
-  // 项目级
-  const projBudget = cfg.projects?.[String(q.projectId)]
+  // 项目级（同源于 projectTier：无项目归属的保留槽不会命中任何项目档，也不替项目报告警）
+  const projBudget = projectTier(cfg, q.projectId)
   if (projBudget?.monthly !== undefined) checks.push({ scope: 'project', scopeId: q.projectId, kind: 'monthly', budget: projBudget.monthly })
   if (projBudget?.total !== undefined) checks.push({ scope: 'project', scopeId: q.projectId, kind: 'total', budget: projBudget.total })
 

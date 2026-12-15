@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm'
 import { db } from '../db'
 import { memories } from '../db/schema'
 import { chatCompleteDetailed, loadPromptTemplate, type LlmUsage } from './llm'
+import { assertBudgetAllows } from './budget'
 import { recordLlmUsage } from './usage'
 import { upsertMemory } from './memory'
 import { createLogger } from '../logger'
@@ -125,6 +126,11 @@ export async function summarizeToMemory(p: SummarizeParams): Promise<SummarizeRe
 
   const existing = merge ? await getSummaryContent(p.projectId, name) : null
   const mergedInput = buildMergeInput(existing, source, merge)
+  // 熔断闸贴着这次压缩：自动钩子与显式动作共用本核心，命中都落在这里，不烧一次调用。
+  // 命中后的两种消费形态有意不同：显式动作步把异常作为该步失败留痕；自动钩子侧
+  // registerAutoSummaryHook 的 catch 把异常收成人读 warn（含「不阻断」字样可检索），
+  // 静默跳过这次摘要、绝不把异常抛回 run settle 链——后台动作失败不该打断主流程。
+  await assertBudgetAllows({ projectId: p.projectId })
   const res = await chatCompleteDetailed(
     [
       { role: 'system', content: loadPromptTemplate(tplFile) },

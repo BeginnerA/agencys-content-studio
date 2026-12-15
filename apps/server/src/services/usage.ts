@@ -11,7 +11,7 @@ import { and, asc, desc, eq, gte, inArray, lte, sql, sum, type SQL } from 'drizz
 import { db } from '../db'
 import { apiConfigs, pipelineRuns, settings, usageRecords } from '../db/schema'
 import { createLogger } from '../logger'
-import { checkAlerts } from './budget'
+import { checkAlerts, GLOBAL_ONLY_PROJECT_ID } from './budget'
 import type { LlmUsage } from './llm'
 import type { UsageUnit } from '@agencys/ai-provider-kit'
 
@@ -21,6 +21,14 @@ export type UsageKind = 'llm' | 'image' | 'video' | 'tts' | 'asr' | 'music'
 // 计价单位唯一事实源已上收至 kit（pricing-capabilities）；此处透传保持既有引用点零改动
 export type { UsageUnit }
 export type UsageGroupBy = 'kind' | 'provider' | 'model' | 'provider_model' | 'unit' | 'day' | 'project' | 'run'
+
+/**
+ * 项目维度下不代表任何真实项目的用量桶键（服务端只读面的单一声明处）：
+ * 保留槽键——出网点拿不到项目归属时显式记账，花费仍计入全局合计与全局预算判定，
+ * 但 usage_records.project_id 是 NOT NULL 且无外键，库里没有编号为负的项目。
+ * 界面文案真源在 web 侧（消费本集合派生的判定字段），此处只声明哪些键属于「无主花费」。
+ */
+export const UNATTRIBUTED_USAGE_KEYS: ReadonlySet<string> = new Set([String(GLOBAL_ONLY_PROJECT_ID)])
 
 export interface UsageInput {
   projectId: number
@@ -44,6 +52,11 @@ export interface UsageSummaryItem {
   cost: number
   unpriced: number
   count: number
+  /**
+   * 仅 groupBy='project' 时给出：该桶不是任何真实项目，而是台账保留槽（出网点拿不到项目归属时显式记账）。
+   * 消费面（成本面板的项目维度）据此不再把它渲染成编号项目，避免读成库里不存在的项目。
+   */
+  unattributed?: boolean
 }
 
 export interface UsageSummaryResult {
@@ -281,13 +294,19 @@ export async function usageSummary(q: {
     .groupBy(keyExpr)
   const rows = await (q.groupBy === 'day' ? base.orderBy(asc(keyExpr)) : base)
 
-  const items: UsageSummaryItem[] = rows.map((r) => ({
-    key: r.key === null || r.key === undefined ? '' : String(r.key),
-    quantity: Number(r.quantity ?? 0),
-    cost: Number(r.cost ?? 0),
-    unpriced: Number(r.unpriced ?? 0),
-    count: Number(r.count ?? 0),
-  }))
+  /** 项目维度里「不代表任何真实项目」的键，见 UNATTRIBUTED_USAGE_KEYS；其余分组维度不产出该标记。 */
+  const unattributedKeys = q.groupBy === 'project' ? UNATTRIBUTED_USAGE_KEYS : null
+  const items: UsageSummaryItem[] = rows.map((r) => {
+    const key = r.key === null || r.key === undefined ? '' : String(r.key)
+    return {
+      key,
+      quantity: Number(r.quantity ?? 0),
+      cost: Number(r.cost ?? 0),
+      unpriced: Number(r.unpriced ?? 0),
+      count: Number(r.count ?? 0),
+      ...(unattributedKeys ? { unattributed: unattributedKeys.has(key) } : {}),
+    }
+  })
   const totals = items.reduce(
     (acc, it) => {
       acc.quantity += it.quantity

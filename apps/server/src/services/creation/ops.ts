@@ -17,6 +17,7 @@ import { REF_CAP, safeParseSpec, safeParseTextSpec, type NodeSpec } from './spec
 import { addEdge } from './edges'
 import { canvasOfNode, findNode, validateNodePatch } from './nodes'
 import { sourceKindOf, type FromNodeInfo } from './ports'
+import { assertBudgetAllows } from '../budget'
 import { startCanvasNodeRun } from './gen'
 import { chatCompleteDetailed } from '../llm'
 import { recordLlmUsage } from '../usage'
@@ -619,6 +620,8 @@ export async function promptExpandNode(
     throw new Error('instruction 需为字符串')
   }
   const extra = typeof instruction === 'string' && instruction.trim() ? `\n\n补充要求：${instruction.trim()}` : ''
+  // 熔断闸贴着这次扩写：读节点与拼文本都免费，只有补全按 token 计费
+  await assertBudgetAllows({ projectId: canvas.projectId })
   const res = await chatCompleteDetailed(
     [
       {

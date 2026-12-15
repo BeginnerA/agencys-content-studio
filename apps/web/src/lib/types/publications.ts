@@ -35,6 +35,8 @@ export interface CostItem {
   cost: number
   unpriced: number
   count: number
+  /** 仅 groupBy=project 时由服务端给出：该桶不是任何真实项目（台账保留槽 / 历史 NULL 行）。 */
+  unattributed?: boolean
 }
 
 export interface CostTotals {

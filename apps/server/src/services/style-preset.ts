@@ -4,6 +4,7 @@ import { projects, stylePresets } from '../db/schema'
 import { createLogger } from '../logger'
 import { assertProjectAssets } from '../pipeline/refs'
 import { assetToDataUri } from './asset-ref'
+import { assertBudgetAllows } from './budget'
 import { chatCompleteDetailed, loadPromptTemplate, type ChatContentPart } from './llm'
 import { recordLlmUsage } from './usage'
 
@@ -141,6 +142,8 @@ export async function extractStyleSnippetFromAssets(
   const images: ChatContentPart[] = []
   for (const id of nums) images.push({ type: 'image_url', image_url: { url: await assetToDataUri(id, projectId, cache) } })
   const system = loadPromptTemplate('style-extract.md')
+  // 熔断闸贴着这次视觉补全：图片读取与拼接是本地活，不受预算约束
+  await assertBudgetAllows({ projectId })
   const result = await chatCompleteDetailed(
     [
       { role: 'system', content: system },

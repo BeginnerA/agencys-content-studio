@@ -6,6 +6,7 @@ import { assets, characters, type CharacterRow } from '../db/schema'
 import { assertRefAssetsForScope, GLOBAL_POOL_ID } from '../services/global-pool'
 import { attachRefAssetsById, ENTITY_KINDS, upsertEntity, type EntityKind } from '../services/character'
 import { recordEntityVersion } from '../services/provenance'
+import { BudgetBlockedError, GLOBAL_ONLY_PROJECT_ID } from '../services/budget'
 import { clearLayeringRowsForEntity, hasEntityRefRows, replaceDerivedRefs } from '../services/entity-references'
 import { cancelEntityRefTask, listEntityRefTasks, startEntityRefGen } from '../services/entity-refgen'
 import { polishAppearance } from '../services/entity-polish'
@@ -117,7 +118,7 @@ const createEntity = h(async (c) => {
 charactersRoutes.post('/entities', createEntity)
 charactersRoutes.post('/characters', createEntity)
 
-// POST /entities/polish —— 批量润色 appearance（逐项串行；失败收集不阻断；全局实体跳过用量记录）
+// POST /entities/polish —— 批量润色 appearance（逐项串行；失败收集不阻断；全局实体按台账保留槽记账）
 const polishEntities = h(async (c) => {
   const body = await c.req.json().catch(() => { throw new HttpError(400, 'bad_json', '请求体非合法 JSON') })
   const rawIds = body['ids']
@@ -145,11 +146,16 @@ const polishEntities = h(async (c) => {
       await db.update(characters).set({ appearance, updatedAt: Date.now() }).where(eq(characters.id, id))
       // 润色改变外观锚定文本 → 记实体版本
       await recordEntityVersion({ entityId: id, projectId: row.projectId, source: 'polish', label: 'LLM 润色外观' })
-      if (row.projectId !== null) {
-        await recordLlmUsage({ projectId: row.projectId, runId: null, provider: r.provider, model: r.model, usage: r.usage })
-      }
+      // 全局实体也进台账：无项目归属的花费落保留槽（只汇入全局合计，项目档按正整数前提查不会误配）；
+      // 跳过记账会让反复润色全局实体永不推高花费，闸对本站点自身的花费失明。
+      await recordLlmUsage({ projectId: row.projectId ?? GLOBAL_ONLY_PROJECT_ID, runId: null, provider: r.provider, model: r.model, usage: r.usage })
       polished.push({ id, name: row.name, appearance })
     } catch (err) {
+      // 预算熔断对同一批的每一项都成立：逐项收集只会重复同一条拒绝，直接中止整批交路由落 409；
+      // 中止前已落库的润色不回滚，拒绝文案带上完成数，让被拦的副作用在界面可见
+      if (err instanceof BudgetBlockedError) {
+        throw polished.length > 0 ? new BudgetBlockedError(err.code, `${err.message}（本批已完成 ${polished.length} 项，已落库）`) : err
+      }
       failed.push({ id, error: err instanceof Error ? err.message : String(err) })
     }
   }

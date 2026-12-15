@@ -461,17 +461,26 @@ async function main(): Promise<void> {
     check((await charRow(c3.id)).appearance === '润色结果-3', '丙 继续执行已更新')
     check((await usageRows(pid)).length - before === 4, `成功 2 项 × 2 行用量（${(await usageRows(pid)).length - before}）`)
 
-    // 全局实体：成功但跳过用量（projectId NULL）
+    // 全局实体（无项目归属）：成功且花费计入台账保留槽——记账而不丢账，且不落进任何真实项目桶
     const g1 = await upsertEntity({ projectId: null, kind: 'character', name: '全局润色角色', appearance: '全局原描述' })
     nth = 0
     stubReply = () => {
       nth += 1
       return nth === 1 ? llmReply('全局润色结果') : llmReply('   ')
     }
+    const { GLOBAL_ONLY_PROJECT_ID: RESERVED } = await import('../src/services/budget')
     const totalBefore = await usageTotal()
+    const reservedBefore = (await usageRows(RESERVED)).length
+    const projectBefore = (await usageRows(pid)).length
     const rg = await jreq('POST', '/api/v1/entities/polish', { ids: [g1.id] })
     check(rg.body?.polished?.length === 1 && (await charRow(g1.id)).appearance === '全局润色结果', '全局实体润色成功')
-    check((await usageTotal()) === totalBefore, '全局实体跳过用量记录（projectId NULL）')
+    const reservedDelta = (await usageRows(RESERVED)).length - reservedBefore
+    check(reservedDelta === 2, `无项目归属的花费计入台账保留槽（新增 ${reservedDelta} 行，projectId=${RESERVED}）`)
+    check((await usageRows(pid)).length === projectBefore, '同一笔不落进任何真实项目桶（否则项目档会替全局买单）')
+    check(
+      (await usageTotal()) === totalBefore + reservedDelta,
+      `台账总额增量恰等于保留槽增量（${totalBefore} → ${await usageTotal()}，两侧不丢不重）`,
+    )
 
     // 空白输出 → failed 空输出分支（第二轮 stub 返回 '   '）
     const rEmpty = await jreq('POST', '/api/v1/entities/polish', { ids: [c3.id] })

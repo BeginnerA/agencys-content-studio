@@ -5,6 +5,7 @@
  * - extractReadableText：确定性零依赖正文提取（与 epub XHTML 提取共用）。
  * - fetchSourceText：原生 fetch（timeout 15s / ≤5MB / 重定向 ≤3 跳逐跳复查守卫）。
  * 无站点适配、无批量爬取、手动触发（用户拍板 2026-09-17）。
+ * 预算口径（有意裁定）：抓取的是调用方指定的公开地址，不产生供应商计费承诺，不设调用前熔断闸——耗尽态放行是有意裁定。
  */
 
 export class FetchGuardError extends Error {
