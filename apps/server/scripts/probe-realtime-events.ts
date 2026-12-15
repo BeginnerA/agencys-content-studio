@@ -351,37 +351,24 @@ async function main(): Promise<void> {
       check(/const target = resolveStudioRooms\(e\)/.test(indexCode) && /const rooms = finalizeStudioRooms\(target, projectId\)/.test(indexCode), 'index.ts 桥接改为调用共用房间解析与收尾函数')
 
       const fakeLookupProjectId = (runId: number): number => (runId === 7 ? 42 : 1000 + runId)
-      const projectIdFor = (target: { projectId: number; lookupRunId: number | null }): number =>
-        target.projectId || (target.lookupRunId !== null ? fakeLookupProjectId(target.lookupRunId) : 0)
+      const projectIdFor = (target: { projectId: number; lookupRunId: number | null }): number => target.projectId || (target.lookupRunId !== null ? fakeLookupProjectId(target.lookupRunId) : 0)
 
       const runOnly = resolveStudioRooms({ type: 'run.completed', runId: 7 })
       const runOnlyRooms = runOnly ? finalizeStudioRooms(runOnly, projectIdFor(runOnly)) : []
-      check(
-        !!runOnly && runOnly.projectId === 0 && runOnly.lookupRunId === 7 && runOnlyRooms.join(',') === 'run:7,project:42' && !runOnlyRooms.includes('project:7'),
-        `缺 projectId 的 run 事件标记回查 runId，回查后追加真实项目房间（${runOnlyRooms.join('、') || '空'}）`,
-      )
+      check(!!runOnly && runOnly.projectId === 0 && runOnly.lookupRunId === 7 && runOnlyRooms.join(',') === 'run:7,project:42' && !runOnlyRooms.includes('project:7'), `缺 projectId 的 run 事件标记回查 runId，回查后追加真实项目房间（${runOnlyRooms.join('、') || '空'}）`)
 
       const projectOnly = resolveStudioRooms({ type: 'workflow.completed', projectId: 5 })
       const projectOnlyTargetRooms = projectOnly ? [...projectOnly.rooms] : []
       const projectOnlyRooms = projectOnly ? finalizeStudioRooms(projectOnly, projectIdFor(projectOnly)) : []
-      check(
-        !!projectOnly && projectOnlyTargetRooms.length === 0 && projectOnly.projectId === 5 && projectOnly.lookupRunId === null && projectOnlyRooms.join(',') === 'project:5',
-        '仅带 projectId 的事件不回查 runId，解析出 project 房间',
-      )
+      check(!!projectOnly && projectOnlyTargetRooms.length === 0 && projectOnly.projectId === 5 && projectOnly.lookupRunId === null && projectOnlyRooms.join(',') === 'project:5', '仅带 projectId 的事件不回查 runId，解析出 project 房间')
 
       const withBoth = resolveStudioRooms({ type: 'run.failed', runId: 12, projectId: 34 })
       const withBothRooms = withBoth ? finalizeStudioRooms(withBoth, projectIdFor(withBoth)) : []
-      check(
-        !!withBoth && withBoth.projectId === 34 && withBoth.lookupRunId === null && withBothRooms.join(',') === 'run:12,project:34',
-        `自带 projectId 的 run 事件不回查 runId（${withBothRooms.join('、') || '空'}）`,
-      )
+      check(!!withBoth && withBoth.projectId === 34 && withBoth.lookupRunId === null && withBothRooms.join(',') === 'run:12,project:34', `自带 projectId 的 run 事件不回查 runId（${withBothRooms.join('、') || '空'}）`)
 
       const canvas = resolveStudioRooms({ type: 'canvas.changed', canvasId: 9, projectId: 4 })
       const canvasRooms = canvas ? finalizeStudioRooms(canvas, projectIdFor(canvas)) : []
-      check(
-        !!canvas && canvas.lookupRunId === null && canvasRooms.join(',') === 'canvas:9,project:4',
-        `画布事件解析出 canvas 与 project 房间（${canvasRooms.join('、') || '空'}）`,
-      )
+      check(!!canvas && canvas.lookupRunId === null && canvasRooms.join(',') === 'canvas:9,project:4', `画布事件解析出 canvas 与 project 房间（${canvasRooms.join('、') || '空'}）`)
 
       check(resolveStudioRooms({ type: 'unknown.event' }) === null && resolveStudioRooms({ type: 'task.updated', runId: null }) === null, '无 runId / projectId / canvasId 的事件被判为不可投递（返回 null）')
 
@@ -393,16 +380,7 @@ async function main(): Promise<void> {
       const canvasZeroRooms = canvasZero ? finalizeStudioRooms(canvasZero, projectIdFor(canvasZero)) : []
       const canvasFractional = resolveStudioRooms({ type: 'canvas.changed', canvasId: 1.5, projectId: 4 })
       const canvasFractionalRooms = canvasFractional ? finalizeStudioRooms(canvasFractional, projectIdFor(canvasFractional)) : []
-      check(
-        canvasMissing === null
-          && !!canvasMissingProject
-          && canvasMissingTargetRooms.length === 0
-          && canvasMissingProjectRooms.join(',') === 'project:4'
-          && canvasZeroRooms.join(',') === 'project:4'
-          && canvasFractionalRooms.join(',') === 'project:4'
-          && ![...canvasMissingProjectRooms, ...canvasZeroRooms, ...canvasFractionalRooms].some((room) => room.startsWith('canvas:')),
-        'canvas.changed 缺 canvasId 或非正整数时不产出越界 canvas 房间（无其它标识则整条丢弃）',
-      )
+      check(canvasMissing === null && !!canvasMissingProject && canvasMissingTargetRooms.length === 0 && canvasMissingProjectRooms.join(',') === 'project:4' && canvasZeroRooms.join(',') === 'project:4' && canvasFractionalRooms.join(',') === 'project:4' && ![...canvasMissingProjectRooms, ...canvasZeroRooms, ...canvasFractionalRooms].some((room) => room.startsWith('canvas:')), 'canvas.changed 缺 canvasId 或非正整数时不产出越界 canvas 房间（无其它标识则整条丢弃）')
 
       const eventsSrc = readFileSync(join(REPO_ROOT, 'apps', 'server', 'src', 'services', 'events.ts'), 'utf8')
       const serverFields = collectServerEventFields(eventsSrc)
