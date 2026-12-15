@@ -31,6 +31,7 @@ import { lexSource } from './lex-source'
 import { makeDictSection } from './web-dict-audit'
 import { makeVisibleSection } from './web-visible-audit'
 import { makeSampleSection } from './web-sample-audit'
+import { makeMemorySection } from './web-memory-audit'
 
 const { cleanup: envCleanup } = isolatedEnv('weblogic')
 
@@ -326,7 +327,7 @@ interface ViewportModule {
   useBoardViewport(opts?: unknown): ViewportApi
 }
 
-const TARGETS = ['lib/esc-layer.ts', 'lib/hotkeys.ts', 'lib/quality-gate-labels.ts', 'lib/template-dict.ts', 'lib/board-viewport.ts', 'lib/template-visible.ts', 'lib/template-sample.ts'] as const
+const TARGETS = ['lib/esc-layer.ts', 'lib/hotkeys.ts', 'lib/quality-gate-labels.ts', 'lib/template-dict.ts', 'lib/board-viewport.ts', 'lib/template-visible.ts', 'lib/template-sample.ts', 'lib/memory-context.ts', 'lib/usage-scope.ts'] as const
 
 /* ------------------------------------------------------------------ */
 /* 分节实现                                                            */
@@ -689,7 +690,7 @@ void (async () => {
 
   log.info(`前端纯逻辑回归：模块 ${TARGETS.length} 个，全部经 node:vm 加载（假 DOM 与假定时器，不进真时钟）`)
 
-  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'visible', 'sample', 'viewport', 'format'] as const
+  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'visible', 'sample', 'viewport', 'format', 'memory'] as const
   await runSections({
     log,
     title: '前端纯逻辑',
@@ -707,6 +708,8 @@ void (async () => {
       sample: makeSampleSection(check, (rel, opts) => loadWebModule(rel, opts ?? {}), validateTemplateText),
       viewport: makeViewportSection(check),
       format: makeFormatSection(check),
+      // 记忆注入开关是跨包内部键，判据面在 web-memory-audit.ts（本文件已逼近单文件行数上限）
+      memory: makeMemorySection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
     },
     cleanup: envCleanup,
   })

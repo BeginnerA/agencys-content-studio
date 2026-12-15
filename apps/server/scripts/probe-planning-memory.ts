@@ -5,8 +5,8 @@
  *   未启用时提示词完全不追加（不是追加空串）。
  * - 渲染预算：空集合与全空正文都不产生段落；单行按字符上限截断并标注；整段按字节上限收口，
  *   塞不下的行整行丢弃而不是切半行。
- * - 真实规划面：离线 LLM 桩回放 `/chat/completions` 并记录请求体，比较四种形态——
- *   无记忆基线 / 有记忆注入 / 项目开关关闭 / 只有模板自定义类型或全局记忆。
+ * - 真实规划面：离线 LLM 桩回放 `/chat/completions` 并记录请求体，比较五种形态——
+ *   无记忆基线 / 有记忆注入 / 项目开关关闭 / 关掉后再显式打开 / 只有模板自定义类型或全局记忆。
  *   判定口径是「关闭态与基线逐字节相同」而不是「关闭态看起来差不多」；
  *   注入态等于基线消息序列 + 恰好一条以注入段标题开头的系统消息。
  *
@@ -156,7 +156,7 @@ async function endpointFace(): Promise<void> {
       await db.insert(memories).values({ projectId, type, name, content, embedding: null, embeddingModel: null, meta: '{}', createdAt: at, updatedAt: at })
     }
     /** 新会话（deferPlanning）→ 可选写入记忆/开关 → 发一条同文案消息，返回该次规划请求的消息序列 */
-    const planOnce = async (opts: { memories?: Array<{ type: string; content: string; name?: string | null; at?: number }>; off?: boolean; unlisted?: boolean; globalOnly?: boolean }): Promise<any[]> => {
+    const planOnce = async (opts: { memories?: Array<{ type: string; content: string; name?: string | null; at?: number }>; off?: boolean; forceOn?: boolean; unlisted?: boolean; globalOnly?: boolean }): Promise<any[]> => {
       const stamp = Date.now()
       const created = await post('/api/v1/creation-sessions', { content: TURN_CONTENT, requestKey: `memctx${stamp}${Math.floor(Math.random() * 1e6)}`, deferPlanning: true })
       const sid = created.json?.session?.id ?? created.json?.id
@@ -169,6 +169,10 @@ async function endpointFace(): Promise<void> {
       if (opts.off) {
         const r = await patch(`/api/v1/projects/${projectId}`, { settings: { _memory_context: false } })
         if (r.status >= 400) throw new Error(`关闭开关失败：HTTP ${r.status} ${JSON.stringify(r.json)}`)
+      }
+      if (opts.forceOn) {
+        const r = await patch(`/api/v1/projects/${projectId}`, { settings: { _memory_context: true } })
+        if (r.status >= 400) throw new Error(`重新打开开关失败：HTTP ${r.status} ${JSON.stringify(r.json)}`)
       }
       const before = bodies.length
       const sent = await post(`/api/v1/creation-sessions/${sid}/messages`, { content: TURN_CONTENT, requestKey: `memmsg${stamp}${Math.floor(Math.random() * 1e6)}` })
@@ -192,6 +196,9 @@ async function endpointFace(): Promise<void> {
 
     const off = await planOnce({ memories: [{ type: 'summary', content: `${SENTINEL} 本项目固定用竖屏 9:16 与冷色字幕。`, name: '项目摘要' }], off: true })
     check(sig(off) === sig(base), `项目开关关闭后与基线逐字节一致（${off.length} 条消息，零注入）`)
+
+    const reOn = await planOnce({ memories: [{ type: 'summary', content: `${SENTINEL} 本项目固定用竖屏 9:16 与冷色字幕。`, name: '项目摘要' }], off: true, forceOn: true })
+    check(sig(reOn).includes(SENTINEL), `关掉后再显式打开：规划重新带上项目记忆（界面「开启」档写 true 的通道真实有效）`)
 
     const custom = await planOnce({ unlisted: true })
     check(sig(custom).includes(UNLISTED_TYPE_SENTINEL) && sig(custom).includes('[topics]'), '模板自定义类型（topics）照样注入：真实记忆面就是这类行，类型不是闸门')

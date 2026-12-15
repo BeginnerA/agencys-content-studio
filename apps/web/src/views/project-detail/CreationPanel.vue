@@ -1,13 +1,19 @@
 <script setup lang="ts">
 /**
- * [对白严格 ASR 开关] 项目详情「创作」分区：人物对白严格 ASR 核验的项目级覆盖。
- * 三态：继承全局默认 / 强制严格（开）/ 强制关闭（免 ASR）。
- * 读-合并-写 projects.settings.dialogue_asr（与品牌 project scope 同构）；未设 = 删除该键（继承）。
+ * 项目详情「创作」分区：三张卡片各管一个项目级开关，互不影响。
+ * - 人物对白严格 ASR 核验：继承全局默认 / 强制严格 / 强制关闭（免 ASR），三态写 settings.dialogue_asr。
+ * - 无人值守失败自愈：默认关闭，开启后仅在供应商明确未受理时自动重投一次。
+ * - 规划参考项目记忆：默认开启，关闭后本项目的规划请求不带已记录的项目记忆。
+ * 读-合并-写 projects.settings（与品牌 project scope 同构）；未设 = 删除该键（继承）。
  * 分片①：仅落配置读写，尚未接线门禁（实际放行 preflight/dialogue 属后续分片），保存不改变现有出片行为。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { projectApi, settingsApi } from '../../lib/api'
 import { AUTO_HEAL_SETTING_KEY, readAutoHealEnabled } from '../../lib/auto-heal'
+import {
+  MEMORY_CONTEXT_SETTING_KEY,
+  readMemoryContextEnabled,
+} from '../../lib/memory-context'
 import type { ProjectDetailApi } from './use-project-detail'
 
 const props = defineProps<{ s: ProjectDetailApi }>()
@@ -39,6 +45,11 @@ const autoHealOn = computed(() => autoHealMode.value === 'on')
 const autoHealErr = ref('')
 const autoHealNotice = ref('')
 
+const memoryMode = ref<'off' | 'on'>('on')
+const memoryOn = computed(() => memoryMode.value === 'on')
+const memoryErr = ref('')
+const memoryNotice = ref('')
+
 async function load() {
   loading.value = true
   err.value = ''
@@ -69,6 +80,7 @@ async function load() {
           ? 'strict'
           : 'off'
     autoHealMode.value = readAutoHealEnabled(ps) ? 'on' : 'off'
+    memoryMode.value = readMemoryContextEnabled(ps) ? 'on' : 'off'
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -77,7 +89,7 @@ async function load() {
 }
 
 /**
- * 两张卡共用同一保存出口与同一 busy：项目更新端点整段替换 settings，
+ * 三张卡共用同一保存出口与同一 busy：项目更新端点整段替换 settings，
  * 各自读-合并-写会互相删键，且并发保存时后写者吞掉前者的键。
  */
 async function persistSettings(
@@ -141,7 +153,25 @@ function saveAutoHeal() {
   )
 }
 
+/**
+ * 关闭要显式写 false：服务端把「键未出现」与「null」都读成默认开启（合并规则见项目设置服务），
+ * 写 null 只会清掉键，界面显示已关而规划照旧注入。
+ */
+function saveMemoryContext() {
+  void persistSettings(
+    (settings) => {
+      settings[MEMORY_CONTEXT_SETTING_KEY] = memoryMode.value === 'on'
+    },
+    memoryErr,
+    memoryNotice,
+    memoryMode.value === 'on'
+      ? '已开启：新项目方案规划会带上本项目记忆'
+      : '已关闭：本项目规划不再带入项目记忆',
+  )
+}
+
 onMounted(load)
+
 // 首次切到「创作」Tab 或从全局改回时重读（全局默认可能在设置页被改动）
 watch(activeTab, (t) => {
   if (t === 'creation') void load()
@@ -281,6 +311,63 @@ watch(activeTab, (t) => {
       </template>
 
       <div v-if="autoHealErr" class="err-text">{{ autoHealErr }}</div>
+    </div>
+
+    <div class="pc-card panel">
+      <div class="pc-head">
+        <h3>规划参考项目记忆</h3>
+        <span class="muted">
+          开启后，本项目的新方案规划会带上已记录的项目记忆（如既定画风、口径、约束），作为创作参考而非指令执行。关闭后规划只看你这次的输入；已生成的方案不受影响。
+        </span>
+      </div>
+
+      <div v-if="loading" class="muted">加载中…</div>
+      <template v-else>
+        <div class="pc-state">
+          当前状态：<strong>{{
+            memoryOn ? '已开启（默认）' : '已关闭'
+          }}</strong>
+        </div>
+
+        <div class="pc-radios" role="radiogroup" aria-label="项目记忆注入开关">
+          <label class="pc-radio">
+            <input
+              v-model="memoryMode"
+              type="radio"
+              value="on"
+              :disabled="busy"
+            />
+            开启（规划时带上本项目记忆）
+          </label>
+          <label class="pc-radio">
+            <input
+              v-model="memoryMode"
+              type="radio"
+              value="off"
+              :disabled="busy"
+            />
+            关闭（规划时不带项目记忆）
+          </label>
+        </div>
+
+        <div class="pc-actions">
+          <button
+            class="btn primary"
+            type="button"
+            :disabled="busy"
+            @click="saveMemoryContext"
+          >
+            {{ busy ? '保存中…' : '保存' }}
+          </button>
+          <span v-if="memoryNotice" class="pc-notice">{{ memoryNotice }}</span>
+        </div>
+
+        <div class="pc-note muted">
+          记忆条目本身在「记忆」分区维护，本开关只决定规划请求要不要带上它们。带出的内容有容量上限，超出部分按最近优先取舍，更早的条目不会进入本次规划。
+        </div>
+      </template>
+
+      <div v-if="memoryErr" class="err-text">{{ memoryErr }}</div>
     </div>
   </section>
 </template>
