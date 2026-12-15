@@ -265,6 +265,108 @@ function main(): void {
   check(guardBody.includes('configured: scopes.length > 0') && guardBody.includes("if (project?.monthly !== undefined) scopes.push('project_monthly')"), 'budgetGuard 的 configured 与范围清单均从实际配置逐项派生（未配置时为 false）')
   check(readFileSync(join(WEB_SRC, 'components', 'common', 'BudgetGuardNote.vue'), 'utf8').includes('v-if="!props.guard.configured"'), '确认面按 configured=false 分支渲染未配置提示（后端下发值可辨）')
 
+  // ---- 6. 宿主付费出网点登记（调用前熔断的可核实面）----
+  // 付费调用真正发生在供应商 SDK 内部，宿主拦不到那一步；能拦的是「谁出网、出网前谁过闸」。
+  // 这里把两张清单常驻钉住：出网点清单（漏登记即判红）与无闸清单（递减基线：补上一处闸就必须调低数字）。
+  const PAID_WRAPPERS = [
+    { file: 'services/llm.ts', anchor: 'kitChatCompleteDetailed(', note: '对话补全与联网搜索的唯一宿主引入口' },
+    { file: 'services/tts.ts', anchor: 'synthVolcengineSpeech(', note: '语音合成' },
+    { file: 'services/tts-clone.ts', anchor: 'fetch(', note: '声线克隆注册与试合成' },
+    { file: 'services/asr.ts', anchor: 'fetch(', note: '音频转写' },
+    { file: 'services/music-gen.ts', anchor: 'adapter.generate(', note: '配乐生成请求发出' },
+    { file: 'adapters/provider.ts', anchor: 'provider.buildImageRequest(', note: '图像请求构造出口' },
+  ]
+  // 出网但不产生供应商计费的通道（下载已生成产物、抓取用户素材、目录与连通性）
+  const FREE_EGRESS = [
+    { file: 'services/net.ts', anchor: 'fetch(', note: '下载生成完成的产物' },
+    { file: 'services/fetch-source.ts', anchor: 'fetch(', note: '抓取调用方指定的素材地址' },
+  ]
+  // 自身不调 checkBudget，但只在已过闸入口的下游执行（upstream 必须真的含调用前闸）
+  const COVERED_UPSTREAM = [
+    { file: 'pipeline/actions/adapt-audit.ts', upstream: 'routes/runs.ts' },
+    { file: 'pipeline/actions/ai-image.ts', upstream: 'routes/runs.ts' },
+    { file: 'pipeline/actions/ai-text.ts', upstream: 'routes/runs.ts' },
+    { file: 'pipeline/actions/ai-video.ts', upstream: 'routes/runs.ts' },
+    { file: 'pipeline/actions/compliance-check.ts', upstream: 'routes/runs.ts' },
+    { file: 'pipeline/actions/image-analyze.ts', upstream: 'routes/runs.ts' },
+    { file: 'pipeline/actions/research.ts', upstream: 'routes/runs.ts' },
+    { file: 'pipeline/actions/subtitle.ts', upstream: 'routes/runs.ts' },
+    { file: 'pipeline/actions/tts.ts', upstream: 'routes/runs.ts' },
+    { file: 'pipeline/actions/video-analyze.ts', upstream: 'routes/runs.ts' },
+    { file: 'services/creation/gen/execute.ts', upstream: 'services/creation/gen/preflight.ts' },
+    { file: 'services/creation/gen/video.ts', upstream: 'services/creation/gen/preflight.ts' },
+    { file: 'services/creation-chat/actions/dialogue-subtitle.ts', upstream: 'services/creation-chat/execution.ts' },
+    { file: 'services/creation-chat/actions/strict-tts.ts', upstream: 'services/creation-chat/execution.ts' },
+  ]
+  // 现测无任何调用前预算闸的付费调用（每条都是待补闸清单，而不是放行理由）
+  const UNGATED = [
+    { file: 'services/entity-polish.ts', entry: 'routes/characters.ts' },
+    { file: 'services/entity-refgen.ts', entry: 'routes/characters.ts' },
+    { file: 'services/one-liner.ts', entry: 'routes/projects.ts' },
+    { file: 'services/style-preset.ts', entry: 'routes/style-presets.ts' },
+    { file: 'services/eval-service.ts', entry: 'routes/eval.ts' },
+    { file: 'services/creation/advice.ts', entry: 'routes/creation.ts' },
+    { file: 'services/creation/ops.ts', entry: 'routes/creation.ts' },
+    { file: 'services/memory-summary.ts', entry: 'services/memory-autosummary.ts' },
+    { file: 'routes/api-configs.ts', entry: 'routes/api-configs.ts' },
+    { file: 'routes/voice-clones.ts', entry: 'routes/voice-clones.ts' },
+  ]
+  // 同文件内先过闸再出网（闸与付费调用同处一个函数体所在文件）
+  const SELF_GATED = ['services/creation-chat/planning.ts', 'services/creation-chat/rework.ts', 'services/rework/parse.ts']
+  // 依赖注入形态：真实补全函数在运行时装配点接线，判定闸与模型调用同文件且必须写在调用之前
+  const GATED_VIA_DI = [
+    { file: 'services/continuity/extract.ts', wire: 'services/continuity/runtime.ts' },
+    { file: 'services/continuity/invocation.ts', wire: 'services/continuity/runtime.ts' },
+  ]
+  // 出网点判定式：补全/合成/转写/请求构造/适配器发起，以及注入形态的 active.chat 与接线点 chat: chatComplete。
+  // 只取适配器 getter（getVideoAdapter 等）会误伤纯能力元数据读取（editing / referenceImages / firstFrame），故不列。
+  const PRIMITIVE_CALL = /\bchatComplete(Detailed|WithSearch)?\s*\(|\bsynth[A-Z]\w*\s*\(|\badapter\.(generate|edit|query)\s*\(|\brequestTimestampedTranscription\s*\(|\bbuild(Video|Image)Request\s*\(|\bchat:\s*chatComplete|\bactive\.chat\s*\(/
+  const driverFiles = serverFiles
+    .filter((abs) =>
+      serverCode(abs)
+        .split(/\r?\n/)
+        .some((line) => PRIMITIVE_CALL.test(line)),
+    )
+    .map((abs) => rel(SERVER_SRC, abs))
+  const registeredDrivers = new Set(
+    [...PAID_WRAPPERS, ...FREE_EGRESS, ...COVERED_UPSTREAM, ...UNGATED, ...GATED_VIA_DI]
+      .map((x) => x.file)
+      .concat(SELF_GATED)
+      .concat(GATED_VIA_DI.map((x) => x.wire)),
+  )
+  check(driverFiles.length > 0, `付费原语调用面扫描非空（实得 ${driverFiles.length} 个文件，零命中说明判定式失效）`)
+  for (const file of driverFiles) check(registeredDrivers.has(file), `付费调用文件已登记：${file}`)
+  for (const file of [...serverFiles].map((abs) => rel(SERVER_SRC, abs)).filter((f) => serverCode(join(SERVER_SRC, f)).includes('fetch('))) {
+    check(PAID_WRAPPERS.some((x) => x.file === file) || FREE_EGRESS.some((x) => x.file === file) || UNGATED.some((x) => x.file === file) || COVERED_UPSTREAM.some((x) => x.file === file), `直接 fetch 出网文件已登记：${file}`)
+  }
+  for (const w of PAID_WRAPPERS) {
+    check(readFileSync(join(SERVER_SRC, w.file), 'utf8').includes(w.anchor), `${w.file} 出网锚点仍在（${w.note}）`)
+  }
+  for (const f of FREE_EGRESS) {
+    check(readFileSync(join(SERVER_SRC, f.file), 'utf8').includes(f.anchor), `${f.file} 免费出网锚点仍在（${f.note}）`)
+  }
+  for (const c of COVERED_UPSTREAM) {
+    check(driverFiles.includes(c.file), `登记的上游覆盖调用层确实出网：${c.file}`)
+    check(/\bcheckBudget\s*\(/.test(serverCode(join(SERVER_SRC, c.upstream))), `${c.file} 的上游 ${c.upstream} 仍带调用前预算闸`)
+  }
+  for (const f of SELF_GATED) {
+    check(driverFiles.includes(f), `登记的同文件自闸调用层确实出网：${f}`)
+    check(/\bcheckBudget\s*\(/.test(serverCode(join(SERVER_SRC, f))), `${f} 同文件内带调用前预算闸（摘掉闸即判红）`)
+  }
+  for (const d of GATED_VIA_DI) {
+    check(driverFiles.includes(d.file), `依赖注入登记里的调用层确实出网：${d.file}`)
+    const caller = serverCode(join(SERVER_SRC, d.file))
+    const fuse = caller.indexOf('active.budget(')
+    const spend = caller.indexOf('active.chat(')
+    check(fuse >= 0 && spend >= 0 && fuse < spend, `${d.file} 的调用前闸写在模型调用之前（闸 @${fuse}，出网 @${spend}）`)
+    check(readFileSync(join(SERVER_SRC, d.wire), 'utf8').includes('budget: checkBudget'), `${d.wire} 仍把预算判定接进运行时（摘掉接线即判红）`)
+  }
+  check(UNGATED.length === 10, `无调用前闸的付费调用按递减基线钉死（基线 10，实得 ${UNGATED.length}；补上闸后同步调低本行基线）`)
+  for (const u of UNGATED) {
+    check(driverFiles.includes(u.file), `无闸清单里的文件确实出网：${u.file}（入口 ${u.entry}）`)
+    check(!/\bcheckBudget\s*\(|\bactive\.budget\s*\(/.test(serverCode(join(SERVER_SRC, u.file))), `${u.file} 自身仍无调用前闸（补闸后请把它移入覆盖登记）`)
+  }
+
   console.log(`\n合计：passed=${passed} failed=${failed}`)
   process.exit(failed ? 1 : 0)
 }
