@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { REPO_ROOT, quotedSource } from './probe-lib'
-import { autoHealLog, autoheal, check, del, getJson, imp, makeEasyPlan, mkProject, patchJson, postForm, postJson, putJson, sleep, SRC, startRun, state, terminal, waitRun } from './autoheal-harness'
+import { autoHealLog, autoheal, autohealEventsFor, autohealSignatures, check, del, getJson, imp, makeEasyPlan, mkProject, patchJson, postForm, postJson, putJson, sleep, SRC, startRun, state, terminal, waitRun } from './autoheal-harness'
 
 /** easy 会话链端到端（真实会话/批准方案/恢复入口）：
  *  失败 run 由真实确认链产出，自愈缺省走 retryCreation 的全守卫，成功后才留重投痕并原地续跑；
@@ -112,6 +112,12 @@ export async function probeEasyBranch(): Promise<void> {
       (sessionA.json?.messages ?? []).some((m: any) => m?.payload?.kind === 'retry'),
       '会话对话流留下可见的恢复消息',
     )
+    const eventsA = autohealEventsFor(a.runId)
+    check(autohealSignatures(eventsA) === 'dispatch/provider_rejected,retry/provider_rejected', `真实会话链转接按 dispatch→retry 各广播一枚（实际 ${autohealSignatures(eventsA)}）`)
+    check(
+      eventsA.every((e) => e.runId === a.runId && e.projectId === a.projectId),
+      '真实会话链事件均带 runId 与项目 projectId',
+    )
 
     // 反例：真实批准后删除语音实例 → retryCreation 的 configuration_changed 护栏必须拦住续跑。
     const b = await openRealRun('drift')
@@ -136,6 +142,9 @@ export async function probeEasyBranch(): Promise<void> {
       entriesB.every((e) => e.decision !== 'retry'),
       '护栏拒绝不记重投成功痕',
     )
+    const eventsB = autohealEventsFor(b.runId)
+    check(autohealSignatures(eventsB) === 'dispatch/provider_rejected,stop/retry_blocked' && eventsB.every((e) => e.runId === b.runId && e.projectId === b.projectId), `护栏拒绝按 dispatch→stop/retry_blocked 各广播一枚（实际 ${autohealSignatures(eventsB)}）`)
+    check(eventsB.filter((e) => e.decision === 'stop' && e.reason === 'retry_blocked').length === 1, `护栏拒绝的 stop/retry_blocked 只广播一次（实际 ${eventsB.filter((e) => e.decision === 'stop' && e.reason === 'retry_blocked').length} 枚）`)
     // 复原语音实例（后续分节与本次正例同源依赖）。
     const audioBack = await postJson('/api/v1/api-configs', {
       provider_key: 'openai_audio',
@@ -165,6 +174,12 @@ export async function probeEasyBranch(): Promise<void> {
     const lastC = entriesC[entriesC.length - 1]
     check(started === startedC, '预算超限的失败 run 不被自动续跑')
     check(lastC?.decision === 'skip' && String(lastC?.reason ?? '').startsWith('budget_') && String(lastC?.detail ?? '').includes('预算'), `会话链重投同样受预算硬闸（${lastC?.decision ?? '无'}/${lastC?.reason ?? '无'}：${String(lastC?.detail ?? '').slice(0, 60)}）`)
+    const eventsC = autohealEventsFor(c.runId)
+    check(eventsC.length === 1 && eventsC[0]!.decision === 'skip' && String(eventsC[0]!.reason).startsWith('budget_') && eventsC[0]!.reason === lastC?.reason && eventsC[0]!.projectId === c.projectId, `会话链预算熔断仅广播一枚 skip 与留痕一致（实际 ${autohealSignatures(eventsC)}）`)
+    check(
+      eventsC.every((e) => e.decision !== 'retry' && e.decision !== 'dispatch'),
+      '会话链预算熔断零重投广播',
+    )
     await putJson('/api/v1/settings/budgets', {})
 
     // 跨事务中断：预标 dispatch 后进程停止 → 启动对账收敛为停止痕，之后的 settle 不再重投。
@@ -191,16 +206,21 @@ export async function probeEasyBranch(): Promise<void> {
         updatedAt: crashAt,
       })
       .where(eq(pipelineRuns.id, a.runId))
+    const eventsBeforeReconcile = autohealEventsFor(a.runId)
     const { reconcileAutoHealDispatches } = await imp('services/run-autoheal.ts')
     const fixed = await reconcileAutoHealDispatches()
     const entriesAfterReconcile = await autoHealLog(a.runId)
     const lastCrash = entriesAfterReconcile[entriesAfterReconcile.length - 1]
     check(fixed >= 1 && lastCrash?.decision === 'stop' && lastCrash?.reason === 'dispatcher_interrupted', `中断的投递登记被对账为停止痕（fixed=${fixed}，末条 ${lastCrash?.decision}/${lastCrash?.reason}）`)
+    const eventsAfterReconcile = autohealEventsFor(a.runId)
+    const addedByReconcile = eventsAfterReconcile.slice(eventsBeforeReconcile.length)
+    check(addedByReconcile.length === 1 && addedByReconcile[0]!.decision === 'stop' && addedByReconcile[0]!.reason === 'dispatcher_interrupted' && addedByReconcile[0]!.runId === a.runId && addedByReconcile[0]!.projectId === a.projectId, `启动对账对中断投递广播恰好一枚 stop/dispatcher_interrupted（新增 ${autohealSignatures(addedByReconcile)}）`)
     const callsBefore = state.execCalls
     const startedCrash = started
     await autoheal.handleAutoHealSettled(a.runId)
     await sleep(300)
     check(state.execCalls === callsBefore && started === startedCrash, '对账后的失败 run 既不重投也不静默')
+    check(autohealEventsFor(a.runId).length === eventsAfterReconcile.length, `对账后再次 settle 不重复广播（新增 ${autohealEventsFor(a.runId).length - eventsAfterReconcile.length} 条）`)
   } finally {
     engineMod.engine.startRun = origStart as typeof engineMod.engine.startRun
   }
@@ -309,6 +329,12 @@ export async function probeChainSegment(): Promise<void> {
     entries.every((e) => e.decision !== 'retry'),
     '链分段失败零重投',
   )
+  const events = autohealEventsFor(runId)
+  check(events.length === 1 && events[0]!.decision === 'skip' && events[0]!.reason === 'chain_segment' && events[0]!.runId === runId && events[0]!.projectId === pid, `链分段仅广播一枚 skip/chain_segment（实际 ${autohealSignatures(events)}）`)
+  check(
+    events.every((e) => e.decision !== 'retry' && e.decision !== 'dispatch'),
+    '链分段零重投广播',
+  )
 
   // 原推进逻辑仍接管：产品组合根把链推进注册为终态监听，本探针只注册自愈监听，
   // 故显式调用同一推进函数，验证失败段由编排服务暂停而不是被自愈改写。
@@ -341,6 +367,12 @@ export async function probeBatchMember(): Promise<void> {
   check(
     entries.every((e) => e.decision !== 'retry'),
     '批次成员失败零重投',
+  )
+  const events = autohealEventsFor(runId)
+  check(events.length === 1 && events[0]!.decision === 'skip' && events[0]!.reason === 'batch_member' && events[0]!.runId === runId && events[0]!.projectId === pid, `批次成员仅广播一枚 skip/batch_member（实际 ${autohealSignatures(events)}）`)
+  check(
+    events.every((e) => e.decision !== 'retry' && e.decision !== 'dispatch'),
+    '批次成员零重投广播',
   )
 
   // 收尾仍由批次服务推进：产品组合根把批次推进注册为终态监听，本探针只注册自愈监听，
@@ -539,6 +571,12 @@ export async function probeContinuity(): Promise<void> {
   check(
     entries.every((e) => e.decision !== 'retry'),
     '连续性失败零重投',
+  )
+  const events = autohealEventsFor(run.id)
+  check(events.length === 1 && events[0]!.decision === 'skip' && events[0]!.reason === 'continuity_requires_approval' && events[0]!.runId === run.id && events[0]!.projectId === pid, `连续性失败仅广播一枚 skip/continuity_requires_approval（实际 ${autohealSignatures(events)}）`)
+  check(
+    events.every((e) => e.decision !== 'retry' && e.decision !== 'dispatch'),
+    '连续性失败零重投广播',
   )
   check(state.execCalls === callsAtTerminal, `终态后未再发起模型调用（新增 ${state.execCalls - callsAtTerminal} 次，本次执行期共 ${state.execCalls - before} 次）`)
 }

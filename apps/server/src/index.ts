@@ -19,6 +19,7 @@ import { recoverCanvasTasks } from './services/creation/gen'
 import { recoverEntityRefTasks } from './services/entity-refgen'
 import { recoverContinuityOperations } from './services/continuity/recovery'
 import { onStudioEvent } from './services/events'
+import { finalizeStudioRooms, resolveStudioRooms } from './services/studio-rooms'
 import { notifyCreationSettled, reconcileCreationSessions } from './services/creation-chat/store'
 import { backfillLegacyRunChains } from './services/creation-chat/chain-backfill'
 import { refreshTemplateVectors } from './services/template-recommend'
@@ -77,15 +78,11 @@ async function main(): Promise<void> {
   // 进程内事件 → /studio：投递 run:{id}（如有）+ canvas:{id}（ ）+ project:{id} room
   // （batch.updated / canvas.changed 等无 runId 事件经 projectId 投递；两者俱无 → 丢弃）
   onStudioEvent((e) => {
-    const runId = 'runId' in e ? e.runId : null
-    const rooms: string[] = []
-    if (runId !== null && runId !== undefined) rooms.push(`run:${runId}`)
-    if (e.type === 'canvas.changed') rooms.push(`canvas:${e.canvasId}`)
-    const pid = 'projectId' in e && e.projectId ? e.projectId : 0
-    if (!rooms.length && !pid) return
+    const target = resolveStudioRooms(e)
+    if (!target) return
     void (async () => {
-      const projectId = pid || (runId !== null && runId !== undefined ? await projectIdOf(runId) : 0)
-      if (projectId) rooms.push(`project:${projectId}`)
+      const projectId = target.projectId || (target.lookupRunId !== null ? await projectIdOf(target.lookupRunId) : 0)
+      const rooms = finalizeStudioRooms(target, projectId)
       if (rooms.length) studio.to(rooms).emit('studio.event', e)
     })().catch((err) => log.error(`studio event bridge failed (${e.type})`, err))
   })

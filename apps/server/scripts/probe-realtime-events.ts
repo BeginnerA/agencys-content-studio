@@ -20,6 +20,10 @@
  *   反向未知事件判出与字段名漂移判出，避免扫描面退化后 coverage 节空集恒绿。
  * lifecycle-guard 节：静态钉住创作画布 run 对账的卸载守卫——dispose 置位、挂载复位，且兜底轮询
  *   与事件去抖的调度入口在 disposed 时早退，防止在飞请求落回后复活定时器。
+ * delivery 节：校验组合根桥接所用房间解析规则（services/studio-rooms.ts）——典型事件解析逐位等价、
+ *   需回查 projectId 的 run 事件用假回查证明追加的是真实项目房间而非把 runId 当 projectId、
+ *   canvas.changed 缺 canvasId 或非正整数时不产出越界房间，
+ *   服务端每个事件变体都能解析出至少一个白名单房间（run/project/canvas），且 index.ts 确实调用该共用函数。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。
  */
@@ -51,6 +55,16 @@ export function collectSubscribedEvents(src: string): string[] {
 }
 
 /** 找出既无前端订阅方、又未在登记表中的事件 */
+/** 从事件名与顶层字段名构造可投递性检查用的事件样例（只填房间解析关心的标识字段） */
+export function sampleServerEvent(type: string, fields: readonly string[]): Record<string, unknown> {
+  const sample: Record<string, unknown> = { type }
+  for (const f of fields) {
+    if (f === 'runId' || f === 'projectId' || f === 'canvasId') sample[f] = 7
+    else sample[f] = 'x'
+  }
+  return sample
+}
+
 export function findUncovered(events: readonly string[], subscribed: readonly string[], registry: Record<string, string>): string[] {
   const hasSub = new Set(subscribed)
   return events.filter((e) => !hasSub.has(e) && !Object.prototype.hasOwnProperty.call(registry, e))
@@ -329,13 +343,99 @@ async function main(): Promise<void> {
       check(/^\{\s*if \(disposed\) return\b/.test(syncBody) && /^\{\s*if \(disposed\) return\b/.test(scheduleBody), '兜底轮询同步与事件去抖调度都先看 disposed 早退')
       check(/^\{\s*if \(disposed \|\| !doc\.value\) return\b/.test(pollBody) && /if \(!doc\.value \|\| disposed\) return\b/.test(pollBody), '对账请求入口与在飞响应回写前都检查 disposed（卸载后在飞返回不回写并停调度）')
     },
+    delivery: async () => {
+      const { resolveStudioRooms, finalizeStudioRooms } = await import('../src/services/studio-rooms')
+      const indexSrc = readFileSync(join(REPO_ROOT, 'apps', 'server', 'src', 'index.ts'), 'utf8')
+      const indexCode = lexSource(indexSrc).code
+      check(/import\s*\{[^}]*finalizeStudioRooms[^}]*resolveStudioRooms[^}]*\}\s*from\s*'\.\/services\/studio-rooms'/.test(indexCode), 'index.ts 从 services/studio-rooms 导入房间解析函数')
+      check(/const target = resolveStudioRooms\(e\)/.test(indexCode) && /const rooms = finalizeStudioRooms\(target, projectId\)/.test(indexCode), 'index.ts 桥接改为调用共用房间解析与收尾函数')
+
+      const fakeLookupProjectId = (runId: number): number => (runId === 7 ? 42 : 1000 + runId)
+      const projectIdFor = (target: { projectId: number; lookupRunId: number | null }): number =>
+        target.projectId || (target.lookupRunId !== null ? fakeLookupProjectId(target.lookupRunId) : 0)
+
+      const runOnly = resolveStudioRooms({ type: 'run.completed', runId: 7 })
+      const runOnlyRooms = runOnly ? finalizeStudioRooms(runOnly, projectIdFor(runOnly)) : []
+      check(
+        !!runOnly && runOnly.projectId === 0 && runOnly.lookupRunId === 7 && runOnlyRooms.join(',') === 'run:7,project:42' && !runOnlyRooms.includes('project:7'),
+        `缺 projectId 的 run 事件标记回查 runId，回查后追加真实项目房间（${runOnlyRooms.join('、') || '空'}）`,
+      )
+
+      const projectOnly = resolveStudioRooms({ type: 'workflow.completed', projectId: 5 })
+      const projectOnlyTargetRooms = projectOnly ? [...projectOnly.rooms] : []
+      const projectOnlyRooms = projectOnly ? finalizeStudioRooms(projectOnly, projectIdFor(projectOnly)) : []
+      check(
+        !!projectOnly && projectOnlyTargetRooms.length === 0 && projectOnly.projectId === 5 && projectOnly.lookupRunId === null && projectOnlyRooms.join(',') === 'project:5',
+        '仅带 projectId 的事件不回查 runId，解析出 project 房间',
+      )
+
+      const withBoth = resolveStudioRooms({ type: 'run.failed', runId: 12, projectId: 34 })
+      const withBothRooms = withBoth ? finalizeStudioRooms(withBoth, projectIdFor(withBoth)) : []
+      check(
+        !!withBoth && withBoth.projectId === 34 && withBoth.lookupRunId === null && withBothRooms.join(',') === 'run:12,project:34',
+        `自带 projectId 的 run 事件不回查 runId（${withBothRooms.join('、') || '空'}）`,
+      )
+
+      const canvas = resolveStudioRooms({ type: 'canvas.changed', canvasId: 9, projectId: 4 })
+      const canvasRooms = canvas ? finalizeStudioRooms(canvas, projectIdFor(canvas)) : []
+      check(
+        !!canvas && canvas.lookupRunId === null && canvasRooms.join(',') === 'canvas:9,project:4',
+        `画布事件解析出 canvas 与 project 房间（${canvasRooms.join('、') || '空'}）`,
+      )
+
+      check(resolveStudioRooms({ type: 'unknown.event' }) === null && resolveStudioRooms({ type: 'task.updated', runId: null }) === null, '无 runId / projectId / canvasId 的事件被判为不可投递（返回 null）')
+
+      const canvasMissing = resolveStudioRooms({ type: 'canvas.changed' })
+      const canvasMissingProject = resolveStudioRooms({ type: 'canvas.changed', projectId: 4 })
+      const canvasMissingTargetRooms = canvasMissingProject ? [...canvasMissingProject.rooms] : []
+      const canvasMissingProjectRooms = canvasMissingProject ? finalizeStudioRooms(canvasMissingProject, projectIdFor(canvasMissingProject)) : []
+      const canvasZero = resolveStudioRooms({ type: 'canvas.changed', canvasId: 0, projectId: 4 })
+      const canvasZeroRooms = canvasZero ? finalizeStudioRooms(canvasZero, projectIdFor(canvasZero)) : []
+      const canvasFractional = resolveStudioRooms({ type: 'canvas.changed', canvasId: 1.5, projectId: 4 })
+      const canvasFractionalRooms = canvasFractional ? finalizeStudioRooms(canvasFractional, projectIdFor(canvasFractional)) : []
+      check(
+        canvasMissing === null
+          && !!canvasMissingProject
+          && canvasMissingTargetRooms.length === 0
+          && canvasMissingProjectRooms.join(',') === 'project:4'
+          && canvasZeroRooms.join(',') === 'project:4'
+          && canvasFractionalRooms.join(',') === 'project:4'
+          && ![...canvasMissingProjectRooms, ...canvasZeroRooms, ...canvasFractionalRooms].some((room) => room.startsWith('canvas:')),
+        'canvas.changed 缺 canvasId 或非正整数时不产出越界 canvas 房间（无其它标识则整条丢弃）',
+      )
+
+      const eventsSrc = readFileSync(join(REPO_ROOT, 'apps', 'server', 'src', 'services', 'events.ts'), 'utf8')
+      const serverFields = collectServerEventFields(eventsSrc)
+      const undeliverable: string[] = []
+      const badRoom: string[] = []
+      const lookupRoomsMissing: string[] = []
+      let lookupCount = 0
+      for (const event of Object.keys(serverFields)) {
+        const sample = sampleServerEvent(event, serverFields[event]!)
+        const target = resolveStudioRooms(sample as unknown as { type: string; runId?: number | null; projectId?: number; canvasId?: number })
+        if (!target) {
+          undeliverable.push(event)
+          continue
+        }
+        const rooms = finalizeStudioRooms(target, projectIdFor(target))
+        if (!rooms.length) undeliverable.push(event)
+        if (target.lookupRunId !== null) {
+          lookupCount += 1
+          if (!rooms.includes('project:42') || rooms.includes('project:7')) lookupRoomsMissing.push(`${event}:${rooms.join(',')}`)
+        }
+        for (const room of rooms) if (!/^(run|project|canvas):\d+$/.test(room)) badRoom.push(`${event}:${room}`)
+      }
+      check(Object.keys(serverFields).length >= 16 && undeliverable.length === 0, `每个服务端事件变体都能解析出至少一个投递房间（不可投递 ${undeliverable.length}：${undeliverable.join('、') || '无'}）`)
+      check(badRoom.length === 0, `解析出的房间都命中前端可加入的白名单形态（越界 ${badRoom.length}：${badRoom.join('、') || '无'}）`)
+      check(lookupCount > 0 && lookupRoomsMissing.length === 0, `需回查 projectId 的事件实际追加回查所得 project:42 而非把 runId 当 projectId（回查 ${lookupCount} 枚 / 异常 ${lookupRoomsMissing.length}：${lookupRoomsMissing.join('、') || '无'}）`)
+    },
   }
 
   await runSections({
     log,
     title: 'REALTIME-EVENTS',
     checker,
-    sections: ['coverage', 'self-check', 'lifecycle-guard'],
+    sections: ['coverage', 'self-check', 'lifecycle-guard', 'delivery'],
     runners,
   })
 }

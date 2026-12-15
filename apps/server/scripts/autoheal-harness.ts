@@ -141,6 +141,31 @@ bootstrapActions()
 const { app } = await imp('app.ts')
 const { createLogger } = await imp('logger.ts')
 const { onRunSettled } = await imp('pipeline/engine.ts')
+const { onStudioEvent } = await imp('services/events.ts')
+
+/** 进程内事件总线全量采集：分节按 runId 切片断言 autoheal.updated 的发/不发/恰好一枚 */
+export interface AutoHealUpdatedEvent {
+  runId: number
+  projectId: number
+  decision: string
+  reason: string
+}
+export const studioEvents: Array<{ type: string; runId?: number | null; projectId?: number; [key: string]: unknown }> = []
+onStudioEvent((e: { type: string; runId?: number | null; projectId?: number }) => {
+  studioEvents.push(e)
+})
+
+/** 取某个 run 的全部 autoheal.updated 广播 */
+export function autohealEventsFor(runId: number): AutoHealUpdatedEvent[] {
+  return studioEvents
+    .filter((e) => e.type === 'autoheal.updated' && e.runId === runId)
+    .map((e) => ({
+      runId: e.runId as number,
+      projectId: e.projectId as number,
+      decision: e.decision as string,
+      reason: e.reason as string,
+    }))
+}
 // RED 容错：实现缺失时本探针仍逐针判定（依赖自愈行为的断言自然判红），不让整枚探针崩成一条异常
 export const autoheal: {
   handleAutoHealSettled?: (runId: number, deps?: unknown) => Promise<unknown>
@@ -237,6 +262,24 @@ export { postJson, patchJson, putJson, del, getJson, postForm }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 export { sleep }
+
+/** 轮询等待某一 run 出现满足条件的事件（异步收尾链路给足窗口，超时交给断言判红） */
+async function waitAutohealEvent(runId: number, pred: (e: AutoHealUpdatedEvent) => boolean, timeoutMs = 5_000): Promise<AutoHealUpdatedEvent[]> {
+  const t0 = Date.now()
+  let got = autohealEventsFor(runId)
+  while (Date.now() - t0 < timeoutMs) {
+    if (got.some(pred)) return got
+    await sleep(25)
+    got = autohealEventsFor(runId)
+  }
+  return got
+}
+
+/** 把事件序列压成 decision/reason 文本便于逐项断言 */
+function autohealSignatures(events: AutoHealUpdatedEvent[]): string {
+  return events.map((e) => `${e.decision}/${e.reason}`).join(',') || '无'
+}
+export { waitAutohealEvent, autohealSignatures }
 
 /** 轮询真实详情端点直到终态（或超时），返回最后一次快照 */
 async function waitRun(runId: number, until: (run: any) => boolean, timeoutMs = 20_000): Promise<any> {
