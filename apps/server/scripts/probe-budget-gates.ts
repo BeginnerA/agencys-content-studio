@@ -539,6 +539,23 @@ async function main(): Promise<void> {
     const totalsCost = Number(cb.body?.byProject?.totals?.cost ?? 0)
     check(totalsCost >= orphanCost && totalsCost >= Number(realItem?.cost ?? 0), `保留槽金额计入项目维度合计（合计 ${totalsCost} ≥ 无主 ${orphanCost} + 项目 ${realItem?.cost ?? 0}）`)
 
+    // —— 成本行带名（真实 HTTP 出口）：draft 影子项目被清单接口隐藏，但成本行必须出真名 ——
+    // 夹具直插终态（draft 是立项链的库内形状，清单闸按设计不放行 POST 造它）；被测动作（GET cost-breakdown）走真实端点。
+    const { projects: projTable } = await import('../src/db/schema')
+    const draftName = `成本带名影子${Date.now()}`
+    const pidD = (await db.insert(projTable).values({ name: draftName, genre: 'other', templateKey: 'probe-budget-plain', settings: '{}', tags: '[]', status: 'draft', createdAt: Date.now(), updatedAt: Date.now() }).returning())[0]!.id
+    await usageRow(pidD, 0.7)
+    const cbNamed = await jreq('GET', `/api/v1/stats/cost-breakdown?from=${Date.now() - 120_000}`)
+    const namedItem = (cbNamed.body?.byProject?.items ?? []).find((it: { key: string }) => String(it.key) === String(pidD))
+    check(cbNamed.status === 200 && !!namedItem && namedItem.projectName === draftName && namedItem.unattributed === false, `cost-breakdown 按项目行自带项目名：draft 影子项目也出真名（HTTP ${cbNamed.status}，实得 projectName=${JSON.stringify(namedItem?.projectName ?? null)} / unattributed=${namedItem?.unattributed}）`)
+    const visibleList = await jreq('GET', '/api/v1/projects')
+    check(!(visibleList.body?.items ?? []).some((p: { id: number }) => p.id === pidD), '带名增强没有松动清单闸：draft 仍不出项目列表（active|archived 面查无此 id）')
+    // 反证：行键在 projects 表查无此行时出口必须给 null（不是缺字段/空串），界面优先级链据此才允许走下一档
+    await db.delete(projTable).where(eq(projTable.id, pidD))
+    const cbGone = await jreq('GET', `/api/v1/stats/cost-breakdown?from=${Date.now() - 120_000}`)
+    const goneItem = (cbGone.body?.byProject?.items ?? []).find((it: { key: string }) => String(it.key) === String(pidD))
+    check(!!goneItem && goneItem.projectName === null, `查无此项目的行键 projectName 为 null 而非缺字段/空串（实得 ${JSON.stringify(goneItem?.projectName)}）`)
+
     await putCfg({ projects: { [String(GLOBAL_ONLY_PROJECT_ID)]: { total: 100 } } })
     const ov = await jreq('GET', '/api/v1/budget')
     const ovOrphan = (ov.body?.projects ?? []).find((p: { projectId: number }) => p.projectId === GLOBAL_ONLY_PROJECT_ID)
@@ -553,6 +570,7 @@ async function main(): Promise<void> {
     check(!costPanel.includes('项目 #{{') && !costPanel.includes('byProject.items.length'), '成本面板不再自行拼「项目 #<键>」或把无主桶计入项目数')
     check(budgetLogic.includes('isUnattributedUsage'), '预算面板的项目名解析走同一判定（哨兵键渲染成标签而非负编号）')
     check(/projectUsageLabel\([\s\S]{0,140}projectNames/.test(costPanel) && /projectApi/.test(costPanel), '成本面板的项目行把项目清单里的名称交给标签真源（名称不在面板里另拼一份，也不固定用编号显示真实项目）')
+    check(/pickUsageProjectName\(\s*it\.projectName\s*,/.test(costPanel), '成本面板的名称链把服务端行的 projectName 放在第一优先位（draft 项目靠它出真名，不只靠清单映射）')
   }
 
   console.log(`\n合计（耗尽态每枚点拒绝取证 + 档位口径 + 闸位取证 + 放行态每枚点出网取证 + 哨兵键三面同源 + 保留槽只读面显形）：passed=${checker.passed} failed=${checker.failed}`)

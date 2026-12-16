@@ -37,6 +37,8 @@ export interface CostItem {
   count: number
   /** 仅 groupBy=project 时由服务端给出：该桶不是任何真实项目（台账保留槽 / 历史 NULL 行）。 */
   unattributed?: boolean
+  /** 仅成本分解的项目维度由服务端带出：行键对应项目的名称（含清单隐藏的 draft）；null = 服务端无此行名称。 */
+  projectName?: string | null
 }
 
 export interface CostTotals {

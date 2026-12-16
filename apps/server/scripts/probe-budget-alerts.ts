@@ -405,6 +405,18 @@ async function main(): Promise<void> {
           labelMod.projectUsageLabel('7', false, '   ') === '项目 #7',
         `真实项目行优先显示项目名，名称缺失或空白才回落编号（实得 ${labelMod.projectUsageLabel('7', false, '赛事口播')} / ${labelMod.projectUsageLabel('7', false)} / ${labelMod.projectUsageLabel('7', false, '   ')}）`,
       )
+      // 名称优先级链（真模块执行）：服务端带名压过清单映射；空串/空白不许当有效名直通界面
+      check(
+        labelMod.pickUsageProjectName('服务端名', '清单名') === '服务端名' &&
+          labelMod.pickUsageProjectName('   ', '清单名') === '清单名' &&
+          labelMod.pickUsageProjectName('', null) === undefined &&
+          labelMod.pickUsageProjectName(null, '  ') === undefined,
+        `服务端名 > 本地清单映射 > undefined 回落编号，空串/空白一律按无名字处理（实得 ${labelMod.pickUsageProjectName('   ', '清单名')} / ${labelMod.pickUsageProjectName('', null)}）`,
+      )
+      check(
+        labelMod.projectUsageLabel('7', false, labelMod.pickUsageProjectName('  ', null)) === '项目 #7',
+        '链与标签真源串起来后空白名仍出编号回落，界面不可能渲染出空标签（实得「' + labelMod.projectUsageLabel('7', false, labelMod.pickUsageProjectName('  ', null)) + '」）',
+      )
       check(
         ui?.loading?.value === false && ui?.alerts?.value?.length === 1 && timers.length === 1,
         `挂载即完成首帧读数并注册低频轮询（告警 ${ui?.alerts?.value?.length} 条 / 定时器 ${timers.length} 个 / 周期 ${timers[0]?.ms}ms）`,

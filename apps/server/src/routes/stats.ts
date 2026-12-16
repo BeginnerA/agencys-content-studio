@@ -8,7 +8,7 @@ import { and, desc, eq, gte, lte } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { db } from '../db'
 import { pipelineRuns, projects, publications, usageRecords } from '../db/schema'
-import { usageSummary, type UsageGroupBy } from '../services/usage'
+import { usageSummary, withProjectNames, type UsageGroupBy } from '../services/usage'
 import { buildOverview } from '../services/stats'
 import { HttpError, h } from './helpers'
 
@@ -59,12 +59,14 @@ statsRoutes.get('/stats/cost-breakdown', h(async (c) => {
   const from = num('from')
   const to = num('to')
   // 并行查三个维度：全局按 provider_model、全局按 project、全局按 kind
-  const [byPm, byProj, byKind] = await Promise.all([
+  const [byPm, byProjAgg, byKind] = await Promise.all([
     usageSummary({ from, to, groupBy: 'provider_model' }),
     usageSummary({ from, to, groupBy: 'project' }),
     usageSummary({ from, to, groupBy: 'kind' }),
   ])
-  return c.json({ byProviderModel: byPm, byProject: byProj, byKind, totals: byPm.totals })
+  // 项目行带名走读侧单点（draft 影子项目同样带名，见 withProjectNames 说明）；totals / 其余维度原样直通
+  const byProject = { items: await withProjectNames(byProjAgg.items), totals: byProjAgg.totals }
+  return c.json({ byProviderModel: byPm, byProject, byKind, totals: byPm.totals })
 }))
 
 // ---------- B7 CSV 导出 ----------

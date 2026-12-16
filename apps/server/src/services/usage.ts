@@ -9,7 +9,7 @@
  */
 import { and, asc, desc, eq, gte, inArray, lte, sql, sum, type SQL } from 'drizzle-orm'
 import { db } from '../db'
-import { apiConfigs, pipelineRuns, settings, usageRecords } from '../db/schema'
+import { apiConfigs, pipelineRuns, projects, settings, usageRecords } from '../db/schema'
 import { createLogger } from '../logger'
 import { checkAlerts, GLOBAL_ONLY_PROJECT_ID } from './budget'
 import type { LlmUsage } from './llm'
@@ -57,6 +57,11 @@ export interface UsageSummaryItem {
    * 消费面（成本面板的项目维度）据此不再把它渲染成编号项目，避免读成库里不存在的项目。
    */
   unattributed?: boolean
+  /**
+   * 仅成本分解的项目维度由 withProjectNames 带出：该行键对应项目的名称（不看状态）。
+   * null = projects 表没有该行（无主保留槽、已删除项目），界面按标签真源回落编号显示。
+   */
+  projectName?: string | null
 }
 
 export interface UsageSummaryResult {
@@ -317,4 +322,19 @@ export async function usageSummary(q: {
     { quantity: 0, cost: 0, unpriced: 0 },
   )
   return { items, totals }
+}
+
+/**
+ * 项目维度成本行的带名增强（成本分解读侧单点）：按行键从 projects 表取名称，**不按状态过滤**——
+ * 轻松创作产生的 draft 影子项目被项目清单接口刻意隐藏（列表只放行 active|archived，那是界面表面规则），
+ * 但它的花费是台账事实；若把清单闸渗进成本维度，draft 项目的成本行就永远只能显示编号。
+ * 无主保留槽等非正整数键与已删除项目得到 null，显示回落由界面侧 usage-scope 单点负责；本函数零写入。
+ */
+export async function withProjectNames(items: UsageSummaryItem[]): Promise<UsageSummaryItem[]> {
+  const ids = [...new Set(items.map((it) => Number(it.key)).filter((n) => Number.isInteger(n) && n > 0))]
+  const rows = ids.length
+    ? await db.select({ id: projects.id, name: projects.name }).from(projects).where(inArray(projects.id, ids))
+    : []
+  const byId = new Map(rows.map((r) => [r.id, r.name]))
+  return items.map((it) => ({ ...it, projectName: byId.get(Number(it.key)) ?? null }))
 }

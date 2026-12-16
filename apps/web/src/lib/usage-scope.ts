@@ -35,6 +35,22 @@ export function projectUsageLabel(
   return label ? label : `项目 #${key}`
 }
 
+/**
+ * 项目名的选取优先级链（界面侧单点）：服务端带名（trim 后非空才算有）> 本地项目清单映射 > undefined。
+ * 成本分解响应的服务端带名覆盖全部台账项目（含清单接口隐藏的 draft 影子项目），是主通道；
+ * 本地清单只兜服务端没带名的形状（旧服务端响应、并发窗口内新增行）。
+ * 两路都拿不到返回 undefined，由 projectUsageLabel 回落编号——空白名称不允许当有效名直通界面。
+ */
+export function pickUsageProjectName(
+  serverName?: string | null,
+  localName?: string | null,
+): string | undefined {
+  const fromServer = serverName?.trim()
+  if (fromServer) return fromServer
+  const fromLocal = localName?.trim()
+  return fromLocal || undefined
+}
+
 /** 项目维度里的真实项目数（排除无主桶），供「N 个项目」这类计数文案使用。 */
 export function attributedCount(
   items: Array<{ key: string; unattributed?: boolean }>,

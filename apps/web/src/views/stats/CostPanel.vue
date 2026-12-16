@@ -10,6 +10,7 @@ import { fmtCost, fmtQty } from '../../lib/format'
 import {
   UNATTRIBUTED_USAGE_LABEL,
   attributedCount,
+  pickUsageProjectName,
   projectUsageLabel,
 } from '../../lib/usage-scope'
 
@@ -21,8 +22,9 @@ const DAY_OPTIONS = [7, 30, 90] as const
 const projectNames = ref<Record<string, string>>({})
 
 /**
- * 项目名映射只用于显示增强：读不到就留旧值（首屏可能为空），
- * 行仍按「项目 #编号」回落，成本表不因清单接口失败而空掉。
+ * 本地清单映射只是兜底面：项目清单接口按界面规则隐藏 draft 影子项目，
+ * 而成本行的名称主通道是服务端在 cost-breakdown 里直接带出的 projectName。
+ * 读不到就留旧值（首屏可能为空），行仍按编号回落，成本表不因清单接口失败而空掉。
  */
 async function loadNames(): Promise<void> {
   try {
@@ -64,7 +66,8 @@ function maxCost(items: CostItem[]): number {
 /**
  * 项目维度行：无主桶（台账保留槽）显示成「无项目归属」，
  * 不能渲染成「项目 #-1」——库里没有、也不该有编号为负的项目；
- * 真实项目行用项目清单里的名称，清单没取到才回落成编号。
+ * 名称按「服务端带名 > 本地清单映射 > 编号回落」的优先级链（真源在 usage-scope 单点），
+ * draft 影子项目靠服务端带名出真名，不再永远显示「项目 #编号」。
  */
 const projectRows = computed<Array<CostItem & { label: string }>>(() =>
   (data.value?.byProject.items ?? []).map((it) => ({
@@ -72,7 +75,7 @@ const projectRows = computed<Array<CostItem & { label: string }>>(() =>
     label: projectUsageLabel(
       it.key,
       it.unattributed,
-      projectNames.value[String(it.key)],
+      pickUsageProjectName(it.projectName, projectNames.value[String(it.key)]),
     ),
   })),
 )
