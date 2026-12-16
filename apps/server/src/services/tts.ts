@@ -8,7 +8,7 @@ import {
   isOpenAiVoiceModel,
 } from '../adapters/gateway-voice-catalog'
 import { db } from '../db'
-import { apiProviders } from '../db/schema'
+import { apiProviders, projects } from '../db/schema'
 import { synthAliyunQwenSpeech, synthGeminiSpeech, synthMiniMaxSpeech, synthVolcengineSpeech, resolveTtsVoice as kitResolveTtsVoice, type ResolvedEndpoint } from '@agencys/ai-provider-kit'
 
 /**
@@ -116,36 +116,66 @@ async function toAudioEndpoint(endpoint: ResolvedEndpoint): Promise<AudioEndpoin
   }
 }
 
+/** 字符串值对象（基调词 → 值）：非对象 / 数组 / 含非字符串值时只取字符串值项；空表视为未声明 */
+function stringMapOf(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const map: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string') map[k] = v
+  }
+  return Object.keys(map).length > 0 ? map : undefined
+}
+
 /** 实例 extra 的情绪声明：emotion_param 为请求体参数名；emotion_map 为 基调词 → 网关枚举值 映射（可选） */
 function parseEmotionDecl(extra: Record<string, unknown>): { param: string; map?: Record<string, string> } | undefined {
   const param = extra['emotion_param']
   if (typeof param !== 'string' || !param) return undefined
-  const mapRaw = extra['emotion_map']
-  if (mapRaw && typeof mapRaw === 'object' && !Array.isArray(mapRaw)) {
-    const map: Record<string, string> = {}
-    for (const [k, v] of Object.entries(mapRaw as Record<string, unknown>)) {
-      if (typeof v === 'string') map[k] = v
-    }
-    if (Object.keys(map).length > 0) return { param, map }
+  const map = stringMapOf(extra['emotion_map'])
+  return map ? { param, map } : { param }
+}
+
+/**
+ * 项目/集级情绪映射覆盖（settings.audio.emotion_map，同键同形态）：基调词→网关枚举值的映射
+ * 随创作口径走——不同项目/模板的台词可能用不同基调词，同一网关下各配各的。
+ * 未声明（缺失/空对象/非对象）→ undefined；`emotion_param` 是协议字段名，仍只由实例声明。
+ */
+export function parseEmotionMapOverride(raw: unknown): Record<string, string> | undefined {
+  return stringMapOf(raw)
+}
+
+/**
+ * 项目级声音设置块（projects.settings.audio）：项目覆盖声线与情绪映射的来源。
+ * 缺失/损坏/非对象一律 {}，由读侧逐键取用（与各读侧既有回落口径一致）。
+ */
+export async function projectAudioSettings(projectId: number): Promise<Record<string, unknown>> {
+  const rows = await db.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId)).limit(1)
+  try {
+    const settings = JSON.parse(rows[0]?.settings ?? '{}') as Record<string, unknown>
+    const audio = settings['audio']
+    return audio && typeof audio === 'object' && !Array.isArray(audio) ? (audio as Record<string, unknown>) : {}
+  } catch {
+    return {}
   }
-  return { param }
 }
 
 /**
  * 情绪透传载荷：实例 extra 声明 emotion_param 才透传（未声明 → null，兼容任意网关）。
  * 入参为**完整 emotion_hint**（形如 `基调词——六维细节`）：
- * - 「——」前的基调词命中 emotion_map → 下发映射后的网关枚举值（供只认枚举值的网关）；
+ * - 「——」前的基调词命中映射 → 下发映射后的网关枚举值（供只认枚举值的网关）；
+ * - 映射 = 实例 emotion_map 打底 + 项目/集级覆盖同名键（overrideMap 未给键沿用实例值）；
  * - 无 map / 未命中 → 透传完整 emotion_hint（含六维细节，供吃自然语言情绪/风格描述的模型，不再截断）。
  */
 export function resolveEmotionPayload(
   hint: string,
   emotion?: { param: string; map?: Record<string, string> },
+  overrideMap?: Record<string, string>,
 ): { param: string; value: string } | null {
   const trimmed = hint.trim()
   if (!trimmed || !emotion) return null
   const idx = trimmed.indexOf('——')
   const key = idx >= 0 ? trimmed.slice(0, idx).trim() : trimmed
-  const value = emotion.map?.[key] ?? trimmed
+  const map = overrideMap ? { ...(emotion.map ?? {}), ...overrideMap } : emotion.map
+  const value = map?.[key] ?? trimmed
   return { param: emotion.param, value }
 }
 

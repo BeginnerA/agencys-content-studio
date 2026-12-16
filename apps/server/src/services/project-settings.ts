@@ -79,6 +79,16 @@ const outputSizeField = (label: string, crossLabel: string): FieldValidator => (
   return `${label} 需为 宽x高（如 1080x1920）；画质档位请写 ${crossLabel}（收到 ${JSON.stringify(v)}）`
 }
 
+/** 字符串值映射（基调词 → 网关枚举值）：未设置放行，其余须为纯对象且值全为字符串 */
+const stringMapField = (label: string): FieldValidator => (v) => {
+  if (v === undefined || v === null) return null
+  if (typeof v !== 'object' || Array.isArray(v)) return `${label} 需为 { 基调词: 值 } 对象`
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof val !== 'string') return `${label}.${k} 需为字符串`
+  }
+  return null
+}
+
 /** 布尔开关字段：未设置（undefined/null）放行，其余必须是严格布尔值 */
 const boolField = (label: string): FieldValidator => (v) => {
   if (v === undefined || v === null) return null
@@ -120,6 +130,7 @@ const buildValidators = (root: string): Record<SettingGroups, Record<string, Fie
     provider: strField(`${root}.audio.provider`),
     voice: strField(`${root}.audio.voice`),
     speed: numField(`${root}.audio.speed`, 0.1, 4),
+    emotion_map: stringMapField(`${root}.audio.emotion_map`),
   },
   llm: {
     temperature: numField(`${root}.llm.temperature`, 0, 2),

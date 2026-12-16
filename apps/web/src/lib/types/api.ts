@@ -16,33 +16,12 @@ export interface ProviderConfigLite {
   pricing?: Record<string, number> | null
 }
 
-/**
- * 视频实例「轻松创作能力声明」（存于 extra.creationCapabilities）。
- * 与服务端 preflight 的 videoCapabilitiesSchema 严格对齐：verified 恒为 true（勾选即声明已核实），
- * 字段缺一不可，且 model 必须与实例所选模型一字不差，否则预检拒绝执行（不猜测、不静默降级）。
- */
-export interface VideoCreationCapabilities {
-  model: string
-  verified: true
-  modes: Array<'i2v' | 't2v'>
-  durations: number[]
-  aspectRatios: Array<'9:16' | '16:9' | '1:1'>
-  /**
-   * 画质档，可缺省：只认 WxH 像素尺寸或请求体不读该字段的通道没有档位可声明。
-   * 取值域不在此抄写——由 GET /api-configs/video-caps 的 resolutionDomain 给出（canonical 小写档形）。
-   */
-  resolution?: string
-}
-
 /** 分辨率的真实消费形态：档位 / 只认 WxH 像素串 / 请求体压根不读 */
 export type VideoResolutionConsumption = 'tier' | 'wh' | 'ignored'
 
 /**
- * 视频模型能力单一真源表只读查询结果（GET /api-configs/video-caps）。
- * supported=true 时 caps 为平台背书档位（Tier A）——前端据此自动预填、免用户手填核实；
- * supported=false（如 siliconflow / 未知供应商）时前端回退到手填声明表单。
- * resolutionDomain / resolutionConsumption 无论命中与否都返回：前者是档位唯一值域，
- * 后者决定这条通道该不该有画质字段（缺档位不等于漏填）。
+ * 平台能力表为某个视频型号背书的档位集合（服务端 video-capabilities 真源表的解析结果）。
+ * 未收录的供应商 / 型号没有档位可给：预检按 capabilities_unverified 响亮拒绝，不按模型名猜测。
  */
 export interface VideoModelCaps {
   modes: Array<'i2v' | 't2v'>
@@ -52,15 +31,6 @@ export interface VideoModelCaps {
   resolutions: string[]
   defaultDuration: number
   defaultResolution: string | null
-}
-
-export interface VideoCapsResult {
-  supported: boolean
-  providerKey: string
-  model: string
-  caps?: VideoModelCaps
-  resolutionDomain: string[]
-  resolutionConsumption: VideoResolutionConsumption
 }
 
 /**

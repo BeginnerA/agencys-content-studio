@@ -7,7 +7,6 @@ import type {
   BrandSlotKey,
   FetchModelsResult,
   VendorCredential,
-  VideoCapsResult,
   ExtraSchemaResult,
   ModelSuggestResult,
   VoiceCloneItem,
@@ -36,11 +35,6 @@ export const configApi = {
       '/api/v1/api-configs/fetch-models',
       body,
       LONG_TIMEOUT_MS,
-    ),
-  /** 查询视频模型能力单一真源表（命中→平台自动背书档位；未命中→回退手填声明） */
-  videoCaps: (providerKey: string, model: string) =>
-    api.get<VideoCapsResult>(
-      `/api/v1/api-configs/video-caps?provider_key=${encodeURIComponent(providerKey)}&model=${encodeURIComponent(model)}`,
     ),
   /** 查询扩展参数单一真源清单（前端据此按供应商动态渲染结构化表单）；
    * 可选 model：命中逐模型 profile 时返回模型级候选/默认，不传行为不变 */

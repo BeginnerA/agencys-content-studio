@@ -9,7 +9,6 @@ import type {
   ProviderConfigLite,
   VendorCredential,
 } from '../../lib/types'
-import VideoCapsEditor from './VideoCapsEditor.vue'
 import ExtraParamsEditor from './ExtraParamsEditor.vue'
 import PricingSuggest from './PricingSuggest.vue'
 import FieldHelp from '../common/FieldHelp.vue'
@@ -40,19 +39,10 @@ const extraText = ref('')
 const extraErr = ref('')
 
 /**
- * 视频「轻松创作能力」子组件（VideoCapsEditor）：仅管理 extra.creationCapabilities，
- * 命中平台能力表时默认自动背书、免手填核实；其余透传参数仍由下方原始 JSON 文本框维护，二者互不覆盖。
- * 编辑时把 creationCapabilities 剥离出 JSON 文本框、以 initial 传入子组件；提交时经子组件 buildExtra 合并。
- */
-const isVideo = computed(() => props.provider.serviceType === 'video')
-const capsEditor = ref<InstanceType<typeof VideoCapsEditor> | null>(null)
-/** 编辑回显：既有 creationCapabilities（无则 null），作为子组件 initial 传入 */
-const capsInitial = ref<unknown>(null)
-
-/**
  * 扩展参数结构化编辑器（ExtraParamsEditor）：按服务端 extra-schema 真源动态渲染已知 key
- * （音色 / 尺寸 / 参考素材 / 视觉声明 等），替代裸 JSON 天书框。父组件拉取 fields、剥离已知 key
- * 交子组件、提交时合并；未知透传参数仍留在下方「高级」JSON 框（三者 key 互不重叠）。
+ * （音色 / 尺寸 / 视觉声明 / 火山鉴权 等通道与型号事实），替代裸 JSON 天书框。参考素材、模型原声、
+ * 水印这类创作输入已由服务端出口按层级剔除（实例带着它们会静默改掉每条生成请求的内容）。
+ * 父组件拉取 fields、剥离已知 key 交子组件、提交时合并；其余透传参数仍留在下方「高级」JSON 框（两处 key 互不重叠）。
  */
 const extraEditor = ref<InstanceType<typeof ExtraParamsEditor> | null>(null)
 const extraFields = ref<ExtraField[]>([])
@@ -99,12 +89,10 @@ const pricingSummaryText = computed(() => {
   }
 })
 
-/** 「其他透传参数」说明：已被上方结构化表单 / 能力声明托管的 key 不在此重复 */
+/** 「其他透传参数」说明：已被上方结构化表单托管的 key 不在此重复 */
 const extraJsonHelp = computed(() => {
   if (extraFields.value.length)
     return '仅填上方未列出的透传参数（如自定义网关参数），无需求可不填'
-  if (isVideo.value)
-    return '能力声明由上方「轻松创作能力」维护，此处只填其余透传参数'
   return '留空表示无扩展参数（编辑时清空即移除）'
 })
 
@@ -161,7 +149,7 @@ watch(
     fetchNote.value = ''
     fetchNoteWarn.value = false
     fetchBusy.value = false
-    // 扩展参数回显：已知 key 交结构化编辑器、creationCapabilities 交 VideoCapsEditor、其余留 JSON 框
+    // 扩展参数回显：已知 key 交结构化编辑器、其余（含视频实例的 creationCapabilities 声明）留 JSON 框
     currentExtra.value =
       c?.extra && typeof c.extra === 'object' ? { ...c.extra } : {}
     applyEcho()
@@ -179,19 +167,12 @@ watch(
 )
 
 /**
- * 把 currentExtra 拆分为三部分：creationCapabilities → VideoCapsEditor；已知 key → 结构化编辑器；
- * 其余透传 → JSON 框。schema 异步到达或 config 回显变化时均重跑，最终态收敛一致。
+ * 把 currentExtra 拆分为两部分：命中 extra-schema 的已知 key → 结构化编辑器；
+ * 其余透传（含视频实例既有的 creationCapabilities 声明）→ JSON 框。
+ * schema 异步到达或 config 回显变化时均重跑，最终态收敛一致。
  */
 function applyEcho(): void {
   const raw: Record<string, unknown> = { ...currentExtra.value }
-  if (isVideo.value) {
-    const caps = raw.creationCapabilities
-    delete raw.creationCapabilities
-    capsInitial.value =
-      caps && typeof caps === 'object' && !Array.isArray(caps) ? caps : null
-  } else {
-    capsInitial.value = null
-  }
   const structured: Record<string, unknown> = {}
   for (const f of extraFields.value) {
     if (f.key in raw) {
@@ -281,7 +262,7 @@ async function fetchModels(silent = false) {
 
 async function submit() {
   if (!name.value.trim()) name.value = autoName.value
-  // 扩展参数：JSON 文本框维护透传参数；视频实例的 creationCapabilities 由子组件管理并合并
+  // 扩展参数：JSON 文本框维护透传参数（含视频实例的 creationCapabilities 声明）
   extraErr.value = ''
   let baseExtra: Record<string, unknown> = {}
   const extraRaw = extraText.value.trim()
@@ -298,19 +279,12 @@ async function submit() {
       return
     }
   }
-  // 能力声明由子组件裁决：自动背书 / 空声明 → 不写 creationCapabilities（服务端按表推导）；手动声明 → 校验后合并
   // 结构化扩展参数（已知 key）：校验并合并（覆盖 JSON 框同名 key，正常无重叠）
   const structured = extraEditor.value?.buildExtra()
   if (structured && !structured.ok) return // 子组件已就地显示必填 / JSON 错误
-  let finalExtra: Record<string, unknown> = {
+  const finalExtra: Record<string, unknown> = {
     ...baseExtra,
     ...(structured?.values ?? {}),
-  }
-  if (isVideo.value) {
-    const r = capsEditor.value?.buildExtra()
-    if (r && !r.ok) return // 子组件已就地显示 caps 错误提示
-    if (r?.ok && r.write && r.caps)
-      finalExtra = { ...finalExtra, creationCapabilities: r.caps }
   }
   const body: Record<string, unknown> = {
     provider_key: props.provider.key,
@@ -353,7 +327,7 @@ async function submit() {
     :width="560"
     @close="emit('close')"
   >
-    <!-- 主表单仅需：从密钥保管选厂商/网关 / Key + 选择模型；实例名自动生成、定价/端点/能力自动带出（高级可改） -->
+    <!-- 主表单仅需：从密钥保管选厂商/网关 / Key + 选择模型；实例名自动生成、定价/端点自动带出（高级可改） -->
 
     <!-- 密钥保管选择（替代原来的 API Key 字段） -->
     <div class="fld">
@@ -430,17 +404,7 @@ async function submit() {
       </div>
     </div>
 
-    <!-- 视频「轻松创作能力」：默认平台自动背书（Tier A），可覆盖为手动声明；逻辑见 VideoCapsEditor -->
-    <VideoCapsEditor
-      v-if="isVideo"
-      ref="capsEditor"
-      :provider-key="provider.key"
-      :provider-name="provider.name"
-      :model="model"
-      :initial="capsInitial"
-    />
-
-    <!-- 扩展参数结构化表单：按服务端 extra-schema 真源动态渲染已知 key（音色/尺寸/参考/视觉等） -->
+    <!-- 扩展参数结构化表单：服务端 extra-schema 真源按层级过滤后的通道/型号事实字段（音色/尺寸/视觉等） -->
     <ExtraParamsEditor
       v-if="extraFields.length"
       ref="extraEditor"

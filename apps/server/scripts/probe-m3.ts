@@ -523,7 +523,7 @@ async function main(): Promise<void> {
   const sectionTts = async (): Promise<void> => {
     await initDb()
     const { parseEmotionKey, resolveVoiceChain } = await import('../src/pipeline/actions/tts')
-    const { resolveEmotionPayload } = await import('../src/services/tts')
+    const { resolveEmotionPayload, parseEmotionMapOverride } = await import('../src/services/tts')
 
     // —— 情绪基调词 ——
     check(parseEmotionKey('干笑——语气虚浮带躲闪，语速偏慢') === '干笑', 'parseEmotionKey 分隔符前段 → 干笑')
@@ -559,6 +559,19 @@ async function main(): Promise<void> {
     // 完整 emotion_hint 透传（去掉六维细节截断）：基调词命中 map → 枚举值；无 map/未命中 → 透传全串
     check(resolveEmotionPayload('干笑——语气虚浮带躲闪、语速偏慢', { param: 'emotion' })?.value === '干笑——语气虚浮带躲闪、语速偏慢', 'resolveEmotionPayload 完整 hint 无 map → 透传全串（不截断六维细节）')
     check(resolveEmotionPayload('干笑——语气虚浮', { param: 'emotion', map: { 干笑: 'cheerful' } })?.value === 'cheerful', 'resolveEmotionPayload —— 前基调词命中 map → 枚举值')
+    // 项目/集级情绪映射覆盖（settings.audio.emotion_map）：同名基调词按覆盖值，其余继承实例，协议字段名仍只由实例声明
+    const instEmo = { param: 'emotion', map: { 开心: 'happy', 难过: 'sad' } }
+    check(resolveEmotionPayload('开心——语气上扬', instEmo, { 开心: 'joyful' })?.value === 'joyful', '情绪映射覆盖：同名基调词取项目值（含 —— 细节仍命中）')
+    check(resolveEmotionPayload('难过', instEmo, { 开心: 'joyful' })?.value === 'sad', '情绪映射覆盖：项目未给键沿用实例映射')
+    check(resolveEmotionPayload('开心', { param: 'emotion' }, { 开心: 'joyful' })?.value === 'joyful', '情绪映射覆盖：实例无 map 时项目映射同样生效')
+    check(resolveEmotionPayload('难过', { param: 'emotion' }, { 开心: 'joyful' })?.value === '难过', '情绪映射覆盖：未命中映射仍透传完整 hint')
+    check(resolveEmotionPayload('开心', undefined, { 开心: 'joyful' }) === null, '情绪映射覆盖不替代 emotion_param 声明（协议字段名仍只由实例声明）')
+    const pm = parseEmotionMapOverride({ 开心: 'joyful', 坏: 1 })
+    check(pm?.['开心'] === 'joyful' && !('坏' in (pm ?? {})), 'parseEmotionMapOverride 只取字符串值项')
+    check(
+      parseEmotionMapOverride('oops') === undefined && parseEmotionMapOverride(['开心']) === undefined && parseEmotionMapOverride({}) === undefined,
+      'parseEmotionMapOverride 非对象/数组/空对象 → undefined（未声明）',
+    )
   }
 
   const sectionSubtitle = async (): Promise<void> => {

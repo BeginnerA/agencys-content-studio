@@ -30,6 +30,7 @@ import { db } from '../db'
 import { apiConfigs } from '../db/schema'
 import { normalizeProviderKey } from './provider'
 import { parseJsonObjectColumn } from '../services/json-column'
+import type { ExtraField } from '@agencys/ai-provider-kit'
 
 /** 配音择优命中的实例行（voice = 实例登记的 extra.voice，未登记为 null） */
 export interface DubbingInstance {
@@ -81,6 +82,23 @@ function declaredCaps(extra: Record<string, unknown>): Set<string> {
     if (s === 'tts' || s === 'asr') out.add(s)
   }
   return out
+}
+
+/**
+ * 在语音实例的扩展参数表单末尾补上「音频能力声明」项（extra-schema 出口调用）：
+ * audio_caps 是声明档的真实写面（fail-closed 的 unknown 行靠它入选），语义只在这里维护，
+ * 不在表单层另抄一份 token 表。kit 目录若将来自带该项则不重复追加。
+ */
+export function withAudioCapsField(fields: ExtraField[]): ExtraField[] {
+  if (fields.some((f) => f.key === 'audio_caps')) return fields
+  const field: ExtraField = {
+    key: 'audio_caps',
+    label: '音频能力声明（可选）',
+    type: 'text',
+    placeholder: '如 tts,asr（逗号分隔，可同时声明）',
+    help: '声明本实例在音频池里的用途：tts=配音，asr=对白原声转写；可同时声明（写 tts,asr，两者并存时按可配音处理）。留空按型号名推断（whisper/paraformer 等判转写，tts/speech/cosyvoice 或已填音色判配音）；推断不出的型号会被排除出配音池——在这里声明后即可入选',
+  }
+  return [...fields, field]
 }
 
 /**

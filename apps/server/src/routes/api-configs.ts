@@ -13,6 +13,8 @@ import { resolveModelPricing, type PricingServiceType } from '../adapters/pricin
 import { fetchModelList, listMusicAdapterKeys, resolveExtraSchema, testConnection } from '@agencys/ai-provider-kit'
 import { defaultTtsModel, resolveTtsVoice, synthSpeech } from '../services/tts'
 import { gatewayVoiceRetirementMessage, overlayGatewayVoiceSchema } from '../adapters/gateway-voice-catalog'
+import { creationInputExtraIssues, markVoiceFieldAsFallback, pruneCreationInputFields } from '../adapters/instance-extra-policy'
+import { withAudioCapsField } from '../adapters/audio-select'
 import { modelRetirementNotice, modelRetirementRejection, modelRetirementStatus } from '../adapters/model-retirement'
 import { videoCapsDeclarationIssues } from '../services/creation-chat/preflight'
 import { HttpError, h, idParam, notFound } from './helpers'
@@ -40,6 +42,19 @@ function jsonObjectField(body: Record<string, unknown>, key: string): string | n
 }
 
 /**
+ * 创作输入键（参考素材 / 原声 / 水印）不得落进实例 extra：视频请求体以实例 extra 为底座，
+ * 漏进去就等于对该实例每条生成请求静默改内容，且已经计费。判据真源在 adapters/instance-extra-policy。
+ *
+ * `null` = 本次请求没提交 extra（PATCH 的「不改」语义）→ 跳过：历史存量不应把无关字段的编辑锁死，
+ * 但一旦提交就整份判定，用户无法靠「先存一半」绕开。
+ */
+function assertCreationInputExtraOrThrow(extraJson: string | null): void {
+  if (extraJson === null) return
+  const issues = creationInputExtraIssues(parseJsonColumn<Record<string, unknown>>(extraJson, {}))
+  if (issues.length > 0) throw new HttpError(400, 'bad_extra', issues.join('；'))
+}
+
+/**
  * 实例能力声明的写侧接线：新建与更新两个入口共用，判定本身在能力解析出口里，这里只做取数与抛错。
  * 读侧一直按 `extra.creationCapabilities` 工作，写侧过去一律放行——越界时长、绑错型号要等起 run
  * 才在预检里炸（那时规划请求可能已经计费），而「声明 model 与实例不符」连炸都不炸（静默回落背书表）。
@@ -47,8 +62,7 @@ function jsonObjectField(body: Record<string, unknown>, key: string): string | n
  */
 function assertVideoCapsOrThrow(serviceType: string, providerKey: string, model: unknown, extraJson: string | null): void {
   if (serviceType !== 'video') return
-  const extra = parseJsonColumn<Record<string, unknown>>(extraJson, {})
-  const issues = videoCapsDeclarationIssues(providerKey, typeof model === 'string' ? model : null, extra['creationCapabilities'])
+  const issues = videoCapsDeclarationIssues(providerKey, typeof model === 'string' ? model : null, parseJsonColumn<Record<string, unknown>>(extraJson, {})['creationCapabilities'])
   if (issues.length > 0) throw new HttpError(400, 'bad_capabilities', issues.join('；'))
 }
 
@@ -189,6 +203,7 @@ apiRoutes.post('/api-configs', h(async (c) => {
   const retiredMsg = modelRetirementRejection(body['model'])
   if (retiredMsg) throw new HttpError(400, 'model_retired', `已下线型号拒绝新建：${retiredMsg}`)
   const extraJson = jsonObjectField(body, 'extra')
+  assertCreationInputExtraOrThrow(extraJson)
   assertVideoCapsOrThrow(serviceType as string, providerKey, body['model'], extraJson)
 
   // credential_id 优先；否则回退到 per-instance key 逻辑
@@ -306,14 +321,21 @@ apiRoutes.get('/api-configs/video-caps', h(async (c) => {
 // GET /api-configs/extra-schema?provider_key=&service_type=&model= —— 扩展参数单一真源只读查询
 // 返回该实例可结构化配置的扩展参数清单（前端据此动态渲染表单，替代裸 JSON 天书框）。零网络、零计费、零写库。
 // 可选 model：命中逐模型 profile 时返回模型级候选/默认；不传或未命中回落 provider 级（旧调用行为不变）。
-// audio 通道在出口叠加宿主网关声线目录（adapters/gateway-voice-catalog），kit 的 provider 级 alloy 假默认不得进网关型号表单。
+// audio 通道在出口叠加宿主网关声线目录（adapters/gateway-voice-catalog），kit 的 provider 级 alloy 假默认不得进网关型号表单；
+// 同一出口给「音色」补写它在声线优先链里的位置——实例值是末级缺省，不写明就会被读成配音的决定点；
+// 并补上音频能力声明 audio_caps（声明档写面，推断不出用途的型号靠它入选配音池）。
+// 出口再按层级过滤：kit 目录登记的是「端点真实能力」，其中参考素材 / 原声 / 水印属创作输入，
+// 摆进模型实例表单就是引导用户给每条生成请求埋一份静默改内容的参数（写侧同一判据硬拒）。
 apiRoutes.get('/api-configs/extra-schema', h(async (c) => {
   const providerKey = c.req.query('provider_key') ?? ''
   const serviceType = c.req.query('service_type') ?? ''
   const model = c.req.query('model') ?? ''
   if (!providerKey || !serviceType) throw new HttpError(400, 'bad_provider', 'provider_key 与 service_type 必填')
   let fields = resolveExtraSchema(providerKey, serviceType, model || undefined)
-  if (serviceType === 'audio') fields = overlayGatewayVoiceSchema(fields, model || undefined)
+  if (serviceType === 'audio') {
+    fields = withAudioCapsField(markVoiceFieldAsFallback(overlayGatewayVoiceSchema(fields, model || undefined)))
+  }
+  fields = pruneCreationInputFields(fields)
   return c.json({ providerKey, serviceType, fields })
 }))
 
@@ -362,6 +384,7 @@ apiRoutes.put('/api-configs/:id', h(async (c) => {
     patch['model'] = newModel
   }
   const extraPatch = jsonObjectField(body, 'extra')
+  assertCreationInputExtraOrThrow(extraPatch)
   if (extraPatch !== null) patch['extra'] = extraPatch
   // 声明闸在 extra 与 model 都定下来之后跑：只改型号也可能让原声明失效（声明按 model 精确匹配才生效）
   if (extraPatch !== null || body['model'] !== undefined) {

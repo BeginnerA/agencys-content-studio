@@ -5,7 +5,7 @@ import { genTasks } from '../../../db/schema'
 import { recipeOf } from '../recipe'
 import { mediaFailure } from '../../provider-error'
 import { runCancelled } from '../../../pipeline/cancel'
-import { resolveAudioEndpoint, resolveEmotionPayload, synthSpeech } from '../../tts'
+import { parseEmotionMapOverride, projectAudioSettings, resolveAudioEndpoint, resolveEmotionPayload, synthSpeech } from '../../tts'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sha256Hex } from '../../storage'
 import { labelGeneratedFile } from '../../compliance-label'
 import { recordUsage } from '../../usage'
@@ -21,6 +21,8 @@ export async function strictTts(ctx: StepContext): Promise<StepResult> {
   const pin = recipe.endpoints.audio
   if (recipe.plan.performance === 'dialogue' || !pin || !recipe.voice) throw new Error('人物对白禁止进入 TTS 旁白流程')
   const assetIds: number[] = []
+  // 方案冻结的 settings 只含批准端点快照，不含项目设置：情绪映射的项目覆盖单独从项目取
+  const projectEmotionMap = parseEmotionMapOverride((await projectAudioSettings(ctx.run.projectId))['emotion_map'])
   const existing = await db.select().from(genTasks).where(and(eq(genTasks.runId, ctx.run.id), eq(genTasks.stepId, ctx.step.id)))
   for (const line of recipe.plan.lines) {
     if (await runCancelled(ctx.run.id)) throw new RunCancelledError()
@@ -38,7 +40,7 @@ export async function strictTts(ctx: StepContext): Promise<StepResult> {
     emitStudioEvent({ type: 'task.updated', runId: ctx.run.id, taskId: task!.id, status: 'processing' })
     try {
       // 情绪透传（同 tts.ts 模式）：仅当 audio 实例 extra 声明 emotion_param 才生效；透传完整 emotion_hint
-      const emotionPayload = resolveEmotionPayload(line.emotion_hint ?? '', endpoint.emotion)
+      const emotionPayload = resolveEmotionPayload(line.emotion_hint ?? '', endpoint.emotion, projectEmotionMap)
       const data = await synthSpeech(line.text, endpoint, { voice: recipe.voice, emotion: emotionPayload ?? undefined })
       ensureProjectDirs(ctx.run.projectId)
       const name = `${Date.now()}-voice-${line.id}.mp3`

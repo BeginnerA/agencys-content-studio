@@ -3,7 +3,7 @@
  * 扩展参数结构化编辑器：按服务端单一真源清单（extra-schema）动态渲染表单，
  * 替代 ApiConfigForm 高级区那个「鬼才知道配啥」的裸 JSON textarea。
  *
- * 父组件负责拉取 fields 与剥离/合并（本组件不感知 JSON 框），职责边界同 VideoCapsEditor：
+ * 父组件负责拉取 fields 与剥离/合并（本组件不感知 JSON 框）：
  * - props.fields：本实例可结构化配置的扩展参数（provider+serviceType 决定）；
  * - props.initial：编辑回显时命中的已知 key 子集（新值留空 → 按 field.default 预填）；
  * - buildExtra()：产出「表单托管的已知 key」对象（空值省略、类型归一、必填校验）；

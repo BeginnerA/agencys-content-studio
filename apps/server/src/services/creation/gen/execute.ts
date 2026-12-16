@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { eq, inArray } from 'drizzle-orm'
 import { db } from '../../../db'
-import { assets, genTasks, projects } from '../../../db/schema'
+import { assets, genTasks } from '../../../db/schema'
 import type { Canvas, CanvasNode, GenTask } from '../../../db/schema'
 import { buildImageRequest, getImageAdapter, resolveImageRoute } from '../../../adapters/provider'
 import { buildVideoRequest } from '../../../adapters/video'
@@ -27,7 +27,7 @@ import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sha256Hex, writ
 import { labelGeneratedFile } from '../../compliance-label'
 import { combineStyleSnippets, resolveProjectStyleSnippets } from '../../style-preset'
 import { assetInput, entityInput, safeRecordExecSnapshot, type ExecInputSpec } from '../../provenance'
-import { resolveAudioEndpoint, resolveEmotionPayload, synthSpeech } from '../../tts'
+import { parseEmotionMapOverride, projectAudioSettings, resolveAudioEndpoint, resolveEmotionPayload, synthSpeech } from '../../tts'
 import { cloneEndpoint, loadCloneIndex } from '../../tts-clone'
 import { recordLlmUsage, recordUsage } from '../../usage'
 import { buildCanvasComposeArgs, planAlignedSegments } from './compose-args'
@@ -320,18 +320,6 @@ async function composeInputsOf(assetIds: number[], label: string): Promise<Compo
 }
 
 /** 项目 settings.audio.voice（声线链第 4 级；缺失/损坏 → undefined） */
-async function projectAudioVoice(projectId: number): Promise<string | undefined> {
-  const rows = await db.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId)).limit(1)
-  try {
-    const settings = JSON.parse(rows[0]?.settings ?? '{}') as Record<string, unknown>
-    const audio = settings['audio'] as Record<string, unknown> | undefined
-    const voice = audio?.['voice']
-    return typeof voice === 'string' && voice.trim() ? voice.trim() : undefined
-  } catch {
-    return undefined
-  }
-}
-
 /** ffprobe 探测视频宽高（失败 → null；宽高向下取偶） */
 function probeVideoSize(file: string): ComposeSize | null {
   const ffprobe = resolveFfprobe()
@@ -389,7 +377,10 @@ async function executeAudioOnce(taskId: number, canvas: Canvas, node: CanvasNode
   const text = (plan.promptText ?? spec.prompt).trim()
   if (!text) throw new Error('音频文本为空（请在 prompt 填写内容或连线提示词节点）')
   const endpoint = await resolveAudioEndpoint(spec.provider)
-  const settingsVoice = await projectAudioVoice(canvas.projectId)
+  const audioCfg = await projectAudioSettings(canvas.projectId)
+  const settingsVoiceRaw = audioCfg['voice']
+  const settingsVoice = typeof settingsVoiceRaw === 'string' && settingsVoiceRaw.trim() ? settingsVoiceRaw.trim() : undefined
+  const projectEmotionMap = parseEmotionMapOverride(audioCfg['emotion_map'])
   const { voice, source: voiceSource, clone, cloneSkipped } = resolveVoiceChain({
     paramVoice: spec.voice,
     settingsVoice,
@@ -405,7 +396,7 @@ async function executeAudioOnce(taskId: number, canvas: Canvas, node: CanvasNode
       clone ? `clone:${clone.id} ${clone.name}` : voiceSource
     }）${text.length} 字`,
   )
-  const emotionPayload = resolveEmotionPayload(spec.emotion ?? '', ep.emotion)
+  const emotionPayload = resolveEmotionPayload(spec.emotion ?? '', ep.emotion, projectEmotionMap)
   const data = await synthSpeech(text, ep, { voice, speed: spec.speed, emotion: emotionPayload ?? undefined })
   if (await taskCancelled(taskId)) return // 生成不可中断——完成后若已取消 → 弃存
 

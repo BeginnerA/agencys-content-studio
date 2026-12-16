@@ -191,6 +191,11 @@ async function main(): Promise<void> {
       // 图片尺寸
       check(validateProjectSettings({ image: { size: '832x1248' } }).length === 0, 'image.size WxH 放行')
       check(validateProjectSettings({ image: { size: '832*1248' } }).length === 1, 'image.size 非 WxH → 报错')
+      // 音频情绪映射（项目覆盖实例映射的入口）：对象字符串值放行，非对象 / 非字符串值拒
+      check(validateProjectSettings({ audio: { emotion_map: { 开心: 'happy' } } }).length === 0, 'audio.emotion_map 字符串值对象放行')
+      check(validateProjectSettings({ audio: { emotion_map: ['开心'] } }).length === 1, 'audio.emotion_map 数组 → 报错')
+      const rEmoBad = validateProjectSettings({ audio: { emotion_map: { 开心: 1 } } })
+      check(rEmoBad.length === 1 && rEmoBad[0]!.includes('emotion_map'), 'audio.emotion_map 非字符串值 → 报错并点名键')
       // 非对象 settings
       check(validateProjectSettings('not-an-object').length === 1, 'settings 非对象 → 报错')
       check(validateProjectSettings(['arr']).length === 1, 'settings 数组 → 报错')
@@ -258,6 +263,11 @@ async function main(): Promise<void> {
       check(memKept.status === 200 && (await readSettings())['_memory_context'] === false, 'PATCH 未出现 `_memory_context` → 保留 false（与 `_auto_heal` 同口径）')
       const memBad = await jpatch(`/api/v1/projects/${okPid}`, { settings: { _memory_context: 'on' } })
       check(memBad.status === 400 && memBad.body?.error?.code === 'bad_settings', 'PATCH `_memory_context` 非布尔 → 400 bad_settings')
+      const emoOk = await jpatch(`/api/v1/projects/${okPid}`, { settings: { audio: { emotion_map: { 开心: 'happy' } } } })
+      const emoOkSettings = typeof emoOk.body?.project?.settings === 'string' ? JSON.parse(emoOk.body.project.settings) : emoOk.body?.project?.settings
+      check(emoOk.status === 200 && emoOkSettings?.audio?.emotion_map?.开心 === 'happy', 'PATCH settings.audio.emotion_map 合法 → 200 且落库')
+      const emoBad = await jpatch(`/api/v1/projects/${okPid}`, { settings: { audio: { emotion_map: '开心=happy' } } })
+      check(emoBad.status === 400 && emoBad.body?.error?.code === 'bad_settings', 'PATCH settings.audio.emotion_map 非对象 → 400 bad_settings')
       // 正控制：合并只覆盖登记表，其它键仍是整段替换（否则「保留」会被误读成全量深合并）
       const withMarker = await jpatch(`/api/v1/projects/${okPid}`, { settings: { probe_marker_key: 1, _memory_context: true } })
       check(withMarker.status === 200 && (await readSettings())['probe_marker_key'] === 1, '非登记键按新值写入')

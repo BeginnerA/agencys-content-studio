@@ -7,7 +7,7 @@ import { and, eq } from 'drizzle-orm'
 import { db } from '../../db'
 import { genTasks, type GenTask, type VoiceClone } from '../../db/schema'
 import type { AudioEndpoint } from '../../services/tts'
-import { resolveAudioEndpoint, resolveEmotionPayload, resolveTtsVoice, synthSpeech } from '../../services/tts'
+import { resolveAudioEndpoint, resolveEmotionPayload, resolveTtsVoice, synthSpeech, parseEmotionMapOverride } from '../../services/tts'
 import { readRunParams } from '../../services/run-params'
 import { resolveFfmpeg } from '../../services/ffmpeg'
 import { planVoiceEffects, runVoiceFilter, type VoiceEffects } from './voice-effects'
@@ -64,7 +64,7 @@ interface LineItem {
  * 抗抖重试（params.retry，默认 1 → 共 2 次尝试）：短剧长链（数十句）单句瞬时网络抖动不应拖垮整步，
  * 单句失败 1.5s 退避后再试（与 ai_image 同模式）；末次仍失败即抛（measured 字幕要求句数严格一致，快速失败便于修正后 resume）。
  * 声线八级链（+ voice_map）：line.voice_hint → 角色库 voice → voice_map[lang] → params.voice → _params.audio.voice → settings.audio.voice → 实例 extra.voice → 端点型号目录默认（无核实默认即拒绝合成，不回落 alloy；见 resolveVoiceChain 注释）；
- * 情绪：emotion_hint → 实例声明 emotion_param 时透传（基调词命中 emotion_map → 枚举值；否则透传完整 emotion_hint 含六维细节）。
+ * 情绪：emotion_hint → 实例声明 emotion_param 时透传（基调词命中映射 → 枚举值；settings.audio.emotion_map 同名基调词覆盖实例 emotion_map；否则透传完整 emotion_hint 含六维细节）。
  * 任一级写 `clone:{id}` → 命中平台音色库：换 provider 端点 + 克隆绑定模型合成（溯源 voiceSource='clone'）。
  * 后处理：params.atempo 本地变速（保音高，钳 0.5–2，取 1 视为关闭）；lines[].pause_after_ms 句尾补静音（钳 0–2000ms）。
  * 二者都缺省时不跑 ffmpeg，产物与参数逐字节同旧实现；启用时写入资产 params 并计入续跑指纹。
@@ -81,6 +81,8 @@ export async function tts(ctx: StepContext): Promise<StepResult> {
   const runVoiceRaw = readRunParams(ctx.run.input).audio?.voice
   const runVoice = typeof runVoiceRaw === 'string' && runVoiceRaw ? runVoiceRaw : undefined
   const settingsVoice = typeof audCfg['voice'] === 'string' && audCfg['voice'] ? audCfg['voice'] : undefined
+  // 情绪映射的项目/集级覆盖（settings.audio.emotion_map，含模板 defaults 与 _params.audio 叠加结果）
+  const projectEmotionMap = parseEmotionMapOverride(audCfg['emotion_map'])
   // voice_map：语言→音色映射（params.voice_map { "en": "voice-x" }，当前语言 = run input.lang，契约）；
   // lang 缺失/map 未配 → langVoice undefined → 该级整级跳过，原行为逐字不变。
   // lang 取数：ctx.input 是步骤 inputs 映射解析结果（模板显式接线 input.lang 时即有值），
@@ -218,7 +220,7 @@ export async function tts(ctx: StepContext): Promise<StepResult> {
       const voice = hit.voice
       const emotionKey = parseEmotionKey(line.emotionHint ?? '')
       // 下发透传完整 emotion_hint（六维细节不再截断）；emotionKey 仅保留作审计基调词
-      const emotionPayload = resolveEmotionPayload(line.emotionHint ?? '', lineEp.emotion)
+      const emotionPayload = resolveEmotionPayload(line.emotionHint ?? '', lineEp.emotion, projectEmotionMap)
       await db
         .update(genTasks)
         .set({ status: 'processing', attempts: task.attempts + 1, errorMsg: null, updatedAt: nowMs() })
