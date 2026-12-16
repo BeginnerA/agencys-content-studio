@@ -1,6 +1,7 @@
 /**
- * 无人值守失败自愈：run 终态失败后，仅在项目显式开启且供应商明确未受理时，
- * 同一失败面至多自动就地重投一次；受理不明或非拒绝类失败一律不动，人工闸从不自动批准。
+ * 无人值守失败自愈：run 终态失败后，仅在开关生效（项目显式开启，或项目未覆盖时全局默认开启）
+ * 且供应商明确未受理时，同一失败面至多自动就地重投一次；
+ * 受理不明或非拒绝类失败一律不动，人工闸从不自动批准。
  *
  * 决策与结果写回 run.input 的内部键，随 GET /runs/:id 可回读；重投复用断点续跑认领原语。
  */
@@ -18,6 +19,7 @@ import {
 import type { Executor } from './continuity/contract'
 import { isAmbiguousSubmitted } from './creation-chat/recipe'
 import { checkBudget } from './budget'
+import { AUTO_HEAL_GLOBAL_KEY, readGlobalSwitchEnabled, resolveAutoHealSwitch } from './switch-defaults'
 import {
   assertNoDerivedSuccessor,
   claimRunForResume,
@@ -75,7 +77,7 @@ function parseJsonObject(text: unknown): Record<string, unknown> {
   }
 }
 
-/** 项目设置只认布尔真值；字符串、缺省与其他形态都视为关闭。 */
+/** 项目内部键的单级只读视图（显式 true 才开）；两级生效口径见 switch-defaults 服务，运行收尾判定走两级。 */
 export function readAutoHealEnabled(settings: unknown): boolean {
   const parsed = typeof settings === 'string' ? parseJsonObject(settings) : settings
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
@@ -248,6 +250,8 @@ export async function handleAutoHealSettled(runId: number, deps: AutoHealDeps = 
   const note = (run: PipelineRun, decision: AutoHealDecision, reason: string): void => {
     pending.notices.push({ runId: run.id, projectId: run.projectId, decision, reason })
   }
+  // 全局默认先取一次：事务内只做「项目显式值 > 全局 > 硬默认」合成，不在写事务里再读 KV
+  const globalAutoHeal = await readGlobalSwitchEnabled(AUTO_HEAL_GLOBAL_KEY)
   try {
     claimed = await resumeClaimWrite(() =>
       db.transaction(async (tx) => {
@@ -258,7 +262,7 @@ export async function handleAutoHealSettled(runId: number, deps: AutoHealDeps = 
           .from(projects)
           .where(eq(projects.id, run.projectId))
           .limit(1)
-        if (!readAutoHealEnabled(project?.settings)) return null
+        if (!resolveAutoHealSwitch(project?.settings, globalAutoHeal).enabled) return null
         const input = parseJsonObject(run.input)
         const entries = parseAutoHealLog(input)
         const last = entries[entries.length - 1]

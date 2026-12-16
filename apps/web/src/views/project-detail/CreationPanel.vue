@@ -2,18 +2,26 @@
 /**
  * 项目详情「创作」分区：三张卡片各管一个项目级开关，互不影响。
  * - 人物对白严格 ASR 核验：继承全局默认 / 强制严格 / 强制关闭（免 ASR），三态写 settings.dialogue_asr。
- * - 无人值守失败自愈：默认关闭，开启后仅在供应商明确未受理时自动重投一次。
- * - 规划参考项目记忆：默认开启，关闭后本项目的规划请求不带已记录的项目记忆。
- * 读-合并-写 projects.settings（与品牌 project scope 同构）；未设 = 删除该键（继承）。
- * 分片①：仅落配置读写，尚未接线门禁（实际放行 preflight/dialogue 属后续分片），保存不改变现有出片行为。
+ * - 无人值守失败自愈：跟随全局 / 开启 / 关闭 三态；开启后仅在供应商明确未受理时自动重投一次（重投照常计费）。
+ * - 规划参考项目记忆：跟随全局 / 开启 / 关闭 三态；关闭后本项目的规划请求不带已记录的项目记忆。
+ * 后两枚是「项目显式值 > 全局默认 > 内置默认」两级链：「跟随全局」写显式 null 清除项目内部键
+ * （服务端合并规则：键未出现=保留旧值、null=删除键），「关闭」必须写 false——删键会被读成跟随全局而非关闭。
+ * 读-合并-写 projects.settings（与品牌 project scope 同构）。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { projectApi, settingsApi } from '../../lib/api'
-import { AUTO_HEAL_SETTING_KEY, readAutoHealEnabled } from '../../lib/auto-heal'
+import { AUTO_HEAL_SETTING_KEY } from '../../lib/auto-heal'
+import { MEMORY_CONTEXT_SETTING_KEY } from '../../lib/memory-context'
 import {
-  MEMORY_CONTEXT_SETTING_KEY,
-  readMemoryContextEnabled,
-} from '../../lib/memory-context'
+  AUTO_HEAL_GLOBAL_KEY,
+  AUTO_HEAL_HARD_DEFAULT,
+  MEMORY_CONTEXT_GLOBAL_KEY,
+  MEMORY_CONTEXT_HARD_DEFAULT,
+  parseGlobalSwitchValue,
+  resolveSwitchEffective,
+  switchModeOf,
+  type SwitchMode,
+} from '../../lib/switch-defaults'
 import type { ProjectDetailApi } from './use-project-detail'
 
 const props = defineProps<{ s: ProjectDetailApi }>()
@@ -40,15 +48,37 @@ const sourceText = computed(() =>
   overrideStrict.value === null ? '来源：全局默认' : '来源：本项目覆盖',
 )
 
-const autoHealMode = ref<'off' | 'on'>('off')
-const autoHealOn = computed(() => autoHealMode.value === 'on')
+const autoHealMode = ref<SwitchMode>('inherit')
+const globalAutoHeal = ref<boolean | null>(null)
+const autoHealEffective = computed(() =>
+  resolveSwitchEffective(
+    autoHealMode.value,
+    globalAutoHeal.value,
+    AUTO_HEAL_HARD_DEFAULT,
+  ),
+)
 const autoHealErr = ref('')
 const autoHealNotice = ref('')
 
-const memoryMode = ref<'off' | 'on'>('on')
-const memoryOn = computed(() => memoryMode.value === 'on')
+const memoryMode = ref<SwitchMode>('inherit')
+const globalMemory = ref<boolean | null>(null)
+const memoryEffective = computed(() =>
+  resolveSwitchEffective(
+    memoryMode.value,
+    globalMemory.value,
+    MEMORY_CONTEXT_HARD_DEFAULT,
+  ),
+)
 const memoryErr = ref('')
 const memoryNotice = ref('')
+
+const SWITCH_SOURCE_TEXT: Record<'default' | 'global' | 'project', string> = {
+  project: '来源：本项目覆盖',
+  global: '来源：全局默认',
+  default: '来源：平台内置默认（全局未配置）',
+}
+const globalLabel = (v: boolean | null): string =>
+  v === null ? '未配置（走内置默认）' : v ? '开启' : '关闭'
 
 async function load() {
   loading.value = true
@@ -65,6 +95,12 @@ async function load() {
       typeof (g as { strict?: unknown }).strict === 'boolean'
         ? (g as { strict: boolean }).strict
         : true
+    globalAutoHeal.value = parseGlobalSwitchValue(
+      s.items.find((it) => it.key === AUTO_HEAL_GLOBAL_KEY)?.value,
+    )
+    globalMemory.value = parseGlobalSwitchValue(
+      s.items.find((it) => it.key === MEMORY_CONTEXT_GLOBAL_KEY)?.value,
+    )
     const ps = (p.project.settings ?? {}) as Record<string, unknown>
     const d = ps['dialogue_asr']
     overrideStrict.value =
@@ -79,8 +115,8 @@ async function load() {
         : overrideStrict.value
           ? 'strict'
           : 'off'
-    autoHealMode.value = readAutoHealEnabled(ps) ? 'on' : 'off'
-    memoryMode.value = readMemoryContextEnabled(ps) ? 'on' : 'off'
+    autoHealMode.value = switchModeOf(ps[AUTO_HEAL_SETTING_KEY])
+    memoryMode.value = switchModeOf(ps[MEMORY_CONTEXT_SETTING_KEY])
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -138,35 +174,42 @@ function save() {
   )
 }
 
+/**
+ * 三态保存（自愈与记忆两枚同口径）：开=写 true、关=写 false、跟随全局=写 null。
+ * 服务端对内部键按「未出现=保留旧值、null=删除键」合并，删键即回到跟随全局；
+ * 「关闭」绝不能表达成删键——删键会被两级链读成跟随全局（全局开着时照样生效）。
+ */
 function saveAutoHeal() {
   void persistSettings(
     (settings) => {
-      if (autoHealMode.value === 'on') settings[AUTO_HEAL_SETTING_KEY] = true
-      // 关掉开关是显式动作：服务端对内部键按「未出现=保留旧值」合并，漏传不会再被当成关闭
-      else settings[AUTO_HEAL_SETTING_KEY] = null
+      if (autoHealMode.value === 'inherit')
+        settings[AUTO_HEAL_SETTING_KEY] = null
+      else settings[AUTO_HEAL_SETTING_KEY] = autoHealMode.value === 'on'
     },
     autoHealErr,
     autoHealNotice,
-    autoHealMode.value === 'on'
-      ? '已开启本项目失败自愈'
-      : '已关闭本项目失败自愈',
+    autoHealMode.value === 'inherit'
+      ? '本项目已改为跟随全局默认'
+      : autoHealMode.value === 'on'
+        ? '已开启本项目失败自愈（失败自动重投会产生计费）'
+        : '已关闭本项目失败自愈（全局默认开启时本项目也不自动重投）',
   )
 }
 
-/**
- * 关闭要显式写 false：服务端把「键未出现」与「null」都读成默认开启（合并规则见项目设置服务），
- * 写 null 只会清掉键，界面显示已关而规划照旧注入。
- */
 function saveMemoryContext() {
   void persistSettings(
     (settings) => {
-      settings[MEMORY_CONTEXT_SETTING_KEY] = memoryMode.value === 'on'
+      if (memoryMode.value === 'inherit')
+        settings[MEMORY_CONTEXT_SETTING_KEY] = null
+      else settings[MEMORY_CONTEXT_SETTING_KEY] = memoryMode.value === 'on'
     },
     memoryErr,
     memoryNotice,
-    memoryMode.value === 'on'
-      ? '已开启：新项目方案规划会带上本项目记忆'
-      : '已关闭：本项目规划不再带入项目记忆',
+    memoryMode.value === 'inherit'
+      ? '本项目已改为跟随全局默认'
+      : memoryMode.value === 'on'
+        ? '已开启：新项目方案规划会带上本项目记忆'
+        : '已关闭：本项目规划不再带入项目记忆',
   )
 }
 
@@ -258,16 +301,22 @@ watch(activeTab, (t) => {
       <div class="pc-head">
         <h3>无人值守失败自愈</h3>
         <span class="muted">
-          开关在运行失败时读取，对本项目所有运行生效（含开启前创建、尚未结束的运行）。默认关闭；开启后仅在供应商明确未受理时自动重投一次，人工审阅与确认仍需你操作。
+          开关在运行失败时读取，对本项目所有运行生效（含开启前创建、尚未结束的运行）。开启后仅在供应商明确未受理时自动重投一次，人工审阅与确认仍需你操作。
         </span>
       </div>
 
       <div v-if="loading" class="muted">加载中…</div>
       <template v-else>
         <div class="pc-state">
-          当前状态：<strong>{{
-            autoHealOn ? '已开启' : '未开启（默认）'
+          当前生效：<strong>{{
+            autoHealEffective.enabled ? '已开启' : '未开启'
           }}</strong>
+          <span class="muted">{{
+            SWITCH_SOURCE_TEXT[autoHealEffective.source]
+          }}</span>
+          <span class="muted"
+            >· 全局默认：{{ globalLabel(globalAutoHeal) }}</span
+          >
         </div>
 
         <div class="pc-radios" role="radiogroup" aria-label="失败自愈开关">
@@ -275,10 +324,10 @@ watch(activeTab, (t) => {
             <input
               v-model="autoHealMode"
               type="radio"
-              value="off"
+              value="inherit"
               :disabled="busy"
             />
-            关闭（失败保持现状，等你手动处理）
+            跟随全局默认
           </label>
           <label class="pc-radio">
             <input
@@ -287,7 +336,16 @@ watch(activeTab, (t) => {
               value="on"
               :disabled="busy"
             />
-            开启（明确未受理时自动重投一次）
+            开启（明确未受理时自动重投一次，重投照常计费）
+          </label>
+          <label class="pc-radio">
+            <input
+              v-model="autoHealMode"
+              type="radio"
+              value="off"
+              :disabled="busy"
+            />
+            关闭（失败保持现状，等你手动处理）
           </label>
         </div>
 
@@ -306,7 +364,7 @@ watch(activeTab, (t) => {
         </div>
 
         <div class="pc-note muted">
-          已拿到供应商任务号或受理状态无法判断时不会重投，避免重复计费；同一运行最多自动重投一次。人工续跑不重置次数，续跑后再次失败同样不会自动重投。每次判定与结果可在运行详情的参数面板回读。
+          自动重投是真实调用供应商，会照常扣费；已拿到供应商任务号或受理状态无法判断时不会重投，避免重复计费。同一运行最多自动重投一次；人工续跑不重置次数，续跑后再次失败同样不会自动重投。每次判定与结果可在运行详情的参数面板回读。
         </div>
       </template>
 
@@ -324,12 +382,25 @@ watch(activeTab, (t) => {
       <div v-if="loading" class="muted">加载中…</div>
       <template v-else>
         <div class="pc-state">
-          当前状态：<strong>{{
-            memoryOn ? '已开启（默认）' : '已关闭'
+          当前生效：<strong>{{
+            memoryEffective.enabled ? '已开启' : '已关闭'
           }}</strong>
+          <span class="muted">{{
+            SWITCH_SOURCE_TEXT[memoryEffective.source]
+          }}</span>
+          <span class="muted">· 全局默认：{{ globalLabel(globalMemory) }}</span>
         </div>
 
         <div class="pc-radios" role="radiogroup" aria-label="项目记忆注入开关">
+          <label class="pc-radio">
+            <input
+              v-model="memoryMode"
+              type="radio"
+              value="inherit"
+              :disabled="busy"
+            />
+            跟随全局默认
+          </label>
           <label class="pc-radio">
             <input
               v-model="memoryMode"

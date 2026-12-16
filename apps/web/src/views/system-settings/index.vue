@@ -11,6 +11,7 @@ import BrandPreview from '../../components/brand/BrandPreview.vue'
 import BrandSettings from '../../components/brand/BrandSettings.vue'
 import Icon from '../../components/common/Icon.vue'
 import RoleEditor from '../../components/role/RoleEditor.vue'
+import CreationDefaults from './CreationDefaults.vue'
 import { settingsApi } from '../../lib/api'
 import {
   DEFAULT_NOTIFY_PREFS,
@@ -506,6 +507,8 @@ loadCreation()
           <span v-else-if="asrHint">{{ asrHint }}</span>
         </div>
       </div>
+      <!-- 失败自愈 / 规划记忆注入的全局默认卡（两级链：项目显式值 > 全局 > 内置默认） -->
+      <CreationDefaults />
     </div>
     <!-- 角色 Tab：人设文件引用编辑 -->
     <div v-if="activeTab === 'roles'" class="sys-roles">

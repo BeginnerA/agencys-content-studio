@@ -1,6 +1,10 @@
 /**
  * 项目级失败自愈开关与 run 留痕的读写口径（键名必须与服务端 run-autoheal 保持一致）。
- * 服务端只认布尔真值；这里同样以严格布尔判断，避免字符串误开。
+ *
+ * 服务端读侧是两级链（项目显式值 > 全局默认 > 内置默认，见服务端 switch-defaults 服务）：
+ * 本模块的 `readAutoHealEnabled` 只是**项目内部键的单级两值视图**——显式 true 才开，
+ * 未设置/null（删键）表达的是「跟随全局」，不是关闭。界面三态读写与生效合成用 lib/switch-defaults。
+ * 判定用严格布尔相等，与服务端单级读侧 `=== true` 一一对应；脏值（字符串等）视为未显式设置。
  */
 
 export const AUTO_HEAL_SETTING_KEY = '_auto_heal'

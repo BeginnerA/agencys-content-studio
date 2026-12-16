@@ -13,12 +13,13 @@
  * - 不按类型过滤：记忆类型是开放字段，平台只约定 `summary` / 动作默认类型，模板与用户自定义类型同样承载项目沉淀
  *   （现网 memories 表里就只有自定义类型）。加类型白名单会让注入面直接落空，收口交给下面的行/字节预算与最近排序。
  * - 行数与字节双上限：注入面有自己的预算，否则会把规划里的历史消息预算挤掉。
- * - 开关：`projects.settings._memory_context === false` 关闭；未设置或 true 开启。
+ * - 开关：两级解析（见 switch-defaults 服务）——项目显式值 > 全局默认（settings 键 memory_context）
+ *   > 硬默认（开）。项目内部键 `_memory_context === false` 关闭；未设置时跟随全局，全局也未配置即开启。
  */
 import { desc, eq } from 'drizzle-orm'
 import { db } from '../../db'
 import { memories, projects } from '../../db/schema'
-import { MEMORY_CONTEXT_SETTING_KEY } from '../project-settings'
+import { MEMORY_CONTEXT_GLOBAL_KEY, readGlobalSwitchEnabled, resolveMemoryContextSwitch } from '../switch-defaults'
 
 /** 单次注入最多取几行（按 updatedAt 倒序） */
 export const MEMORY_CONTEXT_MAX_ROWS = 6
@@ -56,13 +57,15 @@ export function renderMemoryContext(rows: MemoryContextRow[]): string | null {
 }
 
 /**
- * 读取本项目最近沉淀并渲染为规划提示词段；关闭、无行、任何读失败一律返回 null（不抛）。
+ * 读取本项目最近沉淀并渲染为规划提示词段；开关关闭（两级解析）、无行、任何读失败一律返回 null（不抛）。
  */
 export async function buildProjectMemoryContext(projectId: number): Promise<string | null> {
   try {
-    const [project] = await db.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId)).limit(1)
-    const parsed = project?.settings ? (JSON.parse(project.settings as string) as unknown) : null
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as Record<string, unknown>)[MEMORY_CONTEXT_SETTING_KEY] === false) return null
+    const [project, globalValue] = await Promise.all([
+      db.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId)).limit(1),
+      readGlobalSwitchEnabled(MEMORY_CONTEXT_GLOBAL_KEY),
+    ])
+    if (!resolveMemoryContextSwitch(project[0]?.settings, globalValue).enabled) return null
     const rows = await db
       .select({ type: memories.type, name: memories.name, content: memories.content, updatedAt: memories.updatedAt })
       .from(memories)
