@@ -4,10 +4,22 @@ import type { ApiErrorBody } from '../types'
 export class ApiError extends Error {
   code: string
   status: number
-  constructor(status: number, code: string, message: string) {
+  /**
+   * 服务端随错误附带的机器可读字段（`{ error: { code, message, ...extra } }` 里除 code/message 之外的部分，
+   * 例如可回读的会话 id、被拦删除的冲突项目清单、异步操作的 operationId）。
+   * 这些字段不拼进文案：界面要按字段决定「能不能一键跳到那条草稿」，靠解析中文句子等于把契约写在文案里。
+   */
+  extra: Record<string, unknown>
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    extra: Record<string, unknown> = {},
+  ) {
     super(message)
     this.code = code
     this.status = status
+    this.extra = extra
   }
 }
 
@@ -58,16 +70,20 @@ async function request<T>(
   if (!res.ok) {
     let code = 'http_' + res.status
     let message = `HTTP ${res.status}`
+    const extra: Record<string, unknown> = {}
     try {
       const data = (await res.json()) as ApiErrorBody
-      if (data?.error?.message) {
-        code = data.error.code
-        message = data.error.message
+      const body = data?.error
+      if (body?.message) {
+        code = body.code
+        message = body.message
+        for (const [key, value] of Object.entries(body))
+          if (key !== 'code' && key !== 'message') extra[key] = value
       }
     } catch {
       // 非 JSON 错误体，保留默认
     }
-    throw new ApiError(res.status, code, message)
+    throw new ApiError(res.status, code, message, extra)
   }
   return (await res.json()) as T
 }

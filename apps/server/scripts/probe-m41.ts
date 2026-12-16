@@ -267,6 +267,33 @@ async function main() {
       const rid = await first.start('把这些图片做成一个视频')
       const okRoute = await first.submit('把这些图片做成一个视频')
       check(rid === 10 && okRoute === true && !first.state.ticket && host.error === '' && !data.has('ec-first-input:10'), 'route 决策（plan/runId 皆空）被 settle 识别为完成：清票据、无「完成状态不明确」误报、不重复规划')
+      // === 422 plan_unsatisfiable 的界面落点：服务端刻意保留草稿并在错误体里给出会话 id，前端必须认领它 ===
+      {
+        const { ApiError } = await import('../../web/src/lib/api/core')
+        const kept = { session: { id: 4242, status: 'draft', plan: null, runId: null, error: '镜头档位下方案不可满足', initialDraft: null }, messages: [], artifacts: { shots: [], documents: [] }, progress: null, result: null } as unknown as Detail
+        let keptCreates = 0, keptReads = 0, committed: Detail | null = null
+        const keptHost = { currentId: 0, attachments: [] as Item[], error: '', notice: '', stylePresetIds: [], characterPresetIds: [] }
+        const blankStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+        const keptApi = {
+          create: async () => { keptCreates++; throw new ApiError(422, 'plan_unsatisfiable', '镜头档位下方案不可满足，请减少镜头数量后重新规划', { sessionId: 4242 }) },
+          detail: async () => { keptReads++; return kept },
+          send: async () => { throw new Error('认领草稿后不该自动续跑') },
+        }
+        const keptInput = createFirstInput(keptHost, { commit: (_id, d) => { committed = d }, polling: () => {}, upload: async () => {} }, keptApi as unknown as typeof api, () => blankStorage)
+        const started = await keptInput.start('口播 90 秒拆十个镜头')
+        const reentered = await keptInput.start('同样文字再点一次')
+        check(started === null && reentered === null && keptHost.currentId === 4242 && keptReads === 1 && (committed as Detail | null)?.session.error === '镜头档位下方案不可满足' && keptHost.error.includes('不可满足'), '422 携带会话 id 时切到那条草稿：回读 draft、原样保留拒绝文案（不吞成通用提示）')
+        check(keptCreates === 1 && keptHost.currentId === 4242, '认领后再点不会另建第二个会话（草稿不被弃成孤儿）')
+        let orphanReads = 0
+        const orphanHost = { currentId: 0, attachments: [] as Item[], error: '', notice: '', stylePresetIds: [], characterPresetIds: [] }
+        const orphanApi = {
+          create: async () => { throw new ApiError(422, 'plan_unsatisfiable', '档位下无解') },
+          detail: async () => { orphanReads++; return kept },
+          send: async () => { throw new Error('不该发送') },
+        }
+        const orphanInput = createFirstInput(orphanHost, { commit: () => {}, polling: () => {}, upload: async () => {} }, orphanApi as unknown as typeof api, () => blankStorage)
+        check(await orphanInput.start('另一段文字') === null && orphanHost.currentId === 0 && orphanReads === 0, '负例：错误体没带会话 id 就不认领，界面不会被切到凭空的会话（仍只显示拒绝原因）')
+      }
     },
   } })
 }

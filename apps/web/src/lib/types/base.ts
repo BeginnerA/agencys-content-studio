@@ -215,5 +215,9 @@ export interface GenTask {
 
 /** 通用错误响应 {error:{code,message}} */
 export interface ApiErrorBody {
-  error: { code: string; message: string }
+  /**
+   * code/message 之外，服务端可按需附带机器可读字段（见服务端 http-error 的 errorExtra 通道），
+   * 例如 422 的可回读会话 id、409 的冲突项目清单。前端按字段取用，不从中文文案里反解。
+   */
+  error: { code: string; message: string } & Record<string, unknown>
 }

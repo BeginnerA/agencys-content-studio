@@ -392,6 +392,19 @@ async function main(): Promise<void> {
       ui = scope.run(() => exportsObj.default!.setup({}, { expose: (): void => {} }))
       for (const fn of mounted) fn()
       await sleep(5)
+      // 标签真源三态直接调用真实模块（不用桩）：无主桶给人读标签、真实项目优先用名称、缺名称才回落编号。
+      const labelMod = fakeRequire('/usage-scope')
+      check(
+        labelMod.projectUsageLabel(-1, true) === labelMod.UNATTRIBUTED_USAGE_LABEL &&
+          labelMod.projectUsageLabel(String(labelMod.RESERVED_USAGE_PROJECT_ID), undefined) === labelMod.UNATTRIBUTED_USAGE_LABEL,
+        `无主桶无论按标记还是按哨兵键判定都走归属标签，不出现负编号（实得 ${labelMod.projectUsageLabel(-1, true)} / ${labelMod.projectUsageLabel('-1')}）`,
+      )
+      check(
+        labelMod.projectUsageLabel('7', false, '赛事口播') === '赛事口播' &&
+          labelMod.projectUsageLabel('7', false) === '项目 #7' &&
+          labelMod.projectUsageLabel('7', false, '   ') === '项目 #7',
+        `真实项目行优先显示项目名，名称缺失或空白才回落编号（实得 ${labelMod.projectUsageLabel('7', false, '赛事口播')} / ${labelMod.projectUsageLabel('7', false)} / ${labelMod.projectUsageLabel('7', false, '   ')}）`,
+      )
       check(
         ui?.loading?.value === false && ui?.alerts?.value?.length === 1 && timers.length === 1,
         `挂载即完成首帧读数并注册低频轮询（告警 ${ui?.alerts?.value?.length} 条 / 定时器 ${timers.length} 个 / 周期 ${timers[0]?.ms}ms）`,

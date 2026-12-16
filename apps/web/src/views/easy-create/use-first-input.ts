@@ -1,5 +1,6 @@
 import { computed, reactive, watch } from 'vue'
 import { creationChatApi, newRequestKey } from '../../lib/api/creation-chat'
+import { ApiError } from '../../lib/api/core'
 import { REF_VALID_ROLES } from '../../lib/types/creation-chat'
 import type { CreationDetail } from '../../lib/types/creation-chat'
 import type { AttachmentItem } from './use-creation-chat'
@@ -399,6 +400,26 @@ export function createFirstInput(
       if (live(token, t)) {
         host.error = message(e)
         state.phase = 'paused'
+        // 方案在当前档位下不可满足时，服务端刻意保留这条 draft 并在 422 里给出会话 id：
+        // 不认领它，用户看到的只是一句拒绝原因，那张带着原因的草稿却从界面上消失了，只能重头输入。
+        const retained =
+          e instanceof ApiError && e.code === 'plan_unsatisfiable'
+            ? e.extra.sessionId
+            : undefined
+        if (positive(retained)) {
+          t.sessionId = retained
+          host.currentId = retained
+          // 票据已从「新建」迁到这条既有草稿，不再占 0 号位记录
+          removeRecord(0)
+          save()
+          try {
+            const draft = await api.detail(retained)
+            if (live(token, t) && host.currentId === retained)
+              hooks.commit(retained, draft)
+          } catch {
+            // 回读失败不覆盖已给出的拒绝原因；会话列表里这条草稿仍在
+          }
+        }
       }
       return null
     }

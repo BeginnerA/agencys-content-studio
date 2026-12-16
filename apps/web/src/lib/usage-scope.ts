@@ -20,14 +20,19 @@ export function isUnattributedUsage(
   )
 }
 
-/** 项目维度的显示名：无主桶走标签，真实项目走编号。 */
+/**
+ * 项目维度的显示名：无主桶走归属标签，真实项目优先用项目名。
+ * 名称由调用方从项目清单带入；取不到（归档、已删、清单未加载）才回落编号，
+ * 回落形状与旧版一致，避免出现第三种「空白行」。
+ */
 export function projectUsageLabel(
   key: string | number,
   unattributed?: boolean,
+  name?: string | null,
 ): string {
-  return isUnattributedUsage(key, unattributed)
-    ? UNATTRIBUTED_USAGE_LABEL
-    : `项目 #${key}`
+  if (isUnattributedUsage(key, unattributed)) return UNATTRIBUTED_USAGE_LABEL
+  const label = name?.trim()
+  return label ? label : `项目 #${key}`
 }
 
 /** 项目维度里的真实项目数（排除无主桶），供「N 个项目」这类计数文案使用。 */

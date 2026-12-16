@@ -4,7 +4,7 @@
  * 三维度分解：按 provider:model / 按项目 / 按 kind
  */
 import { computed, onMounted, ref } from 'vue'
-import { statsApi } from '../../lib/api'
+import { projectApi, statsApi } from '../../lib/api'
 import type { CostBreakdown, CostItem } from '../../lib/types'
 import { fmtCost, fmtQty } from '../../lib/format'
 import {
@@ -18,6 +18,21 @@ const err = ref('')
 const data = ref<CostBreakdown | null>(null)
 const days = ref(30)
 const DAY_OPTIONS = [7, 30, 90] as const
+const projectNames = ref<Record<string, string>>({})
+
+/**
+ * 项目名映射只用于显示增强：读不到就留旧值（首屏可能为空），
+ * 行仍按「项目 #编号」回落，成本表不因清单接口失败而空掉。
+ */
+async function loadNames(): Promise<void> {
+  try {
+    const map: Record<string, string> = {}
+    for (const p of (await projectApi.list()).items) map[String(p.id)] = p.name
+    projectNames.value = map
+  } catch {
+    // 见上：名称缺失不是错误，拒绝文案与编号回落都由标签真源负责
+  }
+}
 
 async function load() {
   loading.value = true
@@ -32,7 +47,10 @@ async function load() {
   }
 }
 
-onMounted(() => void load())
+onMounted(() => {
+  void load()
+  void loadNames()
+})
 
 function setDays(d: number) {
   days.value = d
@@ -45,12 +63,17 @@ function maxCost(items: CostItem[]): number {
 
 /**
  * 项目维度行：无主桶（台账保留槽）显示成「无项目归属」，
- * 不能渲染成「项目 #-1」——库里没有、也不该有编号为负的项目。
+ * 不能渲染成「项目 #-1」——库里没有、也不该有编号为负的项目；
+ * 真实项目行用项目清单里的名称，清单没取到才回落成编号。
  */
 const projectRows = computed<Array<CostItem & { label: string }>>(() =>
   (data.value?.byProject.items ?? []).map((it) => ({
     ...it,
-    label: projectUsageLabel(it.key, it.unattributed),
+    label: projectUsageLabel(
+      it.key,
+      it.unattributed,
+      projectNames.value[String(it.key)],
+    ),
   })),
 )
 const projectCount = computed(() =>

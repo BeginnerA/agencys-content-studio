@@ -552,6 +552,7 @@ async function main(): Promise<void> {
     check(costPanel.includes("from '../../lib/usage-scope'") && budgetLogic.includes("from '../../lib/usage-scope'"), '两个面板都从同一模块取归属标签（不各写一份文案）')
     check(!costPanel.includes('项目 #{{') && !costPanel.includes('byProject.items.length'), '成本面板不再自行拼「项目 #<键>」或把无主桶计入项目数')
     check(budgetLogic.includes('isUnattributedUsage'), '预算面板的项目名解析走同一判定（哨兵键渲染成标签而非负编号）')
+    check(/projectUsageLabel\([\s\S]{0,140}projectNames/.test(costPanel) && /projectApi/.test(costPanel), '成本面板的项目行把项目清单里的名称交给标签真源（名称不在面板里另拼一份，也不固定用编号显示真实项目）')
   }
 
   console.log(`\n合计（耗尽态每枚点拒绝取证 + 档位口径 + 闸位取证 + 放行态每枚点出网取证 + 哨兵键三面同源 + 保留槽只读面显形）：passed=${checker.passed} failed=${checker.failed}`)
