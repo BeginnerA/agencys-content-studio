@@ -38,7 +38,7 @@ export function onRunSettled(cb: SettledListener): void {
   settledListeners.add(cb)
 }
 
-function notifySettled(runId: number): void {
+export function notifyRunSettled(runId: number): void {
   for (const cb of settledListeners) {
     try {
       cb(runId)
@@ -215,7 +215,7 @@ class PipelineEngine {
       this.parseOutput(step.output),
       opts,
       () => this.resumeFromGate(runId),
-      () => notifySettled(runId),
+      () => notifyRunSettled(runId),
     )
   }
 
@@ -265,7 +265,7 @@ class PipelineEngine {
     this.active.delete(runId)
     this.wakeRequested.delete(runId)
     // 取消即终态：直接通知（覆盖 queued 等无活跃执行链的 run；与 runChain finally 的重复通知幂等无害——pump 每轮重算）
-    notifySettled(runId)
+    notifyRunSettled(runId)
   }
 
   /**
@@ -658,7 +658,7 @@ class PipelineEngine {
       .where(eq(pipelineRuns.id, runId))
       .limit(1)
     const status = rows[0]?.status
-    if (status === 'completed' || status === 'failed' || status === 'cancelled') notifySettled(runId)
+    if (status === 'completed' || status === 'failed' || status === 'cancelled') notifyRunSettled(runId)
   }
 
   private parseOutput(output: string | null): StepOutputDoc {

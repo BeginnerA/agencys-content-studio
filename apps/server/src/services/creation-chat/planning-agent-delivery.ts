@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, isNull, or } from 'drizzle-orm'
 import { db } from '../../db'
 import { creationMessages, creationSessions, pipelineRuns, projects, type CreationSession, type PipelineRun } from '../../db/schema'
 import { CreationError } from './contract'
@@ -48,6 +48,89 @@ export async function persistAgentDelivery(input: AgentPlanningDeliveryInput): P
         }),
         createdAt: now,
       })
+    }),
+  )
+}
+
+export interface AgentReentryDeliveryInput {
+  sessionId: number
+  run: PipelineRun
+  delivery: { asset_ids: number[]; summary: string }
+  runSummary: AgentLoopSummary
+}
+
+function payloadRunId(payload: unknown): number | null {
+  if (typeof payload !== 'string' || !payload.trim()) return null
+  try {
+    const parsed = JSON.parse(payload) as { kind?: unknown; runId?: unknown }
+    return parsed && parsed.kind === 'run' && typeof parsed.runId === 'number' ? parsed.runId : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 自愈再入成功的规划轮落账：与首次交付同一形状（session runId 绑定、status、项目转 active、kind:run 消息），
+ * 以既有会话/消息事实判重，重复落地不重复绑定、不重复转项目状态、不重复插消息。
+ */
+export async function persistAgentLoopReentryDelivery(input: AgentReentryDeliveryInput): Promise<void> {
+  await creationWrite(() =>
+    db.transaction(async (tx) => {
+      const now = Date.now()
+      const [session] = await tx
+        .select()
+        .from(creationSessions)
+        .where(eq(creationSessions.id, input.sessionId))
+        .limit(1)
+      if (!session) throw new CreationError('bad_session', '创作会话不存在，制作结果未采纳', 404)
+      if (session.projectId !== input.run.projectId) throw new CreationError('conflict', '会话与运行归属不一致，交付结果未采纳', 409)
+      const [project] = await tx
+        .select()
+        .from(projects)
+        .where(and(eq(projects.id, input.run.projectId), isNull(projects.deletedAt)))
+      if (!project) throw new CreationError('project_deleted', '项目已删除，制作结果未采纳', 409)
+      const messages = await tx
+        .select({ payload: creationMessages.payload })
+        .from(creationMessages)
+        .where(eq(creationMessages.sessionId, input.sessionId))
+      const hasRunMessage = messages.some((row) => payloadRunId(row.payload) === input.run.id)
+      const alreadyBound = session.status === 'started' && session.runId === input.run.id
+      if (alreadyBound && hasRunMessage) return
+      await tx
+        .update(pipelineRuns)
+        .set({ status: 'completed', summary: JSON.stringify(input.runSummary), error: null, completedAt: now, updatedAt: now })
+        .where(eq(pipelineRuns.id, input.run.id))
+      if (!alreadyBound) {
+        const updated = await tx
+          .update(creationSessions)
+          .set({ status: 'started', runId: input.run.id, error: null, preflight: null, updatedAt: now })
+          .where(
+            and(
+              eq(creationSessions.id, input.sessionId),
+              or(isNull(creationSessions.runId), eq(creationSessions.runId, input.run.id)),
+            ),
+          )
+          .returning()
+        if (!updated.length) throw new CreationError('conflict', '会话已绑定其他运行，交付结果未采纳', 409)
+      }
+      if (project.status !== 'active') {
+        await tx.update(projects).set({ status: 'active', updatedAt: now }).where(eq(projects.id, project.id))
+      }
+      if (!hasRunMessage) {
+        const fallback = `已完成制作并交付产物：${input.delivery.asset_ids.map((id) => `#${id}`).join('、')}。`
+        await tx.insert(creationMessages).values({
+          sessionId: input.sessionId,
+          role: 'assistant',
+          content: input.delivery.summary.trim() || fallback,
+          payload: JSON.stringify({
+            kind: 'run',
+            runId: input.run.id,
+            delivery: { asset_ids: input.delivery.asset_ids, summary: input.delivery.summary },
+            termination: 'delivered',
+          }),
+          createdAt: now,
+        })
+      }
     }),
   )
 }

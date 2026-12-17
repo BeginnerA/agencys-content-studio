@@ -15,6 +15,7 @@ import { assertBudgetAllows, BudgetBlockedError } from '../budget'
 import { CreationError } from './contract'
 import { AGENT_LOOP_KIND, AGENT_TOOL_SCHEMAS, agentLoopSpec, executeAgentTool, type AgentToolResult } from './agent-tools'
 import { chatWithTools, type ToolChannelEndpoint, type ToolChannelOptions, type ToolChannelResponse, type ToolChannelToolCall } from './agent-tool-channel'
+import { notifyRunSettled } from '../../pipeline/engine'
 
 /**
  * 默认步数上限按行为反推，不是抬数：给定一份合法方案，模型要从 取料→生文→预检→配音→生图→合成→交付
@@ -25,6 +26,12 @@ import { chatWithTools, type ToolChannelEndpoint, type ToolChannelOptions, type 
  */
 export const AGENT_LOOP_DEFAULT_MAX_STEPS = 20
 const MAX_STEPS_LIMIT = 50
+
+/** 步数上限归一化：缺省沿用默认值，显式值钳制到 1..上限 的整数。 */
+export function normalizeAgentLoopMaxSteps(maxSteps: number | undefined): number {
+  if (maxSteps === undefined) return AGENT_LOOP_DEFAULT_MAX_STEPS
+  return Math.min(MAX_STEPS_LIMIT, Math.max(1, Math.floor(Number(maxSteps)) || 1))
+}
 
 export type AgentLoopTermination = 'delivered' | 'max_steps' | 'budget_blocked' | 'model_error'
 
@@ -338,21 +345,67 @@ export async function createAgentLoopRunRow(input: {
   return inserted!
 }
 
-export async function createAgentLoopRun(opts: { projectId: number; goal: string; callerId?: string; maxSteps?: number }): Promise<{ run: PipelineRun; summary: AgentLoopSummary }> {
-  const projectId = Number(opts.projectId)
-  if (!Number.isInteger(projectId) || projectId <= 0) throw new CreationError('bad_project', '项目编号非法', 400)
-  const goal = typeof opts.goal === 'string' ? opts.goal.trim() : ''
-  if (!goal) throw new CreationError('bad_goal', '目标描述不能为空', 400)
-  const projectRows = await db.select({ id: projects.id, deletedAt: projects.deletedAt }).from(projects).where(eq(projects.id, projectId)).limit(1)
-  const project = projectRows[0]
-  if (!project || project.deletedAt !== null) throw new CreationError('bad_project', '项目不存在或已删除', 404)
-  const maxSteps = opts.maxSteps === undefined ? AGENT_LOOP_DEFAULT_MAX_STEPS : Math.min(MAX_STEPS_LIMIT, Math.max(1, Math.floor(Number(opts.maxSteps)) || 1))
-  const run = await createAgentLoopRunRow({
-    projectId,
-    goal,
-    ...(opts.callerId ? { callerId: opts.callerId } : {}),
-    ...(opts.maxSteps !== undefined ? { maxSteps } : {}),
-  })
+export interface AgentLoopFailureContext {
+  termination: AgentLoopTermination
+  error: string | null
+  steps: number
+  maxSteps: number
+}
+
+export interface AgentLoopAssemblyOptions {
+  projectId: number
+  goal: string
+  maxSteps: number
+  callerId?: string
+  inputMaxSteps?: number
+  inputExtra?: Record<string, unknown>
+  existingRun?: PipelineRun
+  previousFailure?: AgentLoopFailureContext
+  notifyOnSettle?: boolean
+}
+
+export interface AgentLoopAssemblyResult {
+  run: PipelineRun
+  summary: AgentLoopSummary
+}
+
+function previousFailureMessage(context: AgentLoopFailureContext): string {
+  const errorText = (context.error ?? '').trim() || '无'
+  return [
+    '上一轮自主循环未完成，失败事实如下：',
+    `终态：${context.termination}`,
+    `错误原文：${errorText}`,
+    `已执行步数：${context.steps}/${context.maxSteps} 步`,
+    '这是同一次任务的自动重试：请据此改道（避免重复同一调用，调整参数或更换工具），继续完成目标。',
+  ].join('\n')
+}
+
+/**
+ * 自主循环唯一装配点：端点解析、预算单点、工具执行器、消息初值与 run 行懒建/复用都在这里收口。
+ * 新建入口与自愈再入均经此构造；再入复用既有 run 行与同一 runId，记账与交付归属保持同一条链。
+ */
+export async function executeAgentLoopAssembly(opts: AgentLoopAssemblyOptions): Promise<AgentLoopAssemblyResult> {
+  const { projectId, goal, maxSteps } = opts
+  const notify = opts.notifyOnSettle !== false
+  let run: PipelineRun
+  if (opts.existingRun) {
+    const now = Date.now()
+    const [reset] = await db
+      .update(pipelineRuns)
+      .set({ status: 'running', error: null, completedAt: null, currentStepKey: null, updatedAt: now })
+      .where(eq(pipelineRuns.id, opts.existingRun.id))
+      .returning()
+    if (!reset) throw new Error('自主循环运行不存在，无法再入')
+    run = reset
+  } else {
+    run = await createAgentLoopRunRow({
+      projectId,
+      goal,
+      ...(opts.callerId ? { callerId: opts.callerId } : {}),
+      ...(opts.inputMaxSteps !== undefined ? { maxSteps: opts.inputMaxSteps } : {}),
+      ...(opts.inputExtra ? { inputExtra: opts.inputExtra } : {}),
+    })
+  }
   let endpoint: Awaited<ReturnType<typeof resolveLlmEndpoint>>
   try {
     endpoint = await resolveLlmEndpoint()
@@ -376,12 +429,14 @@ export async function createAgentLoopRun(opts: { projectId: number; goal: string
       .set({ status: 'failed', summary: JSON.stringify(summary), error: message, completedAt: finish, updatedAt: finish })
       .where(eq(pipelineRuns.id, run.id))
       .returning()
+    if (notify) notifyRunSettled(run.id)
     return { run: updated ?? run, summary }
   }
   const messages: Record<string, unknown>[] = [
     { role: 'system', content: systemPrompt(projectId) },
     { role: 'user', content: goal },
   ]
+  if (opts.previousFailure) messages.push({ role: 'user', content: previousFailureMessage(opts.previousFailure) })
   const core = await runAgentToolLoop({
     projectId,
     messages,
@@ -432,5 +487,24 @@ export async function createAgentLoopRun(opts: { projectId: number; goal: string
     })
     .where(eq(pipelineRuns.id, run.id))
     .returning()
+  if (notify) notifyRunSettled(run.id)
   return { run: updated ?? run, summary }
+}
+
+export async function createAgentLoopRun(opts: { projectId: number; goal: string; callerId?: string; maxSteps?: number }): Promise<{ run: PipelineRun; summary: AgentLoopSummary }> {
+  const projectId = Number(opts.projectId)
+  if (!Number.isInteger(projectId) || projectId <= 0) throw new CreationError('bad_project', '项目编号非法', 400)
+  const goal = typeof opts.goal === 'string' ? opts.goal.trim() : ''
+  if (!goal) throw new CreationError('bad_goal', '目标描述不能为空', 400)
+  const projectRows = await db.select({ id: projects.id, deletedAt: projects.deletedAt }).from(projects).where(eq(projects.id, projectId)).limit(1)
+  const project = projectRows[0]
+  if (!project || project.deletedAt !== null) throw new CreationError('bad_project', '项目不存在或已删除', 404)
+  const maxSteps = normalizeAgentLoopMaxSteps(opts.maxSteps)
+  return executeAgentLoopAssembly({
+    projectId,
+    goal,
+    maxSteps,
+    ...(opts.callerId ? { callerId: opts.callerId } : {}),
+    ...(opts.maxSteps !== undefined ? { inputMaxSteps: maxSteps } : {}),
+  })
 }

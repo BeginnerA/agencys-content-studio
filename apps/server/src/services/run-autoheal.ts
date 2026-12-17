@@ -31,6 +31,8 @@ import {
 } from './run-resume'
 import { createLogger } from '../logger'
 import { emitStudioEvent } from './events'
+import { notifyRunSettled } from '../pipeline/engine'
+import { revertAgentLoopReentry, runAgentLoopAutoReentry } from './creation-chat/agent-loop-autoheal'
 
 const log = createLogger('run-autoheal')
 
@@ -120,6 +122,43 @@ export interface AutoHealFacts {
   tasks: GenTask[]
 }
 
+/** 自主循环按终态分派：仅供应商明确拒绝的模型错误允许重试，其余终态留可见中文跳过原因。 */
+function classifyAgentLoopRun(run: PipelineRun): AutoHealVerdict | null {
+  if (run.templateKey !== AGENT_LOOP_KIND) return null
+  const summary = parseJsonObject(run.summary)
+  const termination = typeof summary['termination'] === 'string' ? summary['termination'] : ''
+  const summaryError = typeof summary['error'] === 'string' ? summary['error'] : ''
+  const error = (run.error ?? summaryError).trim()
+  const steps = Number(summary['steps'])
+  const maxSteps = Number(summary['max_steps'])
+  if (termination === 'delivered') {
+    return { decision: 'skip', reason: 'delivered', detail: '本轮已成功交付，属正常完成，不进入自愈重试' }
+  }
+  if (termination === 'max_steps') {
+    const progress = Number.isFinite(steps) ? `已执行 ${steps}${Number.isFinite(maxSteps) && maxSteps > 0 ? `/${maxSteps}` : ''} 步` : '步数已耗尽'
+    return { decision: 'skip', reason: 'max_steps', detail: `命中步数上限（${progress}），交由用户决定，不自动重试` }
+  }
+  if (termination === 'budget_blocked') {
+    const rawBlock = summary['budget_block']
+    const block = rawBlock && typeof rawBlock === 'object' && !Array.isArray(rawBlock) ? (rawBlock as Record<string, unknown>) : {}
+    const blockMessage = typeof block['message'] === 'string' ? block['message'].trim() : ''
+    return {
+      decision: 'skip',
+      reason: 'budget_blocked',
+      detail: blockMessage ? `命中预算闸（${truncate(blockMessage)}），交由用户决定，不自动重试` : '命中预算闸，交由用户决定，不自动重试',
+    }
+  }
+  if (termination === 'model_error') {
+    if (/HTTP\s*\d{3}/.test(error)) return { decision: 'retry', reason: 'provider_rejected', detail: truncate(error) }
+    return {
+      decision: 'skip',
+      reason: 'model_error',
+      detail: error ? `模型错误（非供应商明确拒绝）：${truncate(error)}；交由用户决定，不自动重试` : '模型错误且缺少可判定详情，交由用户决定，不自动重试',
+    }
+  }
+  return null
+}
+
 /** 纯判定：先排除不该动的形态，再确认失败来自供应商明确拒绝。 */
 export function classifyAutoHeal(facts: AutoHealFacts): AutoHealVerdict {
   const { run, input, tasks } = facts
@@ -152,6 +191,8 @@ export function classifyAutoHeal(facts: AutoHealFacts): AutoHealVerdict {
     }
   }
   const error = (run.error ?? '').trim()
+  const agentLoopVerdict = classifyAgentLoopRun(run)
+  if (agentLoopVerdict) return agentLoopVerdict
   if (!/HTTP\s*\d{3}/.test(error)) {
     return {
       decision: 'skip',
@@ -220,6 +261,7 @@ export interface AutoHealEasyHandoff {
 
 export interface AutoHealDeps {
   retryEasy?: (sessionId: number, anchors: AutoHealEasyHandoff['anchors']) => Promise<unknown>
+  reentryAgentLoop?: (run: PipelineRun) => Promise<unknown>
 }
 
 /** 默认转接：走创作会话恢复的既有全守卫链（端点漂移、未估价、核验名单等护栏一律生效）。 */
@@ -258,8 +300,6 @@ export async function handleAutoHealSettled(runId: number, deps: AutoHealDeps = 
       db.transaction(async (tx) => {
         const [run] = await tx.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)).limit(1)
         if (!run) return null
-        // 自主 Agent 循环自处理失败与重试决策，固定规则表不接管其资金类或不可逆动作
-        if (run.templateKey === AGENT_LOOP_KIND) return null
         const [project] = await tx
           .select({ settings: projects.settings })
           .from(projects)
@@ -287,6 +327,22 @@ export async function handleAutoHealSettled(runId: number, deps: AutoHealDeps = 
               }),
             )
             note(run, 'result', 'retry_succeeded')
+          } else if (run.templateKey === AGENT_LOOP_KIND && !(last?.decision === 'skip' && last.failedAt === failedAt && last.reason === 'delivered')) {
+            await writeInput(
+              tx,
+              run.id,
+              withAutoHealEntry(input, {
+                at: Date.now(),
+                actor: 'auto_heal',
+                decision: 'skip',
+                reason: 'delivered',
+                detail: '本轮已成功交付，属正常完成，不进入自愈重试',
+                attempt: 0,
+                failedAt,
+                previousError: run.error,
+              }),
+            )
+            note(run, 'skip', 'delivered')
           }
           return null
         }
@@ -357,6 +413,37 @@ export async function handleAutoHealSettled(runId: number, deps: AutoHealDeps = 
           )
           note(run, 'skip', budgetHit.code)
           return null
+        }
+
+        if (run.templateKey === AGENT_LOOP_KIND) {
+          // 自主循环：不重放模板步骤，改用同一 run 就地再入循环；先登记 dispatch 再翻 running。
+          const now = Date.now()
+          const nextInput = withAutoHealEntry(input, {
+            at: now,
+            actor: 'auto_heal',
+            decision: 'dispatch',
+            reason: verdict.reason,
+            detail: verdict.detail,
+            attempt: 1,
+            failedAt,
+            previousError: run.error,
+          })
+          const [updated] = await tx
+            .update(pipelineRuns)
+            .set({
+              status: 'running',
+              error: null,
+              completedAt: null,
+              currentStepKey: null,
+              input: JSON.stringify(nextInput),
+              updatedAt: now,
+            })
+            .where(and(eq(pipelineRuns.id, run.id), eq(pipelineRuns.status, 'failed')))
+            .returning()
+          if (!updated) return null
+          note(run, 'dispatch', verdict.reason)
+          pending.dispatch = { runId: run.id, projectId: run.projectId, reason: verdict.reason }
+          return updated
         }
 
         if (run.chainKind === 'easy') {
@@ -466,11 +553,28 @@ export async function handleAutoHealSettled(runId: number, deps: AutoHealDeps = 
   const dispatch = pending.dispatch
   if (claimed) {
     const marked = [...parseAutoHealLog(parseJsonObject(claimed.input))].reverse().find((entry) => entry.decision === 'dispatch')
-    log.info(`run ${runId} 自动重投（供应商明确未受理）`)
-    await startResumedRunInPlace(claimed)
-    if (marked?.failedAt !== undefined) await markRetryDispatched(claimed.id, marked.failedAt)
-    if (dispatch)
-      emitAutoHealUpdated(dispatch.runId, dispatch.projectId, 'retry', dispatch.reason)
+    const isAgentLoop = claimed.templateKey === AGENT_LOOP_KIND
+    try {
+      if (isAgentLoop) {
+        const reentry = deps.reentryAgentLoop ?? runAgentLoopAutoReentry
+        log.info(`run ${runId} 自主循环同 run 再入（供应商明确未受理）`)
+        await reentry(claimed)
+      } else {
+        log.info(`run ${runId} 自动重投（供应商明确未受理）`)
+        await startResumedRunInPlace(claimed)
+      }
+      if (marked?.failedAt !== undefined) await markRetryDispatched(claimed.id, marked.failedAt)
+      if (dispatch)
+        emitAutoHealUpdated(dispatch.runId, dispatch.projectId, 'retry', dispatch.reason)
+      if (isAgentLoop) notifyRunSettled(claimed.id)
+    } catch (err) {
+      if (!isAgentLoop) throw err
+      await revertAgentLoopReentry(claimed, err)
+      log.warn(
+        `run ${runId} 自主循环再入失败（run ${runId}，不再重投）：${err instanceof Error ? err.message : String(err)}`,
+        {},
+      )
+    }
   }
   if (pendingHandoff) {
     const retryEasy = deps.retryEasy ?? defaultRetryEasy
@@ -521,7 +625,8 @@ export async function reconcileAutoHealDispatches(): Promise<number> {
     const entries = parseAutoHealLog(input)
     const last = entries[entries.length - 1]
     const failedAt = run.completedAt ?? run.updatedAt
-    if (last?.decision !== 'dispatch' || last.failedAt !== failedAt) continue
+    const isAgentLoopDispatch = run.templateKey === AGENT_LOOP_KIND
+    if (last?.decision !== 'dispatch' || (!isAgentLoopDispatch && last.failedAt !== failedAt)) continue
     await writeInput(db, run.id, {
       ...input,
       [AUTO_HEAL_LOG_KEY]: [
