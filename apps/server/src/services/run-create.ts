@@ -15,6 +15,7 @@ import { validateRunInput } from '../pipeline/refs'
 import type { Template, TemplateInputDef } from '../pipeline/types'
 import { isValidDateInput } from '../pipeline/types'
 import { isCreationTemplate } from './creation-chat/recipe'
+import { isRetiredEasyTemplate } from './creation-chat/retired-easy-templates'
 import { RunParamsError, normalizeRunParamsOrThrow, type RunParams } from './run-params'
 import { CALLER_KEY, readCallerId } from './run-delete'
 import { assertLaunchVoice, applyGateVoiceInjection, templateHasTts } from './voice-effective'
@@ -116,14 +117,12 @@ export async function createRunRow(p: CreateRunParams, executor: Executor = db):
   // 声线闸（公共咽喉）：所有经此建新 run 的入口（编排启动/推进、对话式执行链、审片毕业、
   // 模板速查试产…）统一禁止含配音模板静默落到平台默认声线；判定与直启/批量入口预闸同源。
   // 入口预闸已注入或已携确认凭证的输入，在此命中显式档幂等放行（不重复注入、不改变已验收语义）。
-  // 三类路径豁免（判定语义无法安全套用的现状保持，不做半拦）：
-  // - 轻松创作批准链：方案契约禁止 run input 携带 _params（批准包快照即唯一真源），
-  //   其声线在方案预检时由配音实例核定并冻结进方案，启动闸在此注入会违反快照一致性；
+  // 两类路径豁免（判定语义无法安全套用的现状保持，不做半拦）：
   // - 启用跨集连续性的 run：输入须与承接包批准时冻结的目标逐字节比对，此处追加注入
   //   会被判「正文漂移」而误拒整次启动；
   // - 续跑派生 run：存量运行的声线在首轮启动已被把关，新闸不得回溯拦停续跑。
-  const chainKind = p.chainKind ?? (isCreationTemplate(p.templateKey) ? 'easy' : 'route')
-  if (chainKind !== 'easy' && !enabled && !p.resumedFromRunId && templateHasTts(template)) {
+  const chainKind = p.chainKind ?? 'route'
+  if (!enabled && !p.resumedFromRunId && templateHasTts(template)) {
     const verdict = await assertLaunchVoice(p.projectId, template, norm)
     if (verdict.injectVoice) applyGateVoiceInjection(norm, verdict.injectVoice)
     if (verdict.error) throw new InvalidRunInputError('voice_required', verdict.error)
