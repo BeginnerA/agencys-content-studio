@@ -7,6 +7,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import DatePicker from '../../components/common/DatePicker.vue'
 import ProvenanceBadge from '../../components/common/ProvenanceBadge.vue'
 import { projectApi, scheduleApi } from '../../lib/api'
 import type { Cadence, Project, Schedule } from '../../lib/types'
@@ -24,7 +25,7 @@ type Kind = 'daily' | 'interval' | 'weekly'
 const kind = ref<Kind>('daily')
 const intervalDays = ref(2)
 const weekdays = ref<number[]>([1, 3, 5])
-// 起始时间：本地 datetime-local 字符串
+// 起始时间：YYYY-MM-DDTHH:mm（DatePicker withTime 产出）
 const startStr = ref('')
 const count = ref(7)
 const namePrefix = ref('')
@@ -199,7 +200,11 @@ function toggleWeekday(v: number) {
       </label>
       <label>
         起始时间
-        <input v-model="startStr" type="datetime-local" />
+        <DatePicker
+          v-model="startStr"
+          :with-time="true"
+          placeholder="选择日期和时间"
+        />
       </label>
       <label>
         数量
@@ -309,6 +314,15 @@ function toggleWeekday(v: number) {
   padding: 5px 8px;
   color: var(--text);
   font-size: 12px;
+}
+/* 日期选择器触发器与同排紧凑输入框对齐尺寸 */
+.cp-grid :deep(.dp-trigger) {
+  padding: 6px 8px;
+  font-size: 12px;
+}
+/* 三列宽栏下限制日历面板宽度，避免网格被拉散 */
+.cp-grid :deep(.dp-panel) {
+  width: min(100%, 280px);
 }
 .cp-weekdays {
   display: flex;
