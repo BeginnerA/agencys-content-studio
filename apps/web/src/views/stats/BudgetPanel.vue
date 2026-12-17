@@ -538,9 +538,6 @@ const {
 }
 
 /* ── 编辑表单 ── */
-.budget-edit {
-  max-width: 720px;
-}
 .edit-section {
   margin-bottom: 18px;
 }
@@ -561,13 +558,12 @@ const {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  flex: 1;
-  min-width: 200px;
+  /* 定宽而非拉伸：卡片同宽后，金额输入框跟着铺满整行会宽到失去「填一个数」的形状。
+     max-width 是必需的：告警阈值那一项直接挂在 .edit-section（块容器）下，不是 flex 子项，flex-basis 对它无效 */
+  flex: 0 0 260px;
+  max-width: 260px;
   font-size: 12px;
   color: var(--text-3);
-}
-.edit-section > .edit-field {
-  max-width: 320px;
 }
 .budget-edit input {
   background: var(--code-bg);
