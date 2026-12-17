@@ -230,7 +230,7 @@ assetsRoutes.delete('/assets/:id', h(async (c) => {
   const a = await findAsset(idParam(c))
   if (!a) return notFound(c, `资产 ${c.req.param('id')}`)
   if (isContinuityPurpose(a.purpose)) {
-    throw new HttpError(409, 'reserved_purpose', '该资产为 M70 保留素材，普通素材面不可删除（请走项目级清理）')
+    throw new HttpError(409, 'reserved_purpose', '该资产是连续性台账保留素材，普通素材面不可删除（请走项目级清理或连续性台账管理）')
   }
   await db.update(assets).set({ deletedAt: Date.now(), updatedAt: Date.now() }).where(eq(assets.id, a.id))
   return c.json({ ok: true })

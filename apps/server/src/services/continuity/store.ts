@@ -13,6 +13,7 @@ import { resolveUnit } from './scope'
 const purposes = { entry: 'continuity_entry', context: 'continuity_context', consumption: 'continuity_use' } as const
 const schemas = { entry: EntryDocSchema, context: ContextDocSchema, consumption: UseDocSchema }
 const pending = new WeakMap<Executor, Set<string>>()
+const afterCommit = new WeakMap<Executor, Array<() => Promise<void> | void>>()
 
 /** 由本函数持有事务边界，让回滚（包括提交失败）只回收它自己登记的文件。
  * 发布文档指针的调用方应改用本函数，而不是裸 db.transaction。
@@ -25,11 +26,18 @@ const isBusy = (e: unknown): boolean => e instanceof Error
 export async function documentTransaction<T>(fn: (ex: Executor) => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     const files = new Set<string>()
+    const commits: Array<() => Promise<void> | void> = []
     try {
-      return await db.transaction(async tx => {
+      const result = await db.transaction(async tx => {
         pending.set(tx, files)
-        try { return await fn(tx) } finally { pending.delete(tx) }
+        afterCommit.set(tx, commits)
+        try { return await fn(tx) } finally { pending.delete(tx); afterCommit.delete(tx) }
       })
+      // 只在提交成功后清理被替换的旧工作副本；清理失败不回滚已提交的文档指针。
+      for (const commit of commits) {
+        try { await commit() } catch { /* 旧工作副本清理失败不影响已提交结果 */ }
+      }
+      return result
     } catch (e) {
       for (const file of files) {
         try { unlinkSync(absPathOf(file)) } catch { /* 未发布的孤儿文件永远无效；不要碰任何更旧的文件。 */ }
@@ -74,6 +82,21 @@ export async function writeDocument(ex: Executor, unit: Unit, rowType: keyof typ
       .where(and(eq(assets.id, old.id), eq(assets.relPath, old.relPath!), isNull(assets.deletedAt))).returning()
     if (updated.length !== 1) throw new ContinuityError('continuity_conflict', 409)
     asset = updated[0]!
+    // 旧工作副本只服务这一行资产；提交后确认没有其他资产行（含回收站）仍指向它才删除。
+    const previousRelPath = old.relPath
+    const commits = afterCommit.get(ex)
+    if (previousRelPath && commits) {
+      const [otherOwner] = await ex.select({ id: assets.id }).from(assets).where(eq(assets.relPath, previousRelPath)).limit(1)
+      if (!otherOwner) {
+        commits.push(async () => {
+          const [stillOwned] = await db.select({ id: assets.id }).from(assets).where(eq(assets.relPath, previousRelPath)).limit(1)
+          if (stillOwned) return
+          try { unlinkSync(absPathOf(previousRelPath)) } catch (e) {
+            if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+          }
+        })
+      }
+    }
   } else {
     // writeTextAsset 在内部自选时间戳前缀。要在它落库之前先把路径登记进文件账本，
     // 插入失败也不例外。UUID 保证这不会是其他写入者的文件。

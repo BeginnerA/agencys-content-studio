@@ -279,6 +279,18 @@ export async function readTextAsset(assetId: number): Promise<string> {
   return readFileSync(absPathOf(a.relPath), 'utf8')
 }
 
+/** 就地改写一条文本资产的正文（覆盖同一路径），并同步哈希与体积：给「一个槽位只留最新一份」的工作稿用，
+ *  归属、名称、用途等身份列不动，读侧仍按同一资产编号取到当前内容。 */
+export async function rewriteTextAsset(assetId: number, content: string): Promise<void> {
+  const row = await db.select().from(assets).where(eq(assets.id, assetId)).limit(1)
+  const a = row[0]
+  if (!a) throw new Error(`asset ${assetId} 不存在`)
+  if (!a.relPath) throw new Error(`asset ${assetId} 无本地文件`)
+  const data = new TextEncoder().encode(content)
+  writeFileSync(absPathOf(a.relPath), data)
+  await db.update(assets).set({ sha256: sha256Hex(data), fileSize: data.byteLength, updatedAt: Date.now() }).where(eq(assets.id, assetId))
+}
+
 export function mimeOfExt(ext: string): string {
   const map: Record<string, string> = {
     '.png': 'image/png',

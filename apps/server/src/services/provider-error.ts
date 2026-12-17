@@ -33,6 +33,15 @@ function billingFailure(status: string | undefined, detail: string): string {
 }
 
 /**
+ * 「哪类请求 + 状态码 + 响应体」的可读失败文案出口：调用方只给意图标签与现场文本，
+ * 状态码写法、细节脱敏与截断都收敛在这条单点，消费方不再各自拼一套 HTTP 文案。
+ */
+export function httpFailure(label: string, status: number, detailRaw: string): string {
+  const detail = providerErrorDetail(detailRaw)
+  return `${label}（HTTP ${status}）${detail ? `：${detail}` : ''}`
+}
+
+/**
  * 供应商错误细节脱敏：保留 code/message 便于判断（如音色不兼容、参数非法），
  * 但剥离 URL 查询串、Bearer 令牌与 key/token 赋值，避免凭证经失败文案落库或回显。
  */

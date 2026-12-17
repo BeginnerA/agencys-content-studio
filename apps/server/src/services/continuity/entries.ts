@@ -194,7 +194,8 @@ export async function confirmEntry(projectId: number, id: number, request: Confi
 /**
  * 删除草稿登记：仅 draft 态允许删除（confirmed / superseded 受生命周期保护，不可直接删除）。
  * 前置条件：无子记录以 parentId 引用本条（复核草稿须先删），项目可写。
- * 删除后关联文档资产一并软删，避免悬空文件。
+ * 关联文档资产仍被其他登记行引用时只解除本行引用、不软删；无其他登记行引用才软删，
+ * 并同步写入 updatedAt 与 deletedAt。
  */
 export async function deleteDraftEntry(projectId: number, id: number): Promise<void> {
   return documentTransaction(async ex => {
@@ -207,10 +208,15 @@ export async function deleteDraftEntry(projectId: number, id: number): Promise<v
     if (child) throw new ContinuityError('continuity_entry_referenced', 409)
     // 删除登记行
     await ex.delete(records).where(and(eq(records.id, id), eq(records.projectId, projectId), eq(records.rowType, 'entry')))
-    // 关联文档资产软删（documentAssetId 存在时标记 deletedAt）
+    // 文档资产仍被其他登记行（含同 rowType / unitId 的草稿共享形态）引用时不软删
     if (row.documentAssetId != null) {
-      await ex.update(assets).set({ deletedAt: continuityIO().now() })
-        .where(and(eq(assets.id, row.documentAssetId), eq(assets.projectId, projectId)))
+      const [stillReferenced] = await ex.select({ id: records.id }).from(records)
+        .where(eq(records.documentAssetId, row.documentAssetId)).limit(1)
+      if (!stillReferenced) {
+        const now = continuityIO().now()
+        await ex.update(assets).set({ deletedAt: now, updatedAt: now })
+          .where(and(eq(assets.id, row.documentAssetId), eq(assets.projectId, projectId)))
+      }
     }
   })
 }

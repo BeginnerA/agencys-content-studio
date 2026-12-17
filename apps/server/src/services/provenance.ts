@@ -258,7 +258,7 @@ export async function restoreAssetTextVersion(assetId: number, versionId: number
   if (!a) throw new ProvenanceError('not_found', `资产 ${assetId} 不存在`)
   if (a.kind !== 'text' || !a.relPath) throw new ProvenanceError('bad_kind', '仅文本资产可还原版本')
   // 保留素材（continuity_*）正文只由专用服务内部写，普通版本还原面拒绝
-  if (isContinuityPurpose(a.purpose)) throw new ProvenanceError('reserved_purpose', '该资产为 M70 保留素材，禁止普通版本还原')
+  if (isContinuityPurpose(a.purpose)) throw new ProvenanceError('reserved_purpose', '该资产是连续性台账保留素材，正文由连续性专用服务写入，禁止普通版本还原')
   const content = await readVersionContent(versionId)
   if (content.kind !== 'text') throw new ProvenanceError('bad_version', '目标版本非文本内容版本')
   const data = new TextEncoder().encode(content.text)

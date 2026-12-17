@@ -270,7 +270,7 @@ export async function purgeAsset(assetId: number): Promise<{ files: number; free
   const a = rows[0]
   if (!a) throw new CleanupError('not_found', `资产 ${assetId} 不存在`)
   if (isContinuityPurpose(a.purpose)) {
-    throw new CleanupError('reserved_purpose', '该资产为 M70 保留素材（审阅历史），拒绝彻底删除')
+    throw new CleanupError('reserved_purpose', '该资产是连续性台账保留素材（审阅历史），拒绝彻底删除（请在连续性台账中管理）')
   }
   if ((await subtitleReferenceIds(a.projectId)).has(a.id)) {
     throw new CleanupError('referenced', '该字幕仍被修订指针或历史成片快照引用，拒绝彻底删除（避免重合成/追溯悬空）')

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import type { Checker } from '../../probe-lib'
 import type { EntryDoc, EntryView, ExtractRequest, Item, SourcePick } from '../../../src/services/continuity/contract'
 import { initDatabase } from './bootstrap'
@@ -101,7 +101,10 @@ export async function runEntries(checker: Checker) {
       const saved = await patchEntry(f.projectId, v.id, { expectedRevision: v.revision, doc })
       assert.equal(saved.document!.assetId, old.id); assert.notEqual(saved.document!.versionId, v.document!.versionId)
       const work = await arow(old.id); assert.notEqual(work.relPath, old.relPath)
-      assert.equal(readFileSync(absPathOf(old.relPath!), 'utf8'), beforeText)
+      assert.equal(existsSync(absPathOf(old.relPath!)), false)
+      const currentText = readFileSync(absPathOf(work.relPath!), 'utf8')
+      assert.equal(currentText, await readContinuityVersion(db, f.projectId, saved.document!))
+      assert.deepEqual(JSON.parse(currentText).warnings, ['人工提示'])
       assert.equal(await readContinuityVersion(db, f.projectId, v.document!), beforeText)
       assert.equal(work.runId, null); assert.equal(work.stepId, null)
       const before = files(f.projectId), dbBefore = await row(v.id), versions = (await db.select().from(contentVersions)).length
@@ -110,6 +113,22 @@ export async function runEntries(checker: Checker) {
       assert.deepEqual(await row(v.id), dbBefore); assert.deepEqual(await arow(old.id), work); assert.deepEqual(files(f.projectId), before)
       assert.equal((await db.select().from(contentVersions)).length, versions)
       assert.equal(await readContinuityVersion(db, f.projectId, saved.document!), readFileSync(absPathOf(work.relPath!), 'utf8'))
+    })
+  })
+  await t('save keeps previous work file while another asset row still points to it', async () => {
+    const f = await seedStory(), fake = fakeIO(empty)
+    await withContinuityIO(fake.io, async () => {
+      const v = await draft(f), doc = docOf(v), old = await arow(v.document!.assetId), beforeText = readFileSync(absPathOf(old.relPath!), 'utf8')
+      const { id: _sharedId, ...sharedFields } = old
+      const [shared] = await db.insert(assets).values({ ...sharedFields, name: 'shared-old-copy' }).returning()
+      assert.ok(shared)
+      doc.warnings = ['共享旧工作副本']
+      const saved = await patchEntry(f.projectId, v.id, { expectedRevision: v.revision, doc })
+      const work = await arow(old.id)
+      assert.equal(saved.document!.assetId, old.id); assert.notEqual(work.relPath, old.relPath)
+      assert.equal((await arow(shared!.id)).relPath, old.relPath)
+      assert.equal(existsSync(absPathOf(old.relPath!)), true)
+      assert.equal(readFileSync(absPathOf(old.relPath!), 'utf8'), beforeText)
     })
   })
   await t('first document rollback removes only own files; same-ex immutable version readable before commit', async () => {
