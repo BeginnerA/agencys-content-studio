@@ -18,6 +18,7 @@
     "validate:templates": "tsx scripts/validate-templates.ts",
     "check:comments": "tsx scripts/check-comment-pointers.ts",
     "bench": "tsx scripts/bench-stress.ts",
+    "agent:loop": "tsx scripts/agent-loop-cli.ts",
     "model:prepare": "tsx scripts/prepare-embedding-model.ts",
     "package:portable": "tsx scripts/package-portable.ts"
   },

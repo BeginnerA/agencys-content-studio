@@ -98,7 +98,7 @@ async function main(): Promise<void> {
   })
   check(mismatchedFallback.kind === 'endorsed' && mismatchedFallback.modelCaps.durations.length === 12, '声明 model 不匹配当前实例时回落平台背书表')
   const unverifiedCaps = resolveVideoInstanceCapabilities('comfyui_video', 'probe-workflow', {})
-  check(unverifiedCaps.kind === 'unverified' && unverifiedCaps.error.code === 'capabilities_unverified' && unverifiedCaps.error.status === 422 && unverifiedCaps.error.message === '视频模型能力待核实：该模型暂无平台背书档位，请在实例扩展参数 creationCapabilities 中声明精确 model、verified、modes、durations、aspectRatios（该通道不按档位消费画质，无需声明 resolution），或更换已支持模型', '无声明且无背书表时 capabilities_unverified 拒绝码/状态一致，文案按通道消费形态说话（像素通道不再索要档位）')
+  check(unverifiedCaps.kind === 'unverified' && unverifiedCaps.error.code === 'capabilities_unverified' && unverifiedCaps.error.status === 422 && unverifiedCaps.error.message === '视频模型能力待核实：该模型暂无平台背书档位，可在该视频实例「高级 · 其他透传参数」JSON 的 creationCapabilities 中声明精确 model、verified、modes、durations、aspectRatios（该通道不按档位消费画质，无需声明 resolution），或更换已支持模型', '无声明且无背书表时 capabilities_unverified 拒绝码/状态一致，文案指向前端实际入口且按通道消费形态说话（像素通道不再索要档位）')
   const unverifiedTierHint = resolveVideoInstanceCapabilities('unknown_video', 'probe-x', {})
   check(unverifiedTierHint.kind === 'unverified' && unverifiedTierHint.error.message.includes('和 resolution（可选档：'), '按档位消费的未核实通道仍被要求声明 resolution（提示与值域同源）')
   const declared20 = resolveVideoInstanceCapabilities('comfyui_video', 'probe-workflow', {

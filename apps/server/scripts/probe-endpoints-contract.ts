@@ -44,6 +44,9 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
 /**
  * 无探针引用端点余量基线（改动端点面或补覆盖后需同步此值；本探针自身请求也计入覆盖）。
  * 补覆盖后此值应下降；新增端点未带探针则上升并判红。
+ * 口径提醒：余量按「全部探针源码」静态扫描，同树任何一条线新增探针都会让它下降，
+ * 降值前用 HEAD 快照跑同一节取差集（`git archive HEAD apps/server` 解到临时目录 + node_modules junction），
+ * 把差集逐条指到具体探针的具体请求，别把别人的补覆盖记进本批改账。
  * 118 = 119 − GET /api-configs/extra-schema（声线生效域探针的 http 分册以真实请求补上覆盖）。
  * 117 = 118 − POST /api-configs/:id/test（同一 http 分册的退场拒绝钉以真实请求补上覆盖，2026-12-12）。
  * 114 = 117 − POST /voice-clones − POST /voice-clones/:id/test − DELETE /api-configs/:id
@@ -54,14 +57,18 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * − POST /creation-sessions/:id/retry（方案钳制探针的 422 端点分节真实请求）。
  * 107 = 108 − GET /budget（预算熔断闸行为探针的保留槽只读面分节以真实请求补上覆盖：
  * 无主花费要在预算面上看得见，就必须有人真的按产品路径读它）；逐条差集见审计目录归因日志。
+ * 105 = 107 − GET /tasks − POST /creation-sessions/:id/cancel（修复守护探针的缓存闸分节按 run_id
+ * 读任务列表，运行归属探针的就地继续终态分节走会话取消端点——两条都以真实请求补上覆盖；
+ * 实例扩展参数层级闸那批只重复请求已覆盖的模型配置端点，余量未变）。
  */
-const GAP_BASELINE = 107
+const GAP_BASELINE = 105
 /**
  * 声明面总数基线：covered + gap === total 在扫描面漏项时仍能自洽（两侧同时少计），
  * 故总数另钉一条，路由文件读不到或声明形态变化都会判红。
  * 336 = 335 + 「一句话任务」解析端点（POST /projects/:id/one-liner，由 probe-m77 覆盖，余量未升）。
+ * 337 = 336 + 自主 Agent 循环端点 POST /agent-loops（由探针 agent-loop 的 HTTP 入口真实请求覆盖，余量未升）。
  */
-const DECLARED_BASELINE = 336
+const DECLARED_BASELINE = 337
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const
 

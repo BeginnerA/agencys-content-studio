@@ -305,6 +305,7 @@ function main(): void {
   // 这里把两张清单常驻钉住：出网点清单（漏登记即判红）与无闸清单（递减基线：补上一处闸就必须调低数字）。
   const PAID_WRAPPERS = [
     { file: 'services/llm.ts', anchor: 'kitChatCompleteDetailed(', note: '对话补全与联网搜索的唯一宿主引入口' },
+    { file: 'services/creation-chat/agent-tool-channel.ts', anchor: 'fetch(', note: '自主循环与规划轮共用的工具调用通道（调用前由各入口过预算闸）' },
     { file: 'services/tts.ts', anchor: 'synthVolcengineSpeech(', note: '语音合成' },
     { file: 'services/tts-clone.ts', anchor: 'fetch(', note: '声线克隆注册与试合成' },
     { file: 'services/asr.ts', anchor: 'fetch(', note: '音频转写' },
@@ -402,6 +403,12 @@ function main(): void {
       ],
     },
     {
+      file: 'services/creation-chat/agent-loop.ts',
+      entry: 'routes/creation-chat.ts',
+      scope: 'project',
+      gates: [{ anchor: 'await assertBudgetAllows({ projectId })', after: 'await chatWithTools(' }],
+    },
+    {
       file: 'routes/voice-clones.ts',
       entry: 'routes/voice-clones.ts',
       scope: 'global',
@@ -434,7 +441,7 @@ function main(): void {
   ]
   // 出网点判定式：补全/合成/转写/请求构造/适配器发起，以及注入形态的 active.chat 与接线点 chat: chatComplete。
   // 只取适配器 getter（getVideoAdapter 等）会误伤纯能力元数据读取（editing / referenceImages / firstFrame），故不列。
-  const PRIMITIVE_CALL = /\bchatComplete(Detailed|WithSearch)?\s*\(|\bsynth[A-Z]\w*\s*\(|\badapter\.(generate|edit|query)\s*\(|\brequestTimestampedTranscription\s*\(|\bbuild(Video|Image)Request\s*\(|\bchat:\s*chatComplete|\bactive\.chat\s*\(|(?<!function\s)\btestConnection\s*\(|(?<!function\s)\bcreateVoiceClone\s*\(/
+  const PRIMITIVE_CALL = /\bchatComplete(Detailed|WithSearch)?\s*\(|\bchatWithTools\s*\(|\bsynth[A-Z]\w*\s*\(|\badapter\.(generate|edit|query)\s*\(|\brequestTimestampedTranscription\s*\(|\bbuild(Video|Image)Request\s*\(|\bchat:\s*chatComplete|\bactive\.chat\s*\(|(?<!function\s)\btestConnection\s*\(|(?<!function\s)\bcreateVoiceClone\s*\(/
   const driverFiles = serverFiles
     .filter((abs) =>
       serverCode(abs)
@@ -497,7 +504,7 @@ function main(): void {
   check(exitConsumers.length > 0, `出口消费面非空（实得 ${exitConsumers.length} 个文件）`)
 
   // ---- 6.2 补闸出网点逐条钉：真实文件 / 确实出网 / 闸在出网之前 / 接线计数与登记一致 ----
-  check(GATED_AT_EGRESS.length === 10, `已接断言出口的出网点按清单钉死（登记 ${GATED_AT_EGRESS.length} 枚）`)
+  check(GATED_AT_EGRESS.length === 11, `已接断言出口的出网点按清单钉死（登记 ${GATED_AT_EGRESS.length} 枚）`)
   let pinnedGates = 0
   for (const g of GATED_AT_EGRESS) {
     const abs = join(SERVER_SRC, g.file)
