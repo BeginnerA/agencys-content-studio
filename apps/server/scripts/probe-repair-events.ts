@@ -6,14 +6,14 @@
  *   - 经 POST /runs/:id/repair 提案、POST /repairs/:id/approve 批准、取消、采纳、拒绝驱动真实跃迁；
  *   - 每个跃迁断言恰好一枚 repair.updated，payload 的 runId/repairId/episodeIdx/status 与落库值一致；
  *   - 非法跃迁（409）与无低分维度提案（400）断言零新增广播；
- *   - approve 后执行器为零付费本地模拟，runtime 覆盖 running 与 completed 两枚。
+ *   - approve 后执行器对快照缺步骤归属的可重跑目标给出响亮拒绝，runtime 覆盖 running 与 completed 两枚。
  *   评分夹具：真实建项目/建 run 后补一条无版本指针的 exec_snapshots/exec_inputs 行，让引文维度得分 0，
  *   从而产出低分问题供修复提案使用；全程不触碰真实库与外部网络。
  *
  * static-executor 节（静态兜底，非运行时通过）：
  *   - 执行器 failed 分支需要源 run 在执行期消失才能由 scoreQuality 抛错触发，而 repair_runs.source_run_id
  *     外键在有连接上 PRAGMA foreign_keys=ON 时禁止删 run；不为制造失败去改连接级外键或伪造坏库状态，
- *     故该枚不强跑运行时，只静态钉住三处发射点齐全、failed 位于异常分支且四字段经单点助手固定。
+ *     故该枚不强跑运行时，只静态钉住四处发射点齐全（running/completed/failed/cancelled）、failed 位于异常分支且四字段经单点助手固定。
  *
  * static-autoheal 节（静态兜底）：
  *   - 扫描 run-autoheal.ts 的 emitAutoHealUpdated 调用点，钉住总数恰为 6 枚且受控 reason 字面量集为
@@ -214,7 +214,13 @@ async function main(): Promise<void> {
       const executorSrc = readFileSync(join(REPO_ROOT, 'apps', 'server', 'src', 'services', 'repair-executor.ts'), 'utf8')
       const executorCode = lexSource(executorSrc).code
       const statuses = [...executorCode.matchAll(/emitRepairUpdated\([^)]*,\s*'([\w]+)'\s*\)/g)].map((m) => m[1]).sort()
-      check(statuses.join(',') === 'completed,failed,running', `执行器三处状态发射点齐全（实际 ${statuses.join('、') || '无'}）`)
+      check(statuses.join(',') === 'cancelled,completed,failed,running', `执行器四处状态发射点齐全（实际 ${statuses.join('、') || '无'}）`)
+      const states = ['running', 'completed', 'failed', 'cancelled']
+      const perState = states.map((st) => `${st}=${statuses.filter((s) => s === st).length}`).join(' / ')
+      check(
+        states.every((st) => statuses.filter((s) => s === st).length === 1),
+        `执行器四态逐枚核对各恰一枚 emit 调用（实际 ${perState}）`,
+      )
       const catchAt = executorCode.indexOf('catch (error)')
       const failedUpdateAt = executorCode.indexOf("updateRepairStatus(repairRunId, 'failed'")
       const failedEmitAt = executorCode.indexOf("emitRepairUpdated(repairRun, 'failed')")
@@ -226,7 +232,8 @@ async function main(): Promise<void> {
     },
     'static-autoheal': async () => {
       const healSrc = readFileSync(join(REPO_ROOT, 'apps', 'server', 'src', 'services', 'run-autoheal.ts'), 'utf8')
-      const healCode = lexSource(healSrc).code
+      // 统一换行，避免 Windows CRLF 检出下按 \n 切函数体取空。
+      const healCode = lexSource(healSrc).code.replace(/\r\n/g, '\n')
       const matches = [...healCode.matchAll(/\bemitAutoHealUpdated\s*\(/g)]
       const declarations = matches.filter((m) => /\bfunction\s+$/.test(healCode.slice(Math.max(0, m.index! - 40), m.index!)))
       const calls = matches.filter((m) => !declarations.includes(m))

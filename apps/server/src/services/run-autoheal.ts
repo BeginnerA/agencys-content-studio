@@ -18,6 +18,7 @@ import {
 } from '../db/schema'
 import type { Executor } from './continuity/contract'
 import { isAmbiguousSubmitted } from './creation-chat/recipe'
+import { AGENT_LOOP_KIND } from './creation-chat/agent-tools'
 import { checkBudget } from './budget'
 import { AUTO_HEAL_GLOBAL_KEY, readGlobalSwitchEnabled, resolveAutoHealSwitch } from './switch-defaults'
 import {
@@ -257,6 +258,8 @@ export async function handleAutoHealSettled(runId: number, deps: AutoHealDeps = 
       db.transaction(async (tx) => {
         const [run] = await tx.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)).limit(1)
         if (!run) return null
+        // 自主 Agent 循环自处理失败与重试决策，固定规则表不接管其资金类或不可逆动作
+        if (run.templateKey === AGENT_LOOP_KIND) return null
         const [project] = await tx
           .select({ settings: projects.settings })
           .from(projects)

@@ -144,8 +144,12 @@ export function resumeClaimWrite<T>(fn: () => Promise<T>): Promise<T> {
   return next
 }
 
-/** failed/cancelled → queued 的条件更新；批次已取消不复活。 */
-export async function claimRunForResume(ex: Executor, runId: number): Promise<PipelineRun> {
+/** failed/cancelled → queued 的条件更新；批次已取消不复活。默认不认领 completed，只有显式放宽时才允许。 */
+export async function claimRunForResume(
+  ex: Executor,
+  runId: number,
+  opts?: { allowCompleted?: boolean },
+): Promise<PipelineRun> {
   const [src] = await ex.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)).limit(1)
   if (!src) throw new InPlaceResumeError('not_found', 404, `run ${runId} 不存在`)
   if (src.batchId !== null) {
@@ -159,10 +163,13 @@ export async function claimRunForResume(ex: Executor, runId: number): Promise<Pi
     }
   }
   const t = Date.now()
+  const claimable = opts?.allowCompleted
+    ? ['failed', 'cancelled', 'completed']
+    : ['failed', 'cancelled']
   const [run] = await ex
     .update(pipelineRuns)
     .set({ status: 'queued', error: null, completedAt: null, currentStepKey: null, updatedAt: t })
-    .where(and(eq(pipelineRuns.id, runId), inArray(pipelineRuns.status, ['failed', 'cancelled'])))
+    .where(and(eq(pipelineRuns.id, runId), inArray(pipelineRuns.status, claimable)))
     .returning()
   if (!run) {
     throw new InPlaceResumeError('already_resuming', 409, '该运行已被其他恢复请求受理，请刷新后查看')
@@ -173,13 +180,21 @@ export async function claimRunForResume(ex: Executor, runId: number): Promise<Pi
 export interface InPlaceResumeOptions {
   verifiedFailedTaskIds: number[]
   continuity: ResumeDecision
-  source: 'run_detail' | 'creation_retry' | 'auto_heal'
+  source: 'run_detail' | 'creation_retry' | 'auto_heal' | 'repair'
   previousError: string | null
   configRepin?: {
     recipe: CreationRecipe
     previousRecipeHash: string
     drift: Array<{ service: string; from: string; to: string | null }>
   }
+  /** 定向重跑的目标步骤（只重置这些步骤，即使此前已成功）；未传时保持整链断点续跑语义。 */
+  targetStepIds?: number[]
+  /** 定向重跑的目标生成任务（只重置这些任务，即使此前已成功）；未传时按步骤粒度重置。 */
+  targetTaskIds?: number[]
+  /** 本次重跑由指定的修复记录发起：不清掉该修复记录本身，只取消同源 run 的其他在途修复。 */
+  keepRepairRunId?: string
+  /** 保留既有质量问题与闸门记录；评分记录按同 run+集 upsert，本轮重评会覆盖分数。 */
+  keepEvaluation?: boolean
 }
 
 /** 重置步骤/任务、就地改写输入与批准锚点、清理派生评估、重开批次、绑定连续性。 */
@@ -190,10 +205,44 @@ export async function resetRunForResume(
 ): Promise<void> {
   const t = Date.now()
   const steps = await ex.select().from(pipelineSteps).where(eq(pipelineSteps.runId, run.id))
+  const tasks = await ex.select().from(genTasks).where(eq(genTasks.runId, run.id))
+  const targeted = opts.targetStepIds !== undefined || opts.targetTaskIds !== undefined
+  const targetSteps = new Set(opts.targetStepIds ?? [])
+  const targetTasks = opts.targetTaskIds !== undefined ? new Set(opts.targetTaskIds) : null
+  if (targeted) {
+    if (opts.targetStepIds !== undefined && opts.targetStepIds.length === 0) {
+      throw new InPlaceResumeError('bad_task', 422, '未指定定向重跑步骤')
+    }
+    const knownSteps = new Set(steps.map((s) => s.id))
+    for (const id of targetSteps) {
+      if (!knownSteps.has(id)) {
+        throw new InPlaceResumeError('bad_task', 422, `步骤 #${id} 不属于该运行，不能定向重跑`)
+      }
+    }
+    if (targetTasks) {
+      const taskById = new Map(tasks.map((task) => [task.id, task]))
+      for (const id of targetTasks) {
+        const task = taskById.get(id)
+        if (!task) throw new InPlaceResumeError('bad_task', 422, `任务 #${id} 不属于该运行，不能定向重跑`)
+        if (opts.targetStepIds === undefined) {
+          if (task.stepId === null) {
+            throw new InPlaceResumeError('bad_task', 422, `任务 #${id} 未关联步骤，不能定向重跑`)
+          }
+          targetSteps.add(task.stepId)
+        } else if (task.stepId === null || !targetSteps.has(task.stepId)) {
+          throw new InPlaceResumeError('bad_task', 422, `任务 #${id} 不在指定重跑步骤内，不能定向重跑`)
+        }
+      }
+    }
+  }
   const kept = new Set(
-    steps.filter((s) => s.status === 'succeeded' || s.status === 'skipped').map((s) => s.id),
+    steps
+      .filter((s) => !targetSteps.has(s.id) && (s.status === 'succeeded' || s.status === 'skipped'))
+      .map((s) => s.id),
   )
-  const resetIds = steps.filter((s) => !kept.has(s.id)).map((s) => s.id)
+  const resetIds = targeted
+    ? steps.filter((s) => targetSteps.has(s.id)).map((s) => s.id)
+    : steps.filter((s) => !kept.has(s.id)).map((s) => s.id)
   if (resetIds.length) {
     await ex
       .update(pipelineSteps)
@@ -208,10 +257,16 @@ export async function resetRunForResume(
       })
       .where(inArray(pipelineSteps.id, resetIds))
   }
-  const tasks = await ex.select().from(genTasks).where(eq(genTasks.runId, run.id))
   const verified = new Set(opts.verifiedFailedTaskIds)
   for (const task of tasks) {
-    if (task.stepId !== null && kept.has(task.stepId)) continue
+    if (targeted) {
+      const shouldReset = targetTasks
+        ? targetTasks.has(task.id)
+        : task.stepId !== null && targetSteps.has(task.stepId)
+      if (!shouldReset) continue
+    } else if (task.stepId !== null && kept.has(task.stepId)) {
+      continue
+    }
     if (task.status === 'succeeded') continue
     const resubmit = verified.has(task.id)
     await ex
@@ -273,6 +328,8 @@ export async function resetRunForResume(
     ...(opts.verifiedFailedTaskIds.length
       ? { verified_failed_task_ids: opts.verifiedFailedTaskIds }
       : {}),
+    ...(opts.targetStepIds !== undefined ? { target_step_ids: opts.targetStepIds } : {}),
+    ...(opts.targetTaskIds !== undefined ? { target_task_ids: opts.targetTaskIds } : {}),
     previous_error: opts.previousError,
   })
   const [updated] = await ex
@@ -281,19 +338,21 @@ export async function resetRunForResume(
     .where(eq(pipelineRuns.id, run.id))
     .returning()
   await bindContinuityResume(ex, updated ?? run, opts.continuity)
-  // 这些是「针对已失败半成品」的派生评估，重跑后继续展示会与新结果矛盾；review_findings 是用户资产，保留。
-  await ex.delete(qualityGates).where(eq(qualityGates.runId, run.id))
-  await ex.delete(qualityIssues).where(eq(qualityIssues.runId, run.id))
-  await ex.delete(qualityScores).where(eq(qualityScores.runId, run.id))
+  if (!opts.keepEvaluation) {
+    // 这些是「针对已失败半成品」的派生评估，重跑后继续展示会与新结果矛盾；review_findings 是用户资产，保留。
+    await ex.delete(qualityGates).where(eq(qualityGates.runId, run.id))
+    await ex.delete(qualityIssues).where(eq(qualityIssues.runId, run.id))
+    await ex.delete(qualityScores).where(eq(qualityScores.runId, run.id))
+  }
+  const cancelCond = [
+    eq(repairRuns.sourceRunId, run.id),
+    inArray(repairRuns.status, ['proposed', 'approved', 'running']),
+  ]
+  if (opts.keepRepairRunId) cancelCond.push(ne(repairRuns.id, opts.keepRepairRunId))
   await ex
     .update(repairRuns)
     .set({ status: 'cancelled', stopReason: 'source_run_resumed', updatedAt: t })
-    .where(
-      and(
-        eq(repairRuns.sourceRunId, run.id),
-        inArray(repairRuns.status, ['proposed', 'approved', 'running']),
-      ),
-    )
+    .where(and(...cancelCond))
   if (run.batchId !== null) {
     await ex
       .update(batches)
@@ -303,14 +362,17 @@ export async function resetRunForResume(
   }
 }
 
+/** 启动同 run 续跑后的真源状态：引擎三态，批次 run 交给批次泵排程并记为等价延后。 */
+export type InPlaceResumeStartState = 'started' | 'deferred' | 'running' | 'batch_deferred'
+
 /** 提交后启动：先激活暂停链；批次 run 交给批次泵以尊重批内并发上限。 */
-export async function startResumedRunInPlace(run: PipelineRun): Promise<void> {
+export async function startResumedRunInPlace(run: PipelineRun): Promise<InPlaceResumeStartState> {
   // 与人工续跑同口径：先刷新全局并发缓存，避免陈旧上限把本应延后的 run 立刻拉起。
   await refreshGlobalConcurrency()
   if (run.workflowId !== null) await activatePausedWorkflow(run.workflowId)
   if (run.batchId !== null) {
     await notifyRunSettled(run.id)
-    return
+    return 'batch_deferred'
   }
-  engine.startRun(run.id)
+  return engine.startRun(run.id)
 }
