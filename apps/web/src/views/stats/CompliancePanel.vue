@@ -69,7 +69,7 @@ const {
               v-if="list?.source === 'builtin'"
               kind="builtin"
               text="基准词库兜底"
-              title="词库文件缺失，当前生效的是内置《广告法》基准地板（新增或恢复出厂后自动切回用户词库）"
+              title="词库文件缺失，当前生效的是代码内置出厂词库（按《广告法》与内容禁令、标识义务法规族整理；新增或恢复出厂后自动切回用户词库）"
             />
             <button
               class="btn primary sm"
@@ -380,6 +380,11 @@ const {
   flex-direction: column;
   gap: 16px;
 }
+/* 全局 .panel 只给底色与描边、不给内边距，两张卡片需自带，否则标题与表格会贴住外框 */
+.cp-view,
+.cp-suggest {
+  padding: 14px 16px 16px;
+}
 .cp-header {
   display: flex;
   align-items: center;
@@ -547,8 +552,10 @@ const {
   color: var(--warn);
   background: var(--warn-weak);
 }
+/* 末列按内容收窄：自动布局会把富余宽度摊给每一列，操作列被拉宽后按钮就悬在行中间、右侧空出一片 */
 .cp-op {
   white-space: nowrap;
+  width: 1%;
 }
 /* 操作列保持表格单元语义：改成 flex 会让 td 退出表格布局，按钮就不再随行居中了 */
 td.cp-op .btn + .btn {

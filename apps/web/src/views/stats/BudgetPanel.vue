@@ -332,6 +332,13 @@ const {
   flex-direction: column;
   gap: 14px;
 }
+/* 概览态的三块（KPI 条 / 使用卡片 / 告警卡片）不是 .budget-panel 的直接子级，
+   面板 gap 到不了这里，需自带同款间距，否则卡片会上下贴边 */
+.budget-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
 .muted {
   color: var(--text-3);
 }

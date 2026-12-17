@@ -167,10 +167,12 @@ watch(
 </template>
 
 <style scoped>
+/* 全局 .panel 只给底色与描边、不给内边距，卡片需自带，否则标题与说明会贴住外框；取值与同栏卡片一致 */
 .cc {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  padding: 14px 16px;
 }
 .cc-head {
   display: flex;
