@@ -24,8 +24,7 @@ import {
 import { isCreationTemplate } from './recipe'
 
 /** 载体 → 项目「专业工作台默认模板」映射（与 web/src/lib/scene GENRE_DEFAULT_TPL 同源）。
- *  注意：此值只决定项目之后到专业工作台可跑的默认模板，与本次轻松创作执行模板
- *  （execution.ts 按载体与审阅勾选选 easy-video / easy-video-review / easy-dialogue；对白单模板已内置首帧闸无 -review）完全解耦。 */
+ *  注意：此值只决定项目之后到专业工作台可跑的默认模板，与本次轻松创作执行通道完全解耦（执行通道由 route 决策的目标模板决定）。 */
 const GENRE_DEFAULT_TPL: Record<string, string> = {
   drama_short: 'mengbao-episode',
   note: 'note-clip',
@@ -169,7 +168,7 @@ export function sanitizeProjectMeta(
 
 /**
  * 立项信息约束注入（与 Tier A 能力约束同范式）：把载体字典与模板候选真源交给 LLM，
- * 避免它编造不存在的 templateKey；执行模板恒为 easy-video（不因此建议而改变）。
+ * 避免它编造不存在的 templateKey；本字段只作项目默认模板建议，不决定本次执行模板。
  */
 export function projectMetaPrompt(): string {
   const tpls = listTemplates()

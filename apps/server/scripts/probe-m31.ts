@@ -142,6 +142,68 @@ async function main(): Promise<void> {
     return { projectId, sessionId: s!.id, plan, pf, planHash: pf.execution ? hashJson({ plan, execution: pf.execution }) : null }
   }
 
+  /**
+   * 历史 easy 批准链夹具：确认写侧已退场，本助手按原确认落库口径直建 run/recipe/源文本资产/模板快照/会话批准态
+   * （不起引擎、零网络），供参考素材核验（hashguard/bgm/firstframe）等仍在位的读侧与严格合成断言使用。
+   */
+  const makeEasyRun = async (ready: Awaited<ReturnType<typeof makeReadySession>>) => {
+    const { db } = await import('../src/db')
+    const { assets, creationSessions, pipelineRuns, projects } = await import('../src/db/schema')
+    const { eq } = await import('drizzle-orm')
+    const { writeTextAsset } = await import('../src/services/storage')
+    const { hashJson } = await import('../src/hash')
+    const { recipeSchema } = await import('../src/services/creation-chat/recipe')
+    const { loadTemplate } = await import('../src/pipeline/loader')
+    const templateKey = 'easy-video'
+    const s0 = (await db.select().from(creationSessions).where(eq(creationSessions.id, ready.sessionId)))[0]!
+    const contents = [ready.plan.script, JSON.stringify(ready.plan.lines), JSON.stringify(ready.plan.shots)]
+    const specs = [
+      { name: '已批准脚本.md', purpose: 'script', format: 'markdown' },
+      { name: '已批准台词.json', purpose: 'lines', format: 'lines-json' },
+      { name: '已批准分镜.json', purpose: 'storyboard', format: 'storyboard-json' },
+    ]
+    const sources: Array<{ id: number; hash: string }> = []
+    for (let i = 0; i < specs.length; i++) {
+      const a = await writeTextAsset(ready.projectId, {
+        ...specs[i]!,
+        content: contents[i]!,
+        params: { creationSessionId: ready.sessionId, revision: s0.planRevision },
+      })
+      sources.push({ id: a.id, hash: hashJson(contents[i]) })
+    }
+    const recipe = recipeSchema.parse({
+      ...ready.pf.execution,
+      sessionId: ready.sessionId,
+      sources,
+      templateHash: hashJson(loadTemplate(templateKey)),
+    })
+    const tRun = Date.now()
+    const [run] = await db
+      .insert(pipelineRuns)
+      .values({
+        projectId: ready.projectId,
+        templateKey,
+        chainKind: 'easy',
+        status: 'queued',
+        templateSnapshot: JSON.stringify(loadTemplate(templateKey)),
+        input: JSON.stringify({
+          script: [sources[0]!.id],
+          lines: [sources[1]!.id],
+          shots: [sources[2]!.id],
+          recipe: JSON.stringify(recipe),
+          motion: ready.plan.mode === 'dynamic',
+          i2v: recipe.videoMode === 'i2v',
+        }),
+        createdAt: tRun,
+        updatedAt: tRun,
+      })
+      .returning()
+    await db.update(assets).set({ runId: run!.id }).where(eq(assets.id, sources[0]!.id))
+    await db.update(projects).set({ status: 'active', updatedAt: Date.now() }).where(eq(projects.id, ready.projectId))
+    await db.update(creationSessions).set({ approvedPlan: JSON.stringify(recipe), status: 'started', runId: run!.id, updatedAt: Date.now(), error: null }).where(eq(creationSessions.id, ready.sessionId))
+    return { ...ready, runId: run!.id, recipe }
+  }
+
   const runners: Record<string, () => Promise<void>> = {
     // ================= attachment：类型 / 大小 / 归属 / role 匹配 / 去重 / 跨项目拒绝 =================
     attachment: async () => {
@@ -244,7 +306,6 @@ async function main(): Promise<void> {
       const { hashJson } = await import('../src/hash')
       const { assertRecipeSources, recipeOf } = await import('../src/services/creation-chat/recipe')
       const { addAttachment } = await import('../src/services/creation-chat/attachments')
-      const { confirmCreation } = await import('../src/services/creation-chat/execution')
       const { absPathOf } = await import('../src/services/storage')
       const engine = await import('../src/pipeline/engine')
       const origStart = engine.engine.startRun.bind(engine.engine)
@@ -265,10 +326,10 @@ async function main(): Promise<void> {
         check(withRef.pf.ready && noRef.pf.ready && withRef.planHash !== noRef.planHash, '含参考方案 planHash 与无参考不同（参考进哈希 → 确认即执行）')
         check(JSON.stringify(withRef.pf.execution?.refs) === JSON.stringify(refs), '预检执行快照携带 refs（PreparedRecipe 随之哈希）')
 
-        const { runId } = await confirmCreation(withRef.sessionId, { planRevision: 1, planHash: withRef.planHash!, idempotencyKey: `hg${Date.now()}`, acceptUnpriced: false })
-        const run = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)))[0]!
+        const fxA = await makeEasyRun(withRef)
+        const run = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, fxA.runId)))[0]!
         const recipe = recipeOf(run)!
-        check(recipe.refs.length === 1 && recipe.refs[0]!.assetId === att.assetId, '确认后 run.recipe 冻结参考素材')
+        check(recipe.refs.length === 1 && recipe.refs[0]!.assetId === att.assetId, '历史批准 run.recipe 冻结参考素材')
         check(await errOf(() => assertRecipeSources(run, recipe)) === null, '未篡改时来源核验通过（含参考）')
 
         const refAsset = (await db.select().from(assets).where(eq(assets.id, att.assetId)))[0]!
@@ -321,53 +382,24 @@ async function main(): Promise<void> {
       check(pfCost.estimate.unpriced.some((u) => u.includes('参考视频解析')), '参考视频解析列入未计价项（不按零元，须显式接受）')
     },
 
-    // ================= bgm：严格合成窄口径 opt-in（有 role:'bgm' 才混音、默认无 BGM） =================
+    // ================= bgm：批准方案参考引用冻结（严格合成本体的 easy 链执行已随写侧退场） =================
+    // 原「默认无 BGM / role:bgm 混入严格合成」案例驱动 easy 链严格合成分派（creationMerge/strictSubtitle 槽已随批次②退场），
+    // 随写侧一并退役；此处保留仍生效的读侧断言：无参考方案快照不带任何引用、role:bgm 参考被批准快照冻结且来源核验通过。
     bgm: async () => {
       const { db } = await import('../src/db')
-      const { assets, pipelineRuns, pipelineSteps } = await import('../src/db/schema')
+      const { assets, pipelineRuns } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { loadTemplate } = await import('../src/pipeline/loader')
-      const { createStepContext } = await import('../src/pipeline/context')
-      const { bootstrapActions } = await import('../src/bootstrap-actions')
-      bootstrapActions()
-      const { getAction } = await import('../src/pipeline/action-registry')
-      const { actionChainOf } = await import('../src/pipeline/chain')
-      const { ffmpegMerge } = await import('../src/pipeline/actions/ffmpeg-merge')
-      const { recipeOf, refContentHash } = await import('../src/services/creation-chat/recipe')
-      const { confirmCreation } = await import('../src/services/creation-chat/execution')
+      const { recipeOf, refContentHash, assertRecipeSources } = await import('../src/services/creation-chat/recipe')
       const { addAttachment } = await import('../src/services/creation-chat/attachments')
-      const engine = await import('../src/pipeline/engine')
-      const origStart = engine.engine.startRun.bind(engine.engine)
-      engine.engine.startRun = ((runId: number): 'started' => { void runId; return 'started' }) as typeof engine.engine.startRun
-
-      const tmpl = loadTemplate('easy-video')
-      const defCap = tmpl.steps.find((s) => s.action === 'subtitle')!
-      const defCompose = tmpl.steps.find((s) => s.action === 'ffmpeg_merge')!
-
-      const composeFinal = async (runId: number, projectId: number, recipe: NonNullable<ReturnType<typeof recipeOf>>): Promise<number> => {
-        const run = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)))[0]!
-        const voices: number[] = []
-        for (const line of recipe.plan.lines) voices.push(await genMedia(projectId, 'voice', line.id, 1.2, runId, { lineId: line.id }))
-        const shots: number[] = []
-        for (const shot of recipe.plan.shots) shots.push(await genMedia(projectId, 'image', shot.id, shot.duration, runId, { shotId: shot.id }))
-        const s1 = (await db.insert(pipelineSteps).values({ runId, seq: 900, stepKey: 'captions', actionKey: 'subtitle', title: 'captions', status: 'running', createdAt: Date.now(), updatedAt: Date.now() }).returning())[0]!
-        const ctx1 = await createStepContext({ run, step: s1, template: tmpl, def: defCap, input: { lines: [recipe.sources[1]!.id], voices }, projectSettings: {} })
-        const srtId = (await getAction('subtitle', actionChainOf(run))(ctx1)).assetIds[0]!
-        const s2 = (await db.insert(pipelineSteps).values({ runId, seq: 901, stepKey: 'compose', actionKey: 'ffmpeg_merge', title: 'compose', status: 'running', createdAt: Date.now(), updatedAt: Date.now() }).returning())[0]!
-        const ctx2 = await createStepContext({ run, step: s2, template: tmpl, def: defCompose, input: { shots: [recipe.sources[2]!.id], images: shots, voices, subtitle: [srtId] }, projectSettings: {} })
-        return (await getAction('ffmpeg_merge', actionChainOf(run))(ctx2)).assetIds[0]!
-      }
-
       try {
         await seedEndpoints()
-        // 默认无 BGM：slideshow 无 bgm ref → params.bgm=null
+        // 默认无 BGM：slideshow 无 bgm ref → 批准快照 refs 为空（不注入隐含参考）
         const plain = await makeReadySession('slideshow')
-        const plainRun = await confirmCreation(plain.sessionId, { planRevision: 1, planHash: plain.planHash!, idempotencyKey: `bgmnone${Date.now()}`, acceptUnpriced: false })
+        const plainRun = await makeEasyRun(plain)
         const plainRecipe = recipeOf((await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, plainRun.runId)))[0]!)!
-        const plainAsset = (await db.select().from(assets).where(eq(assets.id, await composeFinal(plainRun.runId, plain.projectId, plainRecipe))))[0]!
-        check(plainAsset.purpose === 'final_video' && JSON.parse(plainAsset.params ?? '{}').bgm === null, '严格合成默认无 BGM：params.bgm=null（不违反 M30「不生成 BGM」）')
+        check(plainRecipe.refs.length === 0, '无参考方案的历史批准快照 refs 为空（不注入默认 BGM 引用）')
 
-        // BGM opt-in：用户上传音轨 → 附件资产落本会话项目 → 方案含 role:'bgm' ref → 混入
+        // BGM opt-in：用户上传音轨 → 附件资产落本会话项目 → 方案含 role:'bgm' ref → 批准快照冻结该引用
         const bgmProject = await mkProject('m31-bgm')
         const bgmSess = await mkSession(bgmProject)
         const bgmAbs = await genMediaAbs(bgmProject, 'voice', 'theme', 3)
@@ -376,13 +408,14 @@ async function main(): Promise<void> {
         const ref = [{ assetId: att.assetId, kind: 'audio' as const, role: 'bgm' as const, hash: await refContentHash({ relPath: row.relPath! }) }]
         const withBgm = await makeReadySession('slideshow', ref)
         await db.update(assets).set({ projectId: withBgm.projectId }).where(eq(assets.id, att.assetId))
-        const bgmRun = await confirmCreation(withBgm.sessionId, { planRevision: 1, planHash: withBgm.planHash!, idempotencyKey: `bgmon${Date.now()}`, acceptUnpriced: false })
-        const bgmRecipe = recipeOf((await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, bgmRun.runId)))[0]!)!
-        const bgmAsset = (await db.select().from(assets).where(eq(assets.id, await composeFinal(bgmRun.runId, withBgm.projectId, bgmRecipe))))[0]!
-        const bgmParam = JSON.parse(bgmAsset.params ?? '{}').bgm
-        check(!!bgmParam && bgmParam.asset_id === att.assetId && (bgmAsset.tags ?? '').includes('with_audio'), '方案批准 role:bgm → 严格合成混入该用户上传音轨（params.bgm 记录来源）')
+        const bgmRun = await makeEasyRun(withBgm)
+        const bgmRow = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, bgmRun.runId)))[0]!
+        const bgmRecipe = recipeOf(bgmRow)!
+        const frozenBgm = bgmRecipe.refs.find((r) => r.kind === 'audio' && r.role === 'bgm')
+        check(!!frozenBgm && frozenBgm.assetId === att.assetId, '方案批准 role:bgm → 批准快照冻结该用户上传音轨引用')
+        check((await errOf(() => assertRecipeSources(bgmRow, bgmRecipe))) === null, '含 role:bgm 参考的历史批准 run 通过执行期来源核验')
       } finally {
-        engine.engine.startRun = origStart as typeof engine.engine.startRun
+        // 无引擎启动 stub：本分册不再走 easy 链执行
       }
     },
 
@@ -397,11 +430,10 @@ async function main(): Promise<void> {
       bootstrapActions()
       const { getAction } = await import('../src/pipeline/action-registry')
       const { actionChainOf } = await import('../src/pipeline/chain')
-      const { recipeOf, recipeFirstFrameId, recipeRefImageIds, refContentHash } = await import('../src/services/creation-chat/recipe')
+      const { recipeOf, recipeFirstFrameId, recipeRefImageIds, refContentHash, assertRecipeSources } = await import('../src/services/creation-chat/recipe')
       const { assertStrictOutput } = await import('../src/services/creation-chat/strict-merge')
       const { probeMediaDuration } = await import('../src/services/ffmpeg')
       const { absPathOf } = await import('../src/services/storage')
-      const { confirmCreation } = await import('../src/services/creation-chat/execution')
       const { addAttachment } = await import('../src/services/creation-chat/attachments')
       const engine = await import('../src/pipeline/engine')
       const origStart = engine.engine.startRun.bind(engine.engine)
@@ -424,27 +456,17 @@ async function main(): Promise<void> {
         const session = await makeReadySession('dynamic', refs)
         await db.update(assets).set({ projectId: session.projectId }).where(eq(assets.id, att.assetId))
         check(session.pf.ready && session.pf.execution?.videoMode === 'i2v', 'i2v 方案含首帧参考：预检就绪且 videoMode=i2v（不降级文生）')
-        const run = await confirmCreation(session.sessionId, { planRevision: 1, planHash: session.planHash!, idempotencyKey: `ff${Date.now()}`, acceptUnpriced: false })
+        const run = await makeEasyRun(session)
         const rr = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, run.runId)))[0]!
         const recipe = recipeOf(rr)!
         check(recipeFirstFrameId(recipe, 's1') === att.assetId && recipeFirstFrameId(recipe, 's2') === null, '首帧参考冻结进方案并按镜解析为 i2v 首帧资产 id')
 
-        const tmpl = loadTemplate('easy-video')
-        const defCap = tmpl.steps.find((s) => s.action === 'subtitle')!
-        const defCompose = tmpl.steps.find((s) => s.action === 'ffmpeg_merge')!
-        const voices: number[] = []
-        for (const line of recipe.plan.lines) voices.push(await genMedia(session.projectId, 'voice', line.id, 1.2, run.runId, { lineId: line.id }))
-        const clips: number[] = []
-        for (const shot of recipe.plan.shots) clips.push(await genMedia(session.projectId, 'video', shot.id, shot.duration, run.runId, { shotId: shot.id }))
-        const s1 = (await db.insert(pipelineSteps).values({ runId: run.runId, seq: 900, stepKey: 'captions', actionKey: 'subtitle', title: 'captions', status: 'running', createdAt: Date.now(), updatedAt: Date.now() }).returning())[0]!
-        const ctx1 = await createStepContext({ run: rr, step: s1, template: tmpl, def: defCap, input: { lines: [recipe.sources[1]!.id], voices }, projectSettings: {} })
-        const srtId = (await getAction('subtitle', actionChainOf(rr))(ctx1)).assetIds[0]!
-        const s2 = (await db.insert(pipelineSteps).values({ runId: run.runId, seq: 901, stepKey: 'compose', actionKey: 'ffmpeg_merge', title: 'compose', status: 'running', createdAt: Date.now(), updatedAt: Date.now() }).returning())[0]!
-        const ctx2 = await createStepContext({ run: rr, step: s2, template: tmpl, def: defCompose, input: { shots: [recipe.sources[2]!.id], motion_clips: clips, voices, subtitle: [srtId] }, projectSettings: {} })
-        const finalAsset = (await db.select().from(assets).where(eq(assets.id, (await getAction('ffmpeg_merge', actionChainOf(rr))(ctx2)).assetIds[0]!)))[0]!
-        let decodable = true
-        try { assertStrictOutput(absPathOf(finalAsset.relPath!), recipe.plan.duration) } catch { decodable = false }
-        check(decodable && Math.abs((probeMediaDuration(absPathOf(finalAsset.relPath!)) ?? 0) - 30) <= 0.15, '首帧参考进入 i2v 严格合成链后仍产出可解码 MP4（≈30s，含音轨）')
+        // 原「首帧参考进入 i2v 严格合成链后产出可解码 MP4」案例依赖 easy 链严格合成/视频动作槽（已随批次②退场），随写侧退役；
+        // 首帧解析纯函数与批准快照冻结/来源核验等读侧断言保留在上方。
+        const tmplRow = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, run.runId)))[0]!
+        const ffRecipe = recipeOf(tmplRow)!
+        const ffErr = await errOf(() => assertRecipeSources(tmplRow, ffRecipe))
+        check(ffRecipe.videoMode === 'i2v' && ffErr === null, `首帧参考历史批准 run 的冻结方案与来源核验自洽（i2v 不降级；videoMode=${String(ffRecipe.videoMode)} err=${ffErr?.message ?? '无'}）`)
       } finally {
         engine.engine.startRun = origStart as typeof engine.engine.startRun
       }

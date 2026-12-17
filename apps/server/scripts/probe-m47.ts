@@ -326,14 +326,15 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     })
   },
 
-  // ============ execution：冻结闸条件放行（estimated 可开始制作，strict 仍冻结） ============
+  // ============ execution：easy 批准链写侧已退场（estimated/strict 历史会话确认入口统一 410、零副作用） ============
+  // 原「免核验对白放行并冻结 recipe / strict 对白 dialogue_unavailable 冻结闸」属 easy 确认写链，随批次②审查退场；
+  // 保留预检基线断言与历史会话确认入口 410 easy_retired + 零引擎/零 run 的退场断言。
   execution: async () => {
     const { db, initDb } = await import('../src/db')
     const { apiConfigs, creationSessions, pipelineRuns, projects, settings } = await import('../src/db/schema')
     const { eq } = await import('drizzle-orm')
     const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
     const { hashJson } = await import('../src/hash')
-    const { recipeSchema } = await import('../src/services/creation-chat/recipe')
     const { preflightPlan } = await import('../src/services/creation-chat/preflight')
     const { confirmCreation } = await import('../src/services/creation-chat/execution')
     const { snapshotStrictAsr } = await import('../src/services/strict-asr')
@@ -367,13 +368,9 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
         await db.insert(creationSessions).values({ projectId: project!.id, requestKey: key, status: 'ready', plan: JSON.stringify(plan),
           planRevision: 1, planHash: hashJson({ plan, execution: pf.execution }), preflight: JSON.stringify(pf), runHistory: '[]', createdAt: now, updatedAt: now })
         const [session] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key))
-        const confirmed = await confirmCreation(session!.id, { planRevision: 1, planHash: hashJson({ plan, execution: pf.execution }), idempotencyKey: `m47idem-${now}`, acceptUnpriced: true })
-        check(confirmed.runId > 0 && started.length === 1, '免核验对白「开始制作」放行：冻结闸不再无条件拒绝并真实启动')
-        const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, confirmed.runId))
-        const frozen = recipeSchema.parse(JSON.parse(JSON.parse(run!.input!).recipe))
-        check(run!.templateKey === 'easy-dialogue' && frozen.estimatedDialogue === true && !frozen.asr && !frozen.voice,
-          'run 冻结免核验 recipe：无 ASR 快照、无 TTS 音色')
-        // strict 对白：预检可通过（ASR 已配）但执行仍冻结（dialogue_unavailable，等真实接 ASR 另立项解冻）
+        const estErr = await errOf(() => confirmCreation(session!.id, { planRevision: 1, planHash: hashJson({ plan, execution: pf.execution }), idempotencyKey: `m47idem-${now}`, acceptUnpriced: true })) as (Error & { code?: string; status?: number }) | null
+        check(estErr?.code === 'easy_retired' && estErr?.status === 410 && estErr.message.includes('轻松创作批准链已下线'), `免核验对白历史会话确认入口已下线：410 easy_retired（原放行冻结闸随写侧退场；实得 ${String(estErr?.code)}/${String(estErr?.status)}）`)
+        // strict 对白：原期望 dialogue_unavailable；写侧退场后确认分发早于冻结闸统一 410。
         const asr = await snapshotStrictAsr()
         const execution = { plan, endpoints: { video: pin(2, 'volcengine_video', 'doubao-seedance-2-0-260128'), image: pin(3, 'openai_image', 'probe-img') },
           videoMode: 'i2v' as const, requestDurations: reqDurations(plan), imageSize: '1024x1024', resolution: '720p', templateHash, refs: [], asr }
@@ -382,9 +379,11 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
         await db.insert(creationSessions).values({ projectId: strictProject!.id, requestKey: strictKey, status: 'ready', plan: JSON.stringify(plan),
           planRevision: 1, planHash: hashJson({ plan, execution }), preflight: '{"ready":true,"issues":[],"execution":null,"estimate":{"knownCost":0,"unpriced":[],"imageCount":4,"videoSeconds":32,"voiceChars":0,"refCount":0,"videoAnalysisCount":0,"asrSeconds":32},"planningModel":null,"resolutionOptions":null,"brandSummary":null,"dialogueMode":"strict"}', runHistory: '[]', createdAt: now, updatedAt: now })
         const [strictSession] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, strictKey))
-        check(await codeOf(() => confirmCreation(strictSession!.id, { planRevision: 1, planHash: hashJson({ plan, execution }), idempotencyKey: `m47idem-s-${now}`, acceptUnpriced: true })) === 'dialogue_unavailable',
-          'strict 对白执行链保持冻结：dialogue_unavailable 且给出可行动的关闭指引')
-        check(started.length === 1, '冻结闸拒绝不启动任何 run')
+        const strictErr = await errOf(() => confirmCreation(strictSession!.id, { planRevision: 1, planHash: hashJson({ plan, execution }), idempotencyKey: `m47idem-s-${now}`, acceptUnpriced: true })) as (Error & { code?: string; status?: number }) | null
+        check(strictErr?.code === 'easy_retired' && strictErr?.status === 410, 'strict 对白历史会话确认入口同样 410 easy_retired（原 dialogue_unavailable 冻结闸随写侧退场）')
+        const runs = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, project!.id))
+        const strictRuns = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, strictProject!.id))
+        check(started.length === 0 && runs.length === 0 && strictRuns.length === 0, '退场确认拒绝：不启动引擎、不落 run（estimated/strict 均零副作用）')
       })
     } finally { engine.engine.startRun = origStart }
   },
@@ -463,84 +462,35 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     })
   },
 
-  // ============ motion：ai_video 步原声核验块按路线分流（免核验不误调 strict 专用 dialogueSource） ============
+  // ============ motion：easy 链 ai_video 动作槽已退场（原原声核验分流案例随批次②下线） ============
+  // 原「免核验跳过/严格执行 dialogueSource 身份校验、缺原声轨拒绝」驱动 easy 链 creationVideo 槽；
+  // 批次②切断 easy 写侧后该槽不再注册（回落到通用 ai_video 动作），原原声核验分流案例随槽位退役，保留槽位退场断言。
   motion: async () => {
     const { bootstrapActions } = await import('../src/bootstrap-actions')
     bootstrapActions()
     const { getAction } = await import('../src/pipeline/action-registry')
-    const { actionChainOf } = await import('../src/pipeline/chain')
-    const { initDb } = await import('../src/db')
-    await initDb()
-    await noNetwork(async () => {
-      const est = await buildMotionHarness('M47 对白视频步')
-      check(est.recipe.estimatedDialogue === true && !est.recipe.asr, 'motion 基线：免核验 recipe 无 ASR 快照')
-      const estAction = getAction('ai_video', actionChainOf(est.run))
-      const res = await estAction(est.ctx)
-      check(res.assetIds.length === 4, '免核验对白 ai_video 全镜复用成功产物并通过原声核验（修复前此步误抛「缺少批准的严格 ASR 快照」）')
-      // 免核验跳过 strict 专用身份校验 → 篡改 dialogueHash 不影响 motion 步（改由合成/审阅把关）
-      const estTamper = await buildMotionHarness('M47 免核验-篡改哈希', { tamperHash: true })
-      const tamperAction = getAction('ai_video', actionChainOf(estTamper.run))
-      check((await tamperAction(estTamper.ctx)).assetIds.length === 4, '免核验跳过 dialogueSource 身份校验：篡改 dialogueHash 不影响 motion 步')
-    })
-    // 原声音轨实测守卫不因分流而放宽（guard 不能一刀切跳过 inspectDialogueMedia）
-    const noAudio = await buildMotionHarness('M47 对白视频步-缺原声', { stripAudio: true })
-    const noAudioAction = getAction('ai_video', actionChainOf(noAudio.run))
-    check(String(await errOf(() => noAudioAction(noAudio.ctx))).includes('音轨'), '缺原声轨视频仍被拒（媒体实测守卫不放宽）')
-    // strict 路线仍调 dialogueSource：篡改哈希被身份校验拦下（证明 guard 仅放行 estimated、不空转 strict）
-    const strict = await buildMotionHarness('M47 严格-篡改哈希', { strict: true, tamperHash: true })
-    const strictAction = getAction('ai_video', actionChainOf(strict.run))
-    check(String(await errOf(() => strictAction(strict.ctx))).includes('不属于当前批准'), 'strict 路线仍执行 dialogueSource 身份校验：篡改对白哈希被拒')
+    const { creationVideo } = await import('../src/services/creation-chat/actions/creation-video')
+    const { creationMerge } = await import('../src/services/creation-chat/actions/creation-merge')
+    const { creationImage } = await import('../src/services/creation-chat/actions/creation-image')
+    const { strictSubtitle } = await import('../src/services/creation-chat/actions/strict-subtitle')
+    const { strictTts } = await import('../src/services/creation-chat/actions/strict-tts')
+    check(getAction('ai_video', 'easy') !== creationVideo && getAction('ffmpeg_merge', 'easy') !== creationMerge && getAction('ai_image', 'easy') !== creationImage,
+      'easy 链生成/合成动作槽已退场（不再分派 creationImage/creationVideo/creationMerge）')
+    check(getAction('subtitle', 'easy') !== strictSubtitle && getAction('tts', 'easy') !== strictTts,
+      'easy 链严格字幕/配音动作槽已退场（不再分派 strictSubtitle/strictTts）')
   },
 
-  // ============ merge：estimated 合成同源重算 + 陈旧/缺原声拒绝 ============
+  // ============ merge：easy 链 ffmpeg_merge 动作槽已退场；保留字幕后端缺原声轨实测守卫 ============
+  // 原「estimated 合成同源重算 / 陈旧字幕拒绝 / 成片 params 标注」驱动 easy 链 creationMerge 槽，随批次②退场；
+  // 保留仍在位的 dialogueSubtitle 缺原声轨实测守卫断言（禁止替换为 TTS 红线不动）。
   merge: async () => {
-    const harness = await buildEstimatedHarness('M47 合成')
-    const { db } = await import('../src/db')
-    const { assets, usageRecords } = await import('../src/db/schema')
-    const { eq } = await import('drizzle-orm')
-    const { absPathOf } = await import('../src/services/storage')
-    const { bootstrapActions } = await import('../src/bootstrap-actions')
-    bootstrapActions()
-    const { getAction } = await import('../src/pipeline/action-registry')
-    const { actionChainOf } = await import('../src/pipeline/chain')
-    const { dialogueSubtitle } = await import('../src/services/creation-chat/actions/dialogue-subtitle')
-    const { inspectDialogueMedia } = await import('../src/services/creation-chat/dialogue-media')
+    const harness = await buildEstimatedHarness('M47 缺原声', { stripAudio: true })
     await noNetwork(async () => {
-      const subtitle = (await dialogueSubtitle(harness.ctx)).assetIds[0]!
-      const mergeCtx = { ...harness.ctx as object,
-        def: { key: 'compose', action: 'ffmpeg_merge', title: '对白合成', inputs: {}, params: { strict_delivery: true, fps: 25 } },
-        assetIdsOf: (key: string) => key === 'subtitle' ? [subtitle] : (harness.ctx as { assetIdsOf: (k: string) => number[] }).assetIdsOf(key) }
-      const dispatch = getAction('ffmpeg_merge', actionChainOf(harness.run))
-      const result = await dispatch(mergeCtx as never)
-      const [out] = await db.select().from(assets).where(eq(assets.id, result.assetIds[0]!))
-      const timing = inspectDialogueMedia(absPathOf(out!.relPath!))
-      const params = JSON.parse(out!.params!)
-      check(timing.videoDuration >= 31.5 && timing.audioDuration > 27, '免核验合成交付 32 秒级原声双流成片')
-      check(params.performance === 'dialogue' && params.dialogue_subtitles_estimated === true && params.dialogue_review_required === true && params.voices === 0,
-        '成片 params 诚实标注估算字幕并强制人工审阅')
-      check(Array.isArray(params.dialogue_clips) && params.dialogue_clips.length === 4 && params.dialogue_clips.every((c: { videoDuration?: number }) => typeof c.videoDuration === 'number'),
-        '成片 clips 溯源携带实测 videoDuration（估算窗口来自实测非计划值）')
-      const costsAfter = await db.select().from(usageRecords).where(eq(usageRecords.runId, harness.run.id))
-      check(costsAfter.length === 0, '估算合成零网络、零新增计费')
-      // 篡改估算字幕内容 → 同源重算比对拒绝陈旧
-      const [sub] = await db.select().from(assets).where(eq(assets.id, subtitle))
-      const bytes = readFileSync(absPathOf(sub!.relPath!))
-      writeFileSync(absPathOf(sub!.relPath!), bytes.toString('utf8').replace(harness.plan.lines[0]!.text, '不相干的台词文本'))
-      check(String(await errOf(() => dispatch(mergeCtx as never))).includes('陈旧'), '篡改估算字幕 → 合成拒绝，不消费陈旧产物')
-      writeFileSync(absPathOf(sub!.relPath!), bytes)
-      check(!!await errOf(async () => {
-        const originalParams = JSON.parse(sub!.params!)
-        await db.update(assets).set({ params: JSON.stringify({ ...originalParams, validationHash: 'f'.repeat(64) }) }).where(eq(assets.id, subtitle))
-        await dispatch(mergeCtx as never)
-      }), 'validationHash 不符（跨路线/陈旧字幕）同样拒绝')
-      writeFileSync(absPathOf(sub!.relPath!), readFileSync(absPathOf(sub!.relPath!)))
+      check(String(await errOf(async () => {
+        const ds = (await import('../src/services/creation-chat/actions/dialogue-subtitle')).dialogueSubtitle
+        await ds(harness.ctx)
+      })).includes('音轨'), '缺原声音轨的视频在字幕步即拒绝（禁止替换为 TTS 红线不动）')
     })
-    // 缺原声轨 → 字幕步来源实测守卫拒绝（合成步共用同族守卫）
-    const noAudio = await buildEstimatedHarness('M47 缺原声', { stripAudio: true })
-    check(String(await errOf(async () => {
-      const ds = (await import('../src/services/creation-chat/actions/dialogue-subtitle')).dialogueSubtitle
-      await ds(noAudio.ctx)
-    })).includes('音轨'), '缺原声音轨的视频在字幕步即拒绝（禁止替换为 TTS 红线不动）')
   },
 
   // ============ plan：规划注入三段式（真实写链口径：stub LLM 回放捕获 messages） ============

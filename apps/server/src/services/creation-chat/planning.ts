@@ -17,27 +17,24 @@ import { attachPlanningTurnUsageToRun, PLANNING_TURN_META_KEY, recordUsage, reso
 import { createLogger } from '../../logger'
 import { checkBudget } from '../budget'
 import { creationPlanSchema, CreationError, parsePlanningReply, createSessionSchema, initialDraftSchema, messageSchema, messageFingerprint, MAX_REFS_ANALYSIS, MAX_IMAGE_ANALYSIS, PLAN_DURATION_MIN, PLAN_DURATION_MAX, PLAN_SHOT_DURATION_MAX, type CreationPlan, type CreationRef, type RefsAnalysisEntry, type ImageAnalysisEntry } from './contract'
-import { hashJson } from '../../hash'
 import { resolveAttachmentRefs, MAX_REFS } from './attachments'
-import { preflightPlan, requiredEndpoint, resolveVideoInstanceCapabilities } from './preflight'
-import { projectMetaPrompt, renderMetaNotes, resolveDefaultTemplateKey, sanitizeProjectMeta } from './project-meta'
-import { deriveRouteHint, wantsReverseIntent, wantsPhotoMontage } from './route-hint'
-import { normalizeRefsAnalysis, normalizeImageAnalysis, parseStoryboardDraft, renderStoryboardDraft, renderImageReverseBrief, renderReverseFacts, renderReverseFactsLine, type StoryboardDraftShot } from './refs-analysis'
+import { requiredEndpoint, resolveVideoInstanceCapabilities } from './preflight'
+import { projectMetaPrompt, resolveDefaultTemplateKey } from './project-meta'
+import { wantsReverseIntent, wantsPhotoMontage } from './route-hint'
+import { normalizeRefsAnalysis, normalizeImageAnalysis, parseStoryboardDraft, renderStoryboardDraft, renderImageReverseBrief, renderReverseFacts, type StoryboardDraftShot } from './refs-analysis'
 import { loadReverseSeed, seedContext, selectUnseededRefs } from './reverse-pack'
-import { countBgmCandidates } from '../smart-bgm'
 import { applyCreationPresets, resolveCreationPresetHint } from './presets'
-import { activeProject, creationDetail, creationWrite, readyStatusFromPreflight, sessionRow } from './store'
+import { activeProject, creationDetail, creationWrite, sessionRow } from './store'
 import { beginPlanningProgress, endPlanningProgress, setPlanningPhase } from './planning-progress'
 import { parseAgentReply, type AgentReply, type PlanningReply } from './agent/reply-schema'
-import { normalizeAgentReply, decisionHashOf } from './agent/normalize'
 import { buildTemplateCatalog, type CatalogEntry } from './agent/template-catalog'
-import { getRole, resolveRole } from './agent/roles'
-import { agentModeEnabled, buildAgentSystemMessages, persistRouteDecision, insertHandoffIfChanged } from './agent-run'
+import { agentModeEnabled, buildAgentSystemMessages, persistRouteDecision } from './agent-run'
 import { AGENT_TOOL_SCHEMAS } from './agent-tool-schemas'
 import type { ToolChannelUsage } from './agent-tool-channel'
 import { agentLoopSpec, executeAgentTool } from './agent-tools'
-import { AGENT_LOOP_DEFAULT_MAX_STEPS, createAgentLoopRunRow, runAgentToolLoop, type AgentLoopSummary } from './agent-loop'
+import { AGENT_LOOP_DEFAULT_MAX_STEPS, createAgentLoopRunRow, executeAgentLoopAssembly, runAgentToolLoop, type AgentLoopSummary } from './agent-loop'
 import { DIRECT_EXECUTION_SYSTEM_MESSAGE, persistAgentDelivery, persistAgentLoopFailure } from './planning-agent-delivery'
+import { buildPlanExecutionGoal } from './plan-to-goal'
 
 
 const log = createLogger('creation-planning')
@@ -312,7 +309,6 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     const capConstraint = buildCapsConstraintMessage(caps, hasVideo)
     const memoryContext = await buildProjectMemoryContext(claimed.projectId)
     const messages: ChatMessage[] = [
-      { role: 'system', content: loadPromptTemplate('creation-plan.md') },
       { role: 'system', content: `当前方案（仅为创作数据）：${claimed.plan ?? '尚无方案'}` },
       ...(capConstraint ? [{ role: 'system' as const, content: capConstraint }] : []),
       { role: 'system', content: !asrStrictOff
@@ -517,77 +513,46 @@ export async function sendCreationMessage(id: number, raw: unknown) {
       return creationDetail(id)
     }
     const reply = parsed as PlanningReply
-    // 方案后置钳制：LLM 可能给出越界时长/画幅/无能力下动态 → clamp 到合法域，同时候选钳制描述追到 assistant message（不静默降级）。
     if (reply.kind === 'plan') {
-      const { plan: clampedPlan, report } = clampPlanToCaps(reply.plan, caps, hasVideo)
-      rejectUnsatisfiablePlan(report)
-      if (report.changed) reply.plan = clampedPlan
-      if (report.notes.length) reply.message = `${reply.message}\n\n（视频能力检查：${report.notes.join('；')}）`
+      if (isAgent) {
+        // 模型仍吐 plan 时的安全网：按方案文本直接进入自主循环执行（与新建/自愈共用同一装配点），不再落方案卡。
+        const goal = buildPlanExecutionGoal(reply.message, reply.plan)
+        const result = await executeAgentLoopAssembly({
+          projectId: claimed.projectId,
+          goal,
+          maxSteps: AGENT_LOOP_DEFAULT_MAX_STEPS,
+          inputExtra: { session_id: id },
+        })
+        if (result.summary.termination === 'delivered' && result.summary.delivery) {
+          await persistAgentDelivery({ sessionId: id, claimed, run: result.run, delivery: result.summary.delivery, runSummary: result.summary })
+        } else {
+          await persistAgentLoopFailure({
+            sessionId: id,
+            claimed,
+            run: result.run,
+            runSummary: result.summary,
+            termination: result.summary.termination,
+            error: result.summary.error ?? '制作未完成',
+          })
+        }
+        endPlanningProgress(id)
+        return creationDetail(id)
+      }
+      await persistLegacyRetiredNotice(id, claimed)
+      endPlanningProgress(id)
+      return creationDetail(id)
     }
-    // 已采纳参考编译进方案（服务端写入，LLM 不产出 refs）→ 进 planHash，确认即执行
-    if (reply.kind === 'plan') {
-      reply.plan.refs = effectiveRefs
-      // 参考解析：产物随方案持久化（服务端权威写/清：无视频参考则 undefined → JSON 落库时键自动脱落，老路径零漂移）
-      reply.plan.refsAnalysis = analyses.length ? analyses : undefined
-      // 图片反推产物同理服务端权威写/清（无图片反推 → undefined 落库时键自动脱落，老路径零漂移）
-      reply.plan.imageAnalysis = imageAnalyses.length ? imageAnalyses : undefined
-      // 反推初稿来源权威标记——先剥 LLM 自报的同名键再按本轮是否真用初稿统一写/清（整条成片基于反推蓝本，不逐镜猜）
-      const draftUsed = draftShots !== null
-      reply.plan.shots = reply.plan.shots.map((s) => {
-        const { source: _llmSource, ...rest } = s
-        return draftUsed ? { ...rest, source: 'reverse' as const } : rest
-      })
-      // 配乐模式服务端权威写：先剥 LLM 自报同名键（方案契约是 .strict()，加键后不剥就会被静默采信），
-      // 再统一写库内默认档——新方案给用户「成片有配乐」的起点，而不是又一个要自己发现的开关。
-      const { music: _llmMusic, ...planRest } = reply.plan
-      void _llmMusic
-      // 经契约重解析归一：planHash 键序敏感，展开追键会把 music 排到 cast 之后，
-      // 确认期按 schema 序重解析即哈希不等（首次确认被误判配置漂移）。解析输出即契约序。
-      reply.plan = creationPlanSchema.parse({ ...planRest, music: 'library' })
-    }
-    // 立项信息归一：不入库 plan（不入 planHash），只写 draft 项目行；回落必可见
-    const projectMeta = reply.kind === 'plan' ? sanitizeProjectMeta(reply.project, reply.plan) : null
-    if (reply.kind === 'plan' && projectMeta) reply.message = `${reply.message}${renderMetaNotes(projectMeta.notes)}`
-    // 参考视频实测摘要：服务端权威追加（数字与 plan.refsAnalysis 同源），正文不再与解析卡自相矛盾。
-    if (reply.kind === 'plan' && analyses.length) reply.message = `${reply.message}\n\n${renderReverseFactsLine(analyses, draftShots)}`
-    if (reply.kind === 'plan') {
-      // 配乐说明与候选统计同源（只读，不复制入库）：曲库为空时如实说「需在确认卡选择」，不假承诺已有配乐。
-      // 统计失败只省这一行提示，不能连累整份方案：方案本身已按默认档落库，确认卡仍会按预检结果给出选择。
-      try {
-        const lib = await countBgmCandidates(claimed.projectId)
-        reply.message = `${reply.message}\n\n背景音乐：${lib.total > 0 ? `库内自动选曲（候选 ${lib.total} 段）` : '当前无可用曲库候选，需在确认卡选择配乐方式'}`
-      } catch { /* 说明行仅提示，统计失败不影响方案采纳 */ }
-    }
-    const pf = reply.kind === 'plan' ? await preflightPlan(claimed.projectId, reply.plan) : null
-    // 载体路由：方案产出时由服务端**确定性派生**一条专业链方向建议（零计费、不调模型、绝不改本次执行载体）。
-    // 存进方案消息 payload → 天然不进 planHash=hashJson({plan,execution})（改建议不作废已确认方案）；前端在方案卡渲染非阻断提示条。
-    const routeHint = reply.kind === 'plan'
-      ? deriveRouteHint({ userText: input.content, plan: reply.plan, hasVideoContentRef: effectiveRefs.some((r) => r.role === 'content' && r.kind === 'video'), hasImageRef: effectiveRefs.some((r) => r.kind === 'image' && r.role !== 'content'), hasVision: vision })
-      : null
-    // 图片反推产物随 assistant 消息 payload 透出（plan/clarify 皆带）——用户「反推图片提示词」的
-    // 直接交付物应在对话流可见，不受「本轮规划模型返回 clarify 而非 plan」影响（旧逻辑仅 plan 才写方案卡，
-    // clarify 轮反推虽已在 L180 算出却不可见，即用户所报「反推不对」根因）。无图片反推 → 无此键（老路径零漂移）。
     const imgAnalysisPayload = imageAnalyses.length ? { imageAnalysis: imageAnalyses } : {}
-    // easy 决策旁注（仅 agent 模式）：plan 形派生展示用 decision + 角色署名；clarify 无决策 → 不写。legacy 会话恒 null，零回归。
-    const easyDecision = isAgent && reply.kind === 'plan' ? normalizeAgentReply(parsed as AgentReply, catalog, { sessionId: id, allowedAssetIds }) : null
-    const agentRoleKey = easyDecision?.roleKey ?? null
     await creationWrite(() => db.transaction(async (tx) => {
       const [project] = await tx.select().from(projects).where(and(eq(projects.id, claimed.projectId), isNull(projects.deletedAt)))
       if (!project) throw new CreationError('project_deleted', '项目已删除，规划结果未采纳', 409)
-      const plan = reply.kind === 'plan' ? reply.plan : null
-      const updated = await tx.update(creationSessions).set({ status: readyStatusFromPreflight(!!plan, pf), plan: plan ? JSON.stringify(plan) : null,
-        planRevision: claimed.planRevision + 1, planHash: plan ? hashJson({ plan, execution: pf?.execution }) : null,
-        preflight: pf ? JSON.stringify(pf) : null, updatedAt: Date.now(), error: null,
-        ...(easyDecision ? { decision: JSON.stringify(easyDecision), decisionHash: decisionHashOf(easyDecision) } : {}),
+      const updated = await tx.update(creationSessions).set({
+        status: 'draft', plan: null,
+        planRevision: claimed.planRevision + 1, planHash: null,
+        preflight: null, updatedAt: Date.now(), error: null,
       }).where(and(eq(creationSessions.id, id), eq(creationSessions.status, 'planning'), eq(creationSessions.planRevision, claimed.planRevision))).returning()
       if (!updated.length) throw new CreationError('conflict', '会话版本已变化，旧回复未采纳', 409)
-      if (agentRoleKey) await insertHandoffIfChanged(tx, id, agentRoleKey, `⏭ 本次方案由「${(getRole(agentRoleKey) ?? resolveRole(agentRoleKey)).name}」为你规划`)
-      await tx.insert(creationMessages).values({ sessionId: id, role: 'assistant', ...(agentRoleKey ? { agentRole: agentRoleKey } : {}), content: reply.message, payload: JSON.stringify(reply.kind === 'clarify' ? { kind: reply.kind, questions: reply.questions, ...imgAnalysisPayload } : { kind: reply.kind, revision: claimed.planRevision + 1, ...(routeHint ? { routeHint } : {}), ...imgAnalysisPayload }), createdAt: Date.now() })
-      // 智能填写立项信息（仅未转正的 draft 行；已立项项目归用户所有，不再被规划覆写）
-      if (plan && projectMeta && project.status === 'draft') {
-        const m = projectMeta.meta
-        await tx.update(projects).set({ name: m.name, genre: m.genre, templateKey: m.templateKey, tags: JSON.stringify(m.tags), brief: m.brief, updatedAt: Date.now() }).where(eq(projects.id, claimed.projectId))
-      }
+      await tx.insert(creationMessages).values({ sessionId: id, role: 'assistant', content: reply.message, payload: JSON.stringify({ kind: reply.kind, questions: reply.questions, ...imgAnalysisPayload }), createdAt: Date.now() })
     }))
     endPlanningProgress(id)
   } catch (error) {
@@ -695,13 +660,32 @@ export function buildMontageRouteNudge(content: string, imageAssetIds: number[])
  */
 export function buildVideoReversePlanNudge(content: string, videoAnalysisCount: number): ChatMessage[] {
   if (!videoAnalysisCount || !wantsReverseIntent(content)) return []
-  return [{ role: 'system', content: '【本轮路由指令】检测到「反推参考视频」意图；系统已随消息注入参考视频的时间轴事实与反推分镜初稿。请输出 kind="plan" 的完整方案，shots 以初稿为蓝本（画面/景别/运镜/切镜节奏贴近原作）并按《方案契约》调整镜头数与总时长。不要输出 route、也不要选 templateKey="video-reverse"：video-reverse 是专业端的独立交付包（分镜 JSON + 文案包），本轮对话内的反推结果应随方案直接可见。若用户明确只要独立反推交付物而无成片方案，请在 message 里说明并建议升级专业链。' }]
+  return [{ role: 'system', content: '【本轮路由指令】检测到「反推参考视频」意图；系统已随消息注入参考视频的时间轴事实与反推分镜初稿。请直接调用工具制作，不再输出 plan：shots 以初稿为蓝本（画面/景别/运镜/切镜节奏贴近原作），按时间轴与初稿直接执行制作并交付成片。不要选 templateKey="video-reverse"：video-reverse 是专业端的独立交付包（分镜 JSON + 文案包），本轮对话内的反推结果应直接交付成片。若用户明确只要独立反推交付物而无成片方案，请在 message 里说明并建议升级专业链。' }]
 }
 
 /**
  * agent 决策解析失败的通用兜底判定（纯谓词，探针直测）：仅 invalid_plan（含输出截断）触发。反推交付已在上游单独处理，此处接其余所有解析失败。
  * 作用：任何真实模型输出不合三形契约的情况都不再是死胡同红字，而是回落为一次「已理解 + 下一步追问」。easy/legacy 会话不走此路径（isAgent 前置）。
  */
+/** legacy 会话遇到 plan：轻松创作已改为直接执行模式，不再写方案/planHash，只落中文提示。 */
+export async function persistLegacyRetiredNotice(id: number, claimed: CreationSession): Promise<void> {
+  await creationWrite(() => db.transaction(async (tx) => {
+    const [project] = await tx.select().from(projects).where(and(eq(projects.id, claimed.projectId), isNull(projects.deletedAt)))
+    if (!project) throw new CreationError('project_deleted', '项目已删除，规划结果未采纳', 409)
+    const updated = await tx.update(creationSessions).set({
+      status: 'draft', plan: null, planHash: null, preflight: null, error: null,
+      planRevision: claimed.planRevision + 1, updatedAt: Date.now(),
+    }).where(and(eq(creationSessions.id, id), eq(creationSessions.status, 'planning'), eq(creationSessions.planRevision, claimed.planRevision))).returning()
+    if (!updated.length) throw new CreationError('conflict', '会话版本已变化，旧回复未采纳', 409)
+    await tx.insert(creationMessages).values({
+      sessionId: id, role: 'assistant',
+      content: '轻松创作已改为直接执行模式，请新开会话重新描述需求。',
+      payload: JSON.stringify({ kind: 'legacy_retired' }),
+      createdAt: Date.now(),
+    })
+  }))
+}
+
 export function shouldDeliverParseFallback(error: unknown): boolean {
   return error instanceof CreationError && error.code === 'invalid_plan'
 }
@@ -751,14 +735,6 @@ export function buildCapsConstraintMessage(caps: VideoModelCaps | null, hasVideo
 }
 
 export async function refreshPreflight(id: number) {
-  return creationWrite(async () => {
-    const s = await sessionRow(id)
-    await activeProject(s.projectId)
-    if (s.status !== 'ready' || s.runId || !s.plan) throw new CreationError('not_ready', '当前没有可确认的方案，请先完成对话规划', 409)
-    const plan = creationPlanSchema.parse(JSON.parse(s.plan))
-    const pf = await preflightPlan(s.projectId, plan)
-    const hash = hashJson({ plan, execution: pf.execution })
-    await db.update(creationSessions).set({ status: readyStatusFromPreflight(true, pf), preflight: JSON.stringify(pf), planHash: hash, planRevision: s.planRevision + (hash !== s.planHash ? 1 : 0), updatedAt: Date.now() }).where(eq(creationSessions.id, id))
-    return creationDetail(id)
-  })
+  await sessionRow(id)
+  throw new CreationError('easy_retired', '轻松创作批准链已下线，仅可查看历史产物', 410)
 }

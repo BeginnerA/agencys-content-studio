@@ -105,20 +105,8 @@ function sanitizeSynthYaml(rawYaml: unknown, ctx: NormalizeContext, notes: strin
 export function normalizeAgentReply(reply: AgentReply, catalog: CatalogEntry[], ctx: NormalizeContext): AgentDecision | null {
   if (reply.kind === 'clarify') return null
   const notes: string[] = []
-  if (reply.kind === 'plan') {
-    // easy 主路径零回归：plan 列/planHash 用原样 reply.plan，decision 仅展示旁注
-    const role = applyCapability(resolveRole(reply.roleKey), 'easy', [], notes)
-    return agentDecisionSchema.parse({
-      mode: 'easy',
-      roleKey: role.key,
-      // 编队无执行消费，停止产出；schema 保留可选 team 只为读兼容存量决策
-      team: [],
-      confidence: 1,
-      rationale: reply.message.slice(0, 2000),
-      plan: reply.plan,
-      ...(notes.length ? { capabilityNotes: notes } : {}),
-    })
-  }
+  // plan 形态不再派生 easy 决策：由 planning.ts 改道自主循环执行
+  if (reply.kind === 'plan') return null
   // route：mode 决定载荷形态，逐形归一；所有失败都是「可见拒绝」（抛错→draft 态透出，不静默执行）
   const requested = resolveRole(reply.roleKey)
   let role = requested
@@ -126,10 +114,6 @@ export function normalizeAgentReply(reply: AgentReply, catalog: CatalogEntry[], 
   const templateKeys: string[] = []
   if (mode === 'template') templateKeys.push(typeof reply.templateRun?.templateKey === 'string' ? reply.templateRun.templateKey : '')
   if (mode === 'chain') reply.chain?.forEach((seg) => templateKeys.push(typeof seg?.templateKey === 'string' ? seg.templateKey : ''))
-  if (mode === 'easy') {
-    // route 形不许承载 easy：easy 必须走 plan 形完整方案契约（防绕开 creationPlanSchema 硬闸）
-    throw new CreationError('route_invalid', '单条成片诉求请以方案形态（plan）返回并给出完整创作方案', 422)
-  }
   role = applyCapability(role, mode, templateKeys, notes)
   if (role.key !== requested.key) notes.push(`原定发言角色「${requested.name}」能力不覆盖本次执行，已改由「${role.name}」负责`)
   const escalateTo = reply.escalateTo

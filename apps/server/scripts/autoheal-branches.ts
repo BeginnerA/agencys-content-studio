@@ -16,7 +16,7 @@ export async function probeEasyBranch(): Promise<void> {
   }
   state.mode = 'ok'
   const { db } = await imp('db/index.ts')
-  const { pipelineRuns } = await imp('db/schema.ts')
+  const { pipelineRuns, creationSessions, projects } = await imp('db/schema.ts')
   const { eq } = await import('drizzle-orm')
   const engineMod = await imp('pipeline/engine.ts')
   const origStart = engineMod.engine.startRun.bind(engineMod.engine)
@@ -46,7 +46,7 @@ export async function probeEasyBranch(): Promise<void> {
     })
     if (res.status >= 400) throw new Error(`开关保存失败：HTTP ${res.status} ${JSON.stringify(res.json)}`)
   }
-  /** 真实入口：规划 → 预检就绪 → 确认（202）产出 easy run；返回会话锚点与项目。 */
+  /** 终态夹具直插历史 easy 会话/run（写侧已切断），被测自愈动作仍走 services/run-autoheal 真实入口。 */
   const openRealRun = async (
     label: string,
   ): Promise<{
@@ -54,39 +54,44 @@ export async function probeEasyBranch(): Promise<void> {
     projectId: number
     runId: number
   } | null> => {
-    state.planningReply = {
-      kind: 'plan',
-      message: '方案已生成，确认后开始制作',
-      plan: makeEasyPlan(),
-    }
-    const created = await postJson('/api/v1/creation-sessions', {
-      content: '做一个 30 秒咖啡科普短片。',
-      requestKey: `autoheal-easy-${label}-${Date.now()}`.replace(/\W+/g, '').slice(0, 120),
-    })
-    const s = created.json?.session
-    if (created.status >= 400 || !s) {
-      check(false, `会话 ${label} 创建失败（HTTP ${created.status} ${JSON.stringify(created.json).slice(0, 160)}）`)
-      return null
-    }
-    if (s.status !== 'ready' || !s.planHash) {
-      check(false, `会话 ${label} 预检就绪（实际 ${s.status}${s.error ? `，${s.error}` : ''}）`)
-      return null
-    }
-    const confirmed = await postJson(`/api/v1/creation-sessions/${s.id}/confirm`, {
-      planRevision: s.planRevision,
-      planHash: s.planHash,
-      idempotencyKey: `autoheal-confirm-${label}-${Date.now()}`.replace(/\W+/g, '').slice(0, 120),
-      acceptUnpriced: true,
-    })
-    if (confirmed.status !== 202 || !confirmed.json?.runId) {
-      check(false, `会话 ${label} 确认启动（HTTP ${confirmed.status} ${JSON.stringify(confirmed.json).slice(0, 160)}）`)
-      return null
-    }
-    return {
-      sessionId: s.id,
-      projectId: s.projectId,
-      runId: confirmed.json.runId,
-    }
+    const now = Date.now()
+    const [project] = await db
+      .insert(projects)
+      .values({ name: `历史 easy 夹具-${label}`, brief: '历史 easy 会话链只读夹具', genre: 'other', templateKey: 'easy-video', status: 'active', settings: '{}', tags: '[]', createdAt: now, updatedAt: now })
+      .returning()
+    const plan = makeEasyPlan()
+    const [session] = await db
+      .insert(creationSessions)
+      .values({
+        projectId: project!.id,
+        requestKey: `autoheal-easy-${label}-${now}-${Math.random().toString(36).slice(2, 7)}`,
+        status: 'started',
+        plan: JSON.stringify(plan),
+        approvedPlan: JSON.stringify(plan),
+        planRevision: 1,
+        planHash: 'a'.repeat(64),
+        runHistory: '[]',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning()
+    const [run] = await db
+      .insert(pipelineRuns)
+      .values({
+        projectId: project!.id,
+        templateKey: 'easy-video',
+        status: 'failed',
+        currentStepKey: 'say',
+        input: JSON.stringify({ recipe: '{}' }),
+        error: '步骤 say 失败: 执行异常: LLM 调用失败 HTTP 500: {"error":"probe"}',
+        completedAt: now,
+        createdAt: now,
+        updatedAt: now,
+        chainKind: 'easy',
+      })
+      .returning()
+    await db.update(creationSessions).set({ runId: run!.id, updatedAt: Date.now() }).where(eq(creationSessions.id, session!.id))
+    return { sessionId: session!.id, projectId: project!.id, runId: run!.id }
   }
 
   try {

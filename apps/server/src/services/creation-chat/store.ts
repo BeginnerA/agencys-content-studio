@@ -5,7 +5,7 @@ import { CreationError, initialDraftSchema } from './contract'
 import { jsonRecord, loadCreationProjection } from './projection'
 import { diagnoseRun } from './diagnosis'
 import { planningProgress } from './planning-progress'
-import { agentDecisionSchema } from './agent/decision-schema'
+import { storedAgentDecisionSchema } from './agent/decision-schema'
 import { getRole } from './agent/roles'
 import { computeSideCards } from './side-cards'
 import { checkBudget, budgetGuard } from '../budget'
@@ -72,8 +72,8 @@ export async function creationDetail(id: number) {
   const usages = await db.select().from(usageRecords).where(eq(usageRecords.projectId, session.projectId))
   const planning = usages.filter((u) => u.kind === 'llm' && parseJson<Record<string, unknown>>(u.meta, {}).sessionId === id)
   const initial = messages.map((m) => initialDraftSchema.safeParse(jsonRecord(m.payload))).find((p) => p.success)
-  // Agent 决策旁注：解析 decision 列；仅 route 形态（mode≠easy）暴露调度语义供 decisionCard 渲染
-  const decisionParsed = agentDecisionSchema.safeParse(parseJson<unknown>(session.decision, null))
+  // Agent 决策旁注：宽容解析 decision 列（历史 easy 行只读、不作为可执行态）；仅 route 形态暴露调度语义
+  const decisionParsed = storedAgentDecisionSchema.safeParse(parseJson<unknown>(session.decision, null))
   const decision = decisionParsed.success ? decisionParsed.data : null
   const decisionMode = decision && decision.mode !== 'easy' ? decision.mode : null
   const preflightParsed = parseJson<{
@@ -81,14 +81,14 @@ export async function creationDetail(id: number) {
     issues?: Array<{ message?: unknown }>
   } | null>(session.preflight, null)
   const preflightReady = preflightParsed?.ready === true
-  const confirmable = session.status === 'ready' && preflightReady
+  const hasExecutable = decision !== null && decision.mode !== 'easy'
+  const confirmable = session.status === 'ready' && preflightReady && hasExecutable
   const preflightReason = Array.isArray(preflightParsed?.issues)
     ? preflightParsed.issues
         .map((issue) => (typeof issue?.message === 'string' ? issue.message.trim() : ''))
         .filter(Boolean)
         .join('；') || null
     : null
-  const hasExecutable = !!session.plan || (decision !== null && decision.mode !== 'easy')
   const runStatus = projection?.progress?.status ?? null
   // 纯图片反推交付判定：最新一条 assistant 消息携非空 imageAnalysis（是否抬为右侧成果卡由 computeSideCards 统一按状态门控）
   const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
@@ -141,7 +141,7 @@ export async function creationDetail(id: number) {
     status: session.status,
     agentMode: session.agentMode === 1,
     decisionMode,
-    hasPlan: !!session.plan,
+    hasPlan: false,
     confirmable,
     reason: preflightReason,
     workflowId: session.workflowId ?? null,
@@ -253,14 +253,15 @@ export async function listCreationSessions() {
       runId: session.runId,
       updatedAt: session.updatedAt,
       runStatus: run?.projectId !== session.projectId ? null : run.status === 'completed' ? (await runProjection(session, run, false)).progress.status : run.status,
-      // 「待确认」须真的可确认：status=ready 但预检未过（缺配置/超预算）时置 false，前端据此改显「待完善配置」，不再误导
-      confirmable: session.status === 'ready' && parseJson<{ ready?: boolean } | null>(session.preflight, null)?.ready === true,
-      hasExecutable:
-        !!session.plan ||
-        (() => {
-          const parsed = agentDecisionSchema.safeParse(parseJson<unknown>(session.decision, null))
-          return parsed.success && parsed.data.mode !== 'easy'
-        })(),
+      // 「待确认」须真的可确认：status=ready 但预检未过（缺配置/超预算）或历史 easy 行时置 false
+      confirmable: session.status === 'ready' && parseJson<{ ready?: boolean } | null>(session.preflight, null)?.ready === true && (() => {
+        const parsed = storedAgentDecisionSchema.safeParse(parseJson<unknown>(session.decision, null))
+        return parsed.success && parsed.data.mode !== 'easy'
+      })(),
+      hasExecutable: (() => {
+        const parsed = storedAgentDecisionSchema.safeParse(parseJson<unknown>(session.decision, null))
+        return parsed.success && parsed.data.mode !== 'easy'
+      })(),
     })),
   )
 }
@@ -298,7 +299,7 @@ async function notifyChainSegmentAwaiting(runId: number): Promise<void> {
     return p['kind'] === 'chain-await' && p['workflowId'] === run.workflowId && p['seq'] === seq
   })
   if (dup) return
-  const decision = agentDecisionSchema.safeParse(parseJson<unknown>(session.decision, null))
+  const decision = storedAgentDecisionSchema.safeParse(parseJson<unknown>(session.decision, null))
   const agentRole = decision.success && decision.data.mode === 'chain' ? decision.data.roleKey : null
   await db.insert(creationMessages).values({
     sessionId: session.id,
@@ -376,7 +377,10 @@ export async function reconcileCreationSessions(): Promise<void> {
     const [released] = await db
       .update(creationSessions)
       .set({
-        status: s.decision || s.plan ? 'ready' : 'draft',
+        status: (() => {
+          const parsed = storedAgentDecisionSchema.safeParse(parseJson<unknown>(s.decision, null))
+          return parsed.success && parsed.data.mode !== 'easy' ? 'ready' : 'draft'
+        })(),
         error,
         updatedAt: Date.now(),
       })

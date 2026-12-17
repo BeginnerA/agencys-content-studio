@@ -36,214 +36,20 @@ export const RUN_OWNED_SOURCE_PURPOSES: ReadonlySet<string> = new Set(['script']
  */
 
 /**
- * 确认入口分发：按会话当前决策形态路由——
- *  - route 会话（agentMode=1 且 decision.mode≠easy）→ confirmRoute（template/chain/synth，route-execution.ts）；
- *  - easy 会话（含 agent 模式 plan 旁注、legacy 无 decision）→ confirmEasy（下列主体逐字原样，零回归）。
+ * 确认入口分发：仅 route 会话（agentMode=1 且 decision 为 route 三形）走 confirmRoute（template/chain/synth，route-execution.ts）；
+ * 历史 easy 会话（含 legacy 无 decision/历史 plan 行）批准链已下线，统一返回 410 easy_retired。
  */
 export async function confirmCreation(id: number, raw: unknown): Promise<{ runId: number; workflowId?: number }> {
   try {
     const s = await sessionRow(id)
     if (routeDecisionOf(s)) return await confirmRoute(id, raw)
-    return await confirmEasy(id, raw)
+    throw new CreationError('easy_retired', '轻松创作批准链已下线，请改用自主循环，历史会话仅可查看产物', 410)
   } catch (err) {
     // 并发跨会话同键由唯一索引兜底：统一映射为 start_key_conflict，不落 503
     throw mapStartKeyConflict(err)
   }
 }
 
-async function confirmEasy(id: number, raw: unknown): Promise<{ runId: number }> {
-  const request = confirmationSchema.parse(raw)
-  const result = await creationWrite(async () => {
-    const s = await sessionRow(id)
-    if (request.planRevision !== s.planRevision || request.planHash !== s.planHash) throw new CreationError('stale_plan', '方案已更新，请刷新并确认最新版本', 409)
-    if (s.runId) return { runId: s.runId, start: false }
-    await assertStartKeyAvailable(id, request.idempotencyKey)
-    await activeProject(s.projectId)
-    if (!s.plan || !s.preflight) throw new CreationError('not_ready', '请先完成有效方案和预检', 409)
-    const plan = creationPlanSchema.parse(JSON.parse(s.plan))
-    const pf = await preflightPlan(s.projectId, plan)
-    if (!pf.ready || !pf.execution) throw new CreationError(pf.issues[0]?.code ?? 'preflight_failed', pf.issues[0]?.message ?? '预检未通过', 409)
-    if (s.status !== 'ready') throw new CreationError('not_ready', '请先完成有效方案和预检', 409)
-    // 路 B 分流：预检已按策略判定免核验（estimatedDialogue）的对白放行启动；
-    // strict 对白（逐字 ASR 路线）执行链仍冻结（需真实配置合格 whisper-1 后另立项解冻），不可达路径不假开放。
-    if (plan.performance === 'dialogue' && !pf.execution.estimatedDialogue) throw new CreationError('dialogue_unavailable', '严格 ASR 对白执行链正在接线，尚未开放制作；如需立即创作请在设置中关闭「人物对白严格 ASR 核验」（需视频模型支持原生对白）', 422)
-    if (hashJson({ plan, execution: pf.execution }) !== s.planHash) throw new CreationError('configuration_changed', '配置或价格已变化，请重新预检并确认最新方案', 409)
-    if (pf.estimate.unpriced.length && !request.acceptUnpriced) throw new CreationError('unpriced', '存在未知价格，请显式接受未计价项后再确认', 409)
-    // 画质选择：防篡改 hash 校验（默认档位）之后才覆写——选档不豁免配置漂移复查；
-    // 入参已在契约层按等价写法归成 canonical 档形，此处只判是否落在预检透出的候选内。
-    // 无候选有两种原因（端点不按档位消费画质 / 档位未获背书），都不静默回落，合用一条可行动拒绝。
-    if (request.resolution) {
-      const opts = pf.resolutionOptions
-      const vp = pf.execution.endpoints.video
-      if (!opts || !vp || !opts.choices.includes(request.resolution)) throw new CreationError('resolution_unsupported', '当前视频端点不提供该画质档选择（可能按像素尺寸输出或该档未获背书），请刷新后重选', 422)
-      pf.execution.resolution = mapResolution(vp.provider, request.resolution, vp.model)
-    }
-    return db.transaction(async (tx) => {
-      const [project] = await tx
-        .select()
-        .from(projects)
-        .where(and(eq(projects.id, s.projectId), isNull(projects.deletedAt)))
-      if (!project) throw new CreationError('project_deleted', '项目已删除，不能启动', 409)
-      // 立项：智能填写（已含规划时写入的草稿行值）+ 用户覆盖，逐项过真源校验；非法值回落且可见
-      const base = projectMetaFromRow(
-        {
-          name: project.name,
-          genre: project.genre,
-          templateKey: project.templateKey,
-          tags: parseJson<string[]>(project.tags, []),
-          brief: project.brief,
-        },
-        plan,
-      )
-      const { meta, notes } = sanitizeProjectMeta(request.project, plan, base)
-      await tx
-        .update(projects)
-        .set({
-          name: meta.name,
-          genre: meta.genre,
-          templateKey: meta.templateKey,
-          tags: JSON.stringify(meta.tags),
-          brief: meta.brief,
-          status: 'active',
-          updatedAt: Date.now(),
-        })
-        .where(eq(projects.id, project.id))
-      const claimed = await tx
-        .update(creationSessions)
-        .set({ status: 'starting', startKey: request.idempotencyKey })
-        .where(and(eq(creationSessions.id, id), eq(creationSessions.status, 'ready'), eq(creationSessions.planHash, request.planHash), eq(creationSessions.planRevision, request.planRevision), isNull(creationSessions.runId)))
-        .returning()
-      if (!claimed.length) throw new CreationError('conflict', '方案已被确认或修改，请刷新', 409)
-      const contents = [plan.script, JSON.stringify(plan.lines), JSON.stringify(plan.shots)]
-      const specs = [
-        { name: '已批准脚本.md', purpose: 'script', format: 'markdown' },
-        { name: '已批准台词.json', purpose: 'lines', format: 'lines-json' },
-        {
-          name: '已批准分镜.json',
-          purpose: 'storyboard',
-          format: 'storyboard-json',
-        },
-      ]
-      const sources: { id: number; hash: string }[] = []
-      for (let i = 0; i < specs.length; i++) {
-        const a = await writeTextAsset(
-          s.projectId,
-          {
-            ...specs[i]!,
-            content: contents[i]!,
-            params: { creationSessionId: id, revision: s.planRevision },
-          },
-          tx,
-        )
-        sources.push({ id: a.id, hash: hashJson(contents[i]) })
-      }
-      // 审阅闸：勾选即切到基模板自身声明的同构带闸变体（review_variant 元数据，单一真源在各 YAML，非硬编码 -review 后缀）；
-      // 基模板未声明 review_variant（如对白 easy-dialogue 已内置首帧闸）时勾选自然无效。模板哈希随所选键重算，
-      // planHash 不受该标志影响（启动方式不是执行数据，与立项覆盖同一先例）。
-      const baseTemplate = plan.performance === 'dialogue' ? 'easy-dialogue' : 'easy-video'
-      const reviewVariant = request.reviewGate ? templateFlags(baseTemplate).reviewVariant : undefined
-      const templateKey = reviewVariant ?? baseTemplate
-      const recipe = recipeSchema.parse({
-        ...pf.execution,
-        sessionId: id,
-        sources,
-        templateHash: hashJson(loadTemplate(templateKey)),
-      })
-      const run = await createRunRow(
-        {
-          projectId: s.projectId,
-          templateKey,
-          creationSessionId: id,
-          chainKind: 'easy',
-          input: {
-            script: [sources[0]!.id],
-            lines: [sources[1]!.id],
-            shots: [sources[2]!.id],
-            recipe: JSON.stringify(recipe),
-            motion: plan.mode === 'dynamic',
-            i2v: recipe.videoMode === 'i2v',
-          },
-        },
-        tx,
-      )
-      // 启动方式开关落 _compose（brandApply / subtitleBurn）：仅逐次关闭时落对应 false 键（默认不写键 → run.input 与旧版逐字一致）；不入 recipe/planHash。
-      // createRunRow→normalizeInput 只保留模板声明 inputs 与 _params（非声明的 _compose 会被静默丢弃），
-      // 故与工作台 updateComposeConfig 同法在建好后直接落库该内部键；合成期 ffmpeg-merge 读取；
-      // 续跑在原 run 内重写 input，未声明的 _compose 键原样保留 → 开关随续跑生效。
-      const composeFlags: Record<string, boolean> = {}
-      if (request.brandApply === false) composeFlags.brandApply = false
-      if (request.subtitleBurn === false) composeFlags.subtitleBurn = false
-      if (Object.keys(composeFlags).length) {
-        const cur = JSON.parse(run.input) as Record<string, unknown>
-        const prev = cur['_compose']
-        const base = prev && typeof prev === 'object' && !Array.isArray(prev) ? (prev as Record<string, unknown>) : {}
-        await tx
-          .update(pipelineRuns)
-          .set({
-            input: JSON.stringify({
-              ...cur,
-              _compose: { ...base, ...composeFlags },
-            }),
-            updatedAt: Date.now(),
-          })
-          .where(eq(pipelineRuns.id, run.id))
-      }
-      const ownedSourceIds = specs.flatMap((spec, i) => (RUN_OWNED_SOURCE_PURPOSES.has(spec.purpose) ? [sources[i]!.id] : []))
-      if (ownedSourceIds.length !== 1) throw new CreationError('source_ownership_invalid', '确认来源归属配置异常：已批准来源中归属本次运行的脚本应恰为一份，请检查脚本归属配置后重试；本次确认未生效', 409)
-      const ownedSource = await tx
-        .update(assets)
-        .set({ runId: run.id })
-        .where(and(eq(assets.id, ownedSourceIds[0]!), isNull(assets.runId)))
-        .returning({ id: assets.id })
-      if (ownedSource.length !== 1) throw new CreationError('conflict', '方案来源归属冲突，请刷新后重试', 409)
-      await tx
-        .update(creationSessions)
-        .set({
-          approvedPlan: JSON.stringify(recipe),
-          status: 'started',
-          runId: run.id,
-          updatedAt: Date.now(),
-          error: null,
-        })
-        .where(eq(creationSessions.id, id))
-      await tx.insert(creationMessages).values({
-        sessionId: id,
-        role: 'assistant',
-        content: '方案已确认，正在自动制作。取消只停止后续提交，在途请求仍可能计费。',
-        payload: JSON.stringify({ kind: 'run', runId: run.id }),
-        createdAt: Date.now(),
-      })
-      // 立项字段被真源修正过 → 补一条可见消息（不静默降级；无调整不打扰）
-      if (notes.length)
-        await tx.insert(creationMessages).values({
-          sessionId: id,
-          role: 'assistant',
-          content: `已创建项目《${meta.name}》。${renderMetaNotes(notes).trim()}`,
-          payload: JSON.stringify({
-            kind: 'project',
-            projectId: project.id,
-            notes,
-          }),
-          createdAt: Date.now(),
-        })
-      else
-        await tx.insert(creationMessages).values({
-          sessionId: id,
-          role: 'assistant',
-          content: `已创建项目《${meta.name}》（载体：${meta.genre} · 模板：${meta.templateKey}），可在项目页随时调整。`,
-          payload: JSON.stringify({
-            kind: 'project',
-            projectId: project.id,
-            notes: [],
-          }),
-          createdAt: Date.now(),
-        })
-      return { runId: run.id, start: true }
-    })
-  })
-  if (result.start) engine.startRun(result.runId)
-  return { runId: result.runId }
-}
 
 export async function cancelCreation(id: number): Promise<void> {
   const s = await sessionRow(id)
@@ -295,6 +101,8 @@ async function rePinEndpoint(service: 'audio' | 'image' | 'video' | 'music', pin
   }
 }
 export async function retryCreation(id: number, raw: unknown): Promise<{ runId: number; mode: 'same_run' }> {
+  await sessionRow(id)
+  throw new CreationError('easy_retired', '轻松创作批准链已下线，仅可查看历史产物', 410)
   const request = retryCreationSchema.parse(raw)
   const result = await creationWrite(async () => {
     const s = await sessionRow(id)
@@ -440,7 +248,8 @@ export async function retryCreation(id: number, raw: unknown): Promise<{ runId: 
     })
     return { runId: src.id, mode: 'same_run' as const, ...outcome }
   })
-  if (result.start && result.run) await startResumedRunInPlace(result.run)
+  const resumedRun = result.run
+  if (result.start && resumedRun) await startResumedRunInPlace(resumedRun!)
   return { runId: result.runId, mode: 'same_run' }
 }
 

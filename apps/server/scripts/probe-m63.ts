@@ -48,7 +48,7 @@ async function main(): Promise<void> {
   const checker: Checker = makeChecker(log)
   const check = checker.check
 
-  const { agentDecisionSchema, agentRouteReplySchema, inputSpecItemSchema, SYNTH_STEPS_MAX } = await import('../src/services/creation-chat/agent/decision-schema')
+  const { agentDecisionSchema, storedAgentDecisionSchema, agentRouteReplySchema, inputSpecItemSchema, SYNTH_STEPS_MAX } = await import('../src/services/creation-chat/agent/decision-schema')
   const { agentReplySchema, parseAgentReply } = await import('../src/services/creation-chat/agent/reply-schema')
   const { normalizeAgentReply, decisionHashOf, toWorkflowToken } = await import('../src/services/creation-chat/agent/normalize')
   const { buildTemplateCatalog } = await import('../src/services/creation-chat/agent/template-catalog')
@@ -85,8 +85,8 @@ async function main(): Promise<void> {
       check(badJson, 'parseAgentReply 非 JSON → 抛 invalid_plan')
       // normalizeAgentReply 四形
       check(normalizeAgentReply({ kind: 'clarify', message: 'x', questions: ['y'] } as never, catalog, ctx) === null, 'clarify 归一 → null（无决策）')
-      const easyDecision = normalizeAgentReply({ kind: 'plan', message: '好', plan: makePlan() } as never, catalog, ctx)
-      check(easyDecision?.mode === 'easy' && easyDecision.roleKey === 'planner', 'plan 形归一 → mode=easy·planner 旁注')
+      const planDecision = normalizeAgentReply({ kind: 'plan', message: '好', plan: makePlan() } as never, catalog, ctx)
+      check(planDecision === null, 'plan 形不再派生决策（改道自主循环直接执行）')
       // route·template 归一：命中目录 + snapshot 注入 + 幽灵 asset 剔除
       const tplDecision = normalizeAgentReply({
         kind: 'route', mode: 'template', message: 'm', rationale: 'r', roleKey: 'ghost-role',
@@ -123,10 +123,11 @@ async function main(): Promise<void> {
       const chainKeys = [catalog[0]!.key, catalog[1]!.key]
       const chainDecision = normalizeAgentReply({ kind: 'route', mode: 'chain', message: 'm', rationale: 'r', chain: chainKeys.map((k) => ({ templateKey: k })) } as never, catalog, ctx)
       check(chainDecision?.mode === 'chain' && (chainDecision.chain?.length ?? 0) === 2, 'chain 归一：两段模板各成段')
-      // route 承载 easy → 抛错（easy 必须走 plan 完整契约）
-      let easyViaRoute = false
-      try { normalizeAgentReply({ kind: 'route', mode: 'easy', message: 'm', rationale: 'r' } as never, catalog, ctx) } catch { easyViaRoute = true }
-      check(easyViaRoute, 'route 形承载 mode=easy → 拒绝（防绕开 creationPlanSchema 硬闸）')
+      // route 不再接受 easy：route 回复枚举已收窄为三形
+      check(!agentRouteReplySchema.safeParse({ kind: 'route', mode: 'easy', message: 'm', rationale: 'r' }).success, 'route 回复 mode=easy 被枚举拒收（防绕开 creationPlanSchema 硬闸）')
+      let easyViaRouteRejected = false
+      try { easyViaRouteRejected = normalizeAgentReply({ kind: 'route', mode: 'easy', message: 'm', rationale: 'r' } as never, catalog, ctx) === null } catch { easyViaRouteRejected = true }
+      check(easyViaRouteRejected, 'route 形承载 mode=easy 不产生有效决策（可见拒绝）')
       // route·template 目标不在目录 → route_invalid
       let notInCat = false
       try { normalizeAgentReply({ kind: 'route', mode: 'template', message: 'm', rationale: 'r', templateRun: { templateKey: 'no-such-template-xyz' } } as never, catalog, ctx) } catch { notInCat = true }
@@ -152,8 +153,9 @@ async function main(): Promise<void> {
       // routeDecisionOf：agentMode≠1 → null（legacy/easy 会话逐字走旧路）
       const asSession = (o: Record<string, unknown>) => o as unknown as Parameters<typeof routeDecisionOf>[0]
       check(routeDecisionOf(asSession({ agentMode: 0, decision: null })) === null, 'agentMode=0 会话 routeDecisionOf → null（分派回 easy）')
-      const easyDecision = normalizeAgentReply({ kind: 'plan', message: '好', plan: makePlan() } as never, catalog, ctx)
-      check(routeDecisionOf(asSession({ agentMode: 1, decision: JSON.stringify(easyDecision) })) === null, 'agent 会话但 mode=easy → routeDecisionOf 仍 null（easy 走 confirmEasy）')
+      // 历史 mode=easy 决策行：读宽容 schema 可解析，写侧 schema 拒收，routeDecisionOf 返回 null（不走确认）
+      const legacyEasyRaw = { mode: 'easy', roleKey: 'planner', team: [], confidence: 1, rationale: '历史旁注', plan: makePlan() }
+      check(!agentDecisionSchema.safeParse(legacyEasyRaw).success && storedAgentDecisionSchema.safeParse(legacyEasyRaw).success && routeDecisionOf(asSession({ agentMode: 1, decision: JSON.stringify(legacyEasyRaw) })) === null, '历史 mode=easy 行：仅读宽容可解析，写侧拒收且 routeDecisionOf 返回 null（只读旁注，不走确认）')
       const tplDecision = normalizeAgentReply({ kind: 'route', mode: 'template', message: 'm', rationale: 'r', templateRun: { templateKey: catalog[0]!.key } } as never, catalog, ctx)
       check(routeDecisionOf(asSession({ agentMode: 1, decision: JSON.stringify(tplDecision) }))?.mode === 'template', 'agent 会话 mode=template → routeDecisionOf 返回权威决策（分派 confirmRoute）')
       check(routeDecisionOf(asSession({ agentMode: 1, decision: '{bad json' })) === null, 'decision 解析失败 → routeDecisionOf 兜底 null（不崩）')
@@ -190,10 +192,10 @@ async function main(): Promise<void> {
       // clarify 追问态：draft·无方案·无 run 时抬「待你补充」卡，取代固定 guide（体现对话上下文）
       check(keysOf(computeSideCards({ ...base, status: 'draft', awaitingClarify: true })) === 'clarify', 'draft + clarify 追问 → clarify 待补充卡')
       check(keysOf(computeSideCards({ ...base, status: 'draft', awaitingClarify: true, hasReverseDeliverable: true })) === 'reverseAnalysis', '反推产物优先于 clarify 卡（交付不被追问遮盖）')
-      // 反推产物不得劫持成片流：ready+plan 仍走 planCard（成片侧分析仍随方案留在对话流）
-      check(keysOf(computeSideCards({ ...base, status: 'ready', hasPlan: true, hasReverseDeliverable: true })) === 'planCard', 'ready+plan 携反推产物 → 仍 planCard（反推不劫持成片）')
+      // 历史 easy 方案只读不再出确认卡：ready+plan 携反推产物 → reverseAnalysis，纯 plan → guide
+      check(keysOf(computeSideCards({ ...base, status: 'ready', hasPlan: true, hasReverseDeliverable: true })) === 'reverseAnalysis', 'ready+plan 携反推产物 → reverseAnalysis（历史 plan 不再占确认卡）')
       check(keysOf(computeSideCards({ ...base, status: 'ready', decisionMode: 'template' })) === 'decisionCard', 'ready + route 决策 → decisionCard')
-      check(keysOf(computeSideCards({ ...base, status: 'ready', hasPlan: true })) === 'planCard', 'ready + easy 方案 → planCard')
+      check(keysOf(computeSideCards({ ...base, status: 'ready', hasPlan: true })) === 'guide', 'ready + 历史 easy 方案 → guide（只读不再出确认卡）')
       check(keysOf(computeSideCards({ ...base, status: 'ready' })) === 'guide', 'ready 但无方案/决策 → guide（兜底）')
       // 有 run：review→chainProgress→result→progress→artifacts 定序
       const full = computeSideCards({ ...base, status: 'started', hasRun: true, runStatus: 'running', hasReview: true, workflowId: 12, hasResult: true, hasArtifacts: true })
@@ -207,11 +209,11 @@ async function main(): Promise<void> {
 
     // ================= legacy：老会话逐字旧路径（零回归锁） =================
     legacy: async () => {
-      // 无 roleKey/team 的旧 plan 形 → mode=easy·planner·team 空
+      // 无 roleKey/team 的旧 plan 形不再派生决策（改道直接执行）
       const d = normalizeAgentReply({ kind: 'plan', message: '好', plan: makePlan() } as never, catalog, ctx)
-      check(d?.mode === 'easy' && d?.roleKey === 'planner' && (d?.team.length ?? -1) === 0, '旧 plan 形（无角色字段）归一 → easy·planner·空编队（零回归）')
-      // agentMode=false 会话侧卡 → planCard（easy/legacy 面板），非 decisionCard
-      check(keysOf(computeSideCards({ status: 'ready', agentMode: false, decisionMode: null, hasPlan: true, confirmable: true, workflowId: null, chainAwaiting: false, hasRun: false, runStatus: null, hasReview: false, hasResult: false, hasArtifacts: false, hasReverseDeliverable: false, awaitingClarify: false })) === 'planCard', 'legacy/easy 会话 ready → planCard（沿用旧批准面板）')
+      check(d === null, '旧 plan 形归一 → null（easy 旁注不再产生）')
+      // agentMode=false 会话侧卡 → guide（历史 plan 只读，不再出确认卡）
+      check(keysOf(computeSideCards({ status: 'ready', agentMode: false, decisionMode: null, hasPlan: true, confirmable: false, workflowId: null, chainAwaiting: false, hasRun: false, runStatus: null, hasReview: false, hasResult: false, hasArtifacts: false, hasReverseDeliverable: false, awaitingClarify: false })) === 'guide', 'legacy/easy 会话 ready → guide（只读不再出确认卡）')
       // 老三形联合可解析老 clarify / 老 plan（新字段可选，向后兼容）
       check(agentReplySchema.safeParse({ kind: 'clarify', message: '问', questions: ['问题'] }).success, '老 clarify 回复仍解析（联合向后兼容）')
       check(agentReplySchema.safeParse({ kind: 'plan', message: '方案', plan: makePlan() }).success, '老 plan 回复仍解析（roleKey/team 可选）')

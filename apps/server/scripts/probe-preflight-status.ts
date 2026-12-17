@@ -105,10 +105,9 @@ await runSections({
       const { eq } = await import('drizzle-orm')
       const { createSession, refreshPreflight, sendCreationMessage } = await import('../src/services/creation-chat/planning')
       const { confirmCreation } = await import('../src/services/creation-chat/execution')
-      const { listCreationSessions, sessionRow } = await import('../src/services/creation-chat/store')
+      const { creationDetail, listCreationSessions, sessionRow } = await import('../src/services/creation-chat/store')
       const { buildTemplateCatalog } = await import('../src/services/creation-chat/agent/template-catalog')
       const { persistRouteDecision } = await import('../src/services/creation-chat/agent-run')
-      const { registerAsset, relPathOf, absPathOf } = await import('../src/services/storage')
 
       const now = Date.now()
       const insertConfig = async (v: { name: string; providerKey: string; serviceType: string; model: string; extra?: Record<string, unknown>; pricing?: string }): Promise<void> => {
@@ -128,49 +127,13 @@ await runSections({
           updatedAt: now,
         } as never)
       }
-      const seedEndpoints = async (withImage: boolean): Promise<void> => {
+      const seedEndpoints = async (): Promise<void> => {
         for (const kind of ['llm', 'audio', 'image', 'video', 'music'] as const) await db.delete(apiConfigs).where(eq(apiConfigs.serviceType, kind))
-        await insertConfig({
-          name: 'llm',
-          providerKey: 'deepseek_llm',
-          serviceType: 'llm',
-          model: 'probe-llm',
-          pricing: '{"tokens_in":2,"tokens_out":8}',
-        })
-        await insertConfig({
-          name: 'audio',
-          providerKey: 'openai_audio',
-          serviceType: 'audio',
-          model: 'probe-tts',
-          extra: { voice: 'alloy' },
-          pricing: '{"char":0.1}',
-        })
-        if (withImage)
-          await insertConfig({
-            name: 'image',
-            providerKey: 'openai_image',
-            serviceType: 'image',
-            model: 'probe-img',
-            pricing: '{"image":0.1}',
-          })
+        await insertConfig({ name: 'llm', providerKey: 'deepseek_llm', serviceType: 'llm', model: 'probe-llm', pricing: '{"tokens_in":2,"tokens_out":8}' })
+        await insertConfig({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'probe-tts', extra: { voice: 'alloy' }, pricing: '{"char":0.1}' })
+        await insertConfig({ name: 'image', providerKey: 'openai_image', serviceType: 'image', model: 'probe-img', pricing: '{"image":0.1}' })
       }
-      const seedAudioCandidate = async (projectId: number): Promise<void> => {
-        const rel = relPathOf(projectId, 'audio', 'probe-bgm.mp3')
-        mkdirSync(join(absPathOf(rel), '..'), { recursive: true })
-        writeFileSync(absPathOf(rel), Buffer.from('ID3 probe bgm placeholder'))
-        await registerAsset(projectId, {
-          name: 'probe-bgm.mp3',
-          kind: 'audio',
-          purpose: 'source',
-          relPath: rel,
-          ext: 'mp3',
-          mime: 'audio/mpeg',
-          fileSize: 27,
-          tags: [],
-          params: {},
-        })
-      }
-      const newPlanningSession = async (legacy: boolean): Promise<{ sessionId: number; projectId: number }> => {
+      const newSession = async (legacy: boolean): Promise<{ sessionId: number; projectId: number }> => {
         const created = await createSession({
           content: '做一条短片。',
           requestKey: `pfs${Date.now()}${Math.random().toString(36).slice(2, 7)}`,
@@ -178,17 +141,9 @@ await runSections({
         })
         const sessionId = created.session.id
         if (legacy) await db.update(creationSessions).set({ agentMode: null }).where(eq(creationSessions.id, sessionId))
-        await seedAudioCandidate(created.session.projectId)
         return { sessionId, projectId: created.session.projectId }
       }
-      const errOf = async (
-        fn: () => Promise<unknown>,
-      ): Promise<{
-        code: string
-        message: string
-        status?: number
-        threw: boolean
-      }> => {
+      const errOf = async (fn: () => Promise<unknown>): Promise<{ code: string; message: string; status?: number; threw: boolean }> => {
         try {
           await fn()
           return { code: '', message: '未抛错', threw: false }
@@ -207,191 +162,66 @@ await runSections({
         return row ? row.confirmable : null
       }
 
-      // ========== 预检未通过：真实规划入口落库后状态不是 ready，开工被同一句预检问题拒绝 ==========
-      await seedEndpoints(false)
-      llmContent = JSON.stringify({
-        kind: 'plan',
-        message: '方案已生成',
-        plan: makePlan(),
-      })
-      const failed = await newPlanningSession(true)
-      await sendCreationMessage(failed.sessionId, {
-        content: '做一条短片。',
-        requestKey: `pfsfail${Date.now()}`,
-      })
-      const failedRow = await sessionRow(failed.sessionId)
-      const failedPf = JSON.parse(failedRow.preflight ?? 'null') as {
-        ready?: boolean
-        issues?: Array<{ code: string; message: string }>
-      } | null
-      const missingImage = failedPf?.issues?.find((i) => i.code === 'missing_image')
-      check(failedRow.status === 'draft' && failedPf?.ready === false && !!missingImage, `预检未过方案落库后会话为非 ready（实得 ${failedRow.status}）且预检记录 ready=false / missing_image`)
-      check((await listConfirmable(failed.sessionId)) === false, '预检未过方案在会话列表中的可确认标记为假')
-      const { creationDetail } = await import('../src/services/creation-chat/store')
-      const failedDetail = await creationDetail(failed.sessionId)
-      const failedCard = failedDetail.sideCards.find((c) => c.key === 'planCard')
-      check(failedDetail.session.status === 'draft' && failedDetail.sideCards.length === 1 && failedCard?.props.confirmable === false && typeof failedCard?.props.reason === 'string' && failedCard.props.reason.includes(missingImage?.message ?? '') && failedDetail.session.hasExecutable === true && failedDetail.session.confirmable === false, '预检未过方案在会话详情中保留方案卡（不可确认）并携预检中文原因')
-      const refuse = await errOf(() =>
-        confirmCreation(failed.sessionId, {
-          planRevision: failedRow.planRevision,
-          planHash: failedRow.planHash,
-          idempotencyKey: `pfsrefuse${Date.now()}`,
+      await seedEndpoints()
+
+      // ========== legacy 会话遇 plan：不再落方案/预检，只落中文改道提示，不可确认、确认入口 410 ==========
+      llmContent = JSON.stringify({ kind: 'plan', message: '方案已生成', plan: makePlan() })
+      const legacy = await newSession(true)
+      await sendCreationMessage(legacy.sessionId, { content: '做一条短片。', requestKey: `pfslegacy${Date.now()}` })
+      const legacyRow = await sessionRow(legacy.sessionId)
+      const legacyDetail = await creationDetail(legacy.sessionId)
+      const legacyAssistant = [...legacyDetail.messages].reverse().find((m) => m.role === 'assistant')
+      check(legacyRow.status === 'draft' && legacyRow.plan === null && legacyRow.planHash === null && legacyRow.preflight === null && (legacyAssistant?.content ?? '').includes('直接执行模式'), 'legacy 会话收到 plan 不再落方案/预检，回落 draft 并落直接执行模式中文提示')
+      check(legacyDetail.session.hasExecutable === false && legacyDetail.session.confirmable === false && legacyDetail.sideCards.length === 1 && legacyDetail.sideCards[0]?.key === 'guide' && (await listConfirmable(legacy.sessionId)) === false, '历史 plan 行不再可执行/可确认：详情无方案卡，回落引导卡，列表可确认标记为假')
+      const legacyConfirm = await errOf(() =>
+        confirmCreation(legacy.sessionId, {
+          planRevision: legacyRow.planRevision,
+          planHash: legacyRow.planHash,
+          idempotencyKey: `pfslegacyconfirm${Date.now()}`,
           acceptUnpriced: true,
         }),
       )
-      check(refuse.threw && refuse.status === 409 && refuse.code === missingImage?.code && refuse.message === missingImage?.message, `预检未过开工被拒：HTTP 409，拒绝码与文案同源于预检问题（实得 ${refuse.status}/${refuse.code}）`)
+      check(legacyConfirm.threw && legacyConfirm.status === 410 && legacyConfirm.code === 'easy_retired', `easy 确认入口已下线：HTTP 410 easy_retired（实得 ${legacyConfirm.status}/${legacyConfirm.code}）`)
+      const refreshRetired = await errOf(() => refreshPreflight(legacy.sessionId))
+      check(refreshRetired.threw && refreshRetired.status === 410 && refreshRetired.code === 'easy_retired', '刷新预检入口已下线：HTTP 410 easy_retired')
 
-      // ========== 预检通过：同一规划入口 ready、可确认、开工成功 ==========
-      await seedEndpoints(true)
-      const passed = await newPlanningSession(true)
-      await sendCreationMessage(passed.sessionId, {
-        content: '做一条短片。',
-        requestKey: `pfspass${Date.now()}`,
-      })
-      const passedRow = await sessionRow(passed.sessionId)
-      const passedPf = JSON.parse(passedRow.preflight ?? 'null') as {
-        ready?: boolean
-      } | null
-      check(passedRow.status === 'ready' && passedPf?.ready === true, '预检通过方案落库后会话 ready 且预检记录 ready=true')
-      check((await listConfirmable(passed.sessionId)) === true, '预检通过方案在会话列表中的可确认标记为真')
-      const passedDetail = await creationDetail(passed.sessionId)
-      const passedCard = passedDetail.sideCards.find((c) => c.key === 'planCard')
-      check(passedCard?.props.confirmable === true, '预检通过方案在会话详情中的方案卡可确认标记为真')
-      const legacyPassConfirmable = await listConfirmable(passed.sessionId)
-      const started = await confirmCreation(passed.sessionId, {
-        planRevision: passedRow.planRevision,
-        planHash: passedRow.planHash,
-        idempotencyKey: `pfsstart${Date.now()}`,
-        acceptUnpriced: true,
-      })
-      const startedRow = await sessionRow(passed.sessionId)
-      check(started.runId > 0 && startedRow.status === 'started' && startedRow.runId === started.runId, '预检通过方案开工成功并进入 started 态')
-
-      // ========== 刷新预检：配置变化转不过时降级，且不会自动升回 ==========
-      const refreshCase = await newPlanningSession(true)
-      await sendCreationMessage(refreshCase.sessionId, {
-        content: '做一条短片。',
-        requestKey: `pfsrefresh${Date.now()}`,
-      })
-      const readyBefore = await sessionRow(refreshCase.sessionId)
-      check(readyBefore.status === 'ready', '刷新预检夹具：初始规划通过处于 ready 态')
-      await seedEndpoints(false)
-      const degraded = await refreshPreflight(refreshCase.sessionId)
-      const degradedRow = await sessionRow(refreshCase.sessionId)
-      const degradedPf = JSON.parse(degradedRow.preflight ?? 'null') as {
-        ready?: boolean
-        issues?: Array<{ code: string; message: string }>
-      } | null
-      const degradedIssue = degradedPf?.issues?.find((i) => i.code === 'missing_image')
-      const degradedCard = degraded.sideCards.find((c) => c.key === 'planCard')
-      check(degradedRow.status === 'draft' && degradedPf?.ready === false && !!degradedIssue && degraded.session.status === 'draft' && degraded.session.hasExecutable === true && degraded.session.confirmable === false && degradedCard?.props.confirmable === false && typeof degradedCard?.props.reason === 'string' && degradedCard.props.reason.includes(degradedIssue.message) && (await listConfirmable(refreshCase.sessionId)) === false, '刷新预检转不过时降级为非 ready（记录、详情、方案卡原因、可确认标记同步）')
-      await seedEndpoints(true)
-      const reRefresh = await errOf(() => refreshPreflight(refreshCase.sessionId))
-      const afterReRefresh = await sessionRow(refreshCase.sessionId)
-      check(reRefresh.threw && reRefresh.code === 'not_ready' && reRefresh.status === 409 && afterReRefresh.status === 'draft', '配置修复后刷新预检不会自动升回 ready（仍非 ready 且刷新被拒 not_ready）')
-      llmContent = JSON.stringify({
-        kind: 'plan',
-        message: '重新规划方案',
-        plan: makePlan(),
-      })
-      await sendCreationMessage(refreshCase.sessionId, {
-        content: '按修复后的配置重新规划。',
-        requestKey: `pfsreplan${Date.now()}`,
-      })
-      const replanned = await sessionRow(refreshCase.sessionId)
-      const replannedPf = JSON.parse(replanned.preflight ?? 'null') as {
-        ready?: boolean
-      } | null
-      check(replanned.status === 'ready' && replannedPf?.ready === true && (await listConfirmable(refreshCase.sessionId)) === true, '用户显式重新规划后才恢复 ready 与可确认')
-
-      // ========== 两写入口对照：旧规划入口与 Agent 决策入口对同一夹具给出一致状态 ==========
+      // ========== route 决策两态：未过不可确认、通过可确认 ==========
       const catalog = buildTemplateCatalog()
       check(catalog.some((t) => t.key === 'quick-video') && catalog.some((t) => t.key === 'photo-montage'), 'Agent 决策夹具：模板目录含 quick-video 与 photo-montage')
-      const newAgentPlanningRow = async (): Promise<{
-        sessionId: number
-        claimed: Awaited<ReturnType<typeof sessionRow>>
-      }> => {
+      const newAgentPlanningRow = async (): Promise<{ sessionId: number; claimed: Awaited<ReturnType<typeof sessionRow>> }> => {
         const created = await createSession({
           content: '走模板执行。',
           requestKey: `pfsagent${Date.now()}${Math.random().toString(36).slice(2, 7)}`,
           deferPlanning: true,
         })
         const sessionId = created.session.id
-        await db
-          .update(creationSessions)
-          .set({
-            status: 'planning',
-            agentMode: 1,
-            planRevision: 1,
-            plan: null,
-            planHash: null,
-            preflight: null,
-            decision: null,
-            decisionHash: null,
-            error: null,
-            updatedAt: Date.now(),
-          })
-          .where(eq(creationSessions.id, sessionId))
+        await db.update(creationSessions).set({ status: 'planning', agentMode: 1, planRevision: 1, plan: null, planHash: null, preflight: null, decision: null, decisionHash: null, error: null, updatedAt: Date.now() }).where(eq(creationSessions.id, sessionId))
         return { sessionId, claimed: await sessionRow(sessionId) }
       }
       const agentFail = await newAgentPlanningRow()
-      await persistRouteDecision(
-        agentFail.sessionId,
-        agentFail.claimed,
-        {
-          kind: 'route',
-          roleKey: 'planner',
-          mode: 'template',
-          message: '走快速视频模板',
-          rationale: '缺少必填创意输入',
-          templateRun: { templateKey: 'quick-video' },
-        } as never,
-        catalog,
-        { sessionId: agentFail.sessionId, allowedAssetIds: new Set<number>() },
-      )
+      await persistRouteDecision(agentFail.sessionId, agentFail.claimed, { kind: 'route', roleKey: 'planner', mode: 'template', message: '走快速视频模板', rationale: '缺少必填创意输入', templateRun: { templateKey: 'quick-video' } } as never, catalog, { sessionId: agentFail.sessionId, allowedAssetIds: new Set<number>() })
       const agentFailRow = await sessionRow(agentFail.sessionId)
-      const agentFailPf = JSON.parse(agentFailRow.preflight ?? 'null') as {
-        ready?: boolean
-        issues?: Array<{ code: string; message: string }>
-      } | null
+      const agentFailPf = JSON.parse(agentFailRow.preflight ?? 'null') as { ready?: boolean; issues?: Array<{ code: string; message: string }> } | null
       const agentFailIssue = agentFailPf?.issues?.find((i) => i.code === 'route_input_invalid')
       const agentFailConfirmable = await listConfirmable(agentFail.sessionId)
       const agentFailDetail = await creationDetail(agentFail.sessionId)
       const agentFailCard = agentFailDetail.sideCards.find((c) => c.key === 'decisionCard')
       check(agentFailRow.status === 'draft' && agentFailPf?.ready === false && !!agentFailIssue && agentFailConfirmable === false && agentFailDetail.session.hasExecutable === true && agentFailCard?.props.confirmable === false && typeof agentFailCard?.props.reason === 'string' && agentFailCard.props.reason.includes(agentFailIssue.message), 'Agent 决策入口：结构预检未过时落库为非 ready，决策卡不可确认且携预检中文原因')
-      check(agentFailRow.status === failedRow.status && agentFailConfirmable === (await listConfirmable(failed.sessionId)), '两写入口对照（未过）：旧规划入口与 Agent 决策入口落库状态一致')
 
       const agentPass = await newAgentPlanningRow()
-      await persistRouteDecision(
-        agentPass.sessionId,
-        agentPass.claimed,
-        {
-          kind: 'route',
-          roleKey: 'planner',
-          mode: 'template',
-          message: '走混剪模板',
-          rationale: '无需必填输入',
-          templateRun: { templateKey: 'photo-montage' },
-        } as never,
-        catalog,
-        { sessionId: agentPass.sessionId, allowedAssetIds: new Set<number>() },
-      )
+      await persistRouteDecision(agentPass.sessionId, agentPass.claimed, { kind: 'route', roleKey: 'planner', mode: 'template', message: '走混剪模板', rationale: '无需必填输入', templateRun: { templateKey: 'photo-montage' } } as never, catalog, { sessionId: agentPass.sessionId, allowedAssetIds: new Set<number>() })
       const agentPassRow = await sessionRow(agentPass.sessionId)
-      const agentPassPf = JSON.parse(agentPassRow.preflight ?? 'null') as {
-        ready?: boolean
-      } | null
+      const agentPassPf = JSON.parse(agentPassRow.preflight ?? 'null') as { ready?: boolean } | null
       const agentPassConfirmable = await listConfirmable(agentPass.sessionId)
-      check(agentPassRow.status === 'ready' && agentPassPf?.ready === true && agentPassConfirmable === true, 'Agent 决策入口：结构预检通过时落库为 ready 且可确认标记为真')
-      check(agentPassRow.status === passedRow.status && agentPassConfirmable === legacyPassConfirmable, '两写入口对照（通过）：旧规划入口与 Agent 决策入口落库状态一致')
       const agentPassDetail = await creationDetail(agentPass.sessionId)
       const agentPassCard = agentPassDetail.sideCards.find((c) => c.key === 'decisionCard')
-      check(agentPassCard?.props.confirmable === true && agentPassCard.props.reason === null && agentPassDetail.session.hasExecutable === true && agentPassDetail.session.confirmable === true, 'Agent 决策入口：预检通过时详情决策卡可确认标记为真且无待完善原因')
+      check(agentPassRow.status === 'ready' && agentPassPf?.ready === true && agentPassConfirmable === true && agentPassCard?.props.confirmable === true && agentPassCard.props.reason === null && agentPassDetail.session.hasExecutable === true && agentPassDetail.session.confirmable === true, 'Agent 决策入口：结构预检通过时落库为 ready、可确认且详情决策卡可确认标记为真')
 
-      // ========== 无方案 draft 仍出引导/澄清卡；已有 run 态不受卡片分派调整影响 ==========
-      const noPlan = await newPlanningSession(true)
+      // ========== 无方案 draft 仍出引导/澄清卡 ==========
+      const noPlan = await newSession(true)
       const noPlanDetail = await creationDetail(noPlan.sessionId)
       check(noPlanDetail.session.status === 'draft' && noPlanDetail.session.hasExecutable === false && noPlanDetail.sideCards.length === 1 && noPlanDetail.sideCards[0]?.key === 'guide', '无方案草稿会话仍出引导卡（不误出方案卡/决策卡）')
-      const clarifying = await newPlanningSession(true)
+      const clarifying = await newSession(true)
       const { creationMessages } = await import('../src/db/schema')
       await db.insert(creationMessages).values({
         sessionId: clarifying.sessionId,
@@ -402,8 +232,6 @@ await runSections({
       })
       const clarifyDetail = await creationDetail(clarifying.sessionId)
       check(clarifyDetail.session.hasExecutable === false && clarifyDetail.sideCards.length === 1 && clarifyDetail.sideCards[0]?.key === 'clarify', '无方案且待补充的草稿会话仍出澄清卡')
-      const startedDetail = await creationDetail(passed.sessionId)
-      check(startedDetail.session.status === 'started' && startedDetail.sideCards.some((c) => c.key === 'progress') && startedDetail.sideCards.every((c) => c.key !== 'planCard' && c.key !== 'decisionCard'), '已有 run 的会话维持 run 态卡片流，不回到方案卡/决策卡')
     },
     'web-structure': async () => {
       const web = (...parts: string[]): string => join(REPO_ROOT, 'apps', 'web', 'src', ...parts)

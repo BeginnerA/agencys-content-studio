@@ -22,8 +22,8 @@ export interface SideCardsInput {
   agentMode: boolean
   /** route 决策模式（template/chain/synth）；easy 或无 decision 时为 null */
   decisionMode: AgentMode | null
-  /** 是否已有 easy 批准方案 */
-  hasPlan: boolean
+  /** 历史 easy 批准方案只读标记（不再产生确认卡，仅兼容旧输入形状） */
+  hasPlan?: boolean
   /** ready 态是否真的可确认（status=ready 且预检 ready） */
   confirmable: boolean
   /** 预检未过时的中文原因（与 preflight.issues 同义；通过或无问题时为 null） */
@@ -56,9 +56,9 @@ export function computeSideCards(i: SideCardsInput): SideCard[] {
   // 规划在途：只出进度卡，避免与后续态混叠
   if (i.status === 'planning') return [{ key: 'planning', props: {} }]
 
-  // 尚未起 run：有方案/决策就出对应确认卡（预检未过也保留卡片并透出原因）；无方案才走交付/追问/引导。
+  // 尚未起 run：有 route 决策就出确认卡（预检未过也保留卡片并透出原因）；历史 easy 方案只读不再出确认卡。
   if (!i.hasRun) {
-    if (i.decisionMode && i.decisionMode !== 'easy') {
+    if (i.decisionMode) {
       return [
         {
           key: 'decisionCard',
@@ -70,13 +70,6 @@ export function computeSideCards(i: SideCardsInput): SideCard[] {
         },
       ]
     }
-    if (i.hasPlan)
-      return [
-        {
-          key: 'planCard',
-          props: { confirmable: i.confirmable, reason: i.reason ?? null },
-        },
-      ]
     // 无方案 draft / 需求含糊（clarify 后回到 draft）：
     // 若本轮是纯图片反推交付（无方案无 run但携反推产物）→ 右侧出成果卡；否则若为 clarify 待补充态→ 下一步卡；否则引导卡。
     if (i.hasReverseDeliverable) return [{ key: 'reverseAnalysis', props: {} }]

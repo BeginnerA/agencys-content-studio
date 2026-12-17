@@ -566,24 +566,38 @@ async function main(): Promise<void> {
       check(failedRun?.status === 'failed' && failedRun?.projectId === pid && String(failedRun?.error ?? '').includes('步数上限 20') && failSummary.termination === 'max_steps' && failSummary.steps === 20, '非交付终止的 run 落 failed 与完整摘要')
     }
 
-    // ---------- 4. 兼容回退：无工具调用 AgentReply ----------
-    console.log('== 4. 兼容回退（无工具调用 AgentReply） ==')
+    // ---------- 4. plan 形改道：无工具调用 AgentReply 不再落方案，转入自主循环直执行 ----------
+    // 轻松创作批准链已于批次②下线：模型仍输出 kind:'plan' 时按方案文本进入 executeAgentLoopAssembly，
+    // 不落 plan/planHash/preflight、不产生可确认方案卡；这里用真实 HTTP 入口验证改道后的交付落账。
+    console.log('== 4. plan 形改道进入自主循环（不再落方案卡） ==')
     {
       const { sid, pid } = await createDraftSession()
       requests = []
-      script = [{ content: JSON.stringify({ kind: 'plan', message: '已生成可确认方案。', plan: GOOD_PLAN }), usage: { prompt_tokens: 70, completion_tokens: 20, total_tokens: 90 } }]
+      innerChatCalls = 0
+      script = [
+        { content: JSON.stringify({ kind: 'plan', message: '已生成可确认方案。', plan: GOOD_PLAN }), usage: { prompt_tokens: 70, completion_tokens: 20, total_tokens: 90 } },
+        (messages) => {
+          const done = messages.filter((m) => m.role === 'tool').length
+          if (done === 0) return { tool_calls: [{ id: 'c_plan_text', name: 'generate_text', arguments: { prompt: OUTER_PROMPT, output_format: 'text', idempotency_key: 'probe15-plan-route' } }] }
+          const textId = assetIdsOf(lastResult(messages, 'generate_text'))[0]
+          return { content: JSON.stringify({ delivery: { asset_ids: [textId], summary: '按方案直接执行并交付' } }) }
+        },
+      ]
       const sent = await send(sid, '做一个 30 秒科普短片。')
       const outer = outerRequests()
-      check(sent.status === 200 && outer.length === 1, `兼容回退单轮外层请求（实得 ${outer.length}）`)
-      if (outer.length === 1) assertAgentRequest(outer[0]!.body, '兼容回退轮')
+      check(sent.status === 200 && outer.length === 3, `plan 形改道：外层请求为首轮规划 + 自主循环两轮（实得 ${outer.length}）`)
+      if (outer.length >= 1) assertAgentRequest(outer[0]!.body, '改道首轮')
       const session = sent.json?.session
-      check(session?.status === 'ready' && session?.plan?.title === GOOD_PLAN.title && !!session?.planHash && session?.error === null && session?.runId === null, 'AgentReply plan 仍按既有下游落库为 ready 方案')
+      const runId = Number(session?.runId)
+      check(session?.status === 'started' && session?.plan === null && session?.planHash == null && session?.preflight == null && session?.error === null && runId > 0, 'plan 形改道后以自主循环交付：会话 started、无 plan/planHash/preflight、绑定 run')
       const detailRes = await app.request(`/api/v1/creation-sessions/${sid}`)
       const detail = (await detailRes.json()) as any
-      check(detail.session?.confirmable === true && (detail.messages ?? []).some((m: any) => m.payload?.kind === 'plan'), '兼容回退方案可确认且写入 plan 助手消息')
+      const runMsg = (detail.messages ?? []).find((m: any) => m.payload?.kind === 'run')
+      check(detail.session?.confirmable === false && runMsg?.payload?.termination === 'delivered' && !(detail.messages ?? []).some((m: any) => m.payload?.kind === 'plan'), '改道交付写 run 消息、不写 plan 助手消息、会话不可确认')
       const [projectRow] = await db.select().from(projects).where(eq(projects.id, pid))
-      const runs = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, pid))
-      check(projectRow?.status === 'draft' && runs.length === 0, `无工具调用兼容回退不建 run（runs=${runs.length}）且项目维持 draft`)
+      const [runRow] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId))
+      const runSummary = JSON.parse(runRow?.summary ?? '{}') as Record<string, any>
+      check(projectRow?.status === 'active' && runRow?.status === 'completed' && runSummary.termination === 'delivered', '改道交付落 run completed 且草稿项目转 active')
       const compatUsage = await db.select().from(usageRecords).where(eq(usageRecords.projectId, pid))
       const compatTurns = compatUsage.map((r) => {
         try {
@@ -592,7 +606,7 @@ async function main(): Promise<void> {
           return ''
         }
       })
-      check(compatUsage.length > 0 && compatUsage.every((r) => r.runId === null) && compatTurns.every((v) => v.startsWith(`p${sid}-`)), 'compat 兼容回退路径无 run 产生，用量行带本回合标记但 run_id 保持 NULL 不误挂')
+      check(compatUsage.length > 0 && compatUsage.some((r) => r.runId === null && compatTurns.some((v) => v.startsWith(`p${sid}-`))), '改道路径用量行正常记账且首轮规划用量仍带本回合标记')
     }
     {
       const { sid, pid } = await createDraftSession()

@@ -1,8 +1,8 @@
 /**
  * 轻松创作 Agent 化编排层。
- * 设计原则：easy 主路径逐字零回归——本模块只在会话 agentMode=1 时介入，且
- *  - clarify/plan 两形仍复用 planning.ts 既有下游（clamp/refs/projectMeta/preflightPlan/planHash），本模块只补「决策旁注 + 角色署名 + handoff 留痕」；
- *  - route 形（template/chain/synth）为新增执行形态，本模块负责归一（normalizeAgentReply）→ 决策校验（preflightDecision）→ 落库（decision/decisionHash/preflight + handoff + 助手 route 消息）。
+ * 设计原则：本模块只在会话 agentMode=1 时介入，负责 route 形（template/chain/synth）归一
+ * （normalizeAgentReply）→ 决策校验（preflightDecision）→ 落库（decision/decisionHash/preflight + handoff + 助手 route 消息）；
+ * plan 形由 planning.ts 改道自主循环执行，不再进入 easy 方案下游。
  * 护栏：物化输入只引用会话可用素材；模板须命中目录 + 版本一致；synth YAML 全量过 validateTemplateText；一切失败「可见拒绝」（抛 CreationError → 外层回 draft 态透出），绝不静默执行、绝不绕开确认闸。
  * 本模块只做「规划期决策 + 校验落库」，不建 run / 不起 workflow / 不落盘临时模板（那些是确认环节的执行分派）。
  */
@@ -32,7 +32,7 @@ export async function buildAgentSystemMessages(opts: { catalog: CatalogEntry[]; 
   const personas = await rolePersonaBundle()
   return [
     { role: 'system', content: loadPromptTemplate('agent-route.md') },
-    { role: 'system', content: `【可调度模板目录】route 形态的 templateKey 必须逐字取自下方 key（easy 主路径见《方案契约》，与本目录无关）：\n${renderCatalogForPrompt(opts.catalog)}` },
+    { role: 'system', content: `【可调度模板目录】route 形态的 templateKey 必须逐字取自下方 key：\n${renderCatalogForPrompt(opts.catalog)}` },
     { role: 'system', content: `【角色注册表】roleKey 必须是下列已登记 key 之一（拿不准用 planner）：\n${renderRolesForPrompt()}` },
     ...(personas.length ? [{
       role: 'system' as const,
@@ -42,7 +42,7 @@ export async function buildAgentSystemMessages(opts: { catalog: CatalogEntry[]; 
   ]
 }
 
-/** route 决策校验结果（confirm 消费；与 easy 的 CreationPreflight 分列，不覆写其结构） */
+/** route 决策校验结果（confirm 消费） */
 export interface DecisionPreflight {
   ready: boolean
   issues: Array<{ code: string; message: string }>
@@ -115,14 +115,14 @@ export function preflightDecision(decision: AgentDecision, catalog: CatalogEntry
     else if (res.warnings.length) issues.push({ code: 'synth_warning', message: `临时模板提示：${res.warnings.join('；')}` })
     return { ready: issues.length === 0, issues, summary: { mode: 'synth', templateKeys: [decision.synth.templateKey], stepCount: decision.synth.stepCount } }
   }
-  // easy 由 preflightPlan 处理；route 缺载荷视为非法
+  // route 缺载荷视为非法
   return { ready: false, issues: [{ code: 'route_invalid', message: '调度决策缺少可执行载荷，请重新规划' }], summary: null }
 }
 
 /** 事务句柄类型（与 db.transaction 回调入参同源；勿用 typeof db——事务对象缺 batch） */
 type CreationTx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
-/** 换角留痕：与上一条助手消息署名不同则在事务内先插一条 system handoff（首条 = 无历史，也留痕）；planning.ts easy 分支同用 */
+/** 换角留痕：与上一条助手消息署名不同则在事务内先插一条 system handoff（首条 = 无历史，也留痕） */
 export async function insertHandoffIfChanged(tx: CreationTx, sessionId: number, roleKey: string, content: string): Promise<void> {
   const [lastAssistant] = await tx.select().from(creationMessages)
     .where(and(eq(creationMessages.sessionId, sessionId), eq(creationMessages.role, 'assistant')))

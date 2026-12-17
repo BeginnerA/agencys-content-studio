@@ -2,14 +2,13 @@
 import { type M42Ctx, type SeedOpts } from './lib'
 
 export async function runRework(ctx: M42Ctx): Promise<void> {
-  const { check, codeOf, errOf, makeReadySession, seedEndpoints } = ctx
+  const { check, codeOf, errOf, makeReadySession, makeEasyRun, seedEndpoints } = ctx
       const { db, initDb } = await import('../../../src/db')
       const { assets, creationMessages, creationSessions, genTasks, pipelineRuns, pipelineSteps } = await import('../../../src/db/schema')
       const { and, eq } = await import('drizzle-orm')
       const { app } = await import('../../../src/app')
       const { ensureProjectDirs, readTextAsset } = await import('../../../src/services/storage')
       const { hashJson } = await import('../../../src/hash')
-      const { confirmCreation } = await import('../../../src/services/creation-chat/execution')
       const { assertRecipeSources, recipeOf } = await import('../../../src/services/creation-chat/recipe')
       const { resetShotsForRework } = await import('../../../src/services/shot/reset')
       const { creationDetail } = await import('../../../src/services/creation-chat/store')
@@ -38,12 +37,11 @@ export async function runRework(ctx: M42Ctx): Promise<void> {
       }
       await initDb()
 
-      /** 已完成制作的批准链会话：走真 confirmCreation（recipe/源资产/模板快照全真实），只把执行痕迹手工补齐 */
+      /** 已完成制作的批准链会话：按已下线确认链的落库口径直建 recipe/源资产/模板快照（makeEasyRun），只把执行痕迹手工补齐 */
       const fixture = async (mode: 'dynamic' | 'slideshow', over: SeedOpts = {}) => {
         await seedEndpoints(over)
         const ready = await makeReadySession(mode)
-        const s = (await db.select().from(creationSessions).where(eq(creationSessions.id, ready.sessionId)))[0]!
-        const { runId } = await confirmCreation(ready.sessionId, { planRevision: s.planRevision, planHash: s.planHash, idempotencyKey: `m42rwf${Date.now()}${mode}`, acceptUnpriced: true })
+        const { runId } = await makeEasyRun(ready, { templateKey: 'easy-video' })
         ensureProjectDirs(ready.projectId)
         const t = Date.now()
         const defs: Array<[string, string]> = [['voice', 'tts'], ['captions', 'subtitle'], ['images', 'ai_image'], ['frames', 'ai_image'], ['motion', 'ai_video'], ['compose', 'ffmpeg_merge']]

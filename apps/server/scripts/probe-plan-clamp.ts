@@ -478,41 +478,17 @@ async function main(): Promise<void> {
       if (cfg.service_type === 'video') videoConfigId = Number(reg.json?.config?.id)
     }
 
-    planningReply = {
-      kind: 'plan',
-      message: '方案已生成，确认后开始制作',
-      plan: narrationPlan([10, 10, 10], 30),
-    }
-    const shortRun = await post('/api/v1/creation-sessions', {
-      content: '做一个 30 秒咖啡科普短片。',
-      requestKey: `planclampshort${Date.now()}`,
+    // 轻松创作批准链已在批次②下线：规划回复 kind:'plan' 不再进入 clamp/preflight/落 ready 方案，
+    // 而是改道自主循环直接执行。原「真实规划面 422 plan_unsatisfiable / confirm / retry / 单画幅改写留 note」
+    // 等案例随写侧一并退役；此处保留仍生效的能力声明写侧闸、读侧预检（含脏数据兜底）、预填与改道行为断言。
+    const draftRes = await post('/api/v1/creation-sessions', {
+      content: '做一个 32 秒咖啡科普短片。',
+      requestKey: `planclampdraft${Date.now()}`,
+      deferPlanning: true,
     })
-    const shortMessage = String(shortRun.json?.error?.message ?? '')
-    check(shortRun.status === 422 && shortRun.json?.error?.code === 'plan_unsatisfiable', `不可满足方案由端点按 422 plan_unsatisfiable 拒绝（HTTP ${shortRun.status}，码 ${shortRun.json?.error?.code ?? '无'}）`)
-    check(shortMessage.includes('8') && shortMessage.includes('3 个镜头') && shortMessage.includes('30') && shortMessage.includes('增加镜头') && shortMessage.includes('模型'), `真实规划面给出可行动原因（${shortMessage.slice(0, 80)}…）`)
-    check(!shortMessage.includes('规划未完成'), '真实规划面不再落到「规划未完成」兜底')
-    check(shortMessage.includes('本次请求可能已计费'), '不可满足拒绝文案保留「本次请求可能已计费」提示')
-    const shortId = Number(shortRun.json?.error?.sessionId)
-    check(Number.isInteger(shortId) && shortId > 0, `422 响应体的 error 携带可回读的会话 id（实得 ${shortRun.json?.error?.sessionId ?? '无'}）`)
-    const shortDetail = Number.isInteger(shortId) && shortId > 0 ? await get(`/api/v1/creation-sessions/${shortId}`) : null
-    const shortSession = shortDetail?.session
-    check(shortSession?.id === shortId && shortSession?.status === 'draft' && shortSession?.error === shortMessage && shortSession?.planHash == null && shortSession?.runId == null && shortSession?.preflight == null, `按 422 响应会话 id 回读 draft、error 与响应逐字一致且清 planHash/runId/preflight（状态 ${shortSession?.status ?? '无'} / id ${shortSession?.id ?? '无'}）`)
-    const draftConfirm = await post(`/api/v1/creation-sessions/${shortId}/confirm`, {
-      planRevision: shortSession?.planRevision,
-      planHash: '0'.repeat(64),
-      idempotencyKey: `planclampcf${Date.now()}`,
-      acceptUnpriced: true,
-    })
-    check(draftConfirm.status === 422 && draftConfirm.json?.error?.code === 'invalid_request', `规划失败草稿上 confirm 被拒（HTTP ${draftConfirm.status}，码 ${draftConfirm.json?.error?.code ?? '无'}）`)
-    const draftRetry = await post(`/api/v1/creation-sessions/${shortId}/retry`, {
-      runId: 1,
-      planRevision: shortSession?.planRevision,
-      planHash: '0'.repeat(64),
-      idempotencyKey: `planclamprt${Date.now()}`,
-    })
-    check(draftRetry.status === 422 && draftRetry.json?.error?.code === 'invalid_request', `规划失败草稿上 retry 被拒（HTTP ${draftRetry.status}，码 ${draftRetry.json?.error?.code ?? '无'}）`)
-    const draftAfter = await get(`/api/v1/creation-sessions/${shortId}`)
-    check(draftAfter?.session?.status === 'draft' && draftAfter?.session?.runId == null && draftAfter?.session?.error === shortMessage, '规划失败草稿上 confirm/retry 不启动 run（会话仍为 draft 且无 runId）')
+    const draftSession = draftRes.json?.session
+    const projectId = Number(draftSession?.projectId)
+    check(draftRes.status < 400 && Number.isInteger(projectId) && projectId > 0, `延迟规划草稿会话可建且返回项目 id（HTTP ${draftRes.status} / id ${projectId}）`)
 
     const validCaps = {
       model: 'fake-video',
@@ -524,20 +500,11 @@ async function main(): Promise<void> {
     const validUpdate = await put(`/api/v1/api-configs/${videoConfigId}`, { extra: { creationCapabilities: validCaps } })
     if (validUpdate.status >= 400) throw new Error(`声明配置写入失败：HTTP ${validUpdate.status} ${JSON.stringify(validUpdate.json)}`)
     const dynamicPlan32 = narrationPlan([8, 8, 8, 8], 32, 'dynamic')
-    planningReply = {
-      kind: 'plan',
-      message: '方案已生成，确认后开始制作',
-      plan: dynamicPlan32,
-    }
-    const okRun = await post('/api/v1/creation-sessions', {
-      content: '做一个 32 秒咖啡科普短片。',
-      requestKey: `planclampok${Date.now()}`,
-    })
-    const okSession = okRun.json?.session
-    check(okRun.status < 400 && okSession?.status === 'ready' && !!okSession?.planHash && okSession?.preflight?.ready === true, `落在背书表内的实例声明下 4×8=32 方案照常产出（状态 ${okSession?.status ?? '无'}${okSession?.error ? `，原因 ${String(okSession.error).slice(0, 120)}` : ''}）`)
-    const aspectPf = await preflightPlan(okSession?.projectId, creationPlanSchema.parse({ ...dynamicPlan32, aspectRatio: '16:9' }))
+    const validPf = await preflightPlan(projectId, creationPlanSchema.parse(dynamicPlan32))
+    check(validPf.ready === true, `落在背书表内的实例声明下 4×8=32 方案预检通过（ready=${validPf.ready}）`)
+    const aspectPf = await preflightPlan(projectId, creationPlanSchema.parse({ ...dynamicPlan32, aspectRatio: '16:9' }))
     check(!aspectPf.ready && aspectPf.issues[0]?.code === 'aspect_unsupported' && aspectPf.issues[0]?.message === '已核实的视频模型不支持本方案画幅，请修改方案', `画幅拒绝的码与文案与抽取前逐位一致（${aspectPf.issues[0]?.code ?? '无'}：${aspectPf.issues[0]?.message ?? '无'}）`)
-    const prefillRes = await app.request(`/api/v1/templates/mengbao-episode/prefill?project_id=${okSession?.projectId}`)
+    const prefillRes = await app.request(`/api/v1/templates/mengbao-episode/prefill?project_id=${projectId}`)
     const prefillJson: any = await prefillRes.json().catch(() => null)
     const prefillVideo = prefillJson?.overrides?.video
     check(prefillRes.status === 200 && prefillVideo?.providerKey === 'localai_video' && prefillVideo?.model === 'fake-video' && JSON.stringify(prefillVideo?.durations) === '[8]' && prefillVideo?.defaultDuration === 8 && prefillVideo?.consumption === 'wh' && JSON.stringify(prefillVideo?.selectableResolutions) === '[]' && prefillVideo?.defaultResolution === null, `预填视频覆盖消费同一实例声明出口，且像素通道不给档位候选（期望时长档 [8]/默认 8/候选空，实得 ${JSON.stringify(prefillVideo?.durations ?? null)}/默认 ${prefillVideo?.defaultDuration ?? '无'}/候选 ${JSON.stringify(prefillVideo?.selectableResolutions ?? null)}）`)
@@ -557,87 +524,48 @@ async function main(): Promise<void> {
       .where(eq(apiConfigs.id, videoConfigId))
     const badCapability = resolveVideoInstanceCapabilities('localai_video', 'fake-video', { creationCapabilities: badCaps })
     const badIssue = badCapability.kind === 'declared' ? badCapability.issue : null
-    planningReply = {
-      kind: 'plan',
-      message: '方案已生成，确认后开始制作',
-      plan: dynamicPlan32,
-    }
-    const badRun = await post('/api/v1/creation-sessions', {
-      content: '做一个 32 秒咖啡科普短片。',
-      requestKey: `planclampbad${Date.now()}`,
-    })
-    const badMessage = String(badRun.json?.error?.message ?? '')
     check(badCapability.kind === 'declared' && !!badIssue && badIssue.code === 'duration_unsupported' && badIssue.message.includes('2/3/4/5/6/7/8 秒') && badIssue.message.includes('请校正能力声明'), `越界声明的预检 issue 点名适配器合法档位与校正动作（${badIssue?.message ?? '无'}）`)
-    check(badRun.status === 422 && badRun.json?.error?.code === 'plan_unsatisfiable', `实例声明档位全越界时端点按 422 plan_unsatisfiable 拒绝（HTTP ${badRun.status}，码 ${badRun.json?.error?.code ?? '无'}）`)
-    check(!!badIssue && badMessage.includes(badIssue.message) && badMessage.includes('2/3/4/5/6/7/8 秒') && badMessage.includes('本次请求可能已计费') && !badMessage.includes('15 秒') && !badMessage.includes('规划未完成'), `越界声明拒绝透出与预检同源的可行动文案而非契约上界（${badMessage.slice(0, 110)}…）`)
-    const badId = Number(badRun.json?.error?.sessionId)
-    check(Number.isInteger(badId) && badId > 0 && badId !== shortId, `越界声明 422 响应体的 error 携带可直接回读的会话 id（实得 ${badRun.json?.error?.sessionId ?? '无'}）`)
-    const badDetail = Number.isInteger(badId) && badId > 0 ? await get(`/api/v1/creation-sessions/${badId}`) : null
-    const badSession = badDetail?.session
-    check(badSession?.id === badId && badSession?.status === 'draft' && badSession?.error === badMessage && badSession?.planHash == null && badSession?.runId == null && badSession?.preflight == null, `越界声明拒绝后按响应 id 回读会话为 draft、error 逐字一致且清 planHash/runId/preflight（状态 ${badSession?.status ?? '无'} / id ${badSession?.id ?? '无'}）`)
-    const badConfirm = await post(`/api/v1/creation-sessions/${badId}/confirm`, {
-      planRevision: badSession?.planRevision,
-      planHash: '0'.repeat(64),
-      idempotencyKey: `planclampbadcf${Date.now()}`,
-      acceptUnpriced: true,
-    })
-    check(badConfirm.status === 422 && badConfirm.json?.error?.code === 'invalid_request', `越界声明拒绝态上 confirm 不启动 run（HTTP ${badConfirm.status}，码 ${badConfirm.json?.error?.code ?? '无'}）`)
-    const badRetry = await post(`/api/v1/creation-sessions/${badId}/retry`, {
-      runId: 1,
-      planRevision: badSession?.planRevision,
-      planHash: '0'.repeat(64),
-      idempotencyKey: `planclampbadrt${Date.now()}`,
-    })
-    check(badRetry.status === 422 && badRetry.json?.error?.code === 'invalid_request', `越界声明拒绝态上 retry 不启动 run（HTTP ${badRetry.status}，码 ${badRetry.json?.error?.code ?? '无'}）`)
-    const badAfter = await get(`/api/v1/creation-sessions/${badId}`)
-    check(badAfter?.session?.status === 'draft' && badAfter?.session?.runId == null && badAfter?.session?.error === badMessage, '越界声明拒绝后 confirm/retry 保持 draft 且无 runId')
+    const badPf = await preflightPlan(projectId, creationPlanSchema.parse(dynamicPlan32))
+    const badPfIssue = badPf.issues.find((i) => i.code === 'duration_unsupported')
+    check(!!badIssue && !badPf.ready && !!badPfIssue && badPfIssue.message.includes(badIssue.message) && badPfIssue.message.includes('2/3/4/5/6/7/8 秒') && !badPfIssue.message.includes('15 秒'), `脏数据越界声明的读侧预检透出与能力出口同源的可行动文案（${badPfIssue?.message.slice(0, 110) ?? '无'}…）`)
+    await put(`/api/v1/api-configs/${videoConfigId}`, { extra: { creationCapabilities: validCaps } })
 
-    // 声明合法且严格窄于背书表：只声明 2 秒档，16 镜 × 2 秒 = 32 秒压过最短成片 30 秒；
-    // 有意选定为按声明照常产出可确认方案（声明是实例事实，不被背书表更宽档位覆盖，也不误判不可满足）。
+    // 声明合法且严格窄于背书表：只声明 2 秒档，16 镜 × 2 秒 = 32 秒压过最短成片 30 秒；读侧预检不被更宽档位覆盖。
     const narrowCaps = { ...validCaps, durations: [2] }
     const narrowUpdate = await put(`/api/v1/api-configs/${videoConfigId}`, { extra: { creationCapabilities: narrowCaps } })
     if (narrowUpdate.status >= 400) throw new Error(`窄声明配置写入失败：HTTP ${narrowUpdate.status} ${JSON.stringify(narrowUpdate.json)}`)
-    planningReply = {
-      kind: 'plan',
-      message: '方案已生成，确认后开始制作',
-      plan: narrationPlan(
+    const narrowPlanInput = creationPlanSchema.parse(
+      narrationPlan(
         Array.from({ length: 16 }, () => 2),
         32,
         'dynamic',
       ),
-    }
-    const narrowRun = await post('/api/v1/creation-sessions', {
-      content: '做一个 32 秒咖啡科普短片。',
-      requestKey: `planclampnarrow${Date.now()}`,
-    })
-    const narrowSession = narrowRun.json?.session
-    const narrowDetail = narrowSession?.id !== undefined ? await get(`/api/v1/creation-sessions/${narrowSession.id}`) : null
-    const narrowPlan = narrowDetail?.session?.plan
-    check(narrowRun.status < 400 && narrowSession?.status === 'ready' && narrowSession?.error == null && narrowSession?.preflight?.ready === true, `声明严格窄于背书表时 16×2=32 照常产出可确认方案而非 422（HTTP ${narrowRun.status}，状态 ${narrowSession?.status ?? '无'}）`)
-    check(narrowPlan?.shots?.length === 16 && narrowPlan.shots.every((s: { duration: number }) => s.duration === 2) && narrowPlan.duration === 32, `窄声明方案不被背书档位改写也不被误判不可满足（镜头 ${narrowPlan?.shots?.map((s: { duration: number }) => s.duration).join('/') ?? '无'}）`)
+    )
+    const narrowPf = await preflightPlan(projectId, narrowPlanInput)
+    check(narrowPf.ready === true && narrowPlanInput.shots.length === 16 && narrowPlanInput.shots.every((s) => s.duration === 2) && narrowPlanInput.duration === 32, `声明严格窄于背书表时 16×2=32 预检照常通过（ready=${narrowPf.ready}）`)
 
-    // 声明单画幅：实例只声明 1:1，9:16 方案由 clamp 改写为 1:1 并在 assistant message 留 note；
-    // 有意选定为可见降级而非旧的 preflight 硬拒重规划（实例声明是唯一真源，改写结果与 note 同源）。
+    // 声明单画幅：实例只声明 1:1 时读侧预检按声明事实拒绝 9:16 方案（规划期 clamp 改写随 plan 形退场）。
     const aspectCaps = { ...validCaps, aspectRatios: ['1:1'] }
     const aspectUpdate = await put(`/api/v1/api-configs/${videoConfigId}`, { extra: { creationCapabilities: aspectCaps } })
     if (aspectUpdate.status >= 400) throw new Error(`单画幅声明配置写入失败：HTTP ${aspectUpdate.status} ${JSON.stringify(aspectUpdate.json)}`)
+    const aspectOnlyPf = await preflightPlan(projectId, creationPlanSchema.parse(dynamicPlan32))
+    const aspectOnlyIssue = aspectOnlyPf.issues.find((i) => i.code === 'aspect_unsupported')
+    check(!aspectOnlyPf.ready && !!aspectOnlyIssue, '声明单画幅时 9:16 方案在读侧预检按声明事实拒绝（不静默改写）')
+
+    // plan 形改道：模型仍输出 kind:'plan' 时不再触发 clamp/422 plan_unsatisfiable，转入自主循环执行。
     planningReply = {
       kind: 'plan',
-      message: '方案已生成，确认后开始制作',
+      message: '方案已生成',
       plan: dynamicPlan32,
     }
-    const aspectRun = await post('/api/v1/creation-sessions', {
+    const diverted = await post('/api/v1/creation-sessions', {
       content: '做一个 32 秒咖啡科普短片。',
-      requestKey: `planclampaspect${Date.now()}`,
+      requestKey: `planclampdivert${Date.now()}`,
     })
-    const aspectSession = aspectRun.json?.session
-    const aspectDetail = aspectSession?.id !== undefined ? await get(`/api/v1/creation-sessions/${aspectSession.id}`) : null
-    const aspectAssistant = (aspectDetail?.messages ?? [])
-      .filter((m: { role?: string }) => m.role === 'assistant')
-      .map((m: { content?: string }) => String(m.content ?? ''))
-      .join('\n')
-    check(aspectRun.status < 400 && aspectSession?.status === 'ready' && aspectSession?.preflight?.ready === true && aspectDetail?.session?.plan?.aspectRatio === '1:1', `声明单画幅时方案画幅被改写为 1:1 且预检通过（HTTP ${aspectRun.status}，画幅 ${aspectDetail?.session?.plan?.aspectRatio ?? '无'}）`)
-    check(aspectAssistant.includes('画幅 9:16→1:1') && aspectAssistant.includes('当前模型仅支持 1:1'), '声明单画幅改写会在 assistant 消息留可追溯 note（不静默降级）')
+    const divertedSession = diverted.json?.session
+    const divertedError = String(divertedSession?.error ?? '')
+    check(diverted.status < 400 && divertedSession?.id > 0 && divertedSession?.status === 'draft' && divertedSession?.plan == null && divertedSession?.planHash == null && divertedSession?.preflight == null, `plan 形回复改道自主循环：不再落 ready 方案而是回 draft 且无 plan/planHash/preflight（HTTP ${diverted.status}）`)
+    check(divertedError.includes('步数上限 20'), `改道循环未交付时以步数上限可见失败收尾（${divertedError.slice(0, 80)}…）`)
 
     // ---- 能力解析出口结构针：走词法代码视图（注释/字面量不参与），自带负例与形态无关自证 ----
     const preflightSrc = readFileSync(new URL('../src/services/creation-chat/preflight.ts', import.meta.url), 'utf8')

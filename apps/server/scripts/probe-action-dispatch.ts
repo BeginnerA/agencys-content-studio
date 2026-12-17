@@ -400,40 +400,40 @@ async function main(): Promise<void> {
       '真实 bootstrapActions 注册 tts 默认实现',
     )
     check(
-      bootstrapCheck.status === 0 && bootstrapIdentities.easyTts,
-      '真实 bootstrapActions 注册 tts/easy 严格实现',
+      bootstrapCheck.status === 0 && !bootstrapIdentities.easyTts,
+      '真实 bootstrapActions 不再注册 tts/easy 严格实现（轻松创作链写侧已退场）',
     )
     check(
       bootstrapCheck.status === 0 && bootstrapIdentities.defaultSubtitle,
       '真实 bootstrapActions 注册 subtitle 默认实现',
     )
     check(
-      bootstrapCheck.status === 0 && bootstrapIdentities.easySubtitle,
-      '真实 bootstrapActions 注册 subtitle/easy 严格实现',
+      bootstrapCheck.status === 0 && !bootstrapIdentities.easySubtitle,
+      '真实 bootstrapActions 不再注册 subtitle/easy 严格实现（轻松创作链写侧已退场）',
     )
     check(
       bootstrapCheck.status === 0 && bootstrapIdentities.defaultAiImage,
       '真实 bootstrapActions 注册 ai_image 默认实现',
     )
     check(
-      bootstrapCheck.status === 0 && bootstrapIdentities.easyAiImage,
-      '真实 bootstrapActions 注册 ai_image/easy 批准实现',
+      bootstrapCheck.status === 0 && !bootstrapIdentities.easyAiImage,
+      '真实 bootstrapActions 不再注册 ai_image/easy 批准实现（轻松创作链写侧已退场）',
     )
     check(
       bootstrapCheck.status === 0 && bootstrapIdentities.defaultAiVideo,
       '真实 bootstrapActions 注册 ai_video 默认实现',
     )
     check(
-      bootstrapCheck.status === 0 && bootstrapIdentities.easyAiVideo,
-      '真实 bootstrapActions 注册 ai_video/easy 批准实现',
+      bootstrapCheck.status === 0 && !bootstrapIdentities.easyAiVideo,
+      '真实 bootstrapActions 不再注册 ai_video/easy 批准实现（轻松创作链写侧已退场）',
     )
     check(
       bootstrapCheck.status === 0 && bootstrapIdentities.defaultFfmpegMerge,
       '真实 bootstrapActions 注册 ffmpeg_merge 默认实现',
     )
     check(
-      bootstrapCheck.status === 0 && bootstrapIdentities.easyFfmpegMerge,
-      '真实 bootstrapActions 注册 ffmpeg_merge/easy 批准实现',
+      bootstrapCheck.status === 0 && !bootstrapIdentities.easyFfmpegMerge,
+      '真实 bootstrapActions 不再注册 ffmpeg_merge/easy 批准实现（轻松创作链写侧已退场）',
     )
 
     const { db, initDb } = await import('../src/db')

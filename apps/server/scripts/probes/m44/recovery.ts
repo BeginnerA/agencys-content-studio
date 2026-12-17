@@ -55,187 +55,72 @@ export async function probeDialogueRecovery({ check }: Checker, plan: CreationPl
   const { retryCreation } = await import('../../../src/services/creation-chat/execution')
   const { CreationError } = await import('../../../src/services/creation-chat/contract')
   const { engine } = await import('../../../src/pipeline/engine')
+  const { Hono } = await import('hono')
+  const { runsRoutes } = await import('../../../src/routes/runs')
+  const { creationChatRoutes } = await import('../../../src/routes/creation-chat')
   const startRun = engine.startRun
   let starts = 0
   engine.startRun = ((runId: number) => { void runId; starts++; return 'started' }) as typeof engine.startRun
   const fetch0 = globalThis.fetch
   let netCalls = 0
   globalThis.fetch = async () => { netCalls++; throw new Error('M44 恢复探针禁止网络请求') }
+  const app = new Hono().route('/api/v1', runsRoutes).route('/api/v1', creationChatRoutes)
   try {
-    // 场景 A：严格 ASR 实例配置漂移 → 恢复前阻止，不进入复制。
-    {
-      const f = await seedDialogueRun(plan)
-      await setupDialogue({ db, pipelineSteps, genTasks }, plan, f, { status: 'failed', attempts: 1, resultAssetId: f.recipe.sources[0]!.id })
-      await db.update(apiConfigs).set({ pricing: JSON.stringify({ asr: { model: 'whisper-1', second: 0.09 } }) }).where(eq(apiConfigs.id, f.recipe.asr!.configId))
-      const snapshot = async () => JSON.stringify(await Promise.all([
-        db.select().from(pipelineRuns), db.select().from(pipelineSteps), db.select().from(genTasks),
-        db.select().from(creationSessions), db.select().from(creationMessages),
-      ]))
-      const before = await snapshot()
-      const startsBefore = starts
-      const callsBefore = netCalls
-      let code = '', status = 0
-      try { await retryCreation(f.session.id, { runId: f.run.id, planRevision: f.session.planRevision, planHash: f.session.planHash, idempotencyKey: 'm44-rec-a' }) }
-      catch (err) { if (err instanceof CreationError) { code = err.code; status = err.status } }
-      check(code === 'configuration_changed' && status === 409, '恢复层统一返回 configuration_changed/409，未确认时拒绝 ASR 配置漂移')
-      check(await snapshot() === before, '拒绝漂移后运行、步骤、任务、批准快照和消息均原样保留')
-      check(starts === startsBefore, '拒绝漂移不启动引擎')
-      check(netCalls === callsBefore, '拒绝漂移不发起供应商请求')
-    }
-    // 场景 B：转写已落原始响应、仅校验未过 → 不被当作结果不明，原 run 内恢复且零联网零重发。
-    {
-      const f = await seedDialogueRun(plan)
-      await setupDialogue({ db, pipelineSteps, genTasks }, plan, f, { status: 'failed', attempts: 1, resultAssetId: f.recipe.sources[0]!.id })
-      const before = netCalls
-      const res = await retryCreation(f.session.id, { runId: f.run.id, planRevision: f.session.planRevision, planHash: f.session.planHash, idempotencyKey: 'm44-rec-b' })
-      const [sameRun] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, f.run.id))
-      const videoTasks = await db.select().from(genTasks).where(and(eq(genTasks.runId, f.run.id), eq(genTasks.kind, 'video')))
-      const [asrTask] = await db.select().from(genTasks).where(and(eq(genTasks.runId, f.run.id), eq(genTasks.kind, 'asr')))
-      check(res.runId === f.run.id && res.mode === 'same_run' && starts === 1 && netCalls === before, '已捕获原始响应的失败转写在同一运行内恢复，不重发请求')
-      check(sameRun!.status === 'queued' && videoTasks.filter((t) => t.status === 'succeeded' && t.resultAssetId === f.recipe.sources[0]!.id).length === 4 && asrTask!.status === 'pending' && asrTask!.resultAssetId === f.recipe.sources[0]!.id, '同一运行复用已成功视频、转写回待办并保留已捕获产物')
-    }
-    // 场景 C：ASR 有提交次数但无已捕获产物（受理状态确实不明）→ 仍要求显式核验。
-    {
-      const f = await seedDialogueRun(plan)
-      await setupDialogue({ db, pipelineSteps, genTasks }, plan, f, { status: 'failed', attempts: 1, resultAssetId: null })
-      let code = ''
-      try { await retryCreation(f.session.id, { runId: f.run.id, planRevision: f.session.planRevision, planHash: f.session.planHash, idempotencyKey: 'm44-rec-c' }) }
-      catch (err) { code = err instanceof CreationError ? err.code : '' }
-      check(code === 'needs_verification', '结果确实不明的 ASR 提交仍阻止自动重发，要求显式核验')
-    }
-    // 场景 D：祖先 run 已有派生后继（任务已迁走）→ 恢复认领必须回滚并 409 already_resumed。
-    {
-      const { InPlaceResumeError } = await import('../../../src/services/run-resume')
-      const f = await seedDialogueRun(plan)
-      await setupDialogue({ db, pipelineSteps, genTasks }, plan, f, { status: 'failed', attempts: 1, resultAssetId: f.recipe.sources[0]!.id })
-      const now = Date.now()
-      const [successor] = await db.insert(pipelineRuns).values({
-        projectId: f.project.id, templateKey: f.run.templateKey, templateSnapshot: f.run.templateSnapshot,
-        status: 'completed', resumedFromRunId: f.run.id, input: '{}', createdAt: now, updatedAt: now,
-      }).returning()
-      const startsBefore = starts
-      const callsBefore = netCalls
-      let code = '', status = 0
-      try { await retryCreation(f.session.id, { runId: f.run.id, planRevision: f.session.planRevision, planHash: f.session.planHash, idempotencyKey: 'm44-rec-d' }) }
-      catch (err) { if (err instanceof InPlaceResumeError) { code = err.code; status = err.status } }
-      const [ancestor] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, f.run.id))
-      check(code === 'already_resumed' && status === 409, `存在派生后继时恢复拒绝并报 already_resumed/409（实得 ${code}/${status}）`)
-      check(ancestor!.status === 'failed', `拒绝派生后继后祖先 run 保持 failed，认领已回滚（实得 ${ancestor!.status}）`)
-      check(starts === startsBefore && netCalls === callsBefore, '拒绝派生后继不启动引擎、不请求供应商')
-      const [next] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, successor!.id))
-      check(next!.status === 'completed', '派生后继本身不被改动')
-    }
-    // 两个恢复入口共用漂移读模型；仅改价也须确认，停用/协议失配不能虚报可用。
-    const { Hono } = await import('hono')
-    const { runsRoutes } = await import('../../../src/routes/runs')
-    const { creationChatRoutes } = await import('../../../src/routes/creation-chat')
-    const { recipeOf, assertRecipeSources } = await import('../../../src/services/creation-chat/recipe')
-    const app = new Hono().route('/api/v1', runsRoutes).route('/api/v1', creationChatRoutes)
-    type Drift = { service: string; from: string; to: string | null }
-    for (const mode of ['price-run', 'price-session', 'disabled', 'protocol']) {
-      const f = await seedDialogueRun(plan)
-      await setupDialogue({ db, pipelineSteps, genTasks }, plan, f, { status: 'failed', attempts: 1, resultAssetId: f.recipe.sources[0]!.id })
-      const runPath = `/api/v1/runs/${f.run.id}`
-      const sessionPath = `/api/v1/creation-sessions/${f.session.id}`
-      const getDrift = async () => {
-        const r = await (await app.request(runPath)).json() as { resumeConfigDrift?: Drift[] }
-        const s = await (await app.request(sessionPath)).json() as { progress?: { recovery?: { configDrift?: Drift[] } } }
-        return { run: r.resumeConfigDrift ?? [], session: s.progress?.recovery?.configDrift ?? [] }
-      }
-      const clean = await getDrift()
-      check(clean.run.length === 0 && clean.session.length === 0, `${mode}：配置未变化时两个详情均无漂移`)
-      const change = mode === 'disabled' ? { isActive: 0 } : mode === 'protocol' ? { extra: JSON.stringify({ asr_model: 'whisper-1', asr_protocol: 'unsupported' }) } : { pricing: JSON.stringify({ asr: { model: 'whisper-1', second: 0.09 } }) }
+    // 场景 A：历史 easy run 读侧详情照常可读（配置漂移投影不因写侧退场而抛错）。
+    const f = await seedDialogueRun(plan)
+    await setupDialogue({ db, pipelineSteps, genTasks }, plan, f, { status: 'failed', attempts: 1, resultAssetId: f.recipe.sources[0]!.id })
+    const runPath = `/api/v1/runs/${f.run.id}`
+    const sessionPath = `/api/v1/creation-sessions/${f.session.id}`
+    const cleanRunRes = await app.request(runPath)
+    const cleanRun = await cleanRunRes.json() as { resumeConfigDrift?: unknown[]; resumeMode?: string }
+    const cleanSessionRes = await app.request(sessionPath)
+    const cleanSession = await cleanSessionRes.json() as { progress?: { recovery?: { configDrift?: unknown[] } } }
+    check(cleanRunRes.status === 200 && cleanRun.resumeMode === 'same_run' && cleanRun.resumeConfigDrift?.length === 0, '历史 easy run 读侧运行详情照常可读，未漂移时无漂移项')
+    check(cleanSessionRes.status === 200 && cleanSession.progress?.recovery?.configDrift?.length === 0, '历史 easy 会话读侧进度投影照常可读，与运行详情同一漂移清单')
+    // 配置漂移：读侧仍透出独立 ASR 漂移（价格/停用），会话与运行详情同源。
+    for (const mode of ['price', 'disabled'] as const) {
+      const change = mode === 'price'
+        ? { pricing: JSON.stringify({ asr: { model: 'whisper-1', second: 0.09 } }) }
+        : { isActive: 0 }
       await db.update(apiConfigs).set(change).where(eq(apiConfigs.id, f.audio.id))
-      const startsBefore = starts, callsBefore = netCalls
-      const drift = await getDrift()
-      const expected = [{ service: 'asr', from: 'whisper-1', to: mode.startsWith('price') ? 'whisper-1' : null }]
-      check(JSON.stringify(drift.run) === JSON.stringify(expected), `${mode}：运行详情暴露独立 ASR 漂移（非 TTS 型号）`)
-      check(JSON.stringify(drift.session) === JSON.stringify(expected), `${mode}：会话详情与运行详情使用同一漂移清单`)
-      const viaSession = mode === 'price-session'
-      const retryPath = viaSession ? `${sessionPath}/retry` : `${runPath}/resume`
-      const base = viaSession ? { runId: f.run.id, planRevision: f.session.planRevision, planHash: f.session.planHash, idempotencyKey: 'm44-drift-session' } : {}
-      const post = (body: object) => app.request(retryPath, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      const denied = await post(base)
-      const deniedBody = await denied.json() as { error?: { code: string } }
-      check(denied.status === 409 && deniedBody.error?.code === 'configuration_changed' && starts === startsBefore, `${mode}：未确认通过 HTTP 拒绝，不启动引擎`)
-      const accepted = await post({ ...base, ...(viaSession ? { acceptConfigDrift: true } : { accept_config_drift: true }) })
-      if (mode.startsWith('price')) {
-        const body = await accepted.json() as { run?: { id: number }; runId?: number }
-        const sameId = body.runId ?? body.run?.id ?? -1
-        check(accepted.status === 202 && sameId === f.run.id && starts === startsBefore + 1, `${mode}：明确接受后在原运行内继续`)
-        const [sameRun] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, f.run.id))
-        const recipe = recipeOf(sameRun!)!
-        check(recipe.asr?.unitPrice === 0.09 && recipe.asr.configHash !== f.recipe.asr!.configHash, `${mode}：原 run 冻结当前 ASR 价格和配置指纹`)
-        await assertRecipeSources(sameRun!, recipe)
-        const input = JSON.parse(sameRun!.input) as Record<string, unknown>
-        const log = input['_resumeLog'] as Array<{ configRepin?: { previousRecipeHash?: string } }>
-        check(JSON.parse(String(input['recipe'])).asr.unitPrice === 0.09 && log.length === 1 && typeof log[0]!.configRepin?.previousRecipeHash === 'string', `${mode}：原 run 输入已重钉且审计记录旧 recipe 哈希`)
-        const [sessionRow] = await db.select().from(creationSessions).where(eq(creationSessions.id, f.session.id))
-        check(JSON.parse(String(sessionRow!.approvedPlan)).asr.unitPrice === 0.09, `${mode}：会话批准锚点已同步刷新`)
-      } else {
-        check(accepted.status !== 202 && starts === startsBefore, `${mode}：没有可用严格 ASR 时即使确认也不启动`)
-      }
-      check(netCalls === callsBefore, `${mode}：详情、拒绝与确认恢复决策均不请求供应商`)
+      const expected = JSON.stringify([{ service: 'asr', from: 'whisper-1', to: mode === 'price' ? 'whisper-1' : null }])
+      const runRes = await app.request(runPath)
+      const runDetail = await runRes.json() as { resumeConfigDrift?: unknown[] }
+      const sessRes = await app.request(sessionPath)
+      const sessDetail = await sessRes.json() as { progress?: { recovery?: { configDrift?: unknown[] } } }
+      check(runRes.status === 200 && JSON.stringify(runDetail.resumeConfigDrift) === expected, `${mode}：历史 easy run 运行详情仍暴露独立 ASR 漂移（非 TTS 型号）`)
+      check(sessRes.status === 200 && JSON.stringify(sessDetail.progress?.recovery?.configDrift) === expected, `${mode}：会话进度投影与运行详情使用同一漂移清单`)
     }
-    // 场景 E：旧预检残留规划期未计价项、且已成功端点的单价未知 —— 剩余工作全部有价时必须放行。
-    // 原样复现「参考视频解析」残留把续跑永久钉死的现网故障：该解析在规划期已消费，不属于剩余工作。
-    {
-      const f = await seedDialogueRun(plan)
-      await setupDialogue({ db, pipelineSteps, genTasks }, plan, f, { status: 'failed', attempts: 1, resultAssetId: f.recipe.sources[0]!.id })
-      const preflight = JSON.parse(String(f.session.preflight)) as { estimate: { unpriced: string[] } }
-      preflight.estimate.unpriced.push('参考视频解析 × 1（多模态 + 语音转写，价格依供应商）')
-      await db.update(creationSessions).set({ preflight: JSON.stringify(preflight) }).where(eq(creationSessions.id, f.session.id))
-      // 已成功的视频任务不会重跑，其端点单价未知不构成剩余未计价。
-      await setRecipeUnitPrice({ runId: f.run.id, sessionId: f.session.id }, 'video', null)
-      const runDetail = await (await app.request(`/api/v1/runs/${f.run.id}`)).json() as { resumeUnpriced?: string[] }
-      check(JSON.stringify(runDetail.resumeUnpriced) === '[]', `运行详情把已消费/已成功的未计价项排除在剩余工作之外（实得 ${JSON.stringify(runDetail.resumeUnpriced)}）`)
-      const sessionDetail = await (await app.request(`/api/v1/creation-sessions/${f.session.id}`)).json() as { progress?: { recovery?: { unpriced?: string[] } } }
-      check(JSON.stringify(sessionDetail.progress?.recovery?.unpriced) === '[]', `会话进度投影与续跑闸门同源，不展示已消费/已成功的未计价项（实得 ${JSON.stringify(sessionDetail.progress?.recovery?.unpriced)}）`)
-      const startsBefore = starts, callsBefore = netCalls
-      const res = await retryCreation(f.session.id, { runId: f.run.id, planRevision: f.session.planRevision, planHash: f.session.planHash, idempotencyKey: 'm44-rec-e' })
-      const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, f.run.id))
-      const [asrTask] = await db.select().from(genTasks).where(and(eq(genTasks.runId, f.run.id), eq(genTasks.kind, 'asr')))
-      check(res.runId === f.run.id && res.mode === 'same_run' && starts === startsBefore + 1 && netCalls === callsBefore,
-        '旧预检残留与已成功端点的未计价不阻断剩余有价的恢复')
-      check(run!.status === 'queued' && asrTask!.status === 'pending', '放行后原运行回到队列，未成功转写重新待办')
-    }
-    // 场景 F：剩余工作确有未计价端点时仍须显式接受（放宽旧残留不能放过真实未知费用）。
-    {
-      const f = await seedDialogueRun(plan)
-      await setupDialogue({ db, pipelineSteps, genTasks }, plan, f, { status: 'failed', attempts: 1, resultAssetId: f.recipe.sources[0]!.id })
-      await setRecipeUnitPrice({ runId: f.run.id, sessionId: f.session.id }, 'asr', null)
-      const startsBefore = starts, callsBefore = netCalls
-      let code = '', status = 0, message = ''
-      try { await retryCreation(f.session.id, { runId: f.run.id, planRevision: f.session.planRevision, planHash: f.session.planHash, idempotencyKey: 'm44-rec-f' }) }
-      catch (err) { if (err instanceof CreationError) { code = err.code; status = err.status; message = err.message } }
-      const [blocked] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, f.run.id))
-      check(code === 'unpriced' && status === 409, `剩余工作端点无价时恢复拒绝并报 unpriced/409（实得 ${code}/${status}）`)
-      check(message.includes('whisper-1') && message.includes('原声转写'), '未计价提示点名剩余工作的端点与阶段')
-      check(blocked!.status === 'failed' && starts === startsBefore && netCalls === callsBefore, '未接受时不放行、不启动引擎、不请求供应商')
-      const res = await retryCreation(f.session.id, { runId: f.run.id, planRevision: f.session.planRevision, planHash: f.session.planHash, idempotencyKey: 'm44-rec-f-accepted', acceptUnpriced: true })
-      const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, f.run.id))
-      check(res.runId === f.run.id && res.mode === 'same_run' && run!.status === 'queued' && starts === startsBefore + 1 && netCalls === callsBefore,
-        '显式接受未计价后原运行就地续跑，仍不请求供应商')
-    }
-    // 场景 G：专业端运行详情透出剩余未计价并接受 accept_unpriced，续跑不再死路。
-    {
-      const f = await seedDialogueRun(plan)
-      await setupDialogue({ db, pipelineSteps, genTasks }, plan, f, { status: 'failed', attempts: 1, resultAssetId: f.recipe.sources[0]!.id })
-      await setRecipeUnitPrice({ runId: f.run.id, sessionId: f.session.id }, 'asr', null)
-      const detail = await (await app.request(`/api/v1/runs/${f.run.id}`)).json() as { resumeUnpriced?: string[]; resumeMode?: string }
-      check(detail.resumeMode === 'same_run' && Array.isArray(detail.resumeUnpriced) && detail.resumeUnpriced.length === 1 && detail.resumeUnpriced[0]!.includes('whisper-1') && detail.resumeUnpriced[0]!.includes('原声转写'),
-        '运行详情暴露剩余未计价项，专业端可据此请求确认')
-      const post = (body: object) => app.request(`/api/v1/runs/${f.run.id}/resume`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      const startsBefore = starts, callsBefore = netCalls
-      const denied = await post({})
-      const deniedBody = await denied.json() as { error?: { code: string } }
-      check(denied.status === 409 && deniedBody.error?.code === 'unpriced' && starts === startsBefore, '未携带 accept_unpriced 时 HTTP 拒绝且不启动引擎')
-      const accepted = await post({ accept_unpriced: true })
-      const body = await accepted.json() as { run?: { id: number; status: string }; mode?: string }
-      check(accepted.status === 202 && body.mode === 'same_run' && body.run?.id === f.run.id && body.run?.status === 'queued' && starts === startsBefore + 1,
-        '显式接受后原运行就地续跑')
-      check(netCalls === callsBefore, '未计价确认与续跑均不请求供应商')
-    }
+    // 剩余未计价读侧：ASR 快照单价未知时照常列出，会话投影与运行详情同源。
+    await db.update(apiConfigs).set({ isActive: 1, pricing: JSON.stringify({ asr: { model: 'whisper-1', second: 0.02 } }) }).where(eq(apiConfigs.id, f.audio.id))
+    await setRecipeUnitPrice({ runId: f.run.id, sessionId: f.session.id }, 'asr', null)
+    const unpricedRun = await (await app.request(runPath)).json() as { resumeUnpriced?: string[] }
+    const unpricedSession = await (await app.request(sessionPath)).json() as { progress?: { recovery?: { unpriced?: string[] } } }
+    check(Array.isArray(unpricedRun.resumeUnpriced) && unpricedRun.resumeUnpriced.length === 1 && unpricedRun.resumeUnpriced[0]!.includes('whisper-1') && unpricedRun.resumeUnpriced[0]!.includes('原声转写'),
+      '历史 easy run 运行详情仍暴露剩余未计价项，专业端可据此确认')
+    check(JSON.stringify(unpricedSession.progress?.recovery?.unpriced) === JSON.stringify(unpricedRun.resumeUnpriced), '会话进度投影与运行详情使用同一剩余未计价清单')
+
+    // 场景 B：历史 easy 会话重试/续跑入口统一 410 easy_retired，零副作用、零引擎、零联网。
+    const snapshot = async () => JSON.stringify(await Promise.all([
+      db.select().from(pipelineRuns), db.select().from(pipelineSteps), db.select().from(genTasks),
+      db.select().from(creationSessions), db.select().from(creationMessages),
+    ]))
+    const before = await snapshot()
+    const startsBefore = starts
+    const callsBefore = netCalls
+    let code = '', status = 0
+    try { await retryCreation(f.session.id, { runId: f.run.id, planRevision: f.session.planRevision, planHash: f.session.planHash, idempotencyKey: 'm44-rec-retired' }) }
+    catch (err) { if (err instanceof CreationError) { code = err.code; status = err.status } }
+    check(code === 'easy_retired' && status === 410, `历史 easy 会话重试入口已下线：410 easy_retired（实得 ${code}/${status}）`)
+    const sessionRetryRes = await app.request(`${sessionPath}/retry`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runId: f.run.id, planRevision: f.session.planRevision, planHash: f.session.planHash, idempotencyKey: 'm44-rec-http-session' }) })
+    const sessionRetryBody = await sessionRetryRes.json() as { error?: { code?: string } }
+    check(sessionRetryRes.status === 410 && sessionRetryBody.error?.code === 'easy_retired', `会话 HTTP 重试入口统一 410 easy_retired（实得 ${sessionRetryRes.status}/${String(sessionRetryBody.error?.code)}）`)
+    const runResumeRes = await app.request(`${runPath}/resume`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) })
+    const runResumeBody = await runResumeRes.json() as { error?: { code?: string } }
+    check(runResumeRes.status === 410 && runResumeBody.error?.code === 'easy_retired', `专业端运行 HTTP 续跑入口对历史 easy run 同样 410 easy_retired（实得 ${runResumeRes.status}/${String(runResumeBody.error?.code)}）`)
+    check(await snapshot() === before, '410 拒绝后运行、步骤、任务、会话与消息均原样保留')
+    check(starts === startsBefore, '410 拒绝不启动引擎')
+    check(netCalls === callsBefore, '历史读侧展示与 410 拒绝均不发起供应商请求')
   } finally { engine.startRun = startRun; globalThis.fetch = fetch0 }
 }
 

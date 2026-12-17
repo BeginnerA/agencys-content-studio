@@ -206,180 +206,61 @@ async function main(): Promise<void> {
       await db.delete(settings).where(eq(settings.key, 'budgets'))
     },
 
-    // ================= confirm：确认前不建媒体任务 / 修订旧确认冲突 / 并发单 run / 未计价 =================
+    // ================= confirm：easy 批准链写侧已退场（确认入口 410、零副作用） =================
+    // 原「修订旧确认冲突 / 并发双击确认 / 幂等重发 / 未计价拦截」案例断言 easy 链行为，随批次②写侧切断下线；
+    // 保留本段钉住历史 ready 会话调确认入口统一 410 easy_retired 且不新建 run/素材/任务、不起引擎。
     confirm: async () => {
       const { db } = await import('../src/db')
       const { assets, creationSessions, genTasks, pipelineRuns } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
       const { confirmCreation } = await import('../src/services/creation-chat/execution')
-      const { hashJson } = await import('../src/hash')
       const engine = await import('../src/pipeline/engine')
       const origStart = engine.engine.startRun.bind(engine.engine)
       let started = 0
       engine.engine.startRun = ((runId: number): 'started' => { started += 1; void runId; return 'started' }) as typeof engine.engine.startRun
       try {
         await seedEndpoints()
-        const { projectId, sessionId, plan } = await makeReadySession('slideshow')
+        const { projectId, sessionId } = await makeReadySession('slideshow')
         const s0 = (await db.select().from(creationSessions).where(eq(creationSessions.id, sessionId)))[0]!
         const mediaBefore = await db.select().from(assets).where(eq(assets.projectId, projectId))
         const tasksBefore = await db.select().from(genTasks).where(eq(genTasks.projectId, projectId))
         check(mediaBefore.every((a) => a.kind === 'text') && tasksBefore.length === 0, '确认前仅存在文本方案，未创建任何媒体任务/素材')
-
-        const stale = await codeOf(() => confirmCreation(sessionId, { planRevision: s0.planRevision + 5, planHash: s0.planHash, idempotencyKey: 'confirmstale001', acceptUnpriced: false }))
-        check(stale === 'stale_plan', '修订后携带旧 planRevision 的确认 → stale_plan 冲突')
-        const badHash = await codeOf(() => confirmCreation(sessionId, { planRevision: s0.planRevision, planHash: 'f'.repeat(64), idempotencyKey: 'confirmbadhash0', acceptUnpriced: false }))
-        check(badHash === 'stale_plan', 'planHash 不匹配 → stale_plan（不启动）')
-
-        const req = { planRevision: s0.planRevision, planHash: s0.planHash, idempotencyKey: 'confirmconcurrent1', acceptUnpriced: false }
-        const [a, b] = await Promise.all([confirmCreation(sessionId, req), confirmCreation(sessionId, req)])
-        check(a.runId === b.runId && started === 1, '并发双击确认 → 复用同一 runId，引擎仅启动一次')
-        const runCount = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, projectId))).length
-        check(runCount === 1, '并发确认仅创建一个 run')
+        let err: (Error & { code?: unknown; status?: unknown }) | null = null
+        try {
+          await confirmCreation(sessionId, { planRevision: s0.planRevision, planHash: s0.planHash, idempotencyKey: 'confirmretired1', acceptUnpriced: false })
+        } catch (e) {
+          err = e as Error & { code?: unknown; status?: unknown }
+        }
+        check(err?.code === 'easy_retired' && err?.status === 410 && err.message.includes('轻松创作批准链已下线'), `历史 easy 会话确认入口已下线：410 easy_retired 中文提示（实得 ${String(err?.code)}/${String(err?.status)}）`)
+        const runsAfter = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, projectId))
+        const mediaAfter = await db.select().from(assets).where(eq(assets.projectId, projectId))
+        const tasksAfter = await db.select().from(genTasks).where(eq(genTasks.projectId, projectId))
+        check(started === 0 && runsAfter.length === 0 && mediaAfter.length === mediaBefore.length && tasksAfter.length === tasksBefore.length, '退场确认拒绝：零新建 run/素材/媒体任务，不启动引擎')
         const after = (await db.select().from(creationSessions).where(eq(creationSessions.id, sessionId)))[0]!
-        check(after.status === 'started' && after.runId === a.runId && !!after.approvedPlan && hashJson(JSON.parse(after.approvedPlan)) === hashJson(JSON.parse(after.approvedPlan)), '确认后会话进入 started 并冻结已批准方案（approvedPlan 在位）')
-        void plan
-
-        // 幂等重发：同键再次确认仍返回同 run，不再启动
-        const again = await confirmCreation(sessionId, req)
-        check(again.runId === a.runId && started === 1, '网络重发同幂等键 → 幂等返回同 run，不重复启动')
-
-        // 未计价确认拦截
-        await seedEndpoints({ unpriced: ['image'] })
-        const r2 = await makeReadySession('slideshow')
-        const s2 = (await db.select().from(creationSessions).where(eq(creationSessions.id, r2.sessionId)))[0]!
-        const rejUnpriced = await codeOf(() => confirmCreation(r2.sessionId, { planRevision: s2.planRevision, planHash: s2.planHash, idempotencyKey: 'confirmunpriced1', acceptUnpriced: false }))
-        check(rejUnpriced === 'unpriced', '存在未计价项且未显式接受 → 确认被拒 unpriced（不按零元处理）')
-        const okUnpriced = await confirmCreation(r2.sessionId, { planRevision: s2.planRevision, planHash: s2.planHash, idempotencyKey: 'confirmacceptun1', acceptUnpriced: true })
-        check(okUnpriced.runId > 0, '显式接受未计价项后确认可启动')
+        check(after.status === 'ready' && after.runId == null, '退场确认拒绝不改写会话状态（仍为 ready 且无 runId）')
       } finally {
         engine.engine.startRun = origStart as typeof engine.engine.startRun
       }
     },
 
-    // ================= media：严格交付链（动态 + 图文真实 MP4）+ 负例不报成功 + strict 关闭旧行为 =================
+    // ================= media：严格合成参数构造纯函数保留；easy 链媒体执行案例随写侧退场 =================
+    // 原「确认生成 recipe → 本地媒体 → strict 合成正/负例」依赖 easy 链动作变体与确认链，随批次②下线；
+    // 保留 buildComposeArgs 的 strict 开关序列零漂移断言（不依赖 easy 链）。
     media: async () => {
-      const { db } = await import('../src/db')
-      const { creationSessions, pipelineRuns, pipelineSteps, assets } = await import('../src/db/schema')
-      const { eq } = await import('drizzle-orm')
-      const { loadTemplate } = await import('../src/pipeline/loader')
-      const { createStepContext } = await import('../src/pipeline/context')
-      const { bootstrapActions } = await import('../src/bootstrap-actions')
-      bootstrapActions()
-      const { getAction } = await import('../src/pipeline/action-registry')
-      const { actionChainOf } = await import('../src/pipeline/chain')
-      check(getAction('subtitle', 'easy') !== getAction('subtitle'), '严格媒体探针按 easy 链取得产品字幕实现')
       const { buildComposeArgs } = await import('../src/pipeline/actions/ffmpeg-merge')
-      const { recipeOf } = await import('../src/services/creation-chat/recipe')
-      const { assertStrictOutput } = await import('../src/services/creation-chat/strict-merge')
-      const { probeMediaDuration, resolveFfmpeg } = await import('../src/services/ffmpeg')
-      const { confirmCreation } = await import('../src/services/creation-chat/execution')
-      const engine = await import('../src/pipeline/engine')
-      const origStart = engine.engine.startRun.bind(engine.engine)
-      engine.engine.startRun = ((runId: number): 'started' => { void runId; return 'started' }) as typeof engine.engine.startRun
-
-      const tmpl = loadTemplate('easy-video')
-      const defCap = tmpl.steps.find((s) => s.action === 'subtitle')!
-      const defCompose = tmpl.steps.find((s) => s.action === 'ffmpeg_merge')!
-
-      // 通过确认建立完整冻结链的 run，返回 run + 素材 ids
-      const confirmRun = async (mode: 'dynamic' | 'slideshow'): Promise<number> => {
-        const { sessionId, plan } = await makeReadySession(mode)
-        const s = (await db.select().from(creationSessions).where(eq(creationSessions.id, sessionId)))[0]!
-        const { runId } = await confirmCreation(sessionId, { planRevision: s.planRevision, planHash: s.planHash, idempotencyKey: `media${mode}${Date.now()}`, acceptUnpriced: false })
-        void plan
-        return runId
-      }
-      const runWithMedia = async (mode: 'dynamic' | 'slideshow'): Promise<{ runId: number; run: typeof pipelineRuns.$inferSelect; voices: number[]; shots: number[]; recipe: NonNullable<ReturnType<typeof recipeOf>> }> => {
-        await seedEndpoints()
-        const runId = await confirmRun(mode)
-        const run = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)))[0]!
-        const recipe = recipeOf(run)!
-        const voices: number[] = []
-        for (const line of recipe.plan.lines) voices.push(await genMedia(run.projectId, 'voice', line.id, 1.2, runId, { lineId: line.id }))
-        const shots: number[] = []
-        for (const shot of recipe.plan.shots) shots.push(await genMedia(run.projectId, mode === 'dynamic' ? 'video' : 'image', shot.id, shot.duration, runId, { shotId: shot.id }))
-        return { runId, run, voices, shots, recipe }
-      }
-      const makeStep = async (runId: number, key: string, action: string, seq: number): Promise<number> => (await db.insert(pipelineSteps).values({ runId, seq, stepKey: key, actionKey: action, title: key, status: 'running', createdAt: Date.now(), updatedAt: Date.now() }).returning())[0]!.id
-
-      const runSubtitle = async (run: typeof pipelineRuns.$inferSelect, voices: number[], linesSrcId: number): Promise<number> => {
-        const stepId = await makeStep(run.id, 'captions', 'subtitle', 900)
-        const step = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, stepId)))[0]!
-        const ctx = await createStepContext({ run, step, template: tmpl, def: defCap, input: { lines: [linesSrcId], voices }, projectSettings: {} })
-        const res = await getAction('subtitle', actionChainOf(run))(ctx)
-        return res.assetIds[0]!
-      }
-      const runMerge = async (run: typeof pipelineRuns.$inferSelect, mode: 'dynamic' | 'slideshow', voices: number[], shots: number[], srtId: number, shotsSrcId: number): Promise<number> => {
-        const stepId = await makeStep(run.id, 'compose', 'ffmpeg_merge', 901)
-        const step = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, stepId)))[0]!
-        const mediaKey = mode === 'dynamic' ? 'motion_clips' : 'images'
-        const ctx = await createStepContext({ run, step, template: tmpl, def: defCompose, input: { shots: [shotsSrcId], [mediaKey]: shots, voices, subtitle: [srtId] }, projectSettings: {} })
-        const res = await getAction('ffmpeg_merge', actionChainOf(run))(ctx)
-        return res.assetIds[0]!
-      }
-
-      try {
-        // ---- 动态：真实合成可播放 MP4，镜头数一致、旁白完整、字幕不越界 ----
-        const dyn = await runWithMedia('dynamic')
-        const dynSrt = await runSubtitle(dyn.run, dyn.voices, dyn.recipe.sources[1]!.id)
-        const dynFinal = await runMerge(dyn.run, 'dynamic', dyn.voices, dyn.shots, dynSrt, dyn.recipe.sources[2]!.id)
-        const dynAsset = (await db.select().from(assets).where(eq(assets.id, dynFinal)))[0]!
-        check(dynAsset.purpose === 'final_video' && dynAsset.kind === 'video', '动态路径产出成片视频资产')
-        const { absPathOf } = await import('../src/services/storage')
-        let dynOk = true
-        try { assertStrictOutput(absPathOf(dynAsset.relPath!), dyn.recipe.plan.duration) } catch (e) { dynOk = false; void e }
-        check(dynOk && Math.abs((probeMediaDuration(absPathOf(dynAsset.relPath!)) ?? 0) - 30) <= 0.15, '动态成片通过严格交付检查（可解码 + 时长≈30s + 含音轨）')
-        check(existsSync(absPathOf(dynAsset.relPath!)) && (dynAsset.params ?? '').includes('delivery_checked'), '动态成片落盘且标记 delivery_checked')
-
-        // ---- 图文：静态画面 + 旁白字幕 → 可播放 MP4 ----
-        const sl = await runWithMedia('slideshow')
-        const slSrt = await runSubtitle(sl.run, sl.voices, sl.recipe.sources[1]!.id)
-        const slFinal = await runMerge(sl.run, 'slideshow', sl.voices, sl.shots, slSrt, sl.recipe.sources[2]!.id)
-        const slAsset = (await db.select().from(assets).where(eq(assets.id, slFinal)))[0]!
-        check(slAsset.purpose === 'final_video' && Math.abs((probeMediaDuration(absPathOf(slAsset.relPath!)) ?? 0) - 30) <= 0.15, '图文成片可播放且时长≈30s（镜头数量与方案一致）')
-
-        // ---- 负例：缺镜 / 损坏 / 时长不足 / 错台词映射，均不得报成功 ----
-        const missErr = await errOf(() => runMerge(dyn.run, 'dynamic', dyn.voices, dyn.shots.slice(0, 2), dynSrt, dyn.recipe.sources[2]!.id))
-        check(!!missErr && missErr.message.includes('缺镜'), '缺少镜头 → 严格合成拒绝（不走旧宽容跳过后仍报成功）')
-        const corruptId = await (async () => {
-          const { ensureProjectDirs, relPathOf, absPathOf: abs, registerAsset: reg } = await import('../src/services/storage')
-          ensureProjectDirs(dyn.run.projectId); const rel = relPathOf(dyn.run.projectId, 'shot_video', `corrupt-${Date.now()}.mp4`); writeFileSync(abs(rel), 'not-a-real-mp4'); const a = await reg(dyn.run.projectId, { name: 'corrupt.mp4', kind: 'video', purpose: 'shot_video', relPath: rel, ext: 'mp4', runId: dyn.run.id, params: { shotId: 's1' } }); return a.id
-        })()
-        const corruptErr = await errOf(() => runMerge(dyn.run, 'dynamic', dyn.voices, [corruptId, dyn.shots[1]!, dyn.shots[2]!], dynSrt, dyn.recipe.sources[2]!.id))
-        check(!!corruptErr && /损坏|解码/.test(corruptErr.message), '损坏媒体镜头 → 严格合成拒绝')
-        const shortId = await genMedia(dyn.run.projectId, 'video', 'short', 9, dyn.run.id, { shotId: 's1' })
-        const shortErr = await errOf(() => runMerge(dyn.run, 'dynamic', dyn.voices, [shortId, dyn.shots[1]!, dyn.shots[2]!], dynSrt, dyn.recipe.sources[2]!.id))
-        check(!!shortErr && shortErr.message.includes('时长不足'), '镜头时长不足（超 0.5s 尾帧容差）→ 拒绝')
-        const mapErr = await errOf(() => runSubtitle(dyn.run, [dyn.voices[1]!, dyn.voices[0]!, dyn.voices[2]!], dyn.recipe.sources[1]!.id))
-        check(!!mapErr && /映射|归属/.test(mapErr.message), '配音台词错映射 → 严格字幕拒绝')
-
-        // ---- strict 关闭：旧合成参数序列不引入 trim/tpad、保留转场（零漂移红线）----
-        const legacy = buildComposeArgs({ segments: [{ id: 1, path: 'a.mp4', kind: 'video', durSec: 5 }, { id: 2, path: 'b.mp4', kind: 'video', durSec: 5 }], width: 720, height: 1280, fps: 25, xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [5, 5], offsets: [], totalDur: 10 }, voicePaths: [], lineIds: [], alignPlan: null, total: 10, srtAbs: null, style: 'x', bgmPath: null, bgmVolume: 0.25, bgmFade: 2, watermark: null, intro: null, outro: null, outAbs: 'C:/o.mp4', strictDelivery: false })
-        const strictArgs = buildComposeArgs({ segments: [{ id: 1, path: 'a.mp4', kind: 'video', durSec: 5 }, { id: 2, path: 'b.mp4', kind: 'video', durSec: 5 }], width: 720, height: 1280, fps: 25, xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [5, 5], offsets: [], totalDur: 10 }, voicePaths: [], lineIds: [], alignPlan: null, total: 10, srtAbs: null, style: 'x', bgmPath: null, bgmVolume: 0.25, bgmFade: 2, watermark: null, intro: null, outro: null, outAbs: 'C:/o.mp4', strictDelivery: true })
-        check(!legacy.args.join(' ').includes('trim=duration'), 'strict_delivery 关闭 → 旧合成不注入逐镜裁切（行为不变）')
-        check(strictArgs.args.join(' ').includes('trim=duration') && strictArgs.args.join(' ').includes('tpad='), 'strict_delivery 开启 → 逐镜裁切归零 + 尾帧补齐上限生效')
-
-        // ---- ref-first-frame 零回归：refs 并入 recipe 后，旧无参考方案解析与首帧路径不受影响 ----
-        const { recipeSchema, recipeFirstFrameId } = await import('../src/services/creation-chat/recipe')
-        const legacyRaw = JSON.parse(JSON.stringify(dyn.recipe)) as Record<string, unknown>
-        delete legacyRaw.refs
-        const reparsed = recipeSchema.parse(legacyRaw)
-        check(Array.isArray(reparsed.refs) && reparsed.refs.length === 0, '旧无参考 run（无 refs 字段）→ recipe 解析出空 refs（向后兼容零回归）')
-        check(reparsed.plan.duration === dyn.recipe.plan.duration && reparsed.videoMode === dyn.recipe.videoMode && recipeFirstFrameId(reparsed, 's1') === null, '无参考方案首帧解析恒为 null（不凭空注入首帧，旧合成路径不变）')
-        void resolveFfmpeg
-      } finally {
-        engine.engine.startRun = origStart as typeof engine.engine.startRun
-      }
+      const legacy = buildComposeArgs({ segments: [{ id: 1, path: 'a.mp4', kind: 'video', durSec: 5 }, { id: 2, path: 'b.mp4', kind: 'video', durSec: 5 }], width: 720, height: 1280, fps: 25, xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [5, 5], offsets: [], totalDur: 10 }, voicePaths: [], lineIds: [], alignPlan: null, total: 10, srtAbs: null, style: 'x', bgmPath: null, bgmVolume: 0.25, bgmFade: 2, watermark: null, intro: null, outro: null, outAbs: 'C:/o.mp4', strictDelivery: false })
+      const strictArgs = buildComposeArgs({ segments: [{ id: 1, path: 'a.mp4', kind: 'video', durSec: 5 }, { id: 2, path: 'b.mp4', kind: 'video', durSec: 5 }], width: 720, height: 1280, fps: 25, xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [5, 5], offsets: [], totalDur: 10 }, voicePaths: [], lineIds: [], alignPlan: null, total: 10, srtAbs: null, style: 'x', bgmPath: null, bgmVolume: 0.25, bgmFade: 2, watermark: null, intro: null, outro: null, outAbs: 'C:/o.mp4', strictDelivery: true })
+      check(!legacy.args.join(' ').includes('trim=duration'), 'strict_delivery 关闭 → 旧合成不注入逐镜裁切（行为不变）')
+      check(strictArgs.args.join(' ').includes('trim=duration') && strictArgs.args.join(' ').includes('tpad='), 'strict_delivery 开启 → 逐镜裁切归零 + 尾帧补齐上限生效')
     },
 
-    // ================= recovery：重启对账 / 建 run 守卫 / 跨项目拒绝 / 密钥脱敏 / 软删排除 =================
+    // ================= recovery：重启对账 / 退场建 run 守卫 / 历史会话确认 410 / 软删列表排除 =================
     recovery: async () => {
       const { db } = await import('../src/db')
-      const { assets, creationMessages, creationSessions, projects } = await import('../src/db/schema')
+      const { creationSessions, projects } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { reconcileCreationSessions, creationDetail, listCreationSessions } = await import('../src/services/creation-chat/store')
+      const { reconcileCreationSessions, listCreationSessions } = await import('../src/services/creation-chat/store')
       const { createRunRow, InvalidRunInputError } = await import('../src/services/run-create')
-      const { assertRecipeSources } = await import('../src/services/creation-chat/recipe')
       const { confirmCreation } = await import('../src/services/creation-chat/execution')
 
       // 对账：planning 悬挂态 → draft + 提示（不重发付费规划）
@@ -390,45 +271,18 @@ async function main(): Promise<void> {
       const after = (await db.select().from(creationSessions).where(eq(creationSessions.id, s!.id)))[0]!
       check(after.status === 'draft' && (after.error ?? '').includes('重启'), '服务重启对账：悬挂 planning → draft 并提示核验（绝不自动重发）')
 
-      // 建 run 守卫：easy-video 无 creationSessionId 拒绝
+      // 建 run 守卫：退场 easy-video 模板无 creationSessionId 拒绝
       const guardErr = await errOf(async () => { await createRunRow({ projectId: pid, templateKey: 'easy-video', input: { script: [1], lines: [2], shots: [3], recipe: '{}', motion: true, i2v: true } }); })
       check(guardErr instanceof InvalidRunInputError, '批准模板 run 未经会话确认直接创建 → 被拒（不开放全局免审）')
 
-      // 跨项目引用拒绝（冻结链核验）+ 密钥不入持久化/响应
-      await seedEndpoints()
-      const engine = await import('../src/pipeline/engine')
-      const origStart = engine.engine.startRun.bind(engine.engine)
-      engine.engine.startRun = ((runId: number): 'started' => { void runId; return 'started' }) as typeof engine.engine.startRun
-      try {
-        const { sessionId, projectId: sPid } = await makeReadySession('slideshow')
-        const s = (await db.select().from(creationSessions).where(eq(creationSessions.id, sessionId)))[0]!
-        const { runId } = await confirmCreation(sessionId, { planRevision: s.planRevision, planHash: s.planHash, idempotencyKey: 'recco1_key', acceptUnpriced: false })
-
-        const detail = await creationDetail(sessionId)
-        const detailJson = JSON.stringify(detail) + (s.approvedPlan ?? '') + JSON.stringify(s.preflight ?? '')
-        check(!detailJson.includes('probe-offline-secret-key-9f3c'), '密钥不出现在会话详情/批准方案/预检投影中')
-
-        // 冻结链被破坏：把批准脚本资产迁到别的项目 → assertRecipeSources 拒绝
-        const { pipelineRuns } = await import('../src/db/schema')
-        const rr = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)))[0]!
-        const rc = (await import('../src/services/creation-chat/recipe')).recipeOf(rr)!
-        const otherPid = await mkProject('m30-rec-foreign')
-        await db.update(assets).set({ projectId: otherPid }).where(eq(assets.id, rc.sources[0]!.id))
-        const crossErr = await errOf(() => assertRecipeSources(rr, rc))
-        check(!!crossErr && /不属于本项目|被修改|不存在/.test(crossErr.message), '批准素材被移出本项目 → 执行前来源核验拒绝（不静默消费）')
-        await db.update(assets).set({ projectId: sPid }).where(eq(assets.id, rc.sources[0]!.id))
-      } finally {
-        engine.engine.startRun = origStart as typeof engine.engine.startRun
-      }
-
-      // 项目软删后：确认被拒 + 列表排除
+      // 项目软删后：历史 easy 会话确认入口 410 退场 + 列表排除
       const delPid = await mkProject('m30-rec-deleted')
       const delKey = `del${Date.now()}`
       await db.insert(creationSessions).values({ projectId: delPid, requestKey: delKey, status: 'ready', plan: '{}', planRevision: 1, planHash: 'a'.repeat(64), preflight: '{}', runHistory: '[]', createdAt: Date.now(), updatedAt: Date.now() }).execute()
       const delSession = (await db.select().from(creationSessions).where(eq(creationSessions.requestKey, delKey)))[0]!
       await db.update(projects).set({ deletedAt: Date.now() }).where(eq(projects.id, delPid))
       const delCode = await codeOf(() => confirmCreation(delSession.id, { planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: 'recdelkey1', acceptUnpriced: false }))
-      check(delCode === 'project_deleted', '项目软删后确认 → project_deleted（禁止新增执行）')
+      check(delCode === 'easy_retired', '软删项目的历史 easy 会话确认入口同样 410 easy_retired（不再触达任何执行）')
       const listed = await listCreationSessions()
       check(!listed.some((x) => x.id === delSession.id), '软删项目的会话从列表排除（级联可过滤，purge 依赖列在位）')
     },

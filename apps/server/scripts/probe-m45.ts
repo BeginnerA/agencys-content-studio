@@ -112,12 +112,6 @@ async function main(): Promise<void> {
     const { eq } = await import('drizzle-orm')
     return (await db.select().from(creationSessions).where(eq(creationSessions.id, id)))[0]!
   }
-  const runRow = async (id: number) => {
-    const { db } = await import('../src/db')
-    const { pipelineRuns } = await import('../src/db/schema')
-    const { eq } = await import('drizzle-orm')
-    return (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, id)))[0]!
-  }
 
   const runners: Record<string, () => Promise<void>> = {
     // ============ gate：模板集合 / _compose 解析 / 门真值表 / resolveBrandConfig 真值 ============
@@ -183,79 +177,45 @@ async function main(): Promise<void> {
       check(mediaCalls === 0, 'preflight 节零媒体调用')
     },
 
-    // ============ confirm：默认无 _compose / false 落库且配方不污染 / retry 克隆 / 契约 ============
+    // ============ confirm：easy 批准链写侧已切断，历史会话确认/续跑统一 410；契约与重合成契约保持 ============
     confirm: async () => {
-      const { db } = await import('../src/db')
-      const { pipelineRuns } = await import('../src/db/schema')
-      const { eq } = await import('drizzle-orm')
       const { app } = await import('../src/app')
       const { confirmCreation, retryCreation } = await import('../src/services/creation-chat/execution')
-      const { recipeOf } = await import('../src/services/creation-chat/recipe')
-      const { readComposeConfig } = await import('../src/services/compose-config')
-      const { confirmationSchema } = await import('../src/services/creation-chat/contract')
+      const { confirmationSchema, recomposeSchema } = await import('../src/services/creation-chat/contract')
       await seedEndpoints()
 
-      // 默认确认（不传 brandApply）：run.input 无 _compose（与旧版逐字节一致）
       const d = await makeReadySession('dynamic', { branded: true })
       const s = await sessRow(d.sessionId)
-      const rDef = await confirmCreation(d.sessionId, { planRevision: s.planRevision, planHash: s.planHash, idempotencyKey: 'm45-def001', acceptUnpriced: false })
-      const runDef = await runRow(rDef.runId)
-      check(!('_compose' in (JSON.parse(runDef.input) as Record<string, unknown>)), '默认确认 → run.input 无 _compose 键（与旧版逐字一致）')
-      check(readComposeConfig(runDef.input).brandApply === undefined, '默认 run → 门读 brandApply=undefined → 严格 run 继承品牌')
+      const retiredError = async (fn: () => Promise<unknown>): Promise<{ status?: number; code?: string; message: string }> => {
+        try {
+          await fn()
+          return { message: '未抛错' }
+        } catch (err) {
+          const e = err as { status?: number; code?: string; message: string }
+          return { status: e.status, code: e.code, message: e.message }
+        }
+      }
+      const cf = await retiredError(() => confirmCreation(d.sessionId, { planRevision: s.planRevision, planHash: s.planHash, idempotencyKey: 'm45-def001', acceptUnpriced: false }))
+      check(cf.status === 410 && cf.code === 'easy_retired' && cf.message.includes('轻松创作批准链已下线'), '历史 easy 会话确认入口已下线：410 easy_retired 中文提示')
+      const rt = await retiredError(() => retryCreation(d.sessionId, { runId: 1, planRevision: s.planRevision, planHash: s.planHash, idempotencyKey: 'm45-retry1', acceptUnpriced: false, verifiedFailedTaskIds: [] }))
+      check(rt.status === 410 && rt.code === 'easy_retired' && rt.message.includes('仅可查看历史产物'), '历史 easy 会话续跑入口已下线：410 easy_retired 中文提示')
 
-      // brandApply=false：开关绕过 normalizeInput 直落库；recipe 不污染；不作废方案
-      const d2 = await makeReadySession('dynamic', { branded: true })
-      const s2 = await sessRow(d2.sessionId)
-      const rOff = await confirmCreation(d2.sessionId, { planRevision: s2.planRevision, planHash: s2.planHash, idempotencyKey: 'm45-off001', acceptUnpriced: false, brandApply: false })
-      const runOff = await runRow(rOff.runId)
-      const offInput = JSON.parse(runOff.input) as Record<string, unknown>
-      check((offInput._compose as { brandApply?: unknown } | undefined)?.brandApply === false, 'brandApply=false → 落 run.input._compose.brandApply=false（normalizeInput 丢弃非声明键后经建后直写补回）')
-      check(readComposeConfig(runOff.input).brandApply === false, 'ffmpeg-merge 门经 readComposeConfig 见 false → 严格合成分支 brand={}')
-      check(!!recipeOf(runOff), '_compose 内部键不影响 recipeOf 解析（recipe 仍是合法快照）')
-      check(recipeOf(runOff)!.refs.length === (d2.pf.execution?.refs.length ?? -1), 'brandApply=false 不改写 recipe refs（开关不作废批准方案）')
-      const s2After = await sessRow(d2.sessionId)
-      check(s2After.planHash === s2.planHash && s2After.planRevision === s2.planRevision, '开关不入 planHash：确认不抬 revision、不作废方案（价格注册表无品牌维度前提成立）')
+      const httpConfirm = await app.request(`/api/v1/creation-sessions/${d.sessionId}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planRevision: s.planRevision, planHash: s.planHash, idempotencyKey: 'm45-http', acceptUnpriced: false, brandApply: false }) })
+      const httpConfirmBody = (await httpConfirm.json()) as { error?: { code?: string; message?: string } }
+      check(httpConfirm.status === 410 && httpConfirmBody.error?.code === 'easy_retired' && (httpConfirmBody.error?.message ?? '').includes('轻松创作批准链已下线'), '确认路由透出 410 easy_retired（不落 503/500）')
 
-      // 断点续跑：retryCreation 克隆整个 input 并显式补回 _compose → 开关随续跑保留
-      await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.id, rOff.runId))
-      const rt = await retryCreation(d2.sessionId, { runId: rOff.runId, planRevision: s2After.planRevision, planHash: s2After.planHash, idempotencyKey: 'm45-retry1', acceptUnpriced: false, verifiedFailedTaskIds: [] })
-      const runRetry = await runRow(rt.runId)
-      check(readComposeConfig(runRetry.input).brandApply === false, '断点续跑克隆 _compose → brandApply=false 随续跑保留（开关非一次性消耗）')
-
-      // subtitleBurn=false：逐次关硬字幕 → 落 _compose.subtitleBurn=false（同 brandApply 通道，normalizeInput 丢弃后建后直写补回），不影响 brandApply
-      const dSub = await makeReadySession('dynamic', { branded: true })
-      const sSub = await sessRow(dSub.sessionId)
-      const rSub = await confirmCreation(dSub.sessionId, { planRevision: sSub.planRevision, planHash: sSub.planHash, idempotencyKey: 'm45-sub001', acceptUnpriced: false, subtitleBurn: false })
-      const runSub = await runRow(rSub.runId)
-      check((JSON.parse(runSub.input)._compose as { subtitleBurn?: unknown } | undefined)?.subtitleBurn === false, 'subtitleBurn=false → 落 run.input._compose.subtitleBurn=false')
-      check(readComposeConfig(runSub.input).subtitleBurn === false, 'ffmpeg-merge 门经 readComposeConfig 见 subtitleBurn=false → 不烧硬字幕')
-      check(readComposeConfig(runSub.input).brandApply === undefined, 'subtitleBurn 不影响 brandApply（两键独立，不误伤品牌叠加）')
-      // 断点续跑：_compose 整体克隆 → subtitleBurn=false 随续跑保留
-      await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.id, rSub.runId))
-      const sSubAfter = await sessRow(dSub.sessionId)
-      const rtSub = await retryCreation(dSub.sessionId, { runId: rSub.runId, planRevision: sSubAfter.planRevision, planHash: sSubAfter.planHash, idempotencyKey: 'm45-subretry', acceptUnpriced: false, verifiedFailedTaskIds: [] })
-      check(readComposeConfig((await runRow(rtSub.runId)).input).subtitleBurn === false, '断点续跑克隆 _compose → subtitleBurn=false 随续跑保留')
-      // 契约：confirmationSchema 缺省 subtitleBurn=true
-      check(confirmationSchema.parse({ planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: 'm45-sub-def', acceptUnpriced: false }).subtitleBurn === true, 'confirmationSchema 缺省 subtitleBurn=true（不传 = 维持烧录）')
-
-      // 重新合成入口契约（覆盖「已有成果 → 重新合成」这一 confirm 之外的写入口）：subtitleBurn 可选、缺省不改写、.strict 拒未知键
-      const { recomposeSchema } = await import('../src/services/creation-chat/contract')
+      // 契约：确认与重合成 schema 保留（历史读侧契约兼容），默认值与 strict 语义不变
       check(recomposeSchema.parse({ idempotencyKey: 'm45-rec-absent' }).subtitleBurn === undefined, 'recomposeSchema 不传 subtitleBurn → undefined（不传=不改，沿用 run 既有值）')
       check(recomposeSchema.parse({ idempotencyKey: 'm45-rec-off', subtitleBurn: false }).subtitleBurn === false, 'recomposeSchema 接受 subtitleBurn=false（重合成时逐次关硬字幕）')
       let recThrew = false
       try { recomposeSchema.parse({ idempotencyKey: 'm45-rec-strict', hacker: 1 }) } catch { recThrew = true }
       check(recThrew, 'recomposeSchema .strict() 拒未知键（与 confirm 两端契约对齐）')
-
-      // 契约：confirmationSchema 默认 true / .strict() 拒未知键 / 路由级放行 false
-      check(confirmationSchema.parse({ planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: 'm45-key-default', acceptUnpriced: false }).brandApply === true, 'confirmationSchema 缺省 brandApply=true')
+      const confirmDefaults = confirmationSchema.parse({ planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: 'm45-key-default', acceptUnpriced: false })
+      check(confirmDefaults.brandApply === true && confirmDefaults.subtitleBurn === true, 'confirmationSchema 缺省 brandApply=true、subtitleBurn=true（不传=维持默认）')
       let threw = false
       try { confirmationSchema.parse({ planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: 'm45-key-strict', acceptUnpriced: false, hacker: 1 }) } catch { threw = true }
       check(threw, 'confirmationSchema .strict() 拒未知键（两端契约对齐）')
-      const d3 = await makeReadySession('dynamic', { branded: true })
-      const s3 = await sessRow(d3.sessionId)
-      const httpRes = await app.request(`/api/v1/creation-sessions/${d3.sessionId}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planRevision: s3.planRevision, planHash: s3.planHash, idempotencyKey: 'm45-http', acceptUnpriced: false, brandApply: false }) })
-      check(httpRes.status === 202, '确认路由接受 brandApply:false（202 受理；.strict 显式声明该键，否则 422）')
-      check(mediaCalls === 0, 'confirm 节零媒体调用（品牌叠加是合成期处理，开关任何取值都不起生成）')
+      check(mediaCalls === 0, 'confirm 节零媒体调用（退场拒绝不触发任何生成）')
     },
   }
 

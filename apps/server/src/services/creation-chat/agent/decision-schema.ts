@@ -1,17 +1,22 @@
 /**
  * Agent 决策契约（轻松创作 Agent 化：新一级契约，与现有 plan 并存）。
- * - mode=easy：LLM 回复仍走现 kind:'plan'（creationPlanSchema 逐字不变），AgentDecision 由服务端
- *   派生仅作展示层旁注（角色署名 / sideCards）；plan 列 / planHash / 确认链原样 → 零回归。
- * - mode=template/chain/synth：LLM 回复走新形 kind:'route'，服务端归一校验后落 decision 列，
+ * - mode=template/chain/synth：LLM 回复走 kind:'route'，服务端归一校验后落 decision 列，
  *   decisionHash 承担确认闸（语义同 planHash：改动即作废旧确认）。
+ * - 历史 mode=easy 行只经 storedAgentDecisionSchema 读宽容解析，不产生、不执行、不确认。
  * 物化输入约束（写进路由提示词，由服务端权威复核）：files 类只允许引用会话已编译 refs /
  * 本轮上传附件 / 上游段产物 '$prev.text:'，禁止编造 asset id。
  */
 import { z } from 'zod'
 import { creationPlanSchema } from '../contract'
 
-export const agentModeSchema = z.enum(['easy', 'template', 'chain', 'synth'])
-export type AgentMode = z.infer<typeof agentModeSchema>
+export const agentModeSchema = z.enum(['template', 'chain', 'synth'])
+/** 读侧宽容枚举：仅解析历史落库的 mode:'easy' 行，新写侧永不产生。 */
+export const legacyAgentModeSchema = z.enum(['easy', 'template', 'chain', 'synth'])
+/** 类型含历史 easy 以兼容读侧对存量决策的比较（写侧 schema 已收窄，不产生 easy）。 */
+export type AgentMode = z.infer<typeof legacyAgentModeSchema>
+
+/** 运行时仍只接受 route 三形；类型声明含历史 easy 以兼容读侧对存量决策的比较。 */
+const decisionModeSchema: z.ZodType<AgentMode> = agentModeSchema
 
 const roleKey = z.string().trim().min(1).max(40)
 const templateKey = z.string().trim().min(1).max(60)
@@ -79,7 +84,7 @@ export const synthDecisionSchema = z.object({
 
 /** 服务端归一后的权威决策（落 creation_sessions.decision 的形态；LLM 原始回复经 normalizeAgentDecision 产出） */
 export const agentDecisionSchema = z.object({
-  mode: agentModeSchema,
+  mode: decisionModeSchema,
   /** 本条发言角色（注册表 key，归一后恒已注册） */
   roleKey,
   /** 编队（仅读兼容存量决策：归一化已固定为空数组，前端不再展示） */
@@ -98,6 +103,9 @@ export const agentDecisionSchema = z.object({
   capabilityNotes: z.array(z.string().max(300)).default([]),
 }).strict()
 export type AgentDecision = z.infer<typeof agentDecisionSchema>
+/** 读侧宽容 schema：历史行 mode 可为 easy（不可执行/不可确认，仅只读摘要）。 */
+export const storedAgentDecisionSchema = agentDecisionSchema.extend({ mode: legacyAgentModeSchema })
+export type StoredAgentDecision = z.infer<typeof storedAgentDecisionSchema>
 
 /** route 形态的 LLM 原始回复（project 建议值同 easy 先例：不入 decisionHash，由服务端归一） */
 export const agentRouteReplySchema = z.object({

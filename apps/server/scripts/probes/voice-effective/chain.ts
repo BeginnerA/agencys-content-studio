@@ -222,9 +222,9 @@ export const runChain = async (checker: Checker): Promise<void> => {
     const seg8 = speech.slice(mark)
     check(run8?.status === 'completed' && seg8.length > 0 && seg8.every((s) => s.voice === 'FunAudioLLM/CosyVoice2-0.5B:alex'), 'ack 后请求体如实携带实例现配音色（确认≠注入，用户自选默认男声是其显式决定）')
 
-    // —— ⑨ 轻松创作批准链契约优先：确认闸先于声线闸，声线注入不劫持批准链 ——
+    // —— ⑨ 轻松创作批准链已下线：直启 easy 模板在建 run 入口即被退场拒绝，声线闸未抢位 ——
     const r9 = await jreq('POST', `/api/v1/projects/${pid}/runs`, { template_key: 'easy-video', input: { idea: '探针', style_pack: 1 } })
-    check(r9.status === 400 && r9.body?.error?.code === 'bad_input' && String(r9.body?.error?.message ?? '').includes('请从轻松创作确认方案后启动制作'), `直启 easy 模板被方案确认契约先挡（${r9.status}/${r9.body?.error?.code}:${r9.body?.error?.message ?? ''}），声线闸未抢位`)
+    check(r9.status === 400 && r9.body?.error?.code === 'bad_input' && String(r9.body?.error?.message ?? '').includes('轻松创作批准链已下线') && String(r9.body?.error?.message ?? '').includes('该模板不可启动'), `直启已退场 easy 模板被退场守卫先挡（${r9.status}/${r9.body?.error?.code}:${r9.body?.error?.message ?? ''}），声线闸未抢位`)
 
     // —— ⑪ 跨集连续性形态：预闸豁免与公共咽喉对齐（冻结散列不被注入污染，且豁免不外溢）——
     const { prepareRunInput } = await import('../../../src/services/run-create')

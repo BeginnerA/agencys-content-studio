@@ -1,6 +1,6 @@
 /**
  * route 执行分派：template / chain / synth 三种新执行形态的「确认才立项 → 起执行」。
- * 与 easy 批准链彻底分道——easy 的 recipe 冻结 / planHash / 逐镜续跑逻辑逐字不触碰（execution.ts confirmEasy）。
+ * 与已下线的 easy 批准链分道：历史 easy 会话不再可确认（confirmCreation 返回 410），读侧仍保留其 chainKind='easy' 行。
  * 计费安全三闸在此同样成立：① preflightDecision 结构闸（模板漂移/输入非法/synth YAML 不过 → 拒）；② checkBudget 项目级硬闸；
  * ③ 「确认才立项」：status ready→starting 条件更新（decisionHash + decisionRevision 乐观锁）作幂等与防 TOCTOU。
  * 物化输入只引用会话可用素材（归一层已剔幽灵 id）；synth 临时模板仿制 key 落盘、visibility:conversation 不进专业选择器、随会话删除回收。
@@ -41,11 +41,11 @@ const routeConfirmationSchema = z.object({
   continuityApproval: ApprovalSchema.optional(),
 }).strict()
 
-/** 会话当前是否为「可 route 确认」态：agentMode=1 且 decision 已落且 mode≠easy（easy 走 confirmEasy 原路） */
+/** 会话当前是否为「可 route 确认」态：agentMode=1 且 decision 已落且为 route 三形（历史 easy 行返回 null） */
 export function routeDecisionOf(s: CreationSession): AgentDecision | null {
   if (s.agentMode !== 1 || !s.decision) return null
   const parsed = agentDecisionSchema.safeParse(parseJson<unknown>(s.decision, null))
-  return parsed.success && parsed.data.mode !== 'easy' ? parsed.data : null
+  return parsed.success ? parsed.data : null
 }
 
 /** 输入物化抽至 route-inputs.ts（确认侧与连续性定位侧同源，见 route-inputs.ts 头注）。 */

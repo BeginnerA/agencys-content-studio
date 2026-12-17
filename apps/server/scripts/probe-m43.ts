@@ -123,23 +123,30 @@ async function main(): Promise<void> {
     return { projectId, sessionId: s!.id, plan, pf }
   }
 
-  /** 项目内一支可用音频：新方案默认带库内配乐档，确认真源要求在此之前真有候选（否则预检按设计拒绝确认） */
-  const seedAudioAsset = async (projectId: number): Promise<number> => {
-    const { mkdirSync, writeFileSync } = await import('node:fs')
-    const { registerAsset, relPathOf, absPathOf } = await import('../src/services/storage')
-    const name = 'm43-probe-track.mp3'
-    const rel = relPathOf(projectId, 'audio', name)
-    mkdirSync(join(absPathOf(rel), '..'), { recursive: true })
-    writeFileSync(absPathOf(rel), Buffer.from('ID3 m43 probe audio placeholder'))
-    const a = await registerAsset(projectId, { name, kind: 'audio', purpose: 'source', relPath: rel, ext: 'mp3', mime: 'audio/mpeg', fileSize: 31, duration: 30, tags: [], params: {} })
-    return a.id
-  }
-
   const sessRow = async (id: number) => {
     const { db } = await import('../src/db')
     const { creationSessions } = await import('../src/db/schema')
     const { eq } = await import('drizzle-orm')
     return (await db.select().from(creationSessions).where(eq(creationSessions.id, id)))[0]!
+  }
+  /** 历史方案夹具：规划写侧（kind:'plan' 落方案）已退场，仍经仍在位的 resolveAttachmentRefs 编译参考后直写方案行。 */
+  const adoptPlanRefs = async (sess: { projectId: number; sessionId: number; plan: unknown }, assetIds: number[]) => {
+    const { db } = await import('../src/db')
+    const { creationSessions } = await import('../src/db/schema')
+    const { eq } = await import('drizzle-orm')
+    const { resolveAttachmentRefs } = await import('../src/services/creation-chat/attachments')
+    const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+    const { hashJson } = await import('../src/hash')
+    const { preflightPlan } = await import('../src/services/creation-chat/preflight')
+    const refs = await resolveAttachmentRefs(sess.sessionId, sess.projectId, assetIds)
+    const nextPlan = { ...creationPlanSchema.parse(sess.plan), refs }
+    const pf = await preflightPlan(sess.projectId, nextPlan)
+    const cur = await sessRow(sess.sessionId)
+    await db.update(creationSessions).set({
+      plan: JSON.stringify(nextPlan), preflight: JSON.stringify(pf),
+      planHash: hashJson({ plan: nextPlan, execution: pf.execution }), planRevision: cur.planRevision + 1,
+    }).where(eq(creationSessions.id, sess.sessionId))
+    return nextPlan
   }
   /** 独立 png 内容 → 独立 sha256（importFiles 按哈希去重，探针要的是彼此不同的资产） */
   const pngData = (n: number): Uint8Array => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, n & 0xff, (n * 7) & 0xff, (n * 13) & 0xff, n & 0xff])
@@ -148,65 +155,51 @@ async function main(): Promise<void> {
   const refsOf = (d: { session: { plan: unknown } }): RefView[] => (d.session.plan as { refs?: RefView[] } | null)?.refs ?? []
 
   const runners: Record<string, () => Promise<void>> = {
-    // ============ quality：档位投影 / 确认覆写 / 越界拒绝 / 哈希闸优先 ============
+    // ============ quality：预检档位投影保留；easy 确认写侧退场（携档/默认档一律 410、零副作用） ============
     quality: async () => {
       const { db } = await import('../src/db')
       const { pipelineRuns } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
       const { app } = await import('../src/app')
       const { confirmCreation } = await import('../src/services/creation-chat/execution')
-      const { recipeOf } = await import('../src/services/creation-chat/recipe')
       await seedEndpoints(ALIYUN)
       const dyn = await makeReadySession('dynamic')
       check(!!dyn.pf.ready && dyn.pf.resolutionOptions?.choices.join(',') === '480p,720p,1080p' && dyn.pf.resolutionOptions?.default === '720p', '真源表自动背书 → 全档透出且 default 与候选同为 canonical 档形')
       const slide = await makeReadySession('slideshow')
       check(slide.pf.resolutionOptions === null, 'slideshow 无视频步 → 无画质候选（不虚构档位）')
 
-      // —— 不传 resolution：行为与此前逐字一致（默认档 + 哈希/版本不动）——
+      // —— 历史 easy 会话确认入口已退场（批次②）：携带画质档亦不进入覆写逻辑，统一 410 easy_retired ——
+      // 原「默认档冻结 720P / 选 1080p 覆写 recipe / 越界 2K 与 slideshow 带档拒绝 / 旧哈希 stale_plan 优先 / 像素通道 null」
+      // 等确认写链案例随写侧切断退役；保留预检投影与路由严格 schema 断言，并以退场 410 + 零副作用钉住新口径。
       const before = await sessRow(dyn.sessionId)
-      const r0 = await confirmCreation(dyn.sessionId, { planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: 'm43q-def001', acceptUnpriced: false })
-      const run0 = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, r0.runId)))[0]!
-      check(recipeOf(run0)!.resolution === '720P', '不选档 → 沿用模型默认档下发（旧会话零回归）：冻结的是该家线上字面量')
-
-      // —— 选 1080p：覆写进 recipe 且不作废方案 ——
-      const d2 = await makeReadySession('dynamic')
-      const s2 = await sessRow(d2.sessionId)
-      const r2 = await confirmCreation(d2.sessionId, { planRevision: s2.planRevision, planHash: s2.planHash, idempotencyKey: 'm43q-1080-1', acceptUnpriced: false, resolution: '1080p' })
-      const run2 = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, r2.runId)))[0]!
-      const s2After = await sessRow(d2.sessionId)
-      check(recipeOf(run2)!.resolution === '1080P', '选 1080p → 经 mapResolution 换成该家线上字面量后随 recipe 冻结执行')
-      check(s2After.planHash === s2.planHash && s2After.planRevision === s2.planRevision, '画质选择不入 planHash：确认不抬版本、不作废方案（价格注册表无档位维度的前提成立）')
-
-      // —— 越界与门序（ALIYUN 种子下一律完成，会话哈希自洽）——
-      const d3 = await makeReadySession('dynamic')
-      const s3 = await sessRow(d3.sessionId)
-      check(await codeOf(() => confirmCreation(d3.sessionId, { planRevision: s3.planRevision, planHash: s3.planHash, idempotencyKey: 'm43q-bad-1', acceptUnpriced: false, resolution: '2K' })) === 'resolution_unsupported', '枚举合法但不在本模型已背书档 → 422（不静默回落默认档）')
-      const s3b = await sessRow(d3.sessionId)
-      check(s3b.status === 'ready' && s3b.runId === null, '被拒的画质确认零启动、零状态改写')
-      const slideS = await sessRow(slide.sessionId)
-      check(await codeOf(() => confirmCreation(slide.sessionId, { planRevision: slideS.planRevision, planHash: slideS.planHash, idempotencyKey: 'm43q-bad-3', acceptUnpriced: false, resolution: '720p' })) === 'resolution_unsupported', 'slideshow 携带画质 → 拒绝（无视频步即无档位，不吃巧合命中的字符串）')
-      // 哈希防篡改先于画质覆写：伪造 planHash 时即使带合法档也被拦
-      check(await codeOf(() => confirmCreation(d2.sessionId, { planRevision: 1, planHash: 'f'.repeat(64), idempotencyKey: 'm43q-tamper', acceptUnpriced: false, resolution: '1080p' })) === 'stale_plan', '旧哈希 + 合法画质档 → stale_plan 先拦（选档不豁免防篡改校验）')
-      // 覆写只影响本次 recipe：会话 pf 顶层投影（前端展示默认档）不被回写
-      check((JSON.parse(String((await sessRow(d2.sessionId)).preflight)).resolutionOptions?.default) === '720p', '确认覆写只进 recipe，不回写会话预检投影')
-      const strictRes = await app.request(`/api/v1/creation-sessions/${d3.sessionId}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planRevision: s3b.planRevision, planHash: s3b.planHash, idempotencyKey: 'm43q-strict', acceptUnpriced: false, hacker: 1 }) })
-      check(strictRes.status === 422 && String((await strictRes.json() as { error?: { code?: string } }).error?.code) === 'invalid_request', '确认请求 .strict() 拒未知键（路由级 422，两端契约对齐）')
+      const defErr = await errOf(() => confirmCreation(dyn.sessionId, { planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: 'm43q-def001', acceptUnpriced: false })) as (Error & { code?: string; status?: number }) | null
+      check(defErr?.code === 'easy_retired' && defErr?.status === 410 && defErr.message.includes('轻松创作批准链已下线'), `历史 easy 会话默认档确认入口已下线：410 easy_retired（实得 ${String(defErr?.code)}/${String(defErr?.status)}）`)
+      const resErr = await errOf(() => confirmCreation(dyn.sessionId, { planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: 'm43q-1080-1', acceptUnpriced: false, resolution: '1080p' })) as (Error & { code?: string; status?: number }) | null
+      check(resErr?.code === 'easy_retired' && resErr?.status === 410, '携带合法画质档确认同样 410 easy_retired（画质覆写随批准链退场）')
+      const dynRuns = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, dyn.projectId))
+      const after = await sessRow(dyn.sessionId)
+      check(dynRuns.length === 0 && after.status === 'ready' && after.runId === null && after.planHash === before.planHash && after.planRevision === before.planRevision, '退场确认拒绝：不建 run、不改会话状态/哈希/版本')
+      const strictRes = await app.request(`/api/v1/creation-sessions/${dyn.sessionId}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: 'm43q-strict', acceptUnpriced: false, hacker: 1 }) })
+      check(strictRes.status === 410 && String((await strictRes.json() as { error?: { code?: string } }).error?.code) === 'easy_retired', '历史 easy 确认路由入口统一 410 easy_retired（早于请求体校验，写侧已切）')
+      const { confirmationSchema } = await import('../src/services/creation-chat/contract')
+      check(!confirmationSchema.safeParse({ planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: 'm43q-strict', acceptUnpriced: false, hacker: 1 }).success, '确认请求契约 .strict() 拒未知键（route 确认路径仍在用）')
 
       // —— 声明式单档：换无背书种子后新建会话（重播种改了 audio/image 行，旧会话必现 configuration_changed，故哈希链须自洽）——
       await seedEndpoints(UNBACKED)
       const fixed = await makeReadySession('dynamic')
       check(JSON.stringify(fixed.pf.resolutionOptions?.choices) === '["720p"]', `实例显式声明即固定档位：只透出声明档（不放开真源全档）（实得 ${JSON.stringify(fixed.pf.resolutionOptions ?? null)}；ready=${fixed.pf.ready}；issues=${JSON.stringify((fixed.pf.issues ?? []).map((i) => i.message))}）`)
       const fixedS = await sessRow(fixed.sessionId)
-      check(await codeOf(() => confirmCreation(fixed.sessionId, { planRevision: fixedS.planRevision, planHash: fixedS.planHash, idempotencyKey: 'm43q-bad-2', acceptUnpriced: false, resolution: '1080p' })) === 'resolution_unsupported', '声明式单档实例携其他档 → 拒绝（choices 取服务端重算的预检，不信前端展示值）')
+      const fixedErr = await errOf(() => confirmCreation(fixed.sessionId, { planRevision: fixedS.planRevision, planHash: fixedS.planHash, idempotencyKey: 'm43q-bad-2', acceptUnpriced: false, resolution: '1080p' })) as (Error & { code?: string; status?: number }) | null
+      check(fixedErr?.code === 'easy_retired' && fixedErr?.status === 410, '声明式单档实例携其他档确认 → 410 easy_retired（档位越界拒绝随写侧退役）')
+      check((await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, fixed.projectId))).length === 0, '声明式单档退场拒绝：零 run')
 
-      // —— 只认像素尺寸的通道：档位声明不升格成候选，recipe 也不记一个不会下发的档 ——
+      // —— 只认像素尺寸的通道：档位声明不升格成候选（预检读侧仍活） ——
       await seedEndpoints(PIXEL_FORM)
       const pixel = await makeReadySession('dynamic')
       check(pixel.pf.ready && pixel.pf.resolutionOptions === null, `ComfyUI 按 WxH 消费画质 → 无档位候选可给（实得 ${JSON.stringify(pixel.pf.resolutionOptions ?? null)}）`)
       const pixelS = await sessRow(pixel.sessionId)
-      check(await codeOf(() => confirmCreation(pixel.sessionId, { planRevision: pixelS.planRevision, planHash: pixelS.planHash, idempotencyKey: 'm43q-pixel-1', acceptUnpriced: false, resolution: '720p' })) === 'resolution_unsupported', '像素通道携档位确认 → 响亮拒绝（不吃「声明里正好写过 720p」的巧合）')
-      const rPixel = await confirmCreation(pixel.sessionId, { planRevision: pixelS.planRevision, planHash: pixelS.planHash, idempotencyKey: 'm43q-pixel-2', acceptUnpriced: false })
-      check(recipeOf((await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, rPixel.runId)))[0]!)!.resolution === null, '像素通道的 recipe 记 null：账上不写实际不会下发的档位')
+      const pixelErr = await errOf(() => confirmCreation(pixel.sessionId, { planRevision: pixelS.planRevision, planHash: pixelS.planHash, idempotencyKey: 'm43q-pixel-1', acceptUnpriced: false, resolution: '720p' })) as (Error & { code?: string; status?: number }) | null
+      check(pixelErr?.code === 'easy_retired' && pixelErr?.status === 410 && (await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, pixel.projectId))).length === 0, '像素通道会话确认入口同样 410 easy_retired 且零 run')
     },
 
     // ============ binding：PATCH 双写 / revision bump / 守卫矩阵 / 再规划保留 / 读链矩阵 ============
@@ -218,21 +211,17 @@ async function main(): Promise<void> {
       const { addAttachment, resolveAttachmentRefs } = await import('../src/services/creation-chat/attachments')
       const { bindCreationRef } = await import('../src/services/creation-chat/ref-bind')
       const { confirmCreation } = await import('../src/services/creation-chat/execution')
-      const { recipeOf } = await import('../src/services/creation-chat/recipe')
       const { recipeFirstFrameId, recipeRefImageIds } = await import('../src/services/creation-chat/recipe')
-      const { sendCreationMessage } = await import('../src/services/creation-chat/planning')
       await seedEndpoints(ALIYUN)
 
       const s = await makeReadySession('dynamic')
-      // 经规划链再出方案后仍要能确认：新方案默认库内配乐档，故先给该项目一支可用音频（候选数 1）。
-      await seedAudioAsset(s.projectId)
+      // 规划写侧（kind:'plan' 落方案）已随批次②退场：参考采纳改用仍在位的 resolveAttachmentRefs 编译后直写历史方案行。
       const att = await addAttachment(s.sessionId, { name: `m43-ref-${Date.now()}.png`, data: pngData(1) })
       check(att.kind === 'image' && att.role === 'style', '图片参考默认用途 style（登记零计费）')
-      // 登记只写 payload；进 plan.refs 须经规划编译链（真实写链口径，bind 的 patch 分支以方案已含该资产为前提）
-      llmReply = JSON.stringify({ kind: 'plan', message: '采纳参考', plan: makePlan('dynamic') })
-      const adopted = await sendCreationMessage(s.sessionId, { content: '用这张参考图', requestKey: `m43b-adopt-${Date.now()}`, attachments: [att.assetId] })
-      check(refsOf(adopted).length === 1 && adopted.session.planRevision === 2, '附件经规划编译链采纳进 plan.refs（基线 revision=2，LLM 不产出 refs）')
-      const hashBefore = (await sessRow(s.sessionId)).planHash
+      const adoptedPlan = await adoptPlanRefs(s, [att.assetId])
+      const adoptedRow = await sessRow(s.sessionId)
+      check((adoptedPlan.refs as unknown[]).length === 1 && adoptedRow.planRevision === 2, '附件经 resolveAttachmentRefs 编译采纳进 plan.refs（基线 revision=2）')
+      const hashBefore = adoptedRow.planHash
 
       const llmBefore = llmCalls
       const detail = await bindCreationRef(s.sessionId, att.assetId, { shotId: 's2' })
@@ -248,11 +237,13 @@ async function main(): Promise<void> {
       const compiled = await resolveAttachmentRefs(s.sessionId, s.projectId, [att.assetId])
       check(compiled[0]?.shotId === 's2', 'resolveAttachmentRefs 编译保留 shotId（此前丢弃导致绑定进不了方案）')
 
-      // 旧确认作废 → 新哈希确认可放行且绑定随 recipe 冻结
-      check(await codeOf(() => confirmCreation(s.sessionId, { planRevision: 2, planHash: hashBefore as string, idempotencyKey: 'm43b-stale', acceptUnpriced: false })) === 'stale_plan', '绑定后旧哈希确认 → stale_plan（用户必须重新确认）')
-      const { runId } = await confirmCreation(s.sessionId, { planRevision: row.planRevision, planHash: String(row.planHash), idempotencyKey: 'm43b-ok001', acceptUnpriced: false })
-      const run = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)))[0]!
-      check(recipeOf(run)!.refs[0]?.shotId === 's2', '新哈希确认后绑定随 recipe 冻结进批准方案（确认即执行）')
+      // 确认入口已退场：旧哈希/新哈希一律 410 easy_retired，零 run；原「stale_plan 校验 / 绑定随 recipe 冻结」随写侧退役。
+      check(await codeOf(() => confirmCreation(s.sessionId, { planRevision: 2, planHash: hashBefore as string, idempotencyKey: 'm43b-stale', acceptUnpriced: false })) === 'easy_retired', '绑定后旧哈希确认 → 410 easy_retired（批准链已下线）')
+      check(await codeOf(() => confirmCreation(s.sessionId, { planRevision: row.planRevision, planHash: String(row.planHash), idempotencyKey: 'm43b-ok001', acceptUnpriced: false })) === 'easy_retired', '新哈希确认 → 同样 410 easy_retired（不落 run）')
+      check((await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, s.projectId))).length === 0, '退场确认拒绝：该项目零 run 行')
+      // ref_locked 仍活：会话已持历史 runId 时绑定被拒（直接置历史 run 夹具）
+      const [histRun] = await db.insert(pipelineRuns).values({ projectId: s.projectId, templateKey: 'easy-video', chainKind: 'easy', status: 'completed', input: '{}', createdAt: Date.now(), updatedAt: Date.now() }).returning()
+      await db.update(creationSessions).set({ runId: histRun!.id }).where(eq(creationSessions.id, s.sessionId))
       check(await codeOf(() => bindCreationRef(s.sessionId, att.assetId, { shotId: 's1' })) === 'ref_locked', 'run 已启动 → 409 ref_locked（参考随方案冻结，改绑定须重新创作）')
 
       // —— 守卫矩阵（各用未启动的新会话）——
@@ -270,7 +261,7 @@ async function main(): Promise<void> {
       check(await codeOf(() => bindCreationRef(g3.sessionId, a3.assetId, { shotId: null })) === 'none', '音频回整片级（null 删键）是合法幂等操作')
       const g4 = await makeReadySession('dynamic')
       const a4 = await addAttachment(g4.sessionId, { name: `m43-role-${Date.now()}.png`, data: pngData(5) })
-      await sendCreationMessage(g4.sessionId, { content: '采纳这张图', requestKey: `m43b-g4-${Date.now()}`, attachments: [a4.assetId] })
+      await adoptPlanRefs(g4, [a4.assetId])
       await bindCreationRef(g4.sessionId, a4.assetId, { shotId: 's2' })
       const noChange = await bindCreationRef(g4.sessionId, a4.assetId, { role: 'style' })
       check(noChange.session.planRevision === 3, '重复提交同值绑定 → 哈希与 revision 不再变化（同值写不空转抬版本）')
@@ -285,7 +276,7 @@ async function main(): Promise<void> {
       const patch = (sid: number, aid: number, data: unknown) => app.request(`/api/v1/creation-sessions/${sid}/attachments/${aid}/ref`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
       const g6 = await makeReadySession('dynamic')
       const a6 = await addAttachment(g6.sessionId, { name: `m43-api-${Date.now()}.png`, data: pngData(7) })
-      await sendCreationMessage(g6.sessionId, { content: '采纳接口图', requestKey: `m43b-g6-${Date.now()}`, attachments: [a6.assetId] })
+      await adoptPlanRefs(g6, [a6.assetId])
       const apiOk = await patch(g6.sessionId, a6.assetId, { role: 'first_frame', shotId: 's3' })
       const apiBody = await apiOk.json() as { session: { plan: { refs: Array<{ role: string; shotId?: string }> } } }
       check(apiOk.status === 200 && apiBody.session.plan.refs[0]?.role === 'first_frame' && apiBody.session.plan.refs[0]?.shotId === 's3', 'PATCH 端点接线：role+shotId 一次提交双写生效')
@@ -294,13 +285,11 @@ async function main(): Promise<void> {
       check((await patch(g6.sessionId, 999999, { shotId: null })).status === 404, '未在本会话登记的资产 → 404（不瞎写）')
       check((await app.request(`/api/v1/creation-sessions/${g6.sessionId}/attachments/abc/ref`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"shotId":null}' })).status === 400, 'assetId 非法 → 400 bad_id 类拒绝（不吞进行锁内查询）')
 
-      // —— 再规划（新消息+新附件）后绑定不丢：payload 权威源 + 编译保留双保险 ——
-      llmReply = JSON.stringify({ kind: 'plan', message: '第二轮：加入第二张参考图', plan: makePlan('dynamic') })
+      // —— 规划写侧退场后无「再规划落方案」；保留 resolveAttachmentRefs 编译保留已绑 shotId/role 的读编译链断言 ——
       const a7 = await addAttachment(g6.sessionId, { name: `m43-two-${Date.now()}.png`, data: pngData(8) })
-      const re = await sendCreationMessage(g6.sessionId, { content: '再加一张氛围图', requestKey: `m43b-replan-${Date.now()}`, attachments: [a7.assetId] })
-      const reRefs = refsOf(re)
-      check(reRefs.length === 2 && reRefs[0]?.assetId === a6.assetId && reRefs[0]?.shotId === 's3' && reRefs[0]?.role === 'first_frame', '带新附件再规划：旧图镜号绑定与用途经 payload 编译保留（写链断点已修）')
-      check(reRefs[1]?.assetId === a7.assetId && reRefs[1]?.shotId === undefined, '新附图默认整片级（不虚构绑定）')
+      const compiledTwo = await resolveAttachmentRefs(g6.sessionId, g6.projectId, [a6.assetId, a7.assetId])
+      check(compiledTwo.length === 2 && compiledTwo[0]?.assetId === a6.assetId && compiledTwo[0]?.shotId === 's3' && compiledTwo[0]?.role === 'first_frame', 'resolveAttachmentRefs 编译保留旧图镜号绑定与用途（payload 权威源）')
+      check(compiledTwo[1]?.assetId === a7.assetId && compiledTwo[1]?.shotId === undefined, '新附图默认整片级（不虚构绑定）')
 
       // —— 读链矩阵（recipe 消费：shot 级 > 整片级 > null）——
       const H = 'a'.repeat(64)
@@ -317,35 +306,23 @@ async function main(): Promise<void> {
       check(mediaCalls === 0, '绑定节全程零媒体调用（PATCH 双写与预检重算都不起生成）')
     },
 
-    // ============ carry：跨轮合并（同资产覆盖保位 / 新资产追加 / 超限权威拒绝） ============
+    // ============ carry：跨轮合并落方案已退场；保留编译链与合并超限事前拒绝（不花 LLM 钱） ============
     carry: async () => {
       const { sendCreationMessage } = await import('../src/services/creation-chat/planning')
-      const { addAttachment } = await import('../src/services/creation-chat/attachments')
-      const { bindCreationRef } = await import('../src/services/creation-chat/ref-bind')
+      const { addAttachment, resolveAttachmentRefs } = await import('../src/services/creation-chat/attachments')
       await seedEndpoints(ALIYUN)
       llmReply = JSON.stringify({ kind: 'plan', message: '分轮采纳参考', plan: makePlan('dynamic') })
+      // 原「跨轮 refs 保位/追加/覆盖」依赖规划 kind:'plan' 持久化方案，随批准链退场；保留编译链断言。
       const s = await makeReadySession('dynamic')
       const a1 = await addAttachment(s.sessionId, { name: `m43-c1-${Date.now()}.png`, data: pngData(11) })
-      await sendCreationMessage(s.sessionId, { content: '第一轮：用这张图', requestKey: `m43c-r1-${Date.now()}`, attachments: [a1.assetId] })
-      const c1Row = await sessRow(s.sessionId)
-      check(!!c1Row.plan && (JSON.parse(String(c1Row.plan)).refs as unknown[]).length === 1, '第一轮 refs=[A]（基线）')
-      await bindCreationRef(s.sessionId, a1.assetId, { shotId: 's2' })
-      const a2 = await addAttachment(s.sessionId, { name: `m43-c2-${Date.now()}.png`, data: pngData(12) })
-      const r2 = await sendCreationMessage(s.sessionId, { content: '第二轮：再补一张', requestKey: `m43c-r2-${Date.now()}`, attachments: [a2.assetId] })
-      const refs2 = refsOf(r2)
-      check(refs2.length === 2 && refs2[0]?.assetId === a1.assetId && refs2[0]?.shotId === 's2', '带新附件的轮次不再整体替换：旧参考保位保留、绑定不丢（缺陷实锤修复）')
-      check(refs2[1]?.assetId === a2.assetId, '新资产追加末尾')
-      const r3 = await sendCreationMessage(s.sessionId, { content: '第三轮：重传第一张换用途', requestKey: `m43c-r3-${Date.now()}`, attachments: [a1.assetId] })
-      const refs3 = refsOf(r3)
-      check(refs3.length === 2 && refs3[0]?.assetId === a1.assetId, '重传同资产：本轮覆盖占原位，不误追加重复项')
-      const r4 = await sendCreationMessage(s.sessionId, { content: '第四轮：只改文案', requestKey: `m43c-r4-${Date.now()}` })
-      check(refsOf(r4).length === 2, '无新附件沿用全部已采纳参考（既有 refinement 行为零回归）')
+      const compiled = await resolveAttachmentRefs(s.sessionId, s.projectId, [a1.assetId])
+      check(compiled.length === 1 && compiled[0]?.assetId === a1.assetId, '附件经 resolveAttachmentRefs 编译为方案参考（编译链仍活）')
 
-      // —— 合并超上限：服务端权威拒绝且不花 LLM 钱 ——
+      // —— 合并超上限：服务端权威拒绝且不花 LLM 钱（方案已含 12 参考 + 本轮第 13 张）——
       const big = await makeReadySession('dynamic')
       const ids: number[] = []
       for (let i = 0; i < 12; i++) ids.push((await addAttachment(big.sessionId, { name: `m43-full-${i}-${Date.now()}.png`, data: pngData(20 + i) })).assetId)
-      await sendCreationMessage(big.sessionId, { content: '一次收满 12 张', requestKey: `m43c-full-${Date.now()}`, attachments: ids })
+      await adoptPlanRefs(big, ids)
       const fullRow = await sessRow(big.sessionId)
       check(!!fullRow.plan && (JSON.parse(String(fullRow.plan)).refs as unknown[]).length === 12, '12 张整收编进方案（上限内正常）')
       const extra = await addAttachment(big.sessionId, { name: `m43-extra-${Date.now()}.png`, data: pngData(99) })

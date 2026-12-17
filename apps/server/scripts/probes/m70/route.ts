@@ -291,7 +291,7 @@ async function runRouteBody(checker: Checker) {
     assert.equal(engineGuard.calls.length, 0)
   })
 
-  await t('8.2 LLM 决策塞包：契约级拒绝（agent 契约 strict），会话不可经 route 确认且零副作用', async () => {
+  await t('8.2 LLM 决策塞包：契约级拒绝（agent 契约 strict），被篡改决策解析失败后确认入口 410 退场且零副作用', async () => {
     const { f, ef } = await setupStory()
     const s = await makeRouteSession(f, templateDecision('R塞包简报'))
     const approval = await freezeRoutePack(f, ef, s.sessionId, s.revision, s.decisionHash)
@@ -300,7 +300,7 @@ async function runRouteBody(checker: Checker) {
     assert.equal(agentDecisionSchema.safeParse({ ...decision, continuityApproval: approval }).success, false)
     assert.equal(agentRouteReplySchema.safeParse({ kind: 'route', mode: 'template', message: '塞包', rationale: '塞包',
       continuityApproval: approval }).success, false)
-    // 请求级：被篡改决策（模拟 LLM 塞包落库）解析失败 → routeDecisionOf null → 走 easy 契约拒绝（422），零 run
+    // 请求级：被篡改决策（模拟 LLM 塞包落库）解析失败 → routeDecisionOf null → 轻松创作批准链已退场，确认入口 410 easy_retired，零 run
     const [row] = await db.select().from(creationSessions).where(eq(creationSessions.id, s.sessionId))
     const tampered = { ...JSON.parse(row!.decision!), continuityApproval: approval }
     await db.update(creationSessions).set({ decision: JSON.stringify(tampered), updatedAt: Date.now() }).where(eq(creationSessions.id, s.sessionId))
@@ -308,7 +308,8 @@ async function runRouteBody(checker: Checker) {
     const runs0 = await runsBaseline(f.projectId)
     const res = await withContinuityIO(ef.io, () => post(confirmUrl(s.sessionId),
       { decisionRevision: s.revision, decisionHash: s.decisionHash, idempotencyKey: 'route_confirm_04', acceptUnpriced: true }))
-    assert.equal(res.status, 422)
+    assert.equal(res.status, 410)
+    assert.equal(((await res.json()) as { error: { code: string } }).error.code, 'easy_retired')
     assert.equal(await projectRuns(f.projectId), runs0)
     assert.equal(engineGuard.calls.length, 0)
     assert.equal((await contextRow(approval.contextId)).status, 'frozen')
@@ -481,7 +482,7 @@ async function runRouteBody(checker: Checker) {
     assert.ok(await blockOf(f.projectId, okBody.workflowId))
   })
 
-  await t('8.4 旧 easy 分支零经过新批准逻辑：preflight 409 非 continuity；塞 continuityApproval 422 schema 拒绝', async () => {
+  await t('8.4 旧 easy 分支确认入口已退场：历史 plan 会话确认 410 easy_retired，不进入任何连续性/批准逻辑且零副作用', async () => {
     const { f } = await setupStory()
     const plan = {
       title: 'E计划', summary: 'E摘要', genre: 'story', duration: 30, aspectRatio: '9:16', language: 'zh-CN',
@@ -498,14 +499,15 @@ async function runRouteBody(checker: Checker) {
     const runs0 = await runsBaseline(f.projectId)
     const base = { planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: 'easy_confirm_01', acceptUnpriced: true }
     const res = await post(confirmUrl(session!.id), base)
-    assert.equal(res.status, 409)
-    const code = ((await res.json()) as { error: { code: string } }).error.code
-    assert.equal(typeof code, 'string')
-    assert.ok(!code.startsWith('continuity'), `easy 预检失败码不得是连续性码：${code}`)
+    assert.equal(res.status, 410)
+    const body = (await res.json()) as { error: { code: string; message: string } }
+    assert.equal(body.error.code, 'easy_retired')
+    assert.ok(body.error.message.includes('轻松创作批准链已下线'), `410 文案应说明批准链已下线：${body.error.message}`)
     assert.equal(await projectRuns(f.projectId), runs0)
     const packed = await post(confirmUrl(session!.id), { ...base, idempotencyKey: 'easy_confirm_02',
       continuityApproval: { contextId: 1, document: { assetId: 1, versionId: 1, hash: 'b'.repeat(64) }, approvalHash: 'c'.repeat(64) } })
-    assert.equal(packed.status, 422)
+    assert.equal(packed.status, 410)
+    assert.equal(((await packed.json()) as { error: { code: string } }).error.code, 'easy_retired')
     assert.equal(await projectRuns(f.projectId), runs0)
   })
 

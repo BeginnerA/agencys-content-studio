@@ -2,7 +2,6 @@ import { z } from 'zod'
 import { effectiveImageRefCap, getImageAdapter, resolveEndpoint, resolveImageModelCaps, type ResolvedEndpoint } from '../../adapters/provider'
 import { getVideoAdapter } from '../../adapters/video'
 import { canonicalizeResolution, mapResolution, parseVendorPixelSize, RESOLUTION_DOMAIN_HINT, resolveVideoCaps, resolveVideoResolutionConsumption, type CapsResolution, type VideoModelCaps, type VideoResolutionConsumption } from '../../adapters/video-capabilities'
-import { loadTemplate } from '../../pipeline/loader'
 import { resolveFfmpeg, resolveFfprobe } from '../ffmpeg'
 import { defaultImageSize } from '@agencys/ai-provider-kit'
 import { defaultTtsModel, resolveTtsVoice } from '../tts'
@@ -208,7 +207,7 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
     const execution: PreparedRecipe = {
       plan, endpoints: audio ? { audio: await snapshot(audio, 'tts', 'char') } : {},
       videoMode: 'none', requestDurations: {}, ...(dialogue ? {} : { voice }), imageSize: '1024x1024', resolution: null,
-      templateHash: hashJson(loadTemplate(dialogue ? 'easy-dialogue' : 'easy-video')),
+      templateHash: hashJson({ purpose: 'creation-plan', plan }),
       ...(asr ? { asr } : {}),
       ...(estimatedDialogue ? { estimatedDialogue: true as const } : {}),
       // 参考素材随方案进入执行快照（进 planHash → 确认即执行）；缺失项不编造，仅按现有能力核验

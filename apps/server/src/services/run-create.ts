@@ -77,8 +77,8 @@ export interface CreateRunParams {
   resumedFromRunId?: number | null
   /** 仅会话确认服务传入；普通 run/batch/workflow 不得启动批准模板。 */
   creationSessionId?: number
-  /** 运行链种类显式标记：'easy'=轻松创作批准链，'route'=通用执行链；缺省按模板可见性冻结。 */
-  chainKind?: 'easy' | 'route' | null
+  /** 运行链种类显式标记：仅 'route'=通用执行链（easy 写侧已切断，缺省即 route）。 */
+  chainKind?: 'route' | null
   /** 已冻结承接包批准：启用跨集剧情连续性时必传，且与 input 槽位严格一致。 */
   continuityApproval?: Approval
 }
@@ -89,6 +89,8 @@ export interface CreateRunParams {
  * 复用既有 bound run 幂等返回；新建失败（并发认领输家）随事务回滚，不留孤儿 run。
  */
 export async function createRunRow(p: CreateRunParams, executor: Executor = db): Promise<PipelineRun> {
+  if (isRetiredEasyTemplate(p.templateKey)) throw new InvalidRunInputError('bad_input', '轻松创作批准链已下线，该模板不可启动，请改用自主循环')
+  if (p.chainKind && p.chainKind !== 'route') throw new InvalidRunInputError('bad_input', '轻松创作批准链已下线，运行链种类仅支持 route')
   if (isCreationTemplate(p.templateKey) && !p.creationSessionId) throw new InvalidRunInputError('bad_input', '请从轻松创作确认方案后启动制作')
   const template = loadTemplateOrThrow(p.templateKey)
   // 原始两键闸（normalize 前先判不支持，不许静默丢键当「关闭」）；拒绝统一按 bad_input 呈现
@@ -194,8 +196,8 @@ async function insertRun(ex: Executor, p: CreateRunParams, template: Template, n
       workflowSeq: p.workflowSeq ?? null,
       // 续跑来源（NULL = 非续跑派生）：与 /runs/:id/resume 路由同口径，供运行列表折叠续跑链
       resumedFromRunId: p.resumedFromRunId ?? null,
-      // 运行链身份在创建时冻结；NULL 只用于迁移前存量行，执行层不再按实时模板猜链。
-      chainKind: p.chainKind ?? (isCreationTemplate(p.templateKey) ? 'easy' : 'route'),
+      // 运行链身份在创建时冻结；新写侧恒为 route（历史 easy 行永久保留只读）。
+      chainKind: p.chainKind ?? 'route',
       createdAt: t,
       updatedAt: t,
     })

@@ -116,7 +116,82 @@ export function makeCtx(checker: Checker, tmp: string) {
     return { projectId, sessionId: s!.id, plan, pf }
   }
 
-  return { check, errOf, codeOf, until, mkProject, seedEndpoints, makeReadySession, tmp }
+
+  /**
+   * 历史 easy 批准链夹具：轻松创作确认链写侧已退场，本助手按原确认落库口径直接构造
+   * run/recipe/源文本资产/模板快照/会话批准态（不起引擎、零网络），供返修与审阅投影等仍在位的读侧断言使用。
+   */
+  const makeEasyRun = async (
+    ready: Awaited<ReturnType<typeof makeReadySession>>,
+    opts: { templateKey?: string } = {},
+  ) => {
+    const { db } = await import('../../../src/db')
+    const { assets, creationMessages, creationSessions, pipelineRuns, projects } = await import('../../../src/db/schema')
+    const { eq } = await import('drizzle-orm')
+    const { writeTextAsset } = await import('../../../src/services/storage')
+    const { hashJson } = await import('../../../src/hash')
+    const { recipeSchema } = await import('../../../src/services/creation-chat/recipe')
+    const { loadTemplate } = await import('../../../src/pipeline/loader')
+    const templateKey = opts.templateKey ?? 'easy-video'
+    const s = (await db.select().from(creationSessions).where(eq(creationSessions.id, ready.sessionId)))[0]!
+    const contents = [ready.plan.script, JSON.stringify(ready.plan.lines), JSON.stringify(ready.plan.shots)]
+    const specs = [
+      { name: '已批准脚本.md', purpose: 'script', format: 'markdown' },
+      { name: '已批准台词.json', purpose: 'lines', format: 'lines-json' },
+      { name: '已批准分镜.json', purpose: 'storyboard', format: 'storyboard-json' },
+    ]
+    const sources: Array<{ id: number; hash: string }> = []
+    for (let i = 0; i < specs.length; i++) {
+      const a = await writeTextAsset(ready.projectId, {
+        ...specs[i]!,
+        content: contents[i]!,
+        params: { creationSessionId: ready.sessionId, revision: s.planRevision },
+      })
+      sources.push({ id: a.id, hash: hashJson(contents[i]) })
+    }
+    const recipe = recipeSchema.parse({
+      ...ready.pf.execution,
+      sessionId: ready.sessionId,
+      sources,
+      templateHash: hashJson(loadTemplate(templateKey)),
+    })
+    // 建 run 入口已拒绝对退场批准模板建行：按历史落库口径直插 pipeline_runs（chainKind='easy' 历史身份 + 冻结模板快照）
+    const tRun = Date.now()
+    const [runRow] = await db
+      .insert(pipelineRuns)
+      .values({
+        projectId: ready.projectId,
+        templateKey,
+        chainKind: 'easy',
+        status: 'queued',
+        templateSnapshot: JSON.stringify(loadTemplate(templateKey)),
+        input: JSON.stringify({
+          script: [sources[0]!.id],
+          lines: [sources[1]!.id],
+          shots: [sources[2]!.id],
+          recipe: JSON.stringify(recipe),
+          motion: ready.plan.mode === 'dynamic',
+          i2v: recipe.videoMode === 'i2v',
+        }),
+        createdAt: tRun,
+        updatedAt: tRun,
+      })
+      .returning()
+    const run = runRow!
+    await db.update(assets).set({ runId: run.id }).where(eq(assets.id, sources[0]!.id))
+    await db.update(projects).set({ status: 'active', updatedAt: Date.now() }).where(eq(projects.id, ready.projectId))
+    await db.update(creationSessions).set({ approvedPlan: JSON.stringify(recipe), status: 'started', runId: run.id, updatedAt: Date.now(), error: null }).where(eq(creationSessions.id, ready.sessionId))
+    await db.insert(creationMessages).values({
+      sessionId: ready.sessionId,
+      role: 'assistant',
+      content: '方案已确认，正在自动制作。取消只停止后续提交，在途请求仍可能计费。',
+      payload: JSON.stringify({ kind: 'run', runId: run.id }),
+      createdAt: Date.now(),
+    })
+    return { ...ready, runId: run.id, recipe, sources }
+  }
+
+  return { check, errOf, codeOf, until, mkProject, seedEndpoints, makeReadySession, makeEasyRun, tmp }
 }
 
 export type M42Ctx = ReturnType<typeof makeCtx>

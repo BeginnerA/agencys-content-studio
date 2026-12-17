@@ -200,19 +200,20 @@ async function main(): Promise<void> {
       check((await detailOf(ambSession)).progress?.diagnosis === null, 'CSTUDIO_DIAGNOSIS=0 → 诊断隐藏（不影响执行闸）')
       delete process.env.CSTUDIO_DIAGNOSIS
 
-      // 10) 非 easy 运行不属于会话链：会话内重试必须明确拒绝，而不是解引用空 recipe 抛 500
+      // 10) 会话内重试入口已随轻松创作批准链一并下线：历史会话统一 410 easy_retired，不改动任何状态。
+      // 原用例断言「非 easy 运行会话内重试 → not_resumable_in_session 409」；该会话内重试分支随批次②删除。
       const retryRun = await mkRun(projectId, { chainKind: 'route', status: 'failed' })
       const retryHash = 'd'.repeat(64)
       const retrySession = await mkSession(projectId, { runId: retryRun.runId, planHash: retryHash, planRevision: 1, runHistory: '[]' })
       const { retryCreation } = await import('../src/services/creation-chat/execution')
-      let retryErr: { code?: unknown; status?: unknown } | null = null
+      let retryErr: { code?: unknown; status?: unknown; message?: unknown } | null = null
       try {
         await retryCreation(retrySession, { runId: retryRun.runId, planRevision: 1, planHash: retryHash, idempotencyKey: 'probe-retry-guard-1' })
       } catch (err) {
-        retryErr = err as { code?: unknown; status?: unknown }
+        retryErr = err as { code?: unknown; status?: unknown; message?: unknown }
       }
-      check(retryErr?.code === 'not_resumable_in_session' && retryErr?.status === 409,
-        `非 easy 运行会话内重试 → not_resumable_in_session 409（实际 code=${String(retryErr?.code)} status=${String(retryErr?.status)}）`)
+      check(retryErr?.code === 'easy_retired' && retryErr?.status === 410 && String(retryErr?.message ?? '').includes('轻松创作批准链已下线'),
+        `会话内重试入口已下线：410 easy_retired 中文提示（实际 code=${String(retryErr?.code)} status=${String(retryErr?.status)}）`)
     },
 
     // ================= start-key：跨会话唯一 + 同会话幂等 + 迁移形态 =================
@@ -229,23 +230,30 @@ async function main(): Promise<void> {
       const other = await mkSession(projectId, { status: 'draft', planRevision: 1, planHash: 'b'.repeat(64) })
       const beforeRuns = await runCount()
       const { confirmCreation } = await import('../src/services/creation-chat/execution')
+      // 原用例经 confirmCreation 触发跨会话启动键冲突/同会话重放；轻松创作批准链已退场，确认入口统一 410。
+      // 启动键唯一性仍由下方部分索引与 mapStartKeyConflict 映射断言覆盖；此处钉住确认入口不再写入。
       let conflictCode = 'none'
       try {
         await confirmCreation(other, { planRevision: 1, planHash: 'b'.repeat(64), idempotencyKey: takenKey })
       } catch (err) {
         conflictCode = String((err as { code?: unknown }).code ?? 'other')
       }
-      check(conflictCode === 'start_key_conflict', '跨会话复用启动键 → start_key_conflict（409 语义）')
+      check(conflictCode === 'easy_retired', '已退场的确认入口返回 easy_retired（不再经确认路径写入启动键）')
       const [otherAfter] = await db.select().from(creationSessions).where(eq(creationSessions.id, other))
       check(otherAfter?.status === 'draft', '被拒会话保持原状态（零立项）')
-      check((await runCount()) === beforeRuns, '跨会话冲突零新建 run')
+      check((await runCount()) === beforeRuns, '确认入口拒绝零新建 run')
 
-      // 同会话同键重放：已立项会话返回同一 run
+      // 同会话同键重放：确认入口已退场，重放同样拒绝且零新建 run
       const replayRun = await mkRun(projectId, { chainKind: 'easy', status: 'running' })
       const replaySession = await mkSession(projectId, { status: 'started', runId: replayRun.runId, planHash: 'c'.repeat(64), startKey: 'probe-replay-key-1' })
       const beforeReplayRuns = await runCount()
-      const replay = await confirmCreation(replaySession, { planRevision: 1, planHash: 'c'.repeat(64), idempotencyKey: 'probe-replay-key-1' })
-      check(replay.runId === replayRun.runId && (await runCount()) === beforeReplayRuns, '同会话同键重放 → 返回同一 run 且零新建')
+      let replayCode = 'none'
+      try {
+        await confirmCreation(replaySession, { planRevision: 1, planHash: 'c'.repeat(64), idempotencyKey: 'probe-replay-key-1' })
+      } catch (err) {
+        replayCode = String((err as { code?: unknown }).code ?? 'other')
+      }
+      check(replayCode === 'easy_retired' && (await runCount()) === beforeReplayRuns, '已退场的确认入口重放仍拒绝且零新建 run')
 
       // 唯一索引真实存在且为部分索引
       const rs = await sqlite.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_creation_sessions_start_key'")

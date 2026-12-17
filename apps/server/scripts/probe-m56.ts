@@ -74,14 +74,15 @@ async function main(): Promise<void> {
       check((await errOf(async () => graduateSchema.parse({ mode: 'episode', episodeNumber: 10000 }))) !== null, '集号 10000 → 越上界拒绝')
     },
 
-    // ================= episode：单集升级（建 mengbao-episode queued run + setting_docs 锚定 + 幂等） =================
+    // ================= episode：历史 easy 会话单集升级入口已下线（410 easy_retired，只读不建 run） =================
+    // 轻松创作批准链已退场：原先的毕业通道（建 mengbao-episode/series-setup 专业 run）随写侧一并下线；
+    // 保留本段用于钉住「历史会话毕业不再产生任何 run / 不起引擎 / 不联网 / 不改会话」。
     episode: async () => {
       const { db, initDb } = await import('../src/db')
       const { creationMessages, creationSessions, pipelineRuns, projects } = await import('../src/db/schema')
-      const { and, eq } = await import('drizzle-orm')
+      const { eq } = await import('drizzle-orm')
       const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
       const { graduateCreation } = await import('../src/services/creation-chat/graduate')
-      const { writeTextAsset } = await import('../src/services/storage')
       const engine = await import('../src/pipeline/engine')
       await initDb()
 
@@ -92,52 +93,32 @@ async function main(): Promise<void> {
       engine.engine.startRun = ((runId: number): 'started' => { started += 1; void runId; return 'started' }) as typeof engine.engine.startRun
       try {
         const t = Date.now()
-        // 声线闸门凭证：mengbao-episode 含配音步骤，毕业建 run 走统一启动闸。本探针验毕业锚定/幂等契约，
-        // 与声线取值无关 → 项目携音频默认声线（显式档命中；不改 run.input，断言形状零变化）。
         const [p] = await db.insert(projects).values({ name: '小镖客的最后一程', genre: 'drama_short', templateKey: 'mengbao-episode', status: 'active', brief: '萌宝镖客最后一次护送的连载短剧', settings: JSON.stringify({ audio: { voice: 'Cherry' } }), tags: JSON.stringify(['轻松创作']), createdAt: t, updatedAt: t }).returning()
-        const [er] = await db.insert(pipelineRuns).values({ projectId: p!.id, templateKey: 'easy-video', status: 'completed', input: '{}', templateSnapshot: '{}', createdAt: t, updatedAt: t } as never).returning()
+        const [er] = await db.insert(pipelineRuns).values({ projectId: p!.id, templateKey: 'easy-video', chainKind: 'easy', status: 'completed', input: '{}', templateSnapshot: '{}', createdAt: t, updatedAt: t } as never).returning()
         const plan = creationPlanSchema.parse(makePlan('dynamic'))
         const key = `m56ep${t}${Math.random().toString(36).slice(2, 6)}`
         await db.insert(creationSessions).values({ projectId: p!.id, requestKey: key, status: 'started', plan: JSON.stringify(plan), planRevision: 1, planHash: 'c'.repeat(64), preflight: '{}', runHistory: '[]', runId: er!.id, createdAt: t, updatedAt: t })
         const [s] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key))
-        const script = await writeTextAsset(p!.id, { name: '已批准脚本.md', content: '# 剧本\n第一场 大漠孤城……', purpose: 'script', runId: er!.id })
-
         fetchCalls = 0
-        const res = await graduateCreation(s!.id, { mode: 'episode', episodeNumber: 2 })
-        check(res.reused === false && res.templateKey === 'mengbao-episode' && res.runId > 0, '单集升级：新建 mengbao-episode run 且标记非复用')
-        const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, res.runId))
-        check(!!run && run.status === 'queued', '毕业只建 queued run（不自动启动、不额外一步）')
-        check(started === 0, 'engine.startRun 全程未被调用（毕业零执行零计费）')
-        check(fetchCalls === 0, '毕业路径零网络（未触碰任何远端）')
-        const input = JSON.parse(run!.input) as Record<string, unknown>
-        const settingDocs = Array.isArray(input.setting_docs) ? input.setting_docs.map(Number) : []
-        check(settingDocs.includes(script.id), '批准剧本经既有 setting_docs 作强锚定喂入专业链')
-        check(typeof input.brief === 'string' && (input.brief as string).length > 0, 'brief 用项目真源非空')
-        check(input.episode_number === 2, '集号按请求写入（episodeNumber=2）')
-        check(input.motion === true, '方案为 dynamic → motion 透传为 true')
-        check(input.prev_script === undefined, '绝不把本集剧本塞进 prev_script（避免被写成第 2 集承接）')
+        const e = await errOf(async () => graduateCreation(s!.id, { mode: 'episode', episodeNumber: 2 }))
+        check(fieldOf(e, 'code') === 'easy_retired' && fieldOf(e, 'status') === 410 && (e?.message ?? '').includes('轻松创作批准链已下线'), '单集升级入口已下线：410 easy_retired 中文提示（历史会话仅可查看产物）')
+        const runs = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, p!.id))
+        check(runs.length === 1 && started === 0 && fetchCalls === 0, '毕业拒绝：不新建专业 run、不启动引擎、不触碰网络')
         const msgs = await db.select().from(creationMessages).where(eq(creationMessages.sessionId, s!.id))
-        check(msgs.some((m) => m.role === 'assistant' && (m.payload ?? '').includes('"kind":"graduate"')), '毕业留痕随会话消息落库（payload.kind=graduate）')
-
-        // 幂等：同项目对同一批准剧本再次升级 → 复用未启动 run，不新建
-        const res2 = await graduateCreation(s!.id, { mode: 'episode', episodeNumber: 2 })
-        const sameTpl = await db.select({ id: pipelineRuns.id }).from(pipelineRuns).where(and(eq(pipelineRuns.projectId, p!.id), eq(pipelineRuns.templateKey, 'mengbao-episode')))
-        check(res2.reused === true && res2.runId === res.runId, '再次升级命中未启动专业 run → 幂等复用（不重复建）')
-        check(sameTpl.length === 1, '同项目 mengbao-episode 专业 run 仅一条（幂等不留冗余）')
+        check(msgs.length === 0, '毕业拒绝不写会话消息留痕（保持历史会话只读）')
       } finally {
         globalThis.fetch = origFetch
         engine.engine.startRun = origStart as typeof engine.engine.startRun
       }
     },
 
-    // ================= series：连载立项（series-setup queued + plan_doc 锚定 + 幂等） =================
+    // ================= series：历史 easy 会话连载立项入口已下线（410 easy_retired） =================
     series: async () => {
       const { db, initDb } = await import('../src/db')
       const { creationSessions, pipelineRuns, projects } = await import('../src/db/schema')
-      const { and, eq } = await import('drizzle-orm')
+      const { eq } = await import('drizzle-orm')
       const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
       const { graduateCreation } = await import('../src/services/creation-chat/graduate')
-      const { writeTextAsset } = await import('../src/services/storage')
       await initDb()
 
       const origFetch = globalThis.fetch
@@ -145,34 +126,22 @@ async function main(): Promise<void> {
       try {
         const t = Date.now()
         const [p] = await db.insert(projects).values({ name: '萌宝镖客', genre: 'drama_short', templateKey: 'mengbao-episode', status: 'active', brief: '萌宝镖客连载短剧的整季立项', tags: JSON.stringify(['轻松创作']), createdAt: t, updatedAt: t }).returning()
-        const [er] = await db.insert(pipelineRuns).values({ projectId: p!.id, templateKey: 'easy-dialogue', status: 'completed', input: '{}', templateSnapshot: '{}', createdAt: t, updatedAt: t } as never).returning()
+        const [er] = await db.insert(pipelineRuns).values({ projectId: p!.id, templateKey: 'easy-dialogue', chainKind: 'easy', status: 'completed', input: '{}', templateSnapshot: '{}', createdAt: t, updatedAt: t } as never).returning()
         const plan = creationPlanSchema.parse(makePlan('slideshow'))
         const key = `m56se${t}${Math.random().toString(36).slice(2, 6)}`
         await db.insert(creationSessions).values({ projectId: p!.id, requestKey: key, status: 'started', plan: JSON.stringify(plan), planRevision: 1, planHash: 'd'.repeat(64), preflight: '{}', runHistory: '[]', runId: er!.id, createdAt: t, updatedAt: t })
         const [s] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key))
-        const script = await writeTextAsset(p!.id, { name: '已批准脚本.md', content: '# 全季策划\n角色与分集地图……', purpose: 'script', runId: er!.id })
-
         fetchCalls = 0
-        const res = await graduateCreation(s!.id, { mode: 'series' })
-        check(res.reused === false && res.templateKey === 'series-setup' && res.runId > 0, '连载立项：新建 series-setup run 且标记非复用')
-        const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, res.runId))
-        check(!!run && run.status === 'queued', '连载立项只建 queued run（用户到工作台核对后自行启动）')
-        check(fetchCalls === 0, '连载立项路径零网络')
-        const input = JSON.parse(run!.input) as Record<string, unknown>
-        const planDoc = Array.isArray(input.plan_doc) ? input.plan_doc.map(Number) : []
-        check(planDoc.includes(script.id), '批准剧本经既有 plan_doc 喂入整剧立项')
-        check(typeof input.genre === 'string' && (input.genre as string).length > 0, 'genre 用项目真源非空')
-        check(input.setting_docs === undefined && input.episode_number === undefined, '连载立项不误带单集键（setting_docs/episode_number 不越界）')
-
-        const res2 = await graduateCreation(s!.id, { mode: 'series' })
-        const sameTpl = await db.select({ id: pipelineRuns.id }).from(pipelineRuns).where(and(eq(pipelineRuns.projectId, p!.id), eq(pipelineRuns.templateKey, 'series-setup')))
-        check(res2.reused === true && res2.runId === res.runId && sameTpl.length === 1, '连载立项幂等复用未启动 run（不重复建）')
+        const e = await errOf(async () => graduateCreation(s!.id, { mode: 'series' }))
+        check(fieldOf(e, 'code') === 'easy_retired' && fieldOf(e, 'status') === 410, '连载立项入口已下线：410 easy_retired')
+        const seriesRuns = await db.select().from(pipelineRuns).where(eq(pipelineRuns.templateKey, 'series-setup'))
+        check(seriesRuns.length === 0 && fetchCalls === 0, '连载立项拒绝：不建 series-setup run、不触碰网络')
       } finally {
         globalThis.fetch = origFetch
       }
     },
 
-    // ================= guards：未确认拒绝 / 无剧本仍可建 / 会话不存在 =================
+    // ================= guards：不存在的会话按 not_found 处理；历史会话毕业一律 410 =================
     guards: async () => {
       const { db, initDb } = await import('../src/db')
       const { creationSessions, pipelineRuns, projects } = await import('../src/db/schema')
@@ -180,29 +149,23 @@ async function main(): Promise<void> {
       const { graduateCreation } = await import('../src/services/creation-chat/graduate')
       await initDb()
 
-      // ① 未确认（会话无 runId）→ not_confirmed 409
+      // ① 未确认（会话无 runId）的历史会话：批准链已下线统一 410（不再区分 not_confirmed）
       const t = Date.now()
       const [p1] = await db.insert(projects).values({ name: '聊了一半未开始', genre: 'drama_short', templateKey: 'easy-video', status: 'draft', brief: '尚未点开始制作', tags: JSON.stringify(['轻松创作']), createdAt: t, updatedAt: t }).returning()
       const key1 = `m56g1${t}${Math.random().toString(36).slice(2, 6)}`
       await db.insert(creationSessions).values({ projectId: p1!.id, requestKey: key1, status: 'ready', plan: null, planRevision: 0, runHistory: '[]', createdAt: t, updatedAt: t })
       const [s1] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key1))
       const e1 = await errOf(async () => graduateCreation(s1!.id, { mode: 'episode' }))
-      check(fieldOf(e1, 'code') === 'not_confirmed' && fieldOf(e1, 'status') === 409, '未确认会话 → not_confirmed 409（先开始制作再升级）')
+      check(fieldOf(e1, 'code') === 'easy_retired' && fieldOf(e1, 'status') === 410, '历史未确认会话调毕业 → 410 easy_retired（毕业通道已下线）')
 
-      // ② 已确认但无批准剧本资产 → 仍建 run，但 setting_docs 锚定缺席（不崩、不硬造）
-      // 同单集升级段：mengbao-episode 过启动闸需声线凭证，走项目设置显式档（本段断言不涉声线）
-      const [p2] = await db.insert(projects).values({ name: '已批准但无剧本资产', genre: 'drama_short', templateKey: 'mengbao-episode', status: 'active', brief: '有 run 但没落剧本资产', settings: JSON.stringify({ audio: { voice: 'Cherry' } }), tags: JSON.stringify(['轻松创作']), createdAt: t, updatedAt: t }).returning()
-      const [er2] = await db.insert(pipelineRuns).values({ projectId: p2!.id, templateKey: 'easy-video', status: 'completed', input: '{}', templateSnapshot: '{}', createdAt: t, updatedAt: t } as never).returning()
-      const key2 = `m56g2${t}${Math.random().toString(36).slice(2, 6)}`
-      await db.insert(creationSessions).values({ projectId: p2!.id, requestKey: key2, status: 'started', plan: null, planRevision: 1, planHash: 'e'.repeat(64), preflight: '{}', runHistory: '[]', runId: er2!.id, createdAt: t, updatedAt: t })
-      const [s2] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key2))
-      const res2 = await graduateCreation(s2!.id, { mode: 'episode' })
-      const [run2] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, res2.runId))
-      const in2 = JSON.parse(run2!.input) as Record<string, unknown>
-      check(res2.runId > 0 && run2!.status === 'queued' && in2.setting_docs === undefined, '无批准剧本资产 → 照常建 queued 专业 run 但不硬造锚定输入（brief 仍真源）')
+      // ② 不再创建任何毕业 run（零新增）
+      const beforeCount = (await db.select().from(pipelineRuns)).length
+      const e2 = await errOf(async () => graduateCreation(s1!.id, { mode: 'series' }))
+      check(fieldOf(e2, 'code') === 'easy_retired' && (await db.select().from(pipelineRuns)).length === beforeCount, '毕业再次调用仍拒绝且不新增任何 run')
 
-      // ③ 会话不存在 → not_found
-      check((await errOf(async () => graduateCreation(9999999, { mode: 'episode' }))) !== null, '不存在的会话编号 → 拒绝（not_found）')
+      // ③ 会话不存在 → not_found（会话存在性仍先校验）
+      const en = await errOf(async () => graduateCreation(9999999, { mode: 'episode' }))
+      check(en !== null && fieldOf(en, 'status') !== 410, '不存在的会话编号 → 拒绝（先报 not_found，非退场 410）')
     },
 
     // ================= drift：毕业链结构不变（后续里程碑升版本也不得动毕业锚定面） =================

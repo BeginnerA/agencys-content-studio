@@ -2,13 +2,12 @@
 import { type M42Ctx } from './lib'
 
 export async function runReviewApi(ctx: M42Ctx): Promise<void> {
-  const { check, makeReadySession, mkProject } = ctx
+  const { check, makeReadySession, makeEasyRun, mkProject } = ctx
       const { db } = await import('../../../src/db')
       const { creationMessages, creationSessions, pipelineRuns, pipelineSteps } = await import('../../../src/db/schema')
       const { and, eq } = await import('drizzle-orm')
       const { app } = await import('../../../src/app')
       const { creationDetail } = await import('../../../src/services/creation-chat/store')
-      const { confirmCreation } = await import('../../../src/services/creation-chat/execution')
       const { ensureProjectDirs, relPathOf, absPathOf, registerAsset } = await import('../../../src/services/storage')
       const { writeFileSync } = await import('node:fs')
       const engine = await import('../../../src/pipeline/engine')
@@ -18,8 +17,8 @@ export async function runReviewApi(ctx: M42Ctx): Promise<void> {
       // 真模板 run 的媒体步骤无法离线执行 → 按引擎落库口径直插「等待审阅」步骤行，再走真 engine 决策
       const waitingRun = async (mode: 'dynamic' | 'slideshow', stepKey: string, title: string) => {
         const ready = await makeReadySession(mode)
-        const s = (await db.select().from(creationSessions).where(eq(creationSessions.id, ready.sessionId)))[0]!
-        const { runId } = await confirmCreation(ready.sessionId, { planRevision: s.planRevision, planHash: s.planHash, idempotencyKey: `m42api${stepKey}${Date.now()}`, acceptUnpriced: false, reviewGate: true })
+        // 确认链写侧已退场：按历史落库口径直建审阅变体 run（模板快照固化 gate）
+        const { runId } = await makeEasyRun(ready, { templateKey: 'easy-video-review' })
         ensureProjectDirs(ready.projectId)
         const seq = ['voice', 'captions', 'images', 'frames', 'motion', 'compose']
         await db.insert(pipelineSteps).values(seq.map((key, i) => ({

@@ -22,14 +22,20 @@ import type { Template } from '../pipeline/types'
 import { parsePrefillDraft, PrefillError, resolveRunPrefill } from '../services/run-prefill'
 import { recommendTemplates, refreshTemplateVectors } from '../services/template-recommend'
 import { isCreationTemplate } from '../services/creation-chat/recipe'
+import { isRetiredEasyTemplate } from '../services/creation-chat/retired-easy-templates'
 import { isBuiltinTemplate, templateOrigin, type TemplateOrigin } from '../pipeline/builtin-assets'
 import { HttpError, h } from './helpers'
 import { jsonError } from '../services/http-error'
 
 export const templatesRoutes = new Hono()
 
+/** 退场轻松创作模板：列表不再暴露，按 key 反查/编辑/新建统一 410 中文提示。 */
+function assertNotRetiredEasy(key: string): void {
+  if (isRetiredEasyTemplate(key)) throw new HttpError(410, 'easy_retired', '轻松创作模板已下线，仅可查看历史产物')
+}
+
 // GET /templates —— 模板清单（扫描 workspace/templates；promptsDirty=引用体检提示）
-// 全量返回（含 easy-*，供编辑器查改与按 key 反查名字）；每项依 isCreationTemplate 真源打 conversationOnly 标记，
+// 列表不暴露已退场的轻松创作模板（easy-*）；每项依 isCreationTemplate 真源打 conversationOnly 标记，
 // 由各「选择器」消费方自行过滤（启动/批量/建项目/画布/排程），展示方忽略该标记即可。
 // ?origin=builtin|custom|conversation 按来源过滤；缺省与未知值一律视为全量（与项目列表 status 的白名单归一语义一致），
 // total 恒为过滤前条数，供列表头显示「当前档 / 全部」。
@@ -40,7 +46,7 @@ templatesRoutes.get('/templates', (c) => {
   const originFilter: TemplateOrigin | 'all' = (ORIGIN_FILTERS as readonly string[]).includes(rawOrigin ?? '')
     ? (rawOrigin as TemplateOrigin)
     : 'all'
-  const all = listTemplates().map((t) => ({
+  const all = listTemplates().filter((t) => !isRetiredEasyTemplate(t.key)).map((t) => ({
     ...t,
     conversationOnly: isCreationTemplate(t.key),
     builtin: isBuiltinTemplate(t.key),
@@ -63,6 +69,7 @@ templatesRoutes.get('/templates/recommend', h(async (c) => {
 // GET /templates/:key —— 完整模板 + 原文 YAML（编辑器消费）
 templatesRoutes.get('/templates/:key', h((c) => {
   const key = c.req.param('key') ?? ''
+  assertNotRetiredEasy(key)
   try {
     const template = loadTemplate(key)
     const file = templateFileOf(key)
@@ -113,6 +120,7 @@ templatesRoutes.post('/templates', h(async (c) => {
   if (typeof key !== 'string' || !/^[\w-]+$/.test(key)) {
     throw new HttpError(400, 'bad_key', 'key 需匹配 [A-Za-z0-9_-]+')
   }
+  assertNotRetiredEasy(key)
   if (typeof yaml !== 'string' || !yaml.trim()) throw new HttpError(400, 'bad_yaml', 'yaml 需为非空字符串')
   if (templateFileOf(key)) {
     throw new HttpError(409, 'template_exists', `模板「${key}」已存在，请改用其他 key`)
@@ -128,6 +136,7 @@ templatesRoutes.post('/templates', h(async (c) => {
 // PUT /templates/:key —— 覆盖更新（key 不可改；校验通过才 rename 覆盖）
 templatesRoutes.put('/templates/:key', h(async (c) => {
   const key = c.req.param('key') ?? ''
+  assertNotRetiredEasy(key)
   if (!templateFileOf(key)) throw new HttpError(404, 'template_not_found', `模板「${key}」不存在`)
   if (isBuiltinTemplate(key)) throw new HttpError(409, 'template_builtin', `模板「${key}」是系统内置模板，不可修改；如需定制请用「另存为副本」创建自定义模板`)
   const body = await c.req.json().catch(() => {
@@ -146,6 +155,7 @@ templatesRoutes.put('/templates/:key', h(async (c) => {
 // DELETE /templates/:key —— 删除文件 + invalidate；被项目引用 → 409 列出项目名
 templatesRoutes.delete('/templates/:key', h(async (c) => {
   const key = c.req.param('key') ?? ''
+  assertNotRetiredEasy(key)
   if (!templateFileOf(key)) throw new HttpError(404, 'template_not_found', `模板「${key}」不存在`)
   if (isBuiltinTemplate(key)) throw new HttpError(409, 'template_builtin', `模板「${key}」是系统内置模板，不可删除`)
   const refs = await db
@@ -177,6 +187,7 @@ function applyEditsOr400(tpl: Template, edits: unknown): TemplateEditsResult {
 // body { edits } → { yaml, validation, editsApplied }；模板缺失 404；edits 非法 400 bad_edits
 templatesRoutes.post('/templates/:key/edit-draft', h(async (c) => {
   const key = c.req.param('key') ?? ''
+  assertNotRetiredEasy(key)
   if (!templateFileOf(key)) throw new HttpError(404, 'template_not_found', `模板「${key}」不存在`)
   const body = await c.req.json().catch(() => {
     throw new HttpError(400, 'bad_json', '请求体非合法 JSON')
@@ -190,6 +201,7 @@ templatesRoutes.post('/templates/:key/edit-draft', h(async (c) => {
 // 原文件零触碰）→ { templateKey, validation, editsApplied }；校验失败 400 template_invalid
 templatesRoutes.post('/templates/:key/edit-save', h(async (c) => {
   const key = c.req.param('key') ?? ''
+  assertNotRetiredEasy(key)
   if (!templateFileOf(key)) throw new HttpError(404, 'template_not_found', `模板「${key}」不存在`)
   const body = await c.req.json().catch(() => {
     throw new HttpError(400, 'bad_json', '请求体非合法 JSON')

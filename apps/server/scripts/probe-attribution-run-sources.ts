@@ -7,7 +7,7 @@
  * fetch 全部拒绝、engine.startRun 打桩，绝不触发任何模型或媒体请求。
  *
  * 行为契约：
- * - 确认开工产出的三份来源文本里，只有已批准脚本归本 run 所有（按 runId 取批准稿的毕业链依赖它）；
+ * - 历史 easy run 的三份来源文本里，只有已批准脚本归本 run 所有（按 runId 取批准稿的毕业链依赖它）；写侧确认/续跑/重试入口已统一 410 easy_retired；
  * - 已批准台词/分镜与方案引用的库内共享素材保持 runId 为空；
  * - 按 runId 取数的版本清理破坏集只命中脚本，共享参考素材不在其中；若把参考素材一并盖戳，
  *   版本清理会按 (runId, stepId, shotId) 分组并软删同组旧参考图（实测反例）；
@@ -62,7 +62,6 @@ await runSections({
       const { hashJson } = await import('../src/hash')
       const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
       const { preflightPlan } = await import('../src/services/creation-chat/preflight')
-      const { confirmCreation } = await import('../src/services/creation-chat/execution')
       const { cleanupVersions } = await import('../src/services/version-cleanup')
       const { registerAsset, relPathOf, absPathOf, ensureProjectDirs, sha256Hex } = await import('../src/services/storage')
 
@@ -234,12 +233,17 @@ await runSections({
       const pf = await preflightPlan(pid, plan)
       check(pf.ready && !!pf.execution, `夹具：含两枚同镜共享参考图与一枚参考音频的方案预检通过（${pf.issues.map((i) => i.code).join(',') || '无问题'}）`)
 
+      // 轻松创作写侧（确认开工）已随批次②退场：按历史 easy run 形状直插夹具（不开放产品确认入口、不启动引擎），
+      // 继续验证「已批准脚本归本 run 所有、台词/分镜与共享素材无归属」及按 runId 清理的破坏边界。
+      const { loadTemplate } = await import('../src/pipeline/loader')
+      const { recipeSchema } = await import('../src/services/creation-chat/recipe')
+      const { writeTextAsset } = await import('../src/services/storage')
       const [session] = await db
         .insert(creationSessions)
         .values({
           projectId: pid,
           requestKey: `attr${now}`,
-          status: 'ready',
+          status: 'started',
           plan: JSON.stringify(plan),
           planRevision: 1,
           planHash: hashJson({ plan, execution: pf.execution }),
@@ -249,13 +253,43 @@ await runSections({
           updatedAt: now,
         })
         .returning()
-      const confirmed = await confirmCreation(session!.id, {
-        planRevision: 1,
-        planHash: hashJson({ plan, execution: pf.execution }),
-        idempotencyKey: `attrconfirm${now}`,
-        acceptUnpriced: true,
-      })
-      const runId = confirmed.runId
+      const template = loadTemplate('easy-video')
+      const sources = []
+      for (const [i, content] of [plan.script, JSON.stringify(plan.lines), JSON.stringify(plan.shots)].entries()) {
+        const asset = await writeTextAsset(pid, {
+          content,
+          name: ['批准脚本.md', '批准台词.json', '批准分镜.json'][i]!,
+          purpose: ['script', 'lines', 'storyboard'][i]!,
+        })
+        sources.push({ id: asset.id, hash: hashJson(content) })
+      }
+      const recipe = recipeSchema.parse({ ...pf.execution!, sessionId: session!.id, sources, templateHash: hashJson(template) })
+      const [run] = await db
+        .insert(pipelineRuns)
+        .values({
+          projectId: pid,
+          templateKey: 'easy-video',
+          chainKind: 'easy',
+          templateSnapshot: JSON.stringify(template),
+          status: 'failed',
+          input: JSON.stringify({
+            recipe: JSON.stringify(recipe),
+            script: [sources[0]!.id],
+            lines: [sources[1]!.id],
+            shots: [sources[2]!.id],
+            motion: plan.mode === 'dynamic',
+            i2v: recipe.videoMode === 'i2v',
+          }),
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning()
+      const runId = run!.id
+      await db.update(assets).set({ runId }).where(eq(assets.id, sources[0]!.id))
+      await db
+        .update(creationSessions)
+        .set({ approvedPlan: JSON.stringify(recipe), runId })
+        .where(eq(creationSessions.id, session!.id))
 
       const purposeRows = await db
         .select()
@@ -264,26 +298,26 @@ await runSections({
       const scriptAsset = purposeRows.find((a) => a.purpose === 'script')
       const linesAsset = purposeRows.find((a) => a.purpose === 'lines')
       const boardAsset = purposeRows.find((a) => a.purpose === 'storyboard')
-      check(!!scriptAsset && !!linesAsset && !!boardAsset, '确认开工产出脚本/台词/分镜三份来源文本资产')
-      check(scriptAsset!.runId === runId, '确认来源归属：已批准脚本归本 run 所有（runId 指向新 run）')
-      check(linesAsset!.runId === null && boardAsset!.runId === null, '确认来源归属：已批准台词/分镜保持无 runId（不被按 runId 的清理与聚合误收）')
+      check(!!scriptAsset && !!linesAsset && !!boardAsset, '历史 easy run 夹具产出脚本/台词/分镜三份来源文本资产')
+      check(scriptAsset!.runId === runId, '历史来源归属：已批准脚本归本 run 所有（runId 指向本 run）')
+      check(linesAsset!.runId === null && boardAsset!.runId === null, '历史来源归属：已批准台词/分镜保持无 runId（不被按 runId 的清理与聚合误收）')
 
-      const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId))
-      const input = JSON.parse(run!.input) as {
+      const [runRow] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId))
+      const input = JSON.parse(runRow!.input) as {
         script?: number[]
         lines?: number[]
         shots?: number[]
         recipe?: string
       }
-      const recipe = JSON.parse(input.recipe ?? '{}') as {
+      const runRec = JSON.parse(input.recipe ?? '{}') as {
         sources?: Array<{ id: number; hash: string }>
       }
-      const sourceIds = recipe.sources?.map((s) => s.id) ?? []
+      const sourceIds = runRec.sources?.map((s) => s.id) ?? []
       check(JSON.stringify(input.script) === JSON.stringify([scriptAsset!.id]) && JSON.stringify(input.lines) === JSON.stringify([linesAsset!.id]) && JSON.stringify(input.shots) === JSON.stringify([boardAsset!.id]) && JSON.stringify(sourceIds) === JSON.stringify([scriptAsset!.id, linesAsset!.id, boardAsset!.id]), 'run 输入与批准配方仍引用三份来源（归属收窄不改执行素材绑定）')
 
       for (const [id, before] of sharedBefore) {
         const [row] = await db.select().from(assets).where(eq(assets.id, id))
-        check(row!.runId === null && row!.deletedAt === null && row!.relPath === before.relPath && !!row!.relPath && existsSync(absPathOf(row!.relPath!)), `共享参考素材 #${id}：确认后保持无归属、未软删、工作文件原样`)
+        check(row!.runId === null && row!.deletedAt === null && row!.relPath === before.relPath && !!row!.relPath && existsSync(absPathOf(row!.relPath!)), `共享参考素材 #${id}：历史夹具保持无归属、未软删、工作文件原样`)
       }
 
       const breakSetOf = async (): Promise<number[]> => {
@@ -294,7 +328,7 @@ await runSections({
         return rows.map((r) => r.id).sort((a, b) => a - b)
       }
       const breakBefore = await breakSetOf()
-      check(JSON.stringify(breakBefore) === JSON.stringify([scriptAsset!.id]), '破坏集（按 runId 取全部资产）确认后只有脚本一格，共享参考素材不在其中')
+      check(JSON.stringify(breakBefore) === JSON.stringify([scriptAsset!.id]), '破坏集（按 runId 取全部资产）只有脚本一格，共享参考素材不在其中')
       const cleaned = await cleanupVersions({ projectId: pid, runId })
       const breakAfter = await breakSetOf()
       check(cleaned.groups === 0 && cleaned.cleaned === 0 && JSON.stringify(breakAfter) === JSON.stringify(breakBefore), '与版本清理联动：按本 run 清理不产生分组、不软删任何共享参考素材，破坏集前后一致')
@@ -306,6 +340,9 @@ await runSections({
       // ========== 归属策略漂移的 HTTP 面真实状态码 + 三种续跑形状终态 ==========
       const { app } = await import('../src/app')
       const { RUN_OWNED_SOURCE_PURPOSES } = await import('../src/services/creation-chat/execution')
+      check(RUN_OWNED_SOURCE_PURPOSES.size === 1 && RUN_OWNED_SOURCE_PURPOSES.has('script'), '静态契约：本 run 归属范围只列已批准脚本')
+      // 原「归属策略漂移经 HTTP 确认返回 409 source_ownership_invalid」案例驱动已下线的 easy 确认写链；
+      // 批次②后历史 easy 会话确认入口统一 410 easy_retired，保留 410 与零副作用断言。
       const [driftSession] = await db
         .insert(creationSessions)
         .values({
@@ -322,35 +359,23 @@ await runSections({
         })
         .returning()
       const runsBeforeDrift = await db.select({ id: pipelineRuns.id }).from(pipelineRuns)
-      const mutablePurposes = RUN_OWNED_SOURCE_PURPOSES as Set<string>
-      let driftStatus = 0
-      let driftCode = ''
-      let driftMessage = ''
-      mutablePurposes.add('lines')
-      try {
-        const driftRes = await app.request(`/api/v1/creation-sessions/${driftSession!.id}/confirm`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            planRevision: 1,
-            planHash: hashJson({ plan, execution: pf.execution }),
-            idempotencyKey: `driftconfirm${now}`,
-            acceptUnpriced: true,
-          }),
-        })
-        driftStatus = driftRes.status
-        const driftBody = (await driftRes.json()) as {
-          error?: { code?: string; message?: string }
-        }
-        driftCode = String(driftBody.error?.code ?? '')
-        driftMessage = String(driftBody.error?.message ?? '')
-      } finally {
-        mutablePurposes.delete('lines')
+      const driftRes = await app.request(`/api/v1/creation-sessions/${driftSession!.id}/confirm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          planRevision: 1,
+          planHash: hashJson({ plan, execution: pf.execution }),
+          idempotencyKey: `driftconfirm${now}`,
+          acceptUnpriced: true,
+        }),
+      })
+      const driftBody = (await driftRes.json()) as {
+        error?: { code?: string; message?: string }
       }
-      const [driftAfter] = await db.select().from(creationSessions).where(eq(creationSessions.id, driftSession!.id))
+      const driftAfter = (await db.select().from(creationSessions).where(eq(creationSessions.id, driftSession!.id)))[0]
       const runsAfterDrift = await db.select({ id: pipelineRuns.id }).from(pipelineRuns)
-      check(driftStatus === 409 && driftCode === 'source_ownership_invalid' && driftMessage.includes('来源归属') && driftMessage.includes('未生效'), `归属策略漂移（脚本归属集合多计一项）经 HTTP 确认被明确 4xx 拒绝且文案可读（实得 ${driftStatus}/${driftCode}/${driftMessage}）`)
-      check(driftAfter!.status === 'ready' && driftAfter!.runId === null && runsAfterDrift.length === runsBeforeDrift.length, '归属策略漂移拒绝后事务回滚：会话仍为 ready、未绑定 run、未新增运行记录')
+      check(driftRes.status === 410 && driftBody.error?.code === 'easy_retired' && String(driftBody.error?.message ?? '').includes('批准链已下线'), `历史 easy 会话经 HTTP 确认统一 410 easy_retired（原归属漂移 409 案例随写侧退场；实得 ${driftRes.status}/${String(driftBody.error?.code)}）`)
+      check(driftAfter!.status === 'ready' && driftAfter!.runId === null && runsAfterDrift.length === runsBeforeDrift.length, '退场拒绝零副作用：会话仍为 ready、未绑定 run、未新增运行记录')
 
       const pretty = async (): Promise<{
         status: string
@@ -370,22 +395,18 @@ await runSections({
         }
       }
 
-      // 形状一：断点续跑（专业端 resume 入口，轻松创作链委派同一真源），脚本行已带本 run 的 runId 不得撞归属 CAS。
+      // 原三种续跑形状（专业端 resume / 会话 retry 就地继续 / 取消后重开确认）驱动已下线的 easy 写链；
+      // 批次②后统一 410 easy_retired，保留写入口下线与脚本归属不变的断言。
       await db.update(pipelineRuns).set({ status: 'failed', error: 'probe failed' }).where(eq(pipelineRuns.id, runId))
       const resumeRes = await app.request(`/api/v1/runs/${runId}/resume`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accept_unpriced: true }),
+        body: JSON.stringify({}),
       })
-      const resumeBody = (await resumeRes.json()) as {
-        run?: { id: number }
-        mode?: string
-        error?: { code?: string }
-      }
+      const resumeBody = (await resumeRes.json()) as { error?: { code?: string } }
       const afterResume = await pretty()
-      check(resumeRes.status === 202 && resumeBody.mode === 'same_run' && resumeBody.run?.id === runId && afterResume.status === 'started' && afterResume.runStatus === 'queued' && afterResume.scriptRunId === runId, `断点续跑终态：同 run 恢复为 queued、会话保持 started 绑定原 run、脚本归属原 run 未被 CAS 锁死（实得 ${resumeRes.status}/${afterResume.status}/${afterResume.runStatus}）`)
+      check(resumeRes.status === 410 && resumeBody.error?.code === 'easy_retired' && afterResume.runStatus === 'failed' && afterResume.scriptRunId === runId, `历史 easy run 断点续跑入口已下线：410 easy_retired、运行与脚本归属原样（实得 ${resumeRes.status}/${String(resumeBody.error?.code)}）`)
 
-      // 形状二：就地继续（会话 retry 入口，取消后的原 run 在会话内恢复）。
       const cancelRes = await app.request(`/api/v1/creation-sessions/${session!.id}/cancel`, { method: 'POST' })
       const [afterCancel] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId))
       const retryRes = await app.request(`/api/v1/creation-sessions/${session!.id}/retry`, {
@@ -400,15 +421,10 @@ await runSections({
           verifiedFailedTaskIds: [],
         }),
       })
-      const retryBody = (await retryRes.json()) as {
-        runId?: number
-        mode?: string
-        error?: { code?: string }
-      }
+      const retryBody = (await retryRes.json()) as { error?: { code?: string } }
       const afterRetry = await pretty()
-      check(cancelRes.status === 200 && afterCancel!.status === 'cancelled' && retryRes.status === 202 && retryBody.mode === 'same_run' && retryBody.runId === runId && afterRetry.status === 'started' && afterRetry.runStatus === 'queued' && afterRetry.scriptRunId === runId, `就地继续终态：取消后原 run 在会话内恢复为 queued、会话与脚本归属仍指原 run（实得 ${cancelRes.status}/${retryRes.status}/${afterRetry.runStatus}）`)
+      check(cancelRes.status === 200 && afterCancel!.status === 'cancelled' && retryRes.status === 410 && retryBody.error?.code === 'easy_retired' && afterRetry.runStatus === 'cancelled' && afterRetry.scriptRunId === runId, `历史 easy 会话 retry 入口已下线：410 easy_retired、运行与脚本归属原样（实得 ${retryRes.status}/${String(retryBody.error?.code)}）`)
 
-      // 形状三：取消后重开同会话（再次确认命中既有 run 早退，不新建 run、不重撞归属 CAS）。
       const cancelRes2 = await app.request(`/api/v1/creation-sessions/${session!.id}/cancel`, { method: 'POST' })
       const beforeReopen = await pretty()
       const reopenRes = await app.request(`/api/v1/creation-sessions/${session!.id}/confirm`, {
@@ -421,12 +437,9 @@ await runSections({
           acceptUnpriced: true,
         }),
       })
-      const reopenBody = (await reopenRes.json()) as {
-        runId?: number
-        error?: { code?: string }
-      }
+      const reopenBody = (await reopenRes.json()) as { error?: { code?: string } }
       const afterReopen = await pretty()
-      check(cancelRes2.status === 200 && beforeReopen.runStatus === 'cancelled' && reopenRes.status === 202 && reopenBody.runId === runId && afterReopen.status === 'started' && afterReopen.runStatus === 'cancelled' && afterReopen.scriptRunId === runId && afterReopen.runs === beforeReopen.runs, `取消后重开同会话终态：返回既有 run 早退、不新建 run、脚本归属不变且不报归属冲突（实得 ${reopenRes.status}/${reopenBody.runId}）`)
+      check(cancelRes2.status === 200 && beforeReopen.runStatus === 'cancelled' && reopenRes.status === 410 && reopenBody.error?.code === 'easy_retired' && afterReopen.runStatus === 'cancelled' && afterReopen.scriptRunId === runId && afterReopen.runs === beforeReopen.runs, `取消后重开同会话确认入口已下线：410 easy_retired、不新建 run、脚本归属不变（实得 ${reopenRes.status}/${String(reopenBody.error?.code)}）`)
 
       // 实测反例：若把方案引用的共享参考素材一并盖 runId（错误地扩大盖戳），同镜两张共享参考图会被版本清理分组并软删旧图。
       await db

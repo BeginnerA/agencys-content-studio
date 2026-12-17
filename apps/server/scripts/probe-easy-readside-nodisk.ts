@@ -346,7 +346,7 @@ async function main(): Promise<void> {
     const templateItems = Array.isArray(templates.body['items']) ? (templates.body['items'] as Array<Record<string, unknown>>) : []
     check(templates.status === 200 && templateItems.every((item) => !RETIRED_KEYS.includes(item['key'] as (typeof RETIRED_KEYS)[number])), '无退场模板文件时模板清单正常返回且不含退场三键')
     const missingTemplate = await getJson('/templates/easy-video')
-    check(missingTemplate.status === 404 && errorCode(missingTemplate.body) === 'template_not_found', '无退场模板文件时按 key 读取退场模板返回 404 业务错而非 5xx')
+    check(missingTemplate.status === 410 && errorCode(missingTemplate.body) === 'easy_retired', '退场模板按 key 读取统一返回 410 easy_retired 业务错而非 5xx')
     const missingPrefill = await getJson(`/templates/easy-video/prefill?project_id=${runCompleted.projectId}`)
     check(missingPrefill.status === 404, '无退场模板文件时模板预填读面返回 404 业务错而非 5xx')
 

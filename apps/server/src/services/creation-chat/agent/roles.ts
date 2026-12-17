@@ -36,7 +36,7 @@ export const ROLE_CARDS: readonly RoleCard[] = [
     name: '策划',
     blurb: '全能兜底：需求含糊、跨环节、未命中专精领域时由策划发言；唯一可产出 synth 临时模板的角色。',
     personaFile: 'roles/planner.md',
-    modes: ['easy', 'template', 'chain', 'synth'],
+    modes: ['template', 'chain', 'synth'],
     templateKeys: '*',
   },
   {
@@ -44,7 +44,7 @@ export const ROLE_CARDS: readonly RoleCard[] = [
     name: '编剧',
     blurb: '文字与叙事：小说改编、连载立项、一致性回查、选题与脚本类诉求。',
     personaFile: 'roles/screenwriter.md',
-    modes: ['easy', 'template', 'chain'],
+    modes: ['template', 'chain'],
     templateKeys: ['novel-adapt', 'novel-audit', 'series-setup', 'topic-radar', 'video-plan', 'article-clip', 'note-clip'],
   },
   {
@@ -52,7 +52,7 @@ export const ROLE_CARDS: readonly RoleCard[] = [
     name: '分镜师',
     blurb: '画面与视觉：反推（图/视频→提示词/分镜）、混剪、快速视频、单集制作等视觉生产链。',
     personaFile: 'roles/storyboard.md',
-    modes: ['easy', 'template', 'chain'],
+    modes: ['template', 'chain'],
     templateKeys: ['image-reverse', 'video-reverse', 'photo-montage', 'quick-video', 'talking-clip', 'mengbao-episode', 'note-clip'],
   },
   {
