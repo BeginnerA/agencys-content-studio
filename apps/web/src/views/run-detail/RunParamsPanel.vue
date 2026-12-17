@@ -1,138 +1,93 @@
 <script setup lang="ts">
 /**
- * 集级参数热调面板（C7）：
+ * 集级参数热调面板：
  * - 生效值：run.input._params（run 覆盖 > 项目设置 > 模板默认；仅未执行步骤读取新值）
  * - 编辑：白名单字段（image/video/audio/llm）+ 合规检查开关 → PATCH /runs/:id/params → 刷新 run
+ *   中文标签、「改了会怎样」与控件选型在 lib/run-params-ui 单点声明；字段集与服务端白名单的
+ *   逐键对齐由探针判定，界面不得给出会被 400 的字段
+ * - 清除覆盖：把原本已填的字段清空 → 该键提交 null，服务端删键，回落到项目设置 / AI 配置默认实例
+ * - 候选取数：通道与型号来自 /api-providers 的在用实例，画质档、时长域与声线来自模板 prefill；
+ *   取不到即退回手填（不阻断热调，最终由服务端同一判据裁决），不把「读不到」说成「没有」
  * - 合规检查三态：跟随品牌设置（清除覆盖）/ 启用 / 关闭（本 run 跳过词库扫描与拦截）
- * - 留痕：run.input._params_log 倒序（时间 + group.key: from → to）
+ * - 留痕：run.input._params_log 倒序（时间 + 组.字段: from → to，字段名上屏用中文标签）
  * - queued/running/waiting_input 可编辑；failed 可调后重跑；completed/cancelled 只读
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { runApi } from '../../lib/api'
+import { configApi, runApi, templateApi } from '../../lib/api'
 import { autoHealDecisionLabel, readAutoHealLog } from '../../lib/auto-heal'
 import { fmtTime } from '../../lib/format'
-import type { ParamChange, Run } from '../../lib/types'
+import {
+  PARAM_GROUPS_UI,
+  fieldLabelOf,
+  fieldsOf as fieldsOfUi,
+  hasAdvancedFields,
+  paramFieldLabel,
+  visibleGroupsOf,
+  type ParamFieldUi,
+  type ParamGroupUi,
+} from '../../lib/run-params-ui'
+import type {
+  ApiProvider,
+  ParamChange,
+  Run,
+  VideoOverride,
+  VoiceOverride,
+} from '../../lib/types'
 import Icon from '../../components/common/Icon.vue'
+import RunParamField from './RunParamField.vue'
+import { useParamFieldCtx } from './use-param-field-ctx'
 
 const props = defineProps<{ run: Run; actionKeys?: string[] }>()
 const emit = defineEmits<{ changed: [] }>()
 
-interface FieldDef {
-  key: string
-  ph: string
-  numeric?: boolean
-  /** 只有含该 action 的 run 才露出此字段（其余 run 改了不生效，属死字段） */
-  needAction?: string
-}
 interface ParamLogEntry {
   at: number
   changes: ParamChange[]
   source: string
 }
 
-/** 白名单字段（与服务端 services/run-params RULES 对齐） */
-const GROUPS: Array<{ key: string; label: string; fields: FieldDef[] }> = [
-  {
-    key: 'image',
-    label: '图像',
-    fields: [
-      { key: 'provider', ph: '如 dashscope' },
-      { key: 'model', ph: '覆盖模板默认模型' },
-      { key: 'size', ph: '宽x高（如 832x1248）' },
-    ],
-  },
-  {
-    key: 'video',
-    label: '视频',
-    fields: [
-      { key: 'provider', ph: '如 dashscope' },
-      { key: 'model', ph: '覆盖模板默认模型' },
-      { key: 'resolution', ph: '画质档（数字+p，发给供应商）' },
-      {
-        key: 'output_size',
-        ph: '合成落盘尺寸 宽x高（如 1080x1920）',
-        needAction: 'ffmpeg_merge',
-      },
-      { key: 'duration', ph: '1–30 秒', numeric: true },
-    ],
-  },
-  {
-    key: 'audio',
-    label: '音频',
-    fields: [
-      { key: 'provider', ph: '如 minimax' },
-      { key: 'voice', ph: '音色 id' },
-    ],
-  },
-  {
-    key: 'llm',
-    label: 'LLM',
-    fields: [
-      { key: 'temperature', ph: '0–2', numeric: true },
-      { key: 'max_tokens', ph: '256–65536', numeric: true },
-    ],
-  },
-]
-
 const canEdit = computed(() =>
   ['queued', 'running', 'waiting_input', 'failed'].includes(props.run.status),
 )
 
-/** 合规检查开关只对含 compliance_check 步骤的 run 有意义 */
-const showCompliance = computed(() =>
-  (props.actionKeys ?? []).includes('compliance_check'),
-)
+/** 通道候选取自 AI 配置的在用实例；型号候选再按已选通道收窄。取数失败时控件退回手填而不是谎报「没有」 */
+const providers = ref<ApiProvider[]>([])
+const videoCaps = ref<VideoOverride | null>(null)
+const voiceInfo = ref<VoiceOverride | null>(null)
+const refsLoading = ref(false)
+const refsFailed = ref(false)
 
-/** 当前 run 的合规检查覆盖（null = 未覆盖，跟随品牌设置） */
-const complianceOverride = computed<boolean | null>(() => {
-  const v = curParams.value.compliance?.['enabled']
-  return typeof v === 'boolean' ? v : null
-})
-
-const COMPLIANCE_OPTIONS = [
-  { v: '', t: '跟随品牌设置' },
-  { v: 'true', t: '启用（词库扫描与拦截）' },
-  { v: 'false', t: '关闭（跳过扫描与拦截）' },
-] as const
-const complianceSel = ref<'' | 'true' | 'false'>('')
-
-/**
- * 参数组可见性：只暴露「本 run 步骤实际会读取」的组。
- * 服务端仅这些 action 读 ctx.settings.<group>，热调对其余步骤无意义（改了不生效），隐藏以免死字段误导：
- * ai_image→image；ai_video/ffmpeg_merge→video；tts→audio；ai_text/subtitle→llm。
- * 步骤未加载或该模板无上述动作时保守全显示，避免误隐藏。
- */
-const ALL_GROUPS = ['image', 'video', 'audio', 'llm'] as const
-type GroupKey = (typeof ALL_GROUPS)[number]
-const ACTION_GROUP: Record<string, GroupKey> = {
-  ai_image: 'image',
-  ai_video: 'video',
-  ffmpeg_merge: 'video',
-  tts: 'audio',
-  ai_text: 'llm',
-  subtitle: 'llm',
+async function loadRefs(): Promise<void> {
+  if (!canEdit.value) return
+  refsLoading.value = true
+  refsFailed.value = false
+  const [pv, pf] = await Promise.all([
+    configApi.providers().catch(() => null),
+    templateApi
+      .prefill(props.run.projectId, props.run.templateKey)
+      .catch(() => null),
+  ])
+  providers.value = pv?.items ?? []
+  videoCaps.value = pf?.overrides?.video ?? null
+  voiceInfo.value = pf?.overrides?.voice ?? null
+  refsFailed.value = !pv && !pf
+  refsLoading.value = false
 }
-const visibleGroupKeys = computed<GroupKey[]>(() => {
-  const keys = props.actionKeys ?? []
-  if (!keys.length) return [...ALL_GROUPS]
-  const used = new Set<GroupKey>()
-  for (const k of keys) {
-    const g = ACTION_GROUP[k]
-    if (g) used.add(g)
-  }
-  return used.size ? ALL_GROUPS.filter((g) => used.has(g)) : [...ALL_GROUPS]
-})
-const shownGroups = computed(() =>
-  GROUPS.filter((g) => (visibleGroupKeys.value as string[]).includes(g.key)),
-)
 
-/** 组内字段过滤：与组可见性同一口径——步骤未加载时不过滤，避免拿不到 actionKeys 就少显示字段 */
-const actionKeySet = computed(() => new Set(props.actionKeys ?? []))
-function fieldsOf(g: { fields: FieldDef[] }): FieldDef[] {
-  if (!actionKeySet.value.size) return g.fields
-  return g.fields.filter(
-    (f) => !f.needAction || actionKeySet.value.has(f.needAction),
-  )
+const actionKeys = computed(() => props.actionKeys ?? [])
+const shownGroups = computed<ParamGroupUi[]>(() => {
+  const visible = visibleGroupsOf(actionKeys.value) as string[]
+  return PARAM_GROUPS_UI.filter((g) => visible.includes(g.key))
+})
+/** 提交面覆盖主面与「高级」区：折叠只是收纳，收起的字段若已填仍要参与对账 */
+function groupFields(g: ParamGroupUi): ParamFieldUi[] {
+  return [
+    ...fieldsOfUi(g, actionKeys.value, 'basic'),
+    ...fieldsOfUi(g, actionKeys.value, 'advanced'),
+  ]
+}
+function advFields(g: ParamGroupUi): ParamFieldUi[] {
+  return fieldsOfUi(g, actionKeys.value, 'advanced')
 }
 
 const curParams = computed<Record<string, Record<string, unknown>>>(() => {
@@ -160,14 +115,73 @@ function curEntries(g: string): Array<{ k: string; v: unknown }> {
   return grp ? Object.entries(grp).map(([k, v]) => ({ k, v })) : []
 }
 
-/** 编辑表单（字符串承载；空 = 不提交该字段；数字字段提交前转 Number） */
+/** 编辑表单（字符串承载；把原本有值的字段清空 = 提交 null 取消该覆盖；数字字段提交前转 Number） */
 const form = reactive<Record<string, string>>({})
+/** 打开面板时的覆盖快照：只有「原本有值、现在被清空」的字段才发 null，未碰过的空字段不发 */
+const baseline = reactive<Record<string, string>>({})
+
+/** 合规检查开关只对含 compliance_check 步骤的 run 有意义 */
+const showCompliance = computed(() =>
+  actionKeys.value.includes('compliance_check'),
+)
+/** 当前 run 的合规检查覆盖（null = 未覆盖，跟随品牌设置） */
+const complianceOverride = computed<boolean | null>(() => {
+  const v = curParams.value.compliance?.['enabled']
+  return typeof v === 'boolean' ? v : null
+})
+const COMPLIANCE_OPTIONS = [
+  { v: '', t: '跟随品牌设置' },
+  { v: 'true', t: '启用（词库扫描与拦截）' },
+  { v: 'false', t: '关闭（跳过扫描与拦截）' },
+] as const
+const complianceSel = ref<'' | 'true' | 'false'>('')
+
+/**
+ * 生效值只列「真覆盖了的」组：四组各写一行「未覆盖」是把同样的话重复四遍，
+ * 读者要的是「这一集改了哪些」，一个都没改就说没有。
+ */
+const curRows = computed<
+  Array<{ key: string; label: string; items: Array<{ k: string; t: string }> }>
+>(() => {
+  const rows: Array<{
+    key: string
+    label: string
+    items: Array<{ k: string; t: string }>
+  }> = []
+  for (const g of shownGroups.value) {
+    const entries = curEntries(g.key)
+    if (!entries.length) continue
+    rows.push({
+      key: g.key,
+      label: g.label,
+      items: entries.map((e) => ({
+        k: e.k,
+        t: `${fieldLabelOf(g.key, e.k)}: ${fmtVal(e.v)}`,
+      })),
+    })
+  }
+  if (showCompliance.value && complianceOverride.value !== null) {
+    rows.push({
+      key: 'compliance',
+      label: '合规',
+      items: [
+        {
+          k: 'enabled',
+          t: `词库扫描与拦截: ${complianceOverride.value ? '启用' : '关闭'}`,
+        },
+      ],
+    })
+  }
+  return rows
+})
 
 function fillForm(): void {
-  for (const g of GROUPS) {
+  for (const g of PARAM_GROUPS_UI) {
     for (const f of g.fields) {
       const v = curParams.value[g.key]?.[f.key]
-      form[fk(g.key, f.key)] = v === undefined || v === null ? '' : String(v)
+      const s = v === undefined || v === null ? '' : String(v)
+      form[fk(g.key, f.key)] = s
+      baseline[fk(g.key, f.key)] = s
     }
   }
   complianceSel.value =
@@ -175,25 +189,48 @@ function fillForm(): void {
       ? ''
       : (String(complianceOverride.value) as '' | 'true' | 'false')
 }
-onMounted(fillForm)
-// run 切换时重填（运行中 socket 刷新不覆盖正在编辑的内容）
-watch(() => props.run.id, fillForm)
+onMounted(() => {
+  fillForm()
+  void loadRefs()
+})
+// run 切换时重填并重取候选（运行中 socket 刷新不覆盖正在编辑的内容）
+watch(
+  () => props.run.id,
+  () => {
+    fillForm()
+    void loadRefs()
+  },
+)
 
 const saving = ref(false)
 const hint = ref('')
 const errMsg = ref('')
 let hintTimer: number | undefined
 
+/** 控件上下文（能给哪些候选、留空跟随谁、此刻为什么改不了）装配在 use-param-field-ctx，面板只交出候选与表单值 */
+const ctxOf = useParamFieldCtx({
+  providers,
+  videoCaps,
+  voiceInfo,
+  refsLoading,
+  refsFailed,
+  draftOf: (g, f) => form[fk(g, f)] ?? '',
+})
+
 function buildParams(): Record<string, Record<string, unknown>> | null {
   const out: Record<string, Record<string, unknown>> = {}
   for (const g of shownGroups.value) {
-    for (const f of fieldsOf(g)) {
+    for (const f of groupFields(g)) {
       const raw = (form[fk(g.key, f.key)] ?? '').trim()
-      if (!raw) continue
+      if (!raw) {
+        // 原本有覆盖、现在被清空 → 提交 null 取消该键（服务端删键并留痕 from → null）
+        if (baseline[fk(g.key, f.key)]) (out[g.key] ??= {})[f.key] = null
+        continue
+      }
       if (f.numeric) {
         const n = Number(raw)
         if (!Number.isFinite(n)) {
-          errMsg.value = `${g.label}.${f.key} 需为数字`
+          errMsg.value = `${g.label}·${f.label} 需为数字`
           return null
         }
         ;(out[g.key] ??= {})[f.key] = n
@@ -227,6 +264,13 @@ async function save(): Promise<void> {
   saving.value = true
   try {
     const res = await runApi.updateParams(props.run.id, params)
+    // 以服务端回执为准同步快照：已清除的键不再重复发 null，改过的值成为新基线
+    for (const ch of res.applied) {
+      const id = fk(ch.group, ch.key)
+      const v = ch.to === null ? '' : String(ch.to)
+      form[id] = v
+      baseline[id] = v
+    }
     const n = res.applied.length
     hint.value =
       n === 0
@@ -246,9 +290,17 @@ async function save(): Promise<void> {
   }
 }
 
+/** 留痕值上屏：null 是「已清除覆盖」而不是字符串空值；合规开关按后果说启用/关闭 */
 function fmtVal(v: unknown): string {
-  if (v === undefined || v === null) return '—'
+  if (v === null) return '已清除'
+  if (v === undefined) return '—'
+  if (typeof v === 'boolean') return v ? '启用' : '关闭'
   return String(v)
+}
+/** 留痕行的字段名：白名单内给中文标签，历史脏键原样带出不改写审计数据 */
+function changeLabel(c: ParamChange): string {
+  if (c.group === 'compliance') return '合规检查.开关'
+  return paramFieldLabel(c.group, c.key)
 }
 
 onBeforeUnmount(() => {
@@ -260,62 +312,69 @@ onBeforeUnmount(() => {
   <div class="panel pp-card">
     <div class="pp-head">
       <h3><Icon name="sliders" :size="13" /> 参数热调</h3>
-      <span class="pp-sub"
-        >run 覆盖 &gt; 项目设置 &gt; 模板默认；仅未执行步骤读取新值</span
-      >
+      <span class="pp-sub">本集覆盖 &gt; 项目设置 &gt; 模板默认</span>
     </div>
 
-    <!-- 生效值 -->
+    <!-- 生效值（只列改过的；一个都没改就一行说清） -->
     <div class="pp-cur">
-      <div v-for="g in shownGroups" :key="g.key" class="pp-row">
-        <span class="pp-gt">{{ g.label }}</span>
-        <template v-if="curEntries(g.key).length">
-          <span v-for="e in curEntries(g.key)" :key="e.k" class="pp-kv mono"
-            >{{ e.k }}: {{ e.v }}</span
-          >
-        </template>
-        <span v-else class="pp-none">未覆盖</span>
+      <div v-for="r in curRows" :key="r.key" class="pp-row">
+        <span class="pp-gt">{{ r.label }}</span>
+        <span v-for="e in r.items" :key="e.k" class="pp-kv">{{ e.t }}</span>
       </div>
-      <div v-if="showCompliance" class="pp-row">
-        <span class="pp-gt">合规</span>
-        <span v-if="complianceOverride === null" class="pp-none"
-          >跟随品牌设置</span
-        >
-        <span v-else class="pp-kv mono"
-          >compliance.enabled: {{ complianceOverride ? '启用' : '关闭' }}</span
-        >
-      </div>
+      <span v-if="!curRows.length" class="pp-none"
+        >本集未覆盖任何参数（跟随项目设置与默认通道）</span
+      >
     </div>
 
     <!-- 编辑（终态只读） -->
     <template v-if="canEdit">
       <div v-for="g in shownGroups" :key="g.key" class="pp-grp">
-        <div class="pp-gl">{{ g.label }}</div>
+        <div class="pp-gl">
+          {{ g.label }}
+          <span class="pp-blurp">{{ g.blurb }}</span>
+        </div>
         <div class="pp-fields">
-          <label v-for="f in fieldsOf(g)" :key="f.key" class="pp-field">
-            <span class="pp-fl mono">{{ f.key }}</span>
-            <input
-              v-model="form[fk(g.key, f.key)]"
-              type="text"
-              :placeholder="f.ph"
-              :aria-label="`${g.label} ${f.key}`"
+          <RunParamField
+            v-for="f in fieldsOfUi(g, actionKeys, 'basic')"
+            :key="f.key"
+            :field="f"
+            :ctx="ctxOf(g, f)"
+            :model-value="form[fk(g.key, f.key)] ?? ''"
+            @update:model-value="form[fk(g.key, f.key)] = String($event)"
+          />
+        </div>
+        <details v-if="hasAdvancedFields(g, actionKeys)" class="pp-adv">
+          <summary>高级 · 换服务商 / 型号</summary>
+          <div class="pp-fields">
+            <RunParamField
+              v-for="f in advFields(g)"
+              :key="f.key"
+              :field="f"
+              :ctx="ctxOf(g, f)"
+              :model-value="form[fk(g.key, f.key)] ?? ''"
+              @update:model-value="form[fk(g.key, f.key)] = String($event)"
             />
-          </label>
+          </div>
+        </details>
+      </div>
+
+      <div v-if="showCompliance" class="pp-grp">
+        <div class="pp-gl">
+          合规检查
+          <span class="pp-blurp">成片文案是否过词库扫描与拦截</span>
+        </div>
+        <div class="pp-fields">
+          <div class="pf">
+            <select v-model="complianceSel" aria-label="合规检查开关">
+              <option v-for="o in COMPLIANCE_OPTIONS" :key="o.v" :value="o.v">
+                {{ o.t }}
+              </option>
+            </select>
+            <p class="pf-n">关闭后本集跳过词库扫描与拦截，后续步骤照常执行</p>
+          </div>
         </div>
       </div>
-      <div v-if="showCompliance" class="pp-grp">
-        <div class="pp-gl">合规检查</div>
-        <label class="pp-field pp-field-wide">
-          <span class="pp-fl"
-            >关闭后本 run 跳过词库扫描与拦截，后续步骤照常执行</span
-          >
-          <select v-model="complianceSel">
-            <option v-for="o in COMPLIANCE_OPTIONS" :key="o.v" :value="o.v">
-              {{ o.t }}
-            </option>
-          </select>
-        </label>
-      </div>
+
       <div class="pp-actions">
         <button
           class="btn primary"
@@ -335,7 +394,12 @@ onBeforeUnmount(() => {
 
     <!-- 失败自愈留痕（项目开关开启且发生过判定时出现） -->
     <div v-if="autoHealLog.length" class="pp-log">
-      <div class="pp-gl">失败自愈留痕</div>
+      <div class="pp-gl">
+        失败自愈留痕
+        <span class="pp-blurp"
+          >步骤报错后平台的处置判定（改参/重试/跳过/停止）</span
+        >
+      </div>
       <div v-for="(it, i) in autoHealLog" :key="i" class="pp-logrow">
         <span class="pp-lt mono">{{ fmtTime(it.at) }}</span>
         <span class="pp-lc">
@@ -347,12 +411,15 @@ onBeforeUnmount(() => {
 
     <!-- 留痕时间线 -->
     <div v-if="paramLog.length" class="pp-log">
-      <div class="pp-gl">热调留痕</div>
+      <div class="pp-gl">
+        热调留痕
+        <span class="pp-blurp">每次提交实际改动的项与前后值</span>
+      </div>
       <div v-for="(it, i) in paramLog" :key="i" class="pp-logrow">
         <span class="pp-lt mono">{{ fmtTime(it.at) }}</span>
         <span class="pp-lc">
-          <span v-for="(c, j) in it.changes" :key="j" class="pp-chg mono"
-            >{{ c.group }}.{{ c.key }}: {{ fmtVal(c.from) }} →
+          <span v-for="(c, j) in it.changes" :key="j" class="pp-chg"
+            >{{ changeLabel(c) }}: {{ fmtVal(c.from) }} →
             {{ fmtVal(c.to) }}</span
           >
         </span>
@@ -431,29 +498,57 @@ onBeforeUnmount(() => {
   color: var(--text-3);
 }
 
-.pp-fields {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 7px 10px;
+.pp-blurp {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--text-3);
+  opacity: 0.85;
 }
 
-.pp-field {
+.pp-fields {
+  display: grid;
+  /* 单列：侧栏宽约 380px，两列会把每行说明挤成参差的碎块，字段高也参差不齐 */
+  grid-template-columns: 1fr;
+  gap: 11px;
+}
+
+.pp-adv {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px 10px;
+  background: var(--panel-2);
+}
+
+.pp-adv summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--text-3);
+  list-style: none;
+}
+
+.pp-adv summary::-webkit-details-marker {
+  display: none;
+}
+
+.pp-adv summary::before {
+  content: '▸ ';
+}
+
+.pp-adv[open] summary::before {
+  content: '▾ ';
+}
+
+.pp-adv .pp-fields {
+  margin-top: 8px;
+}
+
+.pf {
   display: flex;
   flex-direction: column;
   gap: 3px;
 }
 
-.pp-fl {
-  font-size: 10.5px;
-  color: var(--text-3);
-}
-
-.pp-field-wide {
-  grid-column: 1 / -1;
-}
-
-.pp-field input,
-.pp-field select {
+.pf select {
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -461,18 +556,22 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: var(--text);
   font-family: inherit;
-  min-width: 0;
-}
-
-.pp-field select {
   appearance: none;
   cursor: pointer;
+  min-width: 0;
+  width: 100%;
 }
 
-.pp-field input:focus,
-.pp-field select:focus {
+.pf select:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+.pf-n {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-3);
 }
 
 .pp-actions {

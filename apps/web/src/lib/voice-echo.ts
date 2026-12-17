@@ -30,6 +30,27 @@ export function effectiveVoiceDisplay(
   return v?.voice || '未设定'
 }
 
+/** 声线来源的中文标签（上屏用；未登记的来源按「未设置」说） */
+export const VOICE_SOURCE_LABEL: Record<string, string> = {
+  run: '本集覆盖',
+  template: '模板默认',
+  settings: '项目设置',
+  instance: '全局实例',
+  unset: '未设置',
+}
+
+/**
+ * 生效声线的来源标签：本集已填即「本集覆盖」——服务端预填只反映已保存状态，
+ * 不随输入变化，因此来源由前端按实际提交口径判。
+ */
+export function voiceSourceLabel(
+  v: VoiceOverride | null,
+  runVoice: string,
+): string {
+  if (runVoice.trim()) return VOICE_SOURCE_LABEL.run!
+  return VOICE_SOURCE_LABEL[v?.source ?? 'unset'] ?? VOICE_SOURCE_LABEL.unset!
+}
+
 /** 性别自动选用话术：存在性别推导声线且本集未显式填写时，闸将按此注入放行；不适用返回空串 */
 export function genderEchoSuffix(
   v: VoiceOverride | null,
