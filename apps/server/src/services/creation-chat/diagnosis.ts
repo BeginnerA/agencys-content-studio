@@ -111,7 +111,7 @@ export function diagnoseRun(input: DiagnosisInput, now = Date.now()): RunDiagnos
   const runningThreshold = envMinutes('CSTUDIO_STALL_RUNNING_MINUTES', 120 * MIN)
   const days = (ms: number) => (ms >= 2 * 24 * HOUR ? `${Math.floor(ms / (24 * HOUR))} 天` : `${Math.max(1, Math.round(ms / HOUR))} 小时`)
   const resumeSuggestion = (): DiagnosisSuggestion => easy
-    ? { id: 'resume', label: '按原方案恢复制作', detail: '复用已成功产物，在原运行内继续', action: 'focus_recovery' }
+    ? { id: 'resume', label: '查看历史产物', detail: '轻松创作链路正在退场：只能查看历史产物，后续制作请使用自主循环', action: 'open_run' }
     : { id: 'open_run', label: '查看制作详情', detail: '在运行详情中处理失败步骤或重新发起', action: 'open_run' }
   const openRun = (detail?: string): DiagnosisSuggestion =>
     ({ id: 'open_run', label: '查看制作详情', ...(detail ? { detail } : {}), action: 'open_run' })

@@ -1,16 +1,14 @@
 /**
- * 自愈环探针的长分节：easy 会话链端到端、资产 token 文法、链分段、批次成员、连续性闸。
+ * 自愈环探针的长分节：历史 easy 会话链只读退场、资产 token 文法、链分段、批次成员、连续性闸。
  * 基建与共享状态见 autoheal-harness.ts。
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { REPO_ROOT, quotedSource } from './probe-lib'
-import { autoHealLog, autoheal, autohealEventsFor, autohealSignatures, check, del, getJson, imp, makeEasyPlan, mkProject, patchJson, postForm, postJson, putJson, sleep, SRC, startRun, state, terminal, waitRun } from './autoheal-harness'
+import { autoHealLog, autoheal, autohealEventsFor, autohealSignatures, check, getJson, imp, makeEasyPlan, mkProject, patchJson, postForm, postJson, sleep, SRC, startRun, state, terminal, waitRun } from './autoheal-harness'
 
-/** easy 会话链端到端（真实会话/批准方案/恢复入口）：
- *  失败 run 由真实确认链产出，自愈缺省走 retryCreation 的全守卫，成功后才留重投痕并原地续跑；
- *  已批准实例被删、执行快照缺失等真实拒绝面都必须落成停止痕，而不能被夹具记账掩盖；
- *  预标投递后进程中断的 run 由启动对账收敛为停止痕，不留「谎称已重投」也不永久静默。 */
+/** 历史 easy 会话链失败：链路正在退场，自愈只落 skip/easy_retired 留痕，
+ *  不自动重投、不转接会话、不抛错；重复结算与旧重投留痕均不触发续跑。 */
 export async function probeEasyBranch(): Promise<void> {
   if (!autoheal?.handleAutoHealSettled) {
     check(false, 'easy 分支：services/run-autoheal 未实现')
@@ -23,7 +21,7 @@ export async function probeEasyBranch(): Promise<void> {
   const engineMod = await imp('pipeline/engine.ts')
   const origStart = engineMod.engine.startRun.bind(engineMod.engine)
   let started = 0
-  // 只截断媒体执行，不截断确认与恢复两条业务链本身。
+  // 只截断媒体执行，不截断确认与自愈入口本身。
   engineMod.engine.startRun = ((runId: number): 'started' => {
     started += 1
     void runId
@@ -92,135 +90,151 @@ export async function probeEasyBranch(): Promise<void> {
   }
 
   try {
-    // 正例：供应商明确未受理 → 真实 retryCreation 通过全守卫 → 预标 dispatch 改写为 retry → 原地续跑。
-    const a = await openRealRun('ok')
+    const a = await openRealRun('retired')
     if (!a) return
     await enableHeal(a.projectId)
     await markRunFailed(a.runId)
+    const startedBefore = started
+    const callsBefore = state.execCalls
     await autoheal.handleAutoHealSettled(a.runId)
+    await sleep(150)
     const sessionA = await getJson(`/api/v1/creation-sessions/${a.sessionId}`)
     const runA = await getJson(`/api/v1/runs/${a.runId}`)
     const entriesA = await autoHealLog(a.runId)
     const lastA = entriesA[entriesA.length - 1]
     const historyRaw = sessionA.json?.session?.runHistory
     const historyA = Array.isArray(historyRaw) ? historyRaw : typeof historyRaw === 'string' ? (JSON.parse(historyRaw) as unknown[]) : []
-    check(lastA?.decision === 'retry' && lastA?.attempt === 1, `真实会话链转接成功后留重投痕（决策 ${lastA?.decision ?? '无'}）`)
-    check(runA.json?.run?.status === 'queued' || runA.json?.run?.status === 'running', `转接后 run 原地续跑（实际 ${runA.json?.run?.status}）`)
-    check(started === 2, `确认启动与自愈续跑各调用一次引擎（实际 ${started} 次）`)
-    check(historyA.length === 1, `会话恢复台账登记一次（实际 ${historyA.length} 条）`)
+    const detailA = String(lastA?.detail ?? '')
+    check(lastA?.decision === 'skip' && lastA?.reason === 'easy_retired', `历史 easy 运行命中自愈只留 skip/easy_retired（实际 ${lastA?.decision ?? '无'}/${lastA?.reason ?? '无'}）`)
+    check(/退场/.test(detailA) && /历史产物/.test(detailA) && /自主循环/.test(detailA), `easy_retired 留痕说清链路退场与只读出路（${detailA.slice(0, 80)}）`)
+    check(runA.json?.run?.status === 'failed', `历史 easy 运行保持失败态，不原地续跑（实际 ${runA.json?.run?.status}）`)
+    check(started === startedBefore && state.execCalls === callsBefore, `历史 easy 运行零引擎启动与零额外执行（启动 ${started - startedBefore} 次，执行 ${state.execCalls - callsBefore} 次）`)
     check(
-      (sessionA.json?.messages ?? []).some((m: any) => m?.payload?.kind === 'retry'),
-      '会话对话流留下可见的恢复消息',
+      entriesA.every((e) => e.decision !== 'retry' && e.decision !== 'dispatch'),
+      '历史 easy 运行零重投留痕',
     )
+    check(historyA.length === 0, `历史 easy 运行不写会话恢复台账（实际 ${historyA.length} 条）`)
+    check(!(sessionA.json?.messages ?? []).some((m: any) => m?.payload?.kind === 'retry'), '会话对话流不新增恢复消息')
     const eventsA = autohealEventsFor(a.runId)
-    check(autohealSignatures(eventsA) === 'dispatch/provider_rejected,retry/provider_rejected', `真实会话链转接按 dispatch→retry 各广播一枚（实际 ${autohealSignatures(eventsA)}）`)
+    check(autohealSignatures(eventsA) === 'skip/easy_retired', `历史 easy 运行只广播一枚 skip/easy_retired（实际 ${autohealSignatures(eventsA)}）`)
     check(
       eventsA.every((e) => e.runId === a.runId && e.projectId === a.projectId),
-      '真实会话链事件均带 runId 与项目 projectId',
+      '历史 easy 运行事件带 runId 与项目 projectId',
     )
+    await autoheal.handleAutoHealSettled(a.runId)
+    await sleep(100)
+    const entriesAgain = await autoHealLog(a.runId)
+    const eventsAgain = autohealEventsFor(a.runId)
+    check(entriesAgain.length === entriesA.length && eventsAgain.length === eventsA.length, `重复结算历史 easy 运行不追加留痕或广播（${entriesA.length} → ${entriesAgain.length} 条）`)
 
-    // 反例：真实批准后删除语音实例 → retryCreation 的 configuration_changed 护栏必须拦住续跑。
-    const b = await openRealRun('drift')
+    // 旧账本里带历史 retry 留痕的 easy run：同样只补 easy_retired 跳过痕，不再按耗尽或重投处理。
+    const b = await openRealRun('legacy')
     if (!b) return
     await enableHeal(b.projectId)
-    const runBefore = await getJson(`/api/v1/runs/${b.runId}`)
-    const recipeText = runBefore.json?.run?.input?.recipe
-    const recipe = typeof recipeText === 'string' ? JSON.parse(recipeText) : null
-    const audioId = recipe?.endpoints?.audio?.configId
-    check(typeof audioId === 'number', `已批准方案含语音端点快照（实际 ${JSON.stringify(recipe?.endpoints ?? null).slice(0, 120)}）`)
-    if (typeof audioId !== 'number') return
     await markRunFailed(b.runId)
-    const removed = await del(`/api/v1/api-configs/${audioId}`)
-    check(removed.status < 400, `已批准语音实例可删除（HTTP ${removed.status}）`)
-    const startedBefore = started
-    await autoheal.handleAutoHealSettled(b.runId)
-    const entriesB = await autoHealLog(b.runId)
-    const lastB = entriesB[entriesB.length - 1]
-    check(started === startedBefore, `配置漂移时零续跑（引擎新增启动 ${started - startedBefore} 次）`)
-    check(lastB?.decision === 'stop' && lastB?.reason === 'retry_blocked' && /配置|实例|不可用/.test(String(lastB?.detail ?? '')), `真实护栏拒绝落成停止痕（${lastB?.decision ?? '无'}/${lastB?.reason ?? '无'}：${String(lastB?.detail ?? '').slice(0, 60)}）`)
-    check(
-      entriesB.every((e) => e.decision !== 'retry'),
-      '护栏拒绝不记重投成功痕',
-    )
-    const eventsB = autohealEventsFor(b.runId)
-    check(autohealSignatures(eventsB) === 'dispatch/provider_rejected,stop/retry_blocked' && eventsB.every((e) => e.runId === b.runId && e.projectId === b.projectId), `护栏拒绝按 dispatch→stop/retry_blocked 各广播一枚（实际 ${autohealSignatures(eventsB)}）`)
-    check(eventsB.filter((e) => e.decision === 'stop' && e.reason === 'retry_blocked').length === 1, `护栏拒绝的 stop/retry_blocked 只广播一次（实际 ${eventsB.filter((e) => e.decision === 'stop' && e.reason === 'retry_blocked').length} 枚）`)
-    // 复原语音实例（后续分节与本次正例同源依赖）。
-    const audioBack = await postJson('/api/v1/api-configs', {
-      provider_key: 'openai_audio',
-      service_type: 'audio',
-      name: '探针离线语音',
-      base_url: 'http://localhost:0/offline',
-      api_key: 'probe-key',
-      model: 'probe-tts',
-      extra: { voice: 'probe-voice' },
-      pricing: { char: 0.1 },
-      is_default: true,
-    })
-    if (audioBack.status >= 400) throw new Error(`语音实例复原失败：HTTP ${audioBack.status} ${JSON.stringify(audioBack.json)}`)
-
-    // 反例：真实会话链失败后把项目预算压到不可行 → 自愈在真正转接前被预算硬闸拦下，零新增启动。
-    const c = await openRealRun('budget')
-    if (!c) return
-    await enableHeal(c.projectId)
-    const budgetSet = await putJson('/api/v1/settings/budgets', {
-      projects: { [String(c.projectId)]: { total: -1 } },
-    })
-    if (budgetSet.status >= 400) throw new Error(`预算设置失败：HTTP ${budgetSet.status} ${JSON.stringify(budgetSet.json)}`)
-    await markRunFailed(c.runId)
-    const startedC = started
-    await autoheal.handleAutoHealSettled(c.runId)
-    const entriesC = await autoHealLog(c.runId)
-    const lastC = entriesC[entriesC.length - 1]
-    check(started === startedC, '预算超限的失败 run 不被自动续跑')
-    check(lastC?.decision === 'skip' && String(lastC?.reason ?? '').startsWith('budget_') && String(lastC?.detail ?? '').includes('预算'), `会话链重投同样受预算硬闸（${lastC?.decision ?? '无'}/${lastC?.reason ?? '无'}：${String(lastC?.detail ?? '').slice(0, 60)}）`)
-    const eventsC = autohealEventsFor(c.runId)
-    check(eventsC.length === 1 && eventsC[0]!.decision === 'skip' && String(eventsC[0]!.reason).startsWith('budget_') && eventsC[0]!.reason === lastC?.reason && eventsC[0]!.projectId === c.projectId, `会话链预算熔断仅广播一枚 skip 与留痕一致（实际 ${autohealSignatures(eventsC)}）`)
-    check(
-      eventsC.every((e) => e.decision !== 'retry' && e.decision !== 'dispatch'),
-      '会话链预算熔断零重投广播',
-    )
-    await putJson('/api/v1/settings/budgets', {})
-
-    // 跨事务中断：预标 dispatch 后进程停止 → 启动对账收敛为停止痕，之后的 settle 不再重投。
-    const crashAt = Date.now()
-    const runCrash = await getJson(`/api/v1/runs/${a.runId}`)
-    const inputCrash = { ...(runCrash.json?.run?.input ?? {}) } as Record<string, unknown>
-    const entriesCrash = Array.isArray(inputCrash['_autoHeal']) ? [...(inputCrash['_autoHeal'] as unknown[])] : []
-    entriesCrash.push({
-      at: crashAt,
+    const runBeforeLegacy = await getJson(`/api/v1/runs/${b.runId}`)
+    const legacyInput = { ...(runBeforeLegacy.json?.run?.input ?? {}) } as Record<string, unknown>
+    const legacyEntries = Array.isArray(legacyInput['_autoHeal']) ? [...(legacyInput['_autoHeal'] as unknown[])] : []
+    legacyEntries.push({
+      at: Date.now(),
       actor: 'auto_heal',
-      decision: 'dispatch',
+      decision: 'retry',
       reason: 'provider_rejected',
-      detail: '崩溃前已登记投递',
+      detail: '历史自动重投',
       attempt: 1,
-      failedAt: crashAt,
+      failedAt: Date.now(),
       previousError: 'HTTP 500',
     })
     await db
       .update(pipelineRuns)
-      .set({
-        status: 'failed',
-        input: JSON.stringify({ ...inputCrash, _autoHeal: entriesCrash }),
-        completedAt: crashAt,
-        updatedAt: crashAt,
-      })
-      .where(eq(pipelineRuns.id, a.runId))
-    const eventsBeforeReconcile = autohealEventsFor(a.runId)
-    const { reconcileAutoHealDispatches } = await imp('services/run-autoheal.ts')
-    const fixed = await reconcileAutoHealDispatches()
-    const entriesAfterReconcile = await autoHealLog(a.runId)
-    const lastCrash = entriesAfterReconcile[entriesAfterReconcile.length - 1]
-    check(fixed >= 1 && lastCrash?.decision === 'stop' && lastCrash?.reason === 'dispatcher_interrupted', `中断的投递登记被对账为停止痕（fixed=${fixed}，末条 ${lastCrash?.decision}/${lastCrash?.reason}）`)
-    const eventsAfterReconcile = autohealEventsFor(a.runId)
-    const addedByReconcile = eventsAfterReconcile.slice(eventsBeforeReconcile.length)
-    check(addedByReconcile.length === 1 && addedByReconcile[0]!.decision === 'stop' && addedByReconcile[0]!.reason === 'dispatcher_interrupted' && addedByReconcile[0]!.runId === a.runId && addedByReconcile[0]!.projectId === a.projectId, `启动对账对中断投递广播恰好一枚 stop/dispatcher_interrupted（新增 ${autohealSignatures(addedByReconcile)}）`)
-    const callsBefore = state.execCalls
-    const startedCrash = started
-    await autoheal.handleAutoHealSettled(a.runId)
-    await sleep(300)
-    check(state.execCalls === callsBefore && started === startedCrash, '对账后的失败 run 既不重投也不静默')
-    check(autohealEventsFor(a.runId).length === eventsAfterReconcile.length, `对账后再次 settle 不重复广播（新增 ${autohealEventsFor(a.runId).length - eventsAfterReconcile.length} 条）`)
+      .set({ input: JSON.stringify({ ...legacyInput, _autoHeal: legacyEntries }) })
+      .where(eq(pipelineRuns.id, b.runId))
+    const startedLegacy = started
+    const entriesBeforeLegacy = await autoHealLog(b.runId)
+    await autoheal.handleAutoHealSettled(b.runId)
+    await sleep(100)
+    const entriesAfterLegacy = await autoHealLog(b.runId)
+    const addedLegacy = entriesAfterLegacy.slice(entriesBeforeLegacy.length)
+    check(addedLegacy.length === 1 && addedLegacy[0]?.decision === 'skip' && addedLegacy[0]?.reason === 'easy_retired', `带旧重投痕的 easy run 仍只补 skip/easy_retired（新增 ${addedLegacy.map((e) => `${e.decision}/${e.reason}`).join(',') || '无'}）`)
+    check(started === startedLegacy, `带旧重投痕的 easy run 仍零引擎启动（启动 ${started - startedLegacy} 次）`)
+
+    // 已完成态契约：退场拦截只作用于失败态；带历史 retry/dispatch 痕的 completed easy run 仍收口在飞痕，其余不写新痕。
+    const markCompleted = async (runId: number, extraEntries: Record<string, unknown>[]): Promise<void> => {
+      const current = await getJson(`/api/v1/runs/${runId}`)
+      const input = { ...(current.json?.run?.input ?? {}) } as Record<string, unknown>
+      const entries = Array.isArray(input['_autoHeal']) ? [...(input['_autoHeal'] as unknown[])] : []
+      const now = Date.now()
+      await db
+        .update(pipelineRuns)
+        .set({
+          status: 'completed',
+          error: null,
+          completedAt: now,
+          updatedAt: now,
+          input: JSON.stringify({ ...input, _autoHeal: [...entries, ...extraEntries] }),
+        })
+        .where(eq(pipelineRuns.id, runId))
+    }
+
+    const c = await openRealRun('completed-retry')
+    if (!c) return
+    await enableHeal(c.projectId)
+    await markCompleted(c.runId, [
+      {
+        at: Date.now(),
+        actor: 'auto_heal',
+        decision: 'retry',
+        reason: 'provider_rejected',
+        detail: '历史自动重投',
+        attempt: 1,
+        failedAt: Date.now(),
+        previousError: 'HTTP 500',
+      },
+    ])
+    const entriesBeforeC = await autoHealLog(c.runId)
+    const startedC = started
+    const callsC = state.execCalls
+    await autoheal.handleAutoHealSettled(c.runId)
+    await sleep(150)
+    const entriesAfterC = await autoHealLog(c.runId)
+    const addedC = entriesAfterC.slice(entriesBeforeC.length)
+    check(addedC.length === 1 && addedC[0]?.decision === 'result' && addedC[0]?.reason === 'retry_succeeded', `带旧重投痕的已完成 easy run 收口为 result/retry_succeeded（新增 ${addedC.map((e) => `${e.decision}/${e.reason}`).join(',') || '无'}）`)
+    check(started === startedC && state.execCalls === callsC, `带旧重投痕的已完成 easy run 零引擎启动与零额外执行（启动 ${started - startedC} 次，执行 ${state.execCalls - callsC} 次）`)
+    const eventsC = autohealEventsFor(c.runId)
+    check(entriesAfterC.every((e) => !(e.decision === 'skip' && e.reason === 'easy_retired')) && eventsC.every((e) => !(e.decision === 'skip' && e.reason === 'easy_retired')), `带旧重投痕的已完成 easy run 不出现 skip/easy_retired（留痕与广播均无）`)
+
+    const d = await openRealRun('completed-stop')
+    if (!d) return
+    await enableHeal(d.projectId)
+    await markCompleted(d.runId, [
+      {
+        at: Date.now(),
+        actor: 'auto_heal',
+        decision: 'stop',
+        reason: 'retry_exhausted',
+        detail: '历史已停止',
+        attempt: 1,
+        failedAt: Date.now(),
+        previousError: 'HTTP 500',
+      },
+    ])
+    const entriesBeforeD = await autoHealLog(d.runId)
+    await autoheal.handleAutoHealSettled(d.runId)
+    await sleep(150)
+    const entriesAfterD = await autoHealLog(d.runId)
+    const eventsD = autohealEventsFor(d.runId)
+    check(entriesAfterD.length === entriesBeforeD.length && eventsD.length === 0, `末条为 stop 的已完成 easy run 不新增留痕或广播（${entriesBeforeD.length} → ${entriesAfterD.length} 条，广播 ${eventsD.length} 枚）`)
+
+    const e = await openRealRun('completed-empty')
+    if (!e) return
+    await enableHeal(e.projectId)
+    await markCompleted(e.runId, [])
+    const entriesBeforeE = await autoHealLog(e.runId)
+    await autoheal.handleAutoHealSettled(e.runId)
+    await sleep(150)
+    const entriesAfterE = await autoHealLog(e.runId)
+    const eventsE = autohealEventsFor(e.runId)
+    check(entriesAfterE.length === entriesBeforeE.length && eventsE.length === 0, `无留痕的已完成 easy run 不新增留痕或广播（${entriesBeforeE.length} → ${entriesAfterE.length} 条，广播 ${eventsE.length} 枚）`)
   } finally {
     engineMod.engine.startRun = origStart as typeof engineMod.engine.startRun
   }

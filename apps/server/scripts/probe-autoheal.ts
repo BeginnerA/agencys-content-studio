@@ -11,7 +11,7 @@
  *   - 批次成员失败 → 零重投、留 batch_member 跳过痕，批次仍按既有 pump 收敛；
  *   - 启用跨集连续性的 run 失败 → 零重投、留 continuity_requires_approval 跳过痕，
  *     并把模板声明键与归一化/判定两侧实际读取的键名对账；
- *   - easy 会话链失败且判定明确未受理 → 按会话锚点转接恢复，每 run 至多一次，转接被护栏拒绝时只留痕；
+ *   - easy 会话链正在退场：历史失败 run 命中自愈只落 skip/easy_retired 留痕，不自动重投、不转接会话、不抛错；
  *   - 人工闸（waiting_input）永不被自动批准；
  *   - 资产 token 文法对齐：含资产输入的链确认后不再 409，资产 id 原样落到 run.input。
  *

@@ -16,8 +16,11 @@
  *     故该枚不强跑运行时，只静态钉住四处发射点齐全（running/completed/failed/cancelled）、failed 位于异常分支且四字段经单点助手固定。
  *
  * static-autoheal 节（静态兜底）：
- *   - 扫描 run-autoheal.ts 的 emitAutoHealUpdated 调用点，钉住总数恰为 6 枚且受控 reason 字面量集为
- *     {resume_rejected, dispatcher_interrupted, retry_blocked}；新增第 7 枚发射点必须判红；
+ *   - 扫描 run-autoheal.ts 的 emitAutoHealUpdated 调用点，钉住总数恰为 4 枚且受控 reason 字面量集为
+ *     {resume_rejected, dispatcher_interrupted}；新增第 5 枚发射点必须判红；
+ *   - agent-loop-autoheal.ts 的自愈 reason 发射点历来不在 run-autoheal.ts 的 emitAutoHealUpdated 扫描面内：
+ *     它自带 stop 留痕与 emitStudioEvent 广播，故单点扫描该文件，钉住 reason 字面量闭合为 {retry_blocked}
+ *     且留痕侧与广播侧为同一字面量；新增第三种字面量或只改一侧必须判红；
  *   - 续跑拒绝记录里「非 failed 早退」在零付费真实入口下无法确定性触发（该枚仅静态），
  *     连同已重投去重、写入成功才广播的守卫一起静态钉住；可运行时到达的发射与重复 settle 去重见 autoheal-core.ts。
  *
@@ -237,7 +240,7 @@ async function main(): Promise<void> {
       const matches = [...healCode.matchAll(/\bemitAutoHealUpdated\s*\(/g)]
       const declarations = matches.filter((m) => /\bfunction\s+$/.test(healCode.slice(Math.max(0, m.index! - 40), m.index!)))
       const calls = matches.filter((m) => !declarations.includes(m))
-      check(calls.length === 6, `自愈发射调用点恰为 6 枚（声明 ${declarations.length} 枚 / 调用 ${calls.length} 枚）`)
+      check(calls.length === 4, `自愈发射调用点恰为 4 枚（声明 ${declarations.length} 枚 / 调用 ${calls.length} 枚）`)
       const literalReasons: string[] = []
       for (const call of calls) {
         const open = call.index!
@@ -259,7 +262,19 @@ async function main(): Promise<void> {
         if (literal) literalReasons.push(literal[2]!)
       }
       const uniqueReasons = [...new Set(literalReasons)].sort().join(',')
-      check(uniqueReasons === 'dispatcher_interrupted,resume_rejected,retry_blocked', `emitAutoHealUpdated 受控 reason 字面量集齐全（实际 ${uniqueReasons || '无'}）`)
+      check(uniqueReasons === 'dispatcher_interrupted,resume_rejected', `emitAutoHealUpdated 受控 reason 字面量集齐全（实际 ${uniqueReasons || '无'}）`)
+
+      // agent-loop-autoheal.ts 的 reason 发射面走 stop 留痕对象与 emitStudioEvent 广播，不在上面的扫描面内。
+      const loopPinBefore = checker.passed + checker.failed
+      const loopSrc = readFileSync(join(REPO_ROOT, 'apps', 'server', 'src', 'services', 'creation-chat', 'agent-loop-autoheal.ts'), 'utf8')
+      const loopCode = lexSource(loopSrc).code.replace(/\r\n/g, '\n')
+      const loopReasons = [...loopCode.matchAll(/\breason\s*:\s*(['"])([^'"]+)\1/g)].map((m) => m[2]!)
+      const loopReasonSet = [...new Set(loopReasons)].sort().join(',')
+      check(loopReasons.length === 2 && loopReasonSet === 'retry_blocked', `agent-loop-autoheal 自愈 reason 字面量闭合为 retry_blocked（实际 ${loopReasonSet || '无'} × ${loopReasons.length}）`)
+      const stopEntry = /decision\s*:\s*'stop'[\s\S]{0,240}?\breason\s*:\s*(['"])([^'"]+)\1/.exec(loopCode)
+      const studioEmit = /emitStudioEvent\s*\(\s*\{[\s\S]*?\btype\s*:\s*'autoheal\.updated'[\s\S]*?\breason\s*:\s*(['"])([^'"]+)\1[\s\S]*?\}\s*\)/.exec(loopCode)
+      check(stopEntry?.[2] !== undefined && studioEmit?.[2] !== undefined && stopEntry[2] === studioEmit[2], `agent-loop-autoheal 留痕与广播侧 reason 字面量一致（留痕 ${stopEntry?.[2] ?? '无'} / 广播 ${studioEmit?.[2] ?? '无'}）`)
+      check(checker.passed + checker.failed - loopPinBefore === 2, 'agent-loop-autoheal 两条静态 reason 判定均实际执行（缺一即红）')
 
       const start = healCode.indexOf('async function recordResumeRejected')
       const end = start >= 0 ? healCode.indexOf('\n}\n', start) : -1

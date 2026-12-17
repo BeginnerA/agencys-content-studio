@@ -312,6 +312,7 @@ async function main(): Promise<void> {
       check(Array.isArray(r1.items) && r1.items.length > 0, '含「短剧成片」→ items 命中（embedding 或 keyword 均可）')
       check(r1.items.some((i) => i.key === 'mengbao-episode'), '命中集合含 mengbao-episode')
       check(r1.items.every((i) => typeof i.score === 'number' && i.score > 0), '每条命中都带正 score')
+      check(r1.ready === false && typeof r1.error === 'string' && r1.error.includes('embedding'), `离线首帧响应即带未就绪原因（实际 ready=${r1.ready} error=${String(r1.error)}）`)
 
       // 明确无关 → empty
       const r2 = await recommendTemplates('zzz-random-nonexistent-text-xyz-9527', 3)

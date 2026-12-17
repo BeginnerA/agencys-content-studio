@@ -149,9 +149,14 @@ function keywordMatch(text: string, top: number): RecommendItem[] {
 export async function recommendTemplates(rawText: string, top = 3): Promise<RecommendResult> {
   const text = rawText.trim()
   if (!text) return { items: [], source: 'empty', ready: recommendReady() }
-  if (vectors.size === 0 && !loading) {
-    // 首次调用可能在启动 lazy refresh 之前；此处按需触发一次（不 await，不阻塞响应）
-    void refreshTemplateVectors()
+  if (vectors.size === 0) {
+    // 按需触发一次预计算；只等待未就绪状态判定，让首次响应也能带出原因，
+    // 但不等待向量建完，保持后续基于 vectors 的 items/ready 判定不变。
+    if (!loading) void refreshTemplateVectors()
+    if (!lastError) {
+      const st = await embeddingStatus()
+      if (!st.ready) lastError = st.error ?? 'embedding 未就绪'
+    }
   }
   if (vectors.size > 0) {
     try {

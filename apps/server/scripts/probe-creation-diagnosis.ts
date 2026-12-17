@@ -146,13 +146,17 @@ async function main(): Promise<void> {
       const cancelDetail = await detailOf(cancelSession)
       check(cancelDetail.progress?.diagnosis?.cause.code === 'cancelled', '取消的 easy 会话 → cancelled')
       check(cancelDetail.progress?.recovery.resumeVia === 'creation_session', 'easy 会话恢复入口 resumeVia=creation_session')
-      check(!!cancelDetail.progress?.diagnosis?.suggestions.some((s) => s.id === 'resume' && s.action === 'focus_recovery'), '取消的 easy 会话建议就地恢复（focus_recovery）')
+      const cancelSuggestions = cancelDetail.progress?.diagnosis?.suggestions ?? []
+      check(!!cancelSuggestions.some((s) => s.id === 'resume' && s.action === 'open_run' && /退场/.test(s.detail ?? '') && /历史产物/.test(s.label + (s.detail ?? '')) && /自主循环/.test(s.detail ?? '')), '取消的 easy 会话只给只读退场提示（不提供 focus_recovery）')
+      check(cancelSuggestions.every((s) => s.action !== 'focus_recovery'), '取消的 easy 会话无 focus_recovery 可点恢复入口')
 
       // 7) easy 失败且无阻塞：建议 resume；route 失败：resumeVia=run_detail 且无「恢复制作」建议
       const easyFail = await mkRun(projectId, { chainKind: 'easy', status: 'failed', steps: [{ stepKey: 'images', status: 'failed' }] })
       const easyFailSession = await mkSession(projectId, { runId: easyFail.runId })
       const easyFailDetail = await detailOf(easyFailSession)
-      check(easyFailDetail.progress?.diagnosis?.cause.code === 'provider_failed' && !!easyFailDetail.progress.diagnosis.suggestions.some((s) => s.id === 'resume'), 'easy 失败无阻塞 → provider_failed 且建议 resume')
+      const easyFailSug = easyFailDetail.progress?.diagnosis?.suggestions ?? []
+      check(easyFailDetail.progress?.diagnosis?.cause.code === 'provider_failed' && !!easyFailSug.some((s) => s.id === 'resume' && s.action === 'open_run' && /退场/.test(s.detail ?? '')), 'easy 失败无阻塞 → provider_failed 且只读退场提示（无 focus_recovery）')
+      check(easyFailSug.every((s) => s.action !== 'focus_recovery'), 'easy 失败诊断无 focus_recovery 可点恢复入口')
       const routeFail = await mkRun(projectId, { chainKind: 'route', status: 'failed', steps: [{ stepKey: 'say', status: 'failed' }] })
       const routeFailSession = await mkSession(projectId, { runId: routeFail.runId })
       const routeFailDetail = await detailOf(routeFailSession)
