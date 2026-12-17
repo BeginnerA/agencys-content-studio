@@ -48,7 +48,7 @@ export async function runLoop(checker: Checker): Promise<void> {
   const fmtDelivered = (fmtSummary.delivery as { asset_ids: number[] } | null)?.asset_ids ?? []
   check(fmtDelivered.length === 1 && fmtDelivered[0] === sourceFmt, '修正后交付的是清单工具返回过的资产编号')
 
-  // 固定规则表不接管自主循环失败：开启项目自愈开关也不写留痕、不派生重跑
+  // 固定规则表接管自主循环终态：命中步数上限只留可见中文跳过原因，不入环、不派生重跑
   const runId = Number(maxRun.id)
   await db
     .update(projects)
@@ -56,12 +56,16 @@ export async function runLoop(checker: Checker): Promise<void> {
     .where(eq(projects.id, pidMax))
   const before = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)))[0]!
   const beforeRuns = await db.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.projectId, pidMax))
+  const outerBefore = outerRequests().length
   await handleAutoHealSettled(runId)
   const after = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)))[0]!
   const afterRuns = await db.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.projectId, pidMax))
   const afterInput = parseText(after.input)
-  check(after.input === before.input && afterInput[AUTO_HEAL_LOG_KEY] === undefined, '固定自愈规则表不接管自主循环 run（无留痕写入）')
-  check(afterRuns.length === beforeRuns.length && after.status === 'failed', '固定自愈规则表不为自主循环派生重跑')
+  const entries = Array.isArray(afterInput[AUTO_HEAL_LOG_KEY]) ? (afterInput[AUTO_HEAL_LOG_KEY] as Array<Record<string, unknown>>) : []
+  const lastEntry = entries[entries.length - 1]
+  check(lastEntry?.decision === 'skip' && lastEntry?.reason === 'max_steps' && String(lastEntry?.detail ?? '').includes('步数上限') && String(lastEntry?.detail ?? '').includes('不自动重试'), `步数上限失败留可见中文跳过原因（${String(lastEntry?.decision ?? '无')}/${String(lastEntry?.reason ?? '无')}）`)
+  check(afterRuns.length === beforeRuns.length && after.status === 'failed' && outerRequests().length === outerBefore, '步数上限失败不入自愈环、不派生重跑且零新增模型调用')
+  check(entries.every((entry) => entry.decision !== 'retry' && entry.decision !== 'dispatch') && before.input !== after.input, '步数上限失败仅追加跳过留痕，不登记重投')
 
   // HTTP 入口参数校验
   const badProject = await postLoop({ projectId: 0, goal: 'x' })

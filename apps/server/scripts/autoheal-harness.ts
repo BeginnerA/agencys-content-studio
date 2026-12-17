@@ -33,6 +33,18 @@ cpSync(join(REPO_ROOT, 'data', 'models'), join(dataDst, 'models'), {
 
 // ---------- 离线 LLM 桩 ----------
 export type StubMode = 'ok' | 'fail-once' | 'fail-always' | 'fail-timeout'
+export interface AgentLoopStubReply {
+  content?: string | null
+  tool_calls?: Array<{ id?: string; name: string; args?: unknown }>
+  status?: number
+  errorMessage?: string
+  throwMessage?: string
+  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number }
+}
+export interface AgentLoopStubCall {
+  index: number
+  messages: Array<{ role?: string; content?: unknown; tool_calls?: unknown; tool_call_id?: string }>
+}
 /** 桩与分节共享的可变状态。ESM 的 let 导出外部不可写，统一收进对象字段供分节读写。 */
 export const state = {
   /** 桩模式：控制执行期调用成功/失败/超时 */
@@ -43,12 +55,22 @@ export const state = {
   onFirstExec: null as (() => Promise<void> | void) | null,
   /** 非规划（执行期）LLM 调用计数：断言"零/一次/两次"重投 */
   execCalls: 0,
+  /** 自主循环（工具通道）外层模型调用计数与请求留档 */
+  agentLoopCalls: 0,
+  agentLoopRequests: [] as AgentLoopStubCall[],
+  /** 自主循环脚本化回复源；未设置时返回 500 避免意外空转 */
+  agentLoopHandler: null as ((call: AgentLoopStubCall) => AgentLoopStubReply | Promise<AgentLoopStubReply>) | null,
+  /** 出网尝试计数：任何非离线前缀请求都先计数再抛错 */
+  externalFetchAttempts: 0,
 }
 
 globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
   const url = typeof input === 'string' ? input : String(input)
-  if (!url.startsWith('http://localhost:0/offline')) throw new Error(`探针禁止外部网络：${url}`)
-  let body: { messages?: Array<{ content?: unknown }> } = {}
+  if (!url.startsWith('http://localhost:0/offline')) {
+    state.externalFetchAttempts += 1
+    throw new Error(`探针禁止外部网络：${url}`)
+  }
+  let body: { messages?: Array<{ content?: unknown }>; tools?: unknown } = {}
   try {
     body = init?.body ? JSON.parse(String(init.body)) : {}
   } catch {
@@ -94,6 +116,44 @@ globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
         status: 200,
         headers: { 'content-type': 'application/json' },
       },
+    )
+  }
+  if (Array.isArray(body.tools)) {
+    state.agentLoopCalls += 1
+    const index = state.agentLoopCalls
+    const call: AgentLoopStubCall = { index, messages: messages as AgentLoopStubCall['messages'] }
+    state.agentLoopRequests.push(call)
+    const handler = state.agentLoopHandler
+    if (!handler) {
+      return new Response(JSON.stringify({ error: { message: '探针未设置自主循环回复', type: 'server_error' } }), { status: 500, headers: { 'content-type': 'application/json' } })
+    }
+    const reply = await handler(call)
+    if (reply.throwMessage) throw new Error(reply.throwMessage)
+    if (reply.status && reply.status >= 400) {
+      return new Response(
+        JSON.stringify({
+          error: { message: reply.errorMessage ?? 'probe injected provider failure', type: 'server_error' },
+        }),
+        { status: reply.status, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    const toolCalls = (reply.tool_calls ?? []).map((tc, i) => ({
+      id: tc.id ?? `probe-call-${index}-${i}`,
+      type: 'function',
+      function: { name: tc.name, arguments: JSON.stringify(tc.args ?? {}) },
+    }))
+    const usage = reply.usage ?? { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 }
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: { content: reply.content ?? null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) },
+            finish_reason: toolCalls.length ? 'tool_calls' : 'stop',
+          },
+        ],
+        usage,
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
     )
   }
   state.execCalls += 1

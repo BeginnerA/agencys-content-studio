@@ -23,13 +23,14 @@ import { runSections } from './probe-lib'
 import { checker, cleanup, ensureFixtureTemplates, ensureLlmConfig, ensureMediaConfigs, log } from './autoheal-harness'
 import { probeBudgetGate, probeDisabled, probeHumanGate, probePublicationsSurface, probeRetryExhausted, probeRetryOnce, probeSubmissionAmbiguous, probeTimeoutNoRetry } from './autoheal-core'
 import { probeAssetToken, probeBatchMember, probeChainSegment, probeContinuity, probeEasyBranch } from './autoheal-branches'
+import { probeAgentLoopDelivery, probeAgentLoopEnter, probeAgentLoopReconcile, probeAgentLoopSkips, probeAgentLoopStatic } from './autoheal-agent-loop'
 
 await runSections({
   log,
   title: 'AUTOHEAL',
   checker,
   cleanup,
-  sections: ['disabled', 'retry-once', 'retry-exhausted', 'submission-ambiguous', 'timeout-no-retry', 'budget-gate', 'human-gate', 'chain-segment', 'batch-member', 'continuity', 'easy-branch', 'publications', 'asset-token'],
+  sections: ['agent-loop-static', 'agent-loop-enter', 'agent-loop-skips', 'agent-loop-delivery', 'agent-loop-reconcile', 'disabled', 'retry-once', 'retry-exhausted', 'submission-ambiguous', 'timeout-no-retry', 'budget-gate', 'human-gate', 'chain-segment', 'batch-member', 'continuity', 'easy-branch', 'publications', 'asset-token'],
   registry: async () => {
     await ensureFixtureTemplates()
     await ensureLlmConfig()
@@ -49,5 +50,10 @@ await runSections({
     'easy-branch': probeEasyBranch,
     publications: probePublicationsSurface,
     'asset-token': probeAssetToken,
+    'agent-loop-static': probeAgentLoopStatic,
+    'agent-loop-enter': probeAgentLoopEnter,
+    'agent-loop-skips': probeAgentLoopSkips,
+    'agent-loop-delivery': probeAgentLoopDelivery,
+    'agent-loop-reconcile': probeAgentLoopReconcile,
   },
 })
