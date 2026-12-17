@@ -42,8 +42,6 @@ inputs:
     kind: text
     required: false
     default: 主播
-  # 底图按「文件名（去扩展名）= 分镜 characters 里的角色名」逐镜绑定；整批只有一个角色且只传一张时直接绑定全部镜头。
-  # 首帧步骤用支持参考图的协议出图，底图会真发给模型锁五官；不传底图时人物长相只由提示词文字约束（每期可能换脸）。
   - key: portrait
     label: 本期底图／定妆照（留空则不锁长相，每期人物可能换脸）
     kind: files
@@ -85,14 +83,9 @@ inputs:
     required: false
     default: false
 defaults:
-  # max_tokens 取长输出档：生产单一步要写满六张表，deepseek 系推理模型的 reasoning_content 实测独占 18-19K token，
-  # 24000 上限会在正文写出前就 finish_reason=length（正文只剩开头的几个字）。计费按实际产出 token，抬高上限本身不加钱。
   llm: { temperature: 0.7, max_tokens: 64000 }
-  # 只钉协议行与画幅，不钉型号：模板级 model 会盖过实例配置，型号统一由「AI 配置」图片通道的默认实例决定。
-  image: { provider: openai_image, size: "1024x1536" }
-  # duration 仅作分镜未带时长时的兜底：接了 voices 输入后逐镜时长按配音实测覆盖
-  video: { provider: volcengine_video, duration: 14, resolution: "720p", aspect_ratio: "9:16" }
-  # 配音不钉端点、不下发音色：音色令牌随实例而异，交给「AI 配置」音频通道默认实例的 extra.voice 决定
+  image: { size: "1024x1536" }
+  video: { duration: 14, resolution: "720p", aspect_ratio: "9:16" }
 steps:
   - key: research
     action: research
@@ -105,10 +98,7 @@ steps:
       character_name: input.character_name
     params:
       prompt_tpl: match-research.md
-      # 联网方言由能力矩阵按 LLM 实例的 providerKey 自动判定；仅人工逃生时可显式覆盖
       search_vendor: auto
-      # 检索专用实例（如只有 deepseek-flash 支持联网工具）：填「AI 配置」里的实例 providerKey；留空用默认实例
-      # llm_provider: deepseek_llm
   - key: brief
     action: ai_text
     title: 生产单（总控表/逐字稿/字幕表/贴片表/发布包/自检）
@@ -151,7 +141,6 @@ steps:
   - key: cast_lines
     action: ai_text
     title: 分段台词（逐句，带段归属）
-    # 合规开关关掉时上一步被跳过，本步仍需执行，故不被「依赖全跳过」传播带走
     after_skipped: continue
     after: [compliance]
     inputs:
@@ -163,7 +152,6 @@ steps:
       output_purpose: lines
       output_format: lines-json
       name_tpl: "台词.json"
-      # 逐字稿规格（越界只写运行日志警告，不中断跑批）：5.1 字/秒 × 88 秒 ≈ 440–500 字；单行 ≤16 字对齐字幕显示行
       min_total_chars: 440
       max_total_chars: 500
       max_line_chars: 16
@@ -183,7 +171,6 @@ steps:
       voices: steps.voice.assets
     params:
       prompt_tpl: lines-timing.md
-      # 竖屏 1080 宽、字号 62 的每行显示预算 = 15 字（宽度预算公式实测值）；作者侧取同值，烧录时不会再把整行折成两行
       max_chars_per_line: 15
     gate:
       mode: required

@@ -89,8 +89,6 @@ inputs:
     label: AI 生乐风格描述（仅 music_gen 生效；留空用默认文案）
     kind: text
     required: false
-  # 【M70 跨集剧情连续性】启用后 write_script 承接已批准剧情承接包（审批冻结 → 统一建 run 认领 → 目标步注入）。
-  # continuity_context 为保留槽位：调用方只填批准包资产 id，普通参考注入会跳过该键。
   - key: with_continuity
     label: 使用已确认跨集剧情
     kind: bool
@@ -102,34 +100,9 @@ inputs:
     required: false
 defaults:
   llm: { temperature: 0.8, max_tokens: 24000 }
-  image: { provider: openai_image, size: "1024x1536" }
-  # ai_video 兜底参数（provider 可在项目 settings 覆盖；火山 Seedance 支持 480p，480p 单价更低；v14 起网关视频行已移除）
-  video: { provider: volcengine_video, duration: 5, resolution: "480p", aspect_ratio: "9:16" }
-  # tts 兜底参数（provider 可在项目 settings 覆盖；声线六级链见 tts action）
-  # voice 不下发：音色令牌随端点而异（SiliconFlow 需「模型:音色」，阿里 CosyVoice 系为 longanhuan*），由实例 extra.voice 决定
-  audio: { provider: openai_audio }
-  # ── 开关 × 步骤依赖矩阵（11 输入开关 → 步骤触发；改任一开关前先查此表，避免静默跳步）──
-  # 【互斥主分支】motion=false → gen_images（静态图合成，when: motion!=true）；
-  #                motion=true  → gen_motion（ai_video 动效出片，when: motion==true）
-  # 【i2v 子分支】i2v=true 仅在 motion=true 时生效：追加 gen_frames 首帧批量出图
-  #                （when: motion==true 且 i2v==true），gen_motion 改以首帧驱动
-  #                （motion_prompt 缺则回退 image_prompt）；出图+视频双重计费。
-  #                ⚠ motion=false 时 i2v 无效（gen_frames/gen_motion 均不触发，仍走静态路径）
-  # 【审阅闸·不改执行】with_storyboard_review=true → make_storyboard 后挂人工审阅闸（步本身恒执行，仅闸开关）
-  # 【参考图模式】with_character_refs / with_set_refs 三态：auto（默认，库内已有则直接复用不重画、仅缺图新对象出图）｜on（全量重画）｜off（不生成，仅建档，同步用空参考图）
-  #           （四出图步 gen_refs/gen_set_refs/gen_images/gen_frames 均挂 required 可跳过审阅闸）
-  # 【可选附加步】with_deep_review=true → script_review（+其审阅闸）；
-  #               with_narrative_doc=true → storyboard_narrative；with_edit_review=true → edit_audit
-  # 【配音字幕链】with_voice=false（默认 true）→ 跳过 cast_lines → 连带 voice/subtitle 无输入 → 默片直出；
-  #               compose_video.fit_voice 无配音实测时长可依，退回 duration_per_shot 估长
-  # 【BGM（v13）】bgm_mode/bgm_prompt 不触发任何步骤，仅经 inputs 映射进 compose_video params（标量调参桥解析）；
-  #               无手绑时 auto 库内选曲（无候选 → log 后按无 BGM 继续 = 零 diff），music_gen 付费失败降级 auto
-  # 【商业结构承接（v15·M60）】setting_docs 接受 .json：立项 run 产出的「商业结构设计.json」可在同项目单集 run 显式选入，
-  #               经 ingest_docs → write_script/make_storyboard 既有 setting 注入链消费（剧本/分镜按逐集钩子与悬念收口落笔）；
-  #               files 输入不做预填自动回填（与 prev_script 同律），未选入时行为与 v14 逐字等价
-  # 【恒执行步（不受上述开关）】ingest_docs / write_script(必审闸；v12 追加 prev_script 输入——上一集剧本资产直注承接，缺省不注、files 不做预填自动回填) /
-  #               char_profile / ref_prompts /
-  #               sync_characters / set_profile / set_ref_prompts / sync_set / make_storyboard / compose_video
+  image: { size: "1024x1536" }
+  video: { duration: 5, resolution: "480p", aspect_ratio: "9:16" }
+  audio: {}
 steps:
   - key: ingest_docs
     action: manual_ingest
@@ -143,13 +116,11 @@ steps:
     inputs:
       setting: steps.ingest_docs.assets
       brief: input.brief
-      # [v12 集间承接] 上一集剧本资产直注（多段工作流 $prev.asset:script 灌入；未提供解析为 undefined 不注入）
       prev_script: input.prev_script
     params:
       prompt_tpl: script-ep.md
       output_purpose: script
       name_tpl: "{episode_number:03d}-剧本.md"
-      # 【M70】唯一连续性目标步：启用 with_continuity 时经已批准承接包注入（template defaults.llm 可下调 temperature/max_tokens）
       continuity_role: episode_script
     gate:
       mode: required
@@ -218,9 +189,7 @@ steps:
       ref_mode: input.with_character_refs
     params:
       output_purpose: reference_character
-      # auto 智能复用：命中角色库已有定妆照则直接复用、不为该角色重画计费（仅 on 全量重画）
       reuse_existing_refs: true
-      # 定妆照为横画幅多视角设定图（半身胸像 + 三视图）；1536x1024 是带参考图时仍会随请求发出的横档
       image_size: "1536x1024"
     batch: { field: shots, max_concurrent: 1, retry: 1 }
     gate:
@@ -269,7 +238,6 @@ steps:
     params:
       output_purpose: reference_scene
       output_purpose_by_category: { prop: reference_prop }
-      # auto 智能复用：命中场景/道具库已有参考图则直接复用、不重画计费（仅 on 全量重画）
       reuse_existing_refs: true
     batch: { field: shots, max_concurrent: 1, retry: 1 }
     gate:
@@ -292,7 +260,6 @@ steps:
       setting: steps.ingest_docs.assets
       characters: steps.char_profile.asset
       sets: steps.set_profile.asset
-      # [M11] 台词表（切句产物）：shots[].lines 归属依据（音字对齐映射源）；with_voice=false 时该步跳过 → 空输入安全
       lines: steps.cast_lines.asset
     params:
       prompt_tpl: storyboard-ep.md
@@ -377,7 +344,6 @@ steps:
     inputs:
       shots: steps.make_storyboard.asset
       first_frame: steps.gen_frames.assets
-      # [以音定画] 逐句配音实测时长 → 动效镜时长按台词音频设定（with_voice=false 时该输入为空 → 回退分镜估长/兜底）
       voices: steps.voice.assets
     params:
       prompt_field: motion_prompt,image_prompt
@@ -387,13 +353,11 @@ steps:
     title: 合成成片
     after: [make_storyboard, gen_images, gen_motion, voice, subtitle]
     inputs:
-      # [M7] 分镜 JSON：静态图 per-shot 时长覆盖；选镜/编辑后重新合成自动生效
       shots: steps.make_storyboard.asset
       images: steps.gen_images.assets
       motion_clips: steps.gen_motion.assets
       voices: steps.voice.assets
       subtitle: steps.subtitle.assets
-      # [M54-B] 智能 BGM（与混剪链同源）：手绑永远优先；auto 库内选曲 / music_gen AI 生乐失败降级；严格链不接
       bgm_mode: input.bgm_mode
       bgm_prompt: input.bgm_prompt
     params:
@@ -402,7 +366,6 @@ steps:
       cover: true
       duration_per_shot: 4
       fit_voice: true
-      # [M11] 合成增强兜底（run 级 _compose 可覆盖；none/0 时与旧行为一致）
       transition: none
       transition_duration: 0.5
       bgm_volume: 0.25

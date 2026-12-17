@@ -67,8 +67,6 @@ steps:
   - key: split_chapters
     action: text_split
     title: 章节切分
-    # 显式混合依赖：make_split_regex 条件跳过（with_ai_split=false）时不触发「依赖全跳过」级联；
-    # ingest 恒 succeeded 保证本步骤照常执行（对齐 mengbao after 惯例）
     after: [ingest, make_split_regex]
     inputs:
       source: input.novel
