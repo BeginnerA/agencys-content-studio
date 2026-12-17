@@ -30,7 +30,7 @@ import type { ApiProvider, VideoOverride, VoiceOverride } from '../../lib/types'
 import type { Ref } from 'vue'
 
 export interface ParamCtxSources {
-  /** AI 配置里的服务商（含逐实例的启用与可执行状态） */
+  /** AI 配置里的服务商（逐实例带启用与默认标记，候选只认在用且启用的实例） */
   providers: Ref<ApiProvider[]>
   /** 模板预填给出的视频能力（档位消费形态、可选档、时长域） */
   videoCaps: Ref<VideoOverride | null>
