@@ -7,6 +7,7 @@
  *   - GET /runs/:id/quality-gates/:stage：查询单阶段门禁 + 问题清单
  *   - POST /quality-gates/issues/:id/exempt：豁免一条阻断级问题
  *   - POST /quality-gates/issues/:id/unexempt：撤销一次豁免
+ *   - 全部拒因响应体：error.message 含中文、error.code 非空
  */
 import assert from 'node:assert/strict'
 import type { Checker } from '../../probe-lib'
@@ -369,6 +370,74 @@ export async function runEndpoints(checker: Checker) {
       method: 'POST',
     })
     assert.equal(res.status, 400, `status must be 400, got ${res.status}`)
+    await cleanupRun()
+  })
+
+  // ─── 拒因文案的可读性 ─────────────────────────────────────────────────────
+  //
+  // 界面（运行详情 → 质量门禁）把响应里的 error.message 原样显示给使用者，code 才是给程序看的键。
+  // 所以每条拒因都必须带汉字，否则改动一句英文文案就能让面板出现没人负责翻译的红字。
+
+  /** 是否含汉字：只判码点区间，文案改版不会让判据落空。 */
+  const hanzi = (text: string): boolean =>
+    [...text].some((ch) => {
+      const cp = ch.codePointAt(0) ?? 0
+      return (cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0x3400 && cp <= 0x4dbf)
+    })
+
+  const postJson = (payload: unknown): RequestInit => ({
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+
+  async function readableRejection(label: string, path: string, init?: RequestInit): Promise<void> {
+    const res = await app.request(path, init)
+    assert.ok(res.status === 400 || res.status === 404, `${label}：期望 400/404 拒因，实得 ${res.status}`)
+    const body = await json(res)
+    const message = String(body?.error?.message ?? '')
+    assert.ok(hanzi(message), `${label}：error.message 要含汉字（面板原样显示它），实得 ${JSON.stringify(message)}`)
+    assert.ok(String(body?.error?.code ?? '').length > 0, `${label}：机读键 error.code 不能为空`)
+  }
+
+  await t('六条拒因给使用者的文案都是中文，机读键留在 code', async () => {
+    await cleanupRun()
+    await readableRejection('请求体不是 JSON', `/runs/${runId}/quality-gates`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: 'not json' })
+    await readableRejection('episodeIdx 非法', `/runs/${runId}/quality-gates`, postJson({ episodeIdx: -1 }))
+    await readableRejection('阶段名非法', `/runs/${runId}/quality-gates/nope?episodeIdx=0`)
+    await readableRejection('该阶段还没跑过检查', `/runs/${runId}/quality-gates/outline?episodeIdx=0`)
+    await readableRejection('问题 id 非法', '/quality-gates/issues/abc/exempt', postJson({ reason: '试一条' }))
+    await readableRejection('豁免没给理由', '/quality-gates/issues/1/exempt', postJson({}))
+    await cleanupRun()
+  })
+
+  await t('服务层抛出的拒因经路由透传后仍是中文（豁免只作用于阻断级的测量行）', async () => {
+    await cleanupRun()
+    const [warn] = await db.insert(qualityIssues).values({
+      runId,
+      episodeIdx: 0,
+      stage: 'outline',
+      checker: 'test.endpoint',
+      dimension: 'test',
+      severity: 'warning',
+      checkType: 'deterministic',
+      evidence: '{}',
+      createdAt: Date.now(),
+    }).returning()
+    await readableRejection('非阻断级不可豁免', `/quality-gates/issues/${warn!.id}/exempt`, postJson({ reason: '试一条' }))
+
+    const [blocking] = await db.insert(qualityIssues).values({
+      runId,
+      episodeIdx: 0,
+      stage: 'outline',
+      checker: 'test.endpoint',
+      dimension: 'test',
+      severity: 'blocking',
+      checkType: 'deterministic',
+      evidence: '{}',
+      createdAt: Date.now(),
+    }).returning()
+    await readableRejection('未豁免过的记录无从撤销', `/quality-gates/issues/${blocking!.id}/unexempt`, { method: 'POST' })
     await cleanupRun()
   })
 }

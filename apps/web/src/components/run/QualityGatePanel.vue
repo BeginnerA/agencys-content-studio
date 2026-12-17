@@ -5,6 +5,8 @@
  * 阶段集合由服务端按本 run 实际产出的产物推导（有正文才查内容，有画面才查画面
  * 覆盖，有配音字幕或审片问题才查声音，合成出成片才查成片），面板只渲染这些阶段，
  * 避免对不存在的产物判出假红。
+ * 「阶段适用」不等于「已有结论」：没跑过检查时该阶段没有门禁行，详情端点按契约回 404，
+ * 所以点开一个没有门禁行的阶段只提示尚未检查，不去发这个注定失败的请求。
  * 点击阶段标签加载该阶段的详细问题列表，支持 blocking 问题的豁免与取消豁免。
  */
 import { computed, onMounted, ref, watch } from 'vue'
@@ -121,7 +123,7 @@ const selectedGate = computed(() =>
   selectedStage.value ? gateForStage(selectedStage.value) : null,
 )
 
-/** 状态图标映射 */
+/** 状态图标映射：兜底档同时覆盖「闸门待检查」与「本阶段还没有门禁行」 */
 function statusIcon(status: string): string {
   switch (status) {
     case 'pass':
@@ -131,7 +133,7 @@ function statusIcon(status: string): string {
     case 'exempt':
       return 'shield'
     default:
-      return 'circle'
+      return 'clock'
   }
 }
 
@@ -178,10 +180,15 @@ async function loadGates(): Promise<void> {
   }
 }
 
-/** 加载指定阶段的问题列表 */
+/**
+ * 加载指定阶段的问题列表。
+ * 没有门禁行的阶段还没跑过检查，详情端点对它回 404，拒因是给接口调用方看的原文；这里早退让面板
+ * 按「尚未检查」说明状态，而不是把一个契约性的 404 摊成使用者无从处理的红字。
+ */
 async function loadStageIssues(stage: string): Promise<void> {
-  loadingIssues.value = true
   stageIssues.value = []
+  if (!gateForStage(stage)) return
+  loadingIssues.value = true
   try {
     const res = await qualityGatesApi.getStage(
       props.runId,
@@ -594,19 +601,31 @@ watch(
       </div>
     </div>
 
-    <!-- 选中阶段但无问题 -->
+    <!-- 选中阶段已有门禁结论、但一条问题都没落下 -->
     <div
       v-if="
         selectedStage &&
         !loadingIssues &&
         stageIssues.length === 0 &&
-        gates.length > 0
+        selectedGate
       "
       class="empty"
       style="padding: 16px 0"
     >
       <Icon name="check" :size="16" />
-      <p style="margin: 6px 0 0; font-size: 12px">该阶段无问题或尚未检查</p>
+      <p style="margin: 6px 0 0; font-size: 12px">该阶段无问题</p>
+    </div>
+
+    <!-- 选中阶段还没有门禁结论：没跑过检查就没有问题清单可列 -->
+    <div
+      v-if="selectedStage && !loadingIssues && !selectedGate"
+      class="empty"
+      style="padding: 16px 0"
+    >
+      <Icon name="clock" :size="16" />
+      <p style="margin: 6px 0 0; font-size: 12px">
+        该阶段尚未检查，点「运行全部检查」后在这里列出问题
+      </p>
     </div>
 
     <!-- 加载问题中 -->

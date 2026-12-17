@@ -30,11 +30,11 @@ export async function exemptIssue(
   const issue = await lookupIssue(issueId)
 
   if (issue.severity !== 'blocking') {
-    throw new Error(`Issue ${issueId} is not blocking (severity=${issue.severity}); only blocking issues can be exempted`)
+    throw new Error(`问题 ${issueId} 不是阻断级（严重度=${issue.severity}），只有阻断级问题需要豁免`)
   }
 
   if (issue.exempted === 1) {
-    throw new Error(`Issue ${issueId} is already exempted`)
+    throw new Error(`问题 ${issueId} 已经豁免过了，无需重复操作`)
   }
 
   await db
@@ -58,7 +58,7 @@ export async function unexemptIssue(issueId: number): Promise<GateStatus> {
   const issue = await lookupIssue(issueId)
 
   if (issue.exempted !== 1) {
-    throw new Error(`Issue ${issueId} is not currently exempted; nothing to revoke`)
+    throw new Error(`问题 ${issueId} 当前没有豁免记录，无可撤销的豁免`)
   }
 
   await db
@@ -161,7 +161,7 @@ async function lookupIssue(issueId: number): Promise<QualityIssue> {
 
   const issue = matches[0]
   if (!issue) {
-    throw new Error(`Quality issue ${issueId} not found as a current-round measurement issue; only gate measurements can be exempted`)
+    throw new Error(`问题 ${issueId} 不是本轮的测量记录（只有本轮门禁产出的测量问题可被豁免）`)
   }
 
   return issue

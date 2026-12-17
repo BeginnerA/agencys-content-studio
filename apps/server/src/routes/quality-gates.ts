@@ -37,12 +37,12 @@ qualityGatesRoutes.post('/runs/:id/quality-gates', h(async (c) => {
   const runId = idParam(c)
 
   const body = await c.req.json().catch(() => {
-    throw new HttpError(400, 'bad_json', 'Request body is not valid JSON')
+    throw new HttpError(400, 'bad_json', '请求体不是合法 JSON')
   })
 
   const episodeIdx = body['episodeIdx']
   if (typeof episodeIdx !== 'number' || !Number.isInteger(episodeIdx) || episodeIdx < 0) {
-    throw new HttpError(400, 'bad_episode_idx', 'episodeIdx must be a non-negative integer')
+    throw new HttpError(400, 'bad_episode_idx', 'episodeIdx 必须是非负整数')
   }
 
   // 只跑本 run 有校验对象的阶段：没有正文就不查内容，没有连续性台账就不查连续性，没有成片
@@ -75,7 +75,7 @@ qualityGatesRoutes.get('/runs/:id/quality-gates', h(async (c) => {
   const rawEpisode = c.req.query('episodeIdx')
   const episodeIdx = rawEpisode !== undefined ? parseInt(rawEpisode, 10) : 0
   if (!Number.isInteger(episodeIdx) || episodeIdx < 0) {
-    throw new HttpError(400, 'bad_episode_idx', 'episodeIdx must be a non-negative integer')
+    throw new HttpError(400, 'bad_episode_idx', 'episodeIdx 必须是非负整数')
   }
 
   const rows = await db
@@ -103,13 +103,13 @@ qualityGatesRoutes.get('/runs/:id/quality-gates/:stage', h(async (c) => {
   const stage = c.req.param('stage') as Stage
 
   if (!VALID_STAGES.has(stage)) {
-    throw new HttpError(400, 'bad_stage', `stage must be one of: ${[...VALID_STAGES].join(', ')}`)
+    throw new HttpError(400, 'bad_stage', `不支持的阶段「${stage}」，可用：${[...VALID_STAGES].join(' / ')}`)
   }
 
   const rawEpisode = c.req.query('episodeIdx')
   const episodeIdx = rawEpisode !== undefined ? parseInt(rawEpisode, 10) : 0
   if (!Number.isInteger(episodeIdx) || episodeIdx < 0) {
-    throw new HttpError(400, 'bad_episode_idx', 'episodeIdx must be a non-negative integer')
+    throw new HttpError(400, 'bad_episode_idx', 'episodeIdx 必须是非负整数')
   }
 
   // 取闸门行
@@ -126,7 +126,7 @@ qualityGatesRoutes.get('/runs/:id/quality-gates/:stage', h(async (c) => {
     .limit(1)
 
   if (gateRows.length === 0) {
-    return jsonError(c, 404, 'not_found', `Gate for stage '${stage}' not found`)
+    return jsonError(c, 404, 'not_found', `阶段「${stage}」尚未出结论：该阶段还没跑过门禁检查`)
   }
 
   // 取关联问题，并把 evidence JSON 解析出来
@@ -155,16 +155,16 @@ qualityGatesRoutes.post('/quality-gates/issues/:id/exempt', h(async (c) => {
   const rawId = c.req.param('id')
   const issueId = Number(rawId)
   if (!Number.isInteger(issueId) || issueId <= 0) {
-    throw new HttpError(400, 'bad_id', `Issue id must be a positive integer, got: ${rawId}`)
+    throw new HttpError(400, 'bad_id', `问题 id 必须是正整数，实得：${rawId}`)
   }
 
   const body = await c.req.json().catch(() => {
-    throw new HttpError(400, 'bad_json', 'Request body is not valid JSON')
+    throw new HttpError(400, 'bad_json', '请求体不是合法 JSON')
   })
 
   const reason = body['reason']
   if (typeof reason !== 'string' || reason.trim().length === 0) {
-    throw new HttpError(400, 'bad_reason', 'reason must be a non-empty string')
+    throw new HttpError(400, 'bad_reason', '豁免理由（reason）不能为空')
   }
 
   try {
@@ -181,7 +181,7 @@ qualityGatesRoutes.post('/quality-gates/issues/:id/unexempt', h(async (c) => {
   const rawId = c.req.param('id')
   const issueId = Number(rawId)
   if (!Number.isInteger(issueId) || issueId <= 0) {
-    throw new HttpError(400, 'bad_id', `Issue id must be a positive integer, got: ${rawId}`)
+    throw new HttpError(400, 'bad_id', `问题 id 必须是正整数，实得：${rawId}`)
   }
 
   try {

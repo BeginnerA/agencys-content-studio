@@ -1,24 +1,29 @@
 /**
  * 路由错误出口探针——内联错误响应改走单一出口后，状态码与响应体必须逐位不变
- *   cd apps/server && npx tsx scripts/probe-http-error.ts [--section=shapes|http]
+ *   cd apps/server && npx tsx scripts/probe-http-error.ts [--section=shapes|http|copy]
  *
  * shapes 节：把每个改写点「旧的 c.json 字面量」原样抄进本文件，与新出口的调用挂在同一个
  *   临时 Hono 实例上，对同一请求分别取响应，逐字节比对状态码 + Content-Type + 响应体文本。
  *   这一节本身就是「改动前响应快照」的形式化版本：只要新出口少写/多写一个键或调换键序就会红。
  * http 节：真实端点经生产 app 取响应，钉住状态码、error 对象键序、code 与文案。
  *   设 ACS_ERRDUMP=<文件路径> 可把本节全部快照转储为 JSON，供改动前后逐字节 diff。
+ * copy 节：静态扫路由层写死的报错文案，要求每一条都含汉字——界面把 error.message 原样摊给
+ *   使用者，英文文案等于把机读键混进给人看的话里。口径边界：只判路由层写死的字面量，
+ *   服务层抛出后被透传的文本由 m73 探针族按真实响应体逐条判。
  *
  * 隔离策略：isolatedEnv('http-error') 一次性临时库；http 节的破坏性用例（表删除）排在最后，
  * 只影响该节自身。退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌三态词元。
  */
+import { readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { Hono } from 'hono'
 import type { Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
-import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
+import { isolatedEnv, makeChecker, runSections, REPO_ROOT, type Checker } from './probe-lib'
 
 const { cleanup: envCleanup } = isolatedEnv('http-error')
 
-const SECTIONS = ['shapes', 'http'] as const
+const SECTIONS = ['shapes', 'http', 'copy'] as const
 
 type Extras = { extra?: Record<string, unknown>; errorExtra?: Record<string, unknown> }
 
@@ -206,12 +211,12 @@ const CASES: ShapeCase[] = [
     },
   },
   {
-    id: 'quality-gates:127',
+    id: 'quality-gates:129',
     status: 404,
     code: 'not_found',
-    message: "Gate for stage 'compose' not found",
+    message: `阶段「compose」尚未出结论：该阶段还没跑过门禁检查`,
     legacy: (c) =>
-      c.json({ error: { code: 'not_found', message: `Gate for stage '${'compose'}' not found` } }, 404),
+      c.json({ error: { code: 'not_found', message: `阶段「${'compose'}」尚未出结论：该阶段还没跑过门禁检查` } }, 404),
   },
   {
     id: 'rework:66',
@@ -413,6 +418,134 @@ async function runShapesSection(checker: Checker): Promise<void> {
   )
 }
 
+/**
+ * copy 节 —— 路由层写死的报错文案必须含汉字（机读键留在 code 字段）
+ *
+ * 要拦的改坏：界面把响应里的 error.message 原样显示给使用者，路由层随手写一句英文，
+ * 使用者就看到一句没人负责翻译的话。这类文案一次改坏可以只红一个端点，所以判据落在
+ * 「所有写死的文案位」上，而不是逐端点补行为断言。
+ */
+const CJK_RANGES: Array<[number, number]> = [
+  [0x3000, 0x303f], // 中日韩标点（「」（）等）
+  [0x3400, 0x9fff], // 通用汉字区（含扩展 A）
+  [0xff00, 0xffef], // 全角形
+]
+
+function hasCjk(text: string): boolean {
+  return [...text].some((ch) => {
+    const cp = ch.codePointAt(0) ?? 0
+    return CJK_RANGES.some(([lo, hi]) => cp >= lo && cp <= hi)
+  })
+}
+
+/**
+ * 从开括号之后按顶层逗号切分实参：嵌套括号与字符串内部的分隔符都不算分隔点。
+ * 解析不到闭合括号时返回 null，让调用方把这一处记成「扫描面没吃下」而不是静默跳过。
+ */
+function topLevelArgs(src: string, openAt: number): string[] | null {
+  const args: string[] = []
+  let depth = 0
+  let quote = ''
+  let cur = ''
+  for (let i = openAt; i < src.length; i++) {
+    const ch = src[i]!
+    if (quote) {
+      cur += ch
+      if (ch === '\\') {
+        cur += src[++i] ?? ''
+        continue
+      }
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch
+      cur += ch
+      continue
+    }
+    if (ch === '(' || ch === '[' || ch === '{') {
+      depth += 1
+      cur += ch
+      continue
+    }
+    if (ch === ')' || ch === ']' || ch === '}') {
+      if (depth === 0) {
+        if (cur.trim()) args.push(cur.trim())
+        return args
+      }
+      depth -= 1
+      cur += ch
+      continue
+    }
+    if (ch === ',' && depth === 0) {
+      args.push(cur.trim())
+      cur = ''
+      continue
+    }
+    cur += ch
+  }
+  return null
+}
+
+/** 取实参里的字面量文本；变量透传（不是字面量）返回 null，不参与文案判定 */
+function literalText(arg: string | undefined): string | null {
+  if (!arg) return null
+  const t = arg.trim()
+  const q = t[0]
+  if (q !== '"' && q !== "'" && q !== '`') return null
+  if (t.length < 2 || t[t.length - 1] !== q) return null
+  return t.slice(1, -1)
+}
+
+function lineOf(src: string, at: number): number {
+  return src.slice(0, at).split('\n').length
+}
+
+async function runCopySection(checker: Checker): Promise<void> {
+  const check = checker.check
+  const srcRoot = join(REPO_ROOT, 'apps', 'server', 'src')
+  const routeDir = join(srcRoot, 'routes')
+  const files = readdirSync(routeDir)
+    .filter((f) => f.endsWith('.ts'))
+    .map((f) => ({ rel: `src/routes/${f}`, src: readFileSync(join(routeDir, f), 'utf8') }))
+  files.push({ rel: 'src/app.ts', src: readFileSync(join(srcRoot, 'app.ts'), 'utf8') })
+
+  const offenders: string[] = []
+  const unparsable: string[] = []
+  let literals = 0
+
+  for (const { rel, src } of files) {
+    for (const m of src.matchAll(/\bnew\s+HttpError\s*\(|\bjsonError\s*\(/g)) {
+      const at = m.index ?? 0
+      const args = topLevelArgs(src, at + m[0].length)
+      if (!args) {
+        unparsable.push(`${rel}:${lineOf(src, at)}`)
+        continue
+      }
+      // 两个出口的文案位不同：HttpError(status, code, message) / jsonError(c, status, code, message, extras)
+      const msg = literalText(args[m[0].startsWith('jsonError') ? 3 : 2])
+      if (msg === null) continue
+      literals += 1
+      if (!hasCjk(msg) && /[A-Za-z]{3,}/.test(msg)) {
+        offenders.push(`${rel}:${lineOf(src, at)} ${JSON.stringify(msg.slice(0, 48))}`)
+      }
+    }
+  }
+
+  check(
+    unparsable.length === 0,
+    `每一处报错调用都能按括号配对解析（未解析 ${unparsable.length} 处：${unparsable.slice(0, 3).join(' , ') || '无'}）`,
+  )
+  check(
+    literals >= 300,
+    `扫描面吃到足够多的文案位（文件 ${files.length} 份 / 写死文案 ${literals} 处；跌破 300 说明调用形态或目录被改动，判定会静默落空）`,
+  )
+  check(
+    offenders.length === 0,
+    `路由层写死的报错文案要含汉字，英文机读键留在 code 字段（违规 ${offenders.length} 处：${offenders.slice(0, 5).join(' | ') || '无'}）`,
+  )
+}
+
 interface HttpShot {
   label: string
   method: string
@@ -492,7 +625,7 @@ async function runHttpStatusSection(checker: Checker): Promise<void> {
   check(noRun.status === 404 && noRun.code === 'not_found', `运行不存在给出 404（实得 ${noRun.status}/${noRun.code}）`)
   const gate = await grab('404-gate-row', 'GET', '/runs/1/quality-gates/dialogue')
   check(
-    gate.status === 404 && gate.code === 'not_found' && gate.message.startsWith('Gate for stage '),
+    gate.status === 404 && gate.code === 'not_found' && gate.message.startsWith('阶段「dialogue」'),
     `闸门行缺失的 404 文案原样（实得 ${gate.status}/${gate.code}/${JSON.stringify(gate.message)}）`,
   )
   const qc = await grab('404-qc-blocked', 'GET', '/runs/999999/qc')
@@ -593,6 +726,7 @@ async function main(): Promise<void> {
   const runners: Record<string, () => Promise<void>> = {
     shapes: () => runShapesSection(checker),
     http: () => runHttpStatusSection(checker),
+    copy: () => runCopySection(checker),
   }
   await runSections({ log, title: 'Http-Error', checker, sections: SECTIONS, runners, cleanup: envCleanup })
 }

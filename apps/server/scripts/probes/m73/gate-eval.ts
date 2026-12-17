@@ -160,7 +160,7 @@ export async function runGateEval(checker: Checker) {
 
     await assert.rejects(
       () => exemptIssue(id, 'operator', 'test'),
-      /not blocking/,
+      /不是阻断级/,
       'exempting a warning issue must throw',
     )
 
@@ -174,7 +174,7 @@ export async function runGateEval(checker: Checker) {
 
     await assert.rejects(
       () => exemptIssue(id, 'operator', 'second exemption'),
-      /already exempted/,
+      /已经豁免过了/,
       'double exemption must throw',
     )
 
@@ -184,7 +184,7 @@ export async function runGateEval(checker: Checker) {
   await t('exemptIssue: non-existent issue throws', async () => {
     await assert.rejects(
       () => exemptIssue(999999, 'operator', 'test'),
-      /not found/,
+      /不是本轮的测量记录/,
       'non-existent issue must throw',
     )
   })
@@ -209,7 +209,7 @@ export async function runGateEval(checker: Checker) {
     try {
       await assert.rejects(
         () => exemptIssue(conclusion!.id, 'operator', 'test'),
-        /not found as a current-round measurement issue/,
+        /不是本轮的测量记录/,
         '豁免只作用于门禁计量的测量行；跨重跑结论行有自己的处置流程',
       )
       const [unchanged] = await db.select().from(qualityIssues).where(eq(qualityIssues.id, conclusion!.id))
@@ -242,7 +242,7 @@ export async function runGateEval(checker: Checker) {
 
     await assert.rejects(
       () => unexemptIssue(id),
-      /not currently exempted/,
+      /没有豁免记录/,
       'unexempting a non-exempted issue must throw',
     )
 
@@ -252,7 +252,7 @@ export async function runGateEval(checker: Checker) {
   await t('unexemptIssue: non-existent issue throws', async () => {
     await assert.rejects(
       () => unexemptIssue(999999),
-      /not found/,
+      /不是本轮的测量记录/,
       'non-existent issue must throw',
     )
   })
