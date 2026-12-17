@@ -38,7 +38,7 @@ async function ownedRun(id: number): Promise<{ session: CreationSession; run: Pi
 
 /**
  * 安全读取本 run 的对白方案：仅当方案确为对白时返回，供候选指纹/重合成失效判定使用。
- * 旁白旧方案（如 easy-video）run.input 可能没有 recipe 快照，recipeOf 解析会抛错；此处按旁白处理返回 null，
+ * 旁白旧方案（如早期的 easy-video）run.input 可能没有 recipe 快照，recipeOf 解析会抛错；此处按旁白处理返回 null，
  * 保证新的对白通道绝不把既有的选片/重合成路径打断（历史兼容，非静默吞异常：非对白本就不走对白分支）。
  */
 function dialogueRecipeOf(run: PipelineRun): CreationRecipe | null {

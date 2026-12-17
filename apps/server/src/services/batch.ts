@@ -62,7 +62,7 @@ export async function createBatch(p: {
     }
     // 声线闸门（与直启入口 assertLaunchVoice 同源）：逐组判定——人设性别按各组输入命中的角色而不同；
     // 注入原地写 raw._params，阶段 B createRunRow 复用同一对象即固化；拦截按批次契约转 400 带组号。
-    // 轻松创作批准链跳过（同直启入口）：批量启动 easy 模板由建 run 契约按「先确认方案」拒绝，闸不错位报声线缺失。
+    // 对话专用内部模板跳过（同直启入口）：此类模板只由对话确认或 Agent 装配创建，批量启动由建 run 契约拒绝，闸不错位报声线缺失。
     // 启用跨集连续性的组同样跳过（同直启入口）：预闸注入会改变承接包冻结散列 → 误报 continuity_context_changed，
     // 判定交回公共咽喉（run-create），其豁免链已含该形态。
     if (!isCreationTemplate(p.templateKey) && !rawContinuityEnabled(raw)) {

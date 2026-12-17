@@ -4,10 +4,11 @@
  * 目录 = listTemplates() 摘要 + inputs 声明面（kind/required/options/default），
  * 供 LLM 产出可物化的 inputSpec；服务端以 snapshot() 快照，确认前重验「目录命中 + 版本一致」，
  * 避免确认间隙模板被修改导致执行内容与决策时所见不一致（同 planHash 作废律）。
- * easy-*（visibility: conversation）不进目录：那是 Agent 的 easy 模式专用执行载体，不是调度目标。
+ * 对话专用内部模板不进目录：那是 Agent 的 easy 模式专用执行载体，不是调度目标。
  */
-import { listTemplates, loadTemplate, templateFlags } from '../../../pipeline/loader'
+import { listTemplates, loadTemplate } from '../../../pipeline/loader'
 import type { TemplateInputDef } from '../../../pipeline/types'
+import { isCreationTemplate } from '../retired-easy-templates'
 
 export interface CatalogInput {
   key: string
@@ -34,7 +35,7 @@ export interface CatalogEntry {
 export function buildTemplateCatalog(): CatalogEntry[] {
   const out: CatalogEntry[] = []
   for (const meta of listTemplates()) {
-    if (templateFlags(meta.key).conversationOnly) continue
+    if (isCreationTemplate(meta.key)) continue
     try {
       const tpl = loadTemplate(meta.key)
       out.push({

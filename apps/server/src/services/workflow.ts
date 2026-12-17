@@ -586,7 +586,7 @@ async function advanceToNextSegment(run: PipelineRun, wf: Workflow, workflowId: 
     input: runInputs,
     workflowId,
     workflowSeq: seq + 1,
-    // DB 列为 text，写入侧契约收窄为 easy/route/NULL；此处原值透传，保留显式链身份。
+    // DB 列为 text，写入侧契约收窄为 easy/route/NULL；easy 为历史链身份，此处仅原值透传保留。
     chainKind: run.chainKind as CreateRunParams['chainKind'],
     continuityApproval: approval,
   })

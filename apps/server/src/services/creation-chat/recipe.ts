@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, projects, creationSessions, type PipelineRun } from '../../db/schema'
-import { loadTemplate, templateFlags } from '../../pipeline/loader'
+import { loadTemplate } from '../../pipeline/loader'
 import { resolveEndpoint } from '../../adapters/provider'
 import { absPathOf, readTextAsset, sha256Hex } from '../storage'
 import { creationPlanSchema, refSchema, type CreationRef } from './contract'
@@ -60,9 +60,9 @@ export const recipeSchema = z.object({
 export type CreationRecipe = z.infer<typeof recipeSchema>
 export type { CreationRef }
 
-/** 轻松创作批准链内部模板判定（单一真源 = 各 easy-* YAML 顶层 `visibility: conversation` 标记，经 loader.templateFlags 派生）：
- *  治理可见性阻断（专业选择器/默认模板/路由白名单/启动守卫）一律按此判定，不维护中心键集；新增/下架内部模板只需改该模板自身 YAML。 */
-export const isCreationTemplate = (key: string): boolean => templateFlags(key).conversationOnly
+/** 对话专用内部模板判定：判定真源分两处——历史轻松创作模板名单与各模板 YAML 顶层 `visibility: conversation` 标记，见 retired-easy-templates；
+ *  此处转发导出以保持既有调用方的导入路径不变。 */
+export { isCreationTemplate } from './retired-easy-templates'
 
 /**
  * 「受理状态不明」任务判定（单一真源）：已提交过（attempts>0）但既无第三方任务号（taskId）

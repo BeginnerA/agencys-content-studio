@@ -1,4 +1,5 @@
 import { templateFlags } from './loader'
+import { isCreationTemplate } from '../services/creation-chat/retired-easy-templates'
 
 /**
  * 内置资产清单（系统出厂提示词的唯一真源）。
@@ -82,15 +83,15 @@ export function isBuiltinTemplate(key: string): boolean {
 export type TemplateOrigin = 'conversation' | 'builtin' | 'custom'
 
 /**
- * 模板来源归类（单一真源）：对话内部优先——带 visibility: conversation 的模板由对话页调度，
- * 不论是否出厂内置都先归「对话内部」；其余按出厂 builtin 标记二分为「内置 / 自定义」。
+ * 模板来源归类（单一真源）：对话内部优先——由 isCreationTemplate 判定（先查历史轻松创作模板名单，
+ * 不读盘；未命中再读 YAML 顶层 visibility: conversation 标记），因此已列入名单的模板即使删去 YAML
+ * 仍归「对话内部」，不会漂成自定义；其余按出厂 builtin 标记二分为「内置 / 自定义」。
  * 「自定义」包含根本不写 builtin 键的缺省形态；文件缺失或解析失败时 templateFlags 保守返回
  * 全 false，归类为自定义，与展示面的宽松语义一致（真正的解析错误由 loadTemplate 另管）。
  */
 export function templateOrigin(key: string): TemplateOrigin {
-  const flags = templateFlags(key)
-  if (flags.conversationOnly) return 'conversation'
-  return flags.builtin ? 'builtin' : 'custom'
+  if (isCreationTemplate(key)) return 'conversation'
+  return templateFlags(key).builtin ? 'builtin' : 'custom'
 }
 
 /** 是否系统内置提示词（相对路径统一 POSIX 斜杠 + 去前缀 ./ + 小写后比对；用户不可改删）。

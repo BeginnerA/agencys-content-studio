@@ -8,7 +8,7 @@ import { assertRecipeSources, recipeOf } from './recipe'
 import { loadCreationProjection } from './projection'
 
 /**
- * 会话侧闸门决策代理（中途审阅暂停，配合 easy-video-review 变体模板）。
+ * 会话侧闸门决策代理（中途审阅暂停；专业模板自带 gate 与轻松创作审阅 run 共用，审阅变体模板由 YAML 声明）。
  * - 只接受本会话自己的 run（runId + 项目归属双校验）；不改引擎 gate 语义，仅前置校验 + 决策落库留痕
  * - 幂等：同 idempotencyKey 重复提交直接返回，不重复决策（决策消息记 requestKey）
  * - reject 缺省整阶段重做；携带 shotIds 时只重排被点名镜头的任务，其余镜头保留产物（计费风险由前端二次确认承担）
