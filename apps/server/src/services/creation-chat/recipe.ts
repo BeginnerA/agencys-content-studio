@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, projects, creationSessions, type PipelineRun } from '../../db/schema'
-import { loadTemplate } from '../../pipeline/loader'
+import { loadTemplate, templateFileOf } from '../../pipeline/loader'
 import { resolveEndpoint } from '../../adapters/provider'
 import { absPathOf, readTextAsset, sha256Hex } from '../storage'
 import { creationPlanSchema, refSchema, type CreationRef } from './contract'
@@ -202,13 +202,30 @@ export function recipeFirstFrameId(recipe: CreationRecipe | null, shotId: string
   return recipe.refs.find((r) => r.kind === 'image' && r.role === 'first_frame' && (r.shotId ?? null) === null)?.assetId ?? null
 }
 
+/**
+ * 模板文件仍在磁盘上时，额外核对磁盘当前版本与批准哈希是否一致。
+ * 文件已不存在（模板退场）时返回 false，由运行快照单独作证；解析失败等非缺失异常照旧上抛，
+ * 不静默当作模板已退场。
+ */
+function templateDiskMismatch(run: PipelineRun, recipe: CreationRecipe): boolean {
+  if (!templateFileOf(run.templateKey)) return false
+  try {
+    return hashJson(loadTemplate(run.templateKey)) !== recipe.templateHash
+  } catch (err) {
+    const missing = (err as NodeJS.ErrnoException).code === 'ENOENT' || (err instanceof Error && (err.message.includes('ENOENT') || err.message.includes(`模板「${run.templateKey}」不存在于`)))
+    if (missing) return false
+    throw err
+  }
+}
+
 /** 只读核验批准素材；被编辑或删除则停机，不静默消费新版本。 */
 export async function assertRecipeSources(run: PipelineRun, recipe: CreationRecipe): Promise<void> {
   const [project] = await db.select().from(projects).where(and(eq(projects.id, run.projectId), isNull(projects.deletedAt)))
   if (!project) throw new Error('项目不存在或已删除，禁止继续制作')
   const [session] = await db.select().from(creationSessions).where(eq(creationSessions.id, recipe.sessionId))
   if (!session || session.projectId !== run.projectId || session.runId !== run.id || !session.approvedPlan || hashJson(JSON.parse(session.approvedPlan)) !== hashJson(recipe)) throw new Error('运行未关联当前已批准方案，禁止执行')
-  if (!run.templateSnapshot || hashJson(JSON.parse(run.templateSnapshot)) !== recipe.templateHash || hashJson(loadTemplate(run.templateKey)) !== recipe.templateHash) throw new Error('已批准模板版本发生变化，请重新规划')
+  if (!run.templateSnapshot || hashJson(JSON.parse(run.templateSnapshot)) !== recipe.templateHash) throw new Error('已批准模板版本发生变化，请重新规划')
+  if (templateDiskMismatch(run, recipe)) throw new Error('已批准模板版本发生变化，请重新规划')
   const input = JSON.parse(run.input)
   if (input.motion !== (recipe.plan.mode === 'dynamic') || input.i2v !== (recipe.videoMode === 'i2v') || input._params) throw new Error('执行模式与批准方案不符')
   for (const [i, field] of ['script', 'lines', 'shots'].entries()) if (JSON.stringify(input[field]) !== JSON.stringify([recipe.sources[i]!.id])) throw new Error('执行素材与批准方案不符')

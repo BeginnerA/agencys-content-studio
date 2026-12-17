@@ -60,8 +60,11 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 105 = 107 − GET /tasks − POST /creation-sessions/:id/cancel（修复守护探针的缓存闸分节按 run_id
  * 读任务列表，运行归属探针的就地继续终态分节走会话取消端点——两条都以真实请求补上覆盖；
  * 实例扩展参数层级闸那批只重复请求已覆盖的模型配置端点，余量未变）。
+ * 102 = 105 − GET /runs/:id/compose/config − GET /runs/:id/rework/compose-input/capability
+ * − POST /runs/:id/rework/compose-input/preview（轻松创作历史读侧无盘探针 probe-easy-readside-nodisk
+ * 的历史 run 读面分节以真实请求补上覆盖：合成配置回显、合成输入返修能力探测、返修结构化预览）。
  */
-const GAP_BASELINE = 105
+const GAP_BASELINE = 102
 /**
  * 声明面总数基线：covered + gap === total 在扫描面漏项时仍能自洽（两侧同时少计），
  * 故总数另钉一条，路由文件读不到或声明形态变化都会判红。
