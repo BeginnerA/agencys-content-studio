@@ -5,6 +5,8 @@
  * - 校验：键白名单 + 类型 + clamp（非法 → 抛 RunParamsError，路由层转 400）。
  * - 生效：context.createStepContext 在 settings 合并链顶层叠加
  *   （run 覆盖 > 项目 settings > 模板 defaults）；action 零改动。
+ * - 清除覆盖：nullable 字段传 null（路由层删键留痕），三层叠加只认非 null 值，
+ *   清掉的键回落到项目设置 / AI 配置里的默认实例，而不是被 null 遮蔽成空。
  * - 无 _params 的 run：readRunParams 返回 {}，三层叠加逐字等价现行为。
  */
 
@@ -34,30 +36,35 @@ export interface RunParams {
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
 
 type FieldRule =
-  /** string.nullable：null 表示「清除覆盖，回落上层」（热调消费）；执行链经 readRunParams 已剥除 null，不会遮蔽项目设置 */
+  /**
+   * nullable：null 表示「清除本 run 覆盖，回落到项目设置 / AI 配置默认实例」（热调消费）。
+   * 路由层据此删键，叠加合并时也剥除 null，绝不以 null 遮蔽上层取值。
+   */
   | { kind: 'string'; nullable?: boolean; transform?: (s: string) => string; test?: (s: string) => boolean; hint?: string; noCoerce?: boolean }
-  | { kind: 'number'; lo: number; hi: number; int?: boolean }
+  | { kind: 'number'; lo: number; hi: number; int?: boolean; nullable?: boolean }
   | { kind: 'boolean'; nullable?: boolean }
 
 /** 键白名单（组 → 字段 → 规则）；未知键/非法值一律 400 */
 const RULES: Record<ParamGroup, Record<string, FieldRule>> = {
   image: {
-    provider: { kind: 'string', transform: (s) => s.trim() },
-    model: { kind: 'string', transform: (s) => s.trim() },
+    provider: { kind: 'string', nullable: true, transform: (s) => s.trim() },
+    model: { kind: 'string', nullable: true, transform: (s) => s.trim() },
     size: {
       kind: 'string',
+      nullable: true,
       transform: (s) => s.trim(),
       test: (s) => parsePixelSize(s) !== null,
       hint: '需为 宽x高（如 832x1248）',
     },
   },
   video: {
-    provider: { kind: 'string', transform: (s) => s.trim() },
-    model: { kind: 'string', transform: (s) => s.trim() },
+    provider: { kind: 'string', nullable: true, transform: (s) => s.trim() },
+    model: { kind: 'string', nullable: true, transform: (s) => s.trim() },
     // 档名按真源解析并就地归形（`720P` / `720` 存成 `720p`），值域提示与档位同源；
     // 像素串（WxH）在此拒掉并指路另一键：本键只发供应商，合成落盘尺寸是另一件事。
     resolution: {
       kind: 'string',
+      nullable: true,
       transform: (s) => parseTierSpelling(s) ?? s.trim(),
       test: (s) => parseTierSpelling(s) !== null,
       hint: `需为 ${RESOLUTION_DOMAIN_HINT}（WxH 是合成落盘尺寸，请写 video.output_size）`,
@@ -66,14 +73,15 @@ const RULES: Record<ParamGroup, Record<string, FieldRule>> = {
     // 偶数边长是 libx264/yuv420p 的编码域要求，不是审美偏好。
     output_size: {
       kind: 'string',
+      nullable: true,
       transform: (s) => s.trim(),
       test: (s) => parseComposePixelSize(s) !== null,
       hint: '需为 宽x高 且边长为正偶数（如 1080x1920）；画质档位请写 video.resolution',
     },
-    duration: { kind: 'number', lo: 1, hi: 30 },
+    duration: { kind: 'number', lo: 1, hi: 30, nullable: true },
   },
   audio: {
-    provider: { kind: 'string', transform: (s) => s.trim() },
+    provider: { kind: 'string', nullable: true, transform: (s) => s.trim() },
     // voice 可空：热调传 null = 清除集级覆盖回落项目设置/模板默认（创建表单只会传非空串）。
     // noCoerce：声线令牌不做数字→字符串强转（数字 123 视同笔误拒绝，而非静默变成 '123' 下发供应商）；
     // test：执行链按 ASCII 判定令牌有效性，非 ASCII 会被静默丢弃回落实例声线——在写入侧就拒掉
@@ -89,13 +97,18 @@ const RULES: Record<ParamGroup, Record<string, FieldRule>> = {
     ack_default: { kind: 'boolean' },
   },
   llm: {
-    temperature: { kind: 'number', lo: 0, hi: 2 },
-    max_tokens: { kind: 'number', lo: 256, hi: 65536, int: true },
+    temperature: { kind: 'number', lo: 0, hi: 2, nullable: true },
+    max_tokens: { kind: 'number', lo: 256, hi: 65536, int: true, nullable: true },
   },
   compliance: {
     // nullable：null 表示清除 run 覆盖（回落品牌设置），由路由层删除该键
     enabled: { kind: 'boolean', nullable: true },
   },
+}
+
+/** 某组白名单键（界面契约与探针按它对账：前端多给会被 400 的字段、或少给的字段都判红） */
+export function runParamFields(group: ParamGroup): string[] {
+  return Object.keys(RULES[group])
 }
 
 /** 校验结果（route 转 400 用）：错误列表（空 = 合法） */
@@ -127,8 +140,8 @@ export function validateRunParams(raw: unknown): { params: RunParams; errors: st
       }
       if (v === undefined || v === '') continue
       if (v === null) {
-        // nullable 的布尔/字符串保留 null（路由层据此删键实现「清除覆盖」）；其余视同未设
-        if ((rule.kind === 'boolean' || rule.kind === 'string') && rule.nullable) out[key] = null
+        // nullable 的字段保留 null（路由层据此删键实现「清除覆盖」）；其余视同未设
+        if (rule.nullable) out[key] = null
         continue
       }
       if (rule.kind === 'boolean') {
@@ -163,10 +176,18 @@ export function validateRunParams(raw: unknown): { params: RunParams; errors: st
   return { params, errors }
 }
 
-/** 严格模式：非法即抛（run 创建链路用） */
+/**
+ * 严格模式：非法即抛（run 创建链路用）。
+ * 创建期没有既有覆盖可清，null 一律视同未设，不把惰性空值固化进 run 快照。
+ */
 export function normalizeRunParamsOrThrow(raw: unknown): RunParams {
   const { params, errors } = validateRunParams(raw)
   if (errors.length > 0) throw new RunParamsError(errors.join('；'))
+  for (const group of Object.values(params)) {
+    for (const [key, v] of Object.entries(group)) {
+      if (v === null) delete group[key]
+    }
+  }
   return params
 }
 
