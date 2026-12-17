@@ -3,6 +3,9 @@
  * 合规面板视图层：词库行级增删改 + 补充建议采纳两块面板的模板与样式。
  * 状态与写面在 use-compliance-panel.ts（≤800 行红线拆分，行为零变更）。
  */
+import Icon from '../../components/common/Icon.vue'
+import ProvenanceBadge from '../../components/common/ProvenanceBadge.vue'
+import SearchSelect from '../../components/common/SearchSelect.vue'
 import { useCompliancePanel } from './use-compliance-panel'
 
 const {
