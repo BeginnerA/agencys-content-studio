@@ -495,7 +495,17 @@ async function main(): Promise<void> {
       // 对照实验：无参考时会自动选中哪支。它同时把该支绑到本 run —— 忽略参考的变异会退到「已绑定复用」，
       // 从而与被参考的分支产生可观测差异（仅比「档内有候选」仍可能靠巧合落回参考）。
       const autoWouldPick = await resolveAutoBgm(refCtx, 30)
-      check(autoWouldPick?.asset.id === extraId, '对照：若无参考，自动选曲应选另一支候选（参考优先断言有分辨力）')
+      // 绑定行新建后返回的是本 run 的 purpose='bgm' 绑定行；源候选 id 由绑定行 params.source_asset_id 回指。
+      const autoBound = autoWouldPick?.asset
+      const extraSource = (await db.select().from(assets).where(eq(assets.id, extraId)))[0]
+      let autoBoundParams: Record<string, unknown> = {}
+      try { autoBoundParams = JSON.parse(autoBound?.params ?? '{}') as Record<string, unknown> } catch { /* 非法 JSON 按无回指处理 */ }
+      check(
+        !!autoBound && autoWouldPick?.autoSelected === true && autoBound.id !== extraId
+          && autoBound.purpose === 'bgm' && autoBound.runId === refRun.run.id && !!extraSource && autoBound.relPath === extraSource.relPath
+          && autoBoundParams['source_asset_id'] === extraId,
+        '对照：若无参考，自动选曲应选另一支候选（参考优先断言有分辨力）',
+      )
       const refPick = await resolveMergeBgm({ ctx: refCtx, strict: true, params: {}, total: 30, strictBgmAssetId: refAssetId, musicMode: 'library', musicPin: null, musicStyle: '' })
       check(refPick.asset?.id === refAssetId && refPick.autoSelected === false, '批准 bgm 参考优先级最高（即使档内另有候选、且已自动绑定一支，也用参考且不算自动选曲）')
 
@@ -546,7 +556,20 @@ async function main(): Promise<void> {
         await db.delete(apiConfigs).where(eq(apiConfigs.id, altId))
       }
       check(!!genPick.asset && genPick.autoSelected === true && !!genPick.path, '生乐档 → 严格合成真的生成并绑定 BGM（auto_selected）')
-      check((JSON.parse(genPick.asset?.tags ?? '[]') as string[]).includes('bgm_ai'), '生乐产物按既有口径打 bgm_ai 标签')
+      // 生乐产物是独立源行（purpose='source'），绑定行只回指不改写源行；bgm_ai 标签留在付费产物行上。
+      const genBound = genPick.asset
+      let genBoundParams: Record<string, unknown> = {}
+      try { genBoundParams = JSON.parse(genBound?.params ?? '{}') as Record<string, unknown> } catch { /* 非法 JSON 按无回指处理 */ }
+      const genSourceId = typeof genBoundParams['source_asset_id'] === 'number' ? genBoundParams['source_asset_id'] : -1
+      const genSourceRow = genSourceId > 0 ? (await db.select().from(assets).where(eq(assets.id, genSourceId)))[0] : undefined
+      let genSourceTags: unknown[] = []
+      try { genSourceTags = JSON.parse(genSourceRow?.tags ?? '[]') as unknown[] } catch { /* 非法 tags 按未打标处理 */ }
+      check(
+        !!genBound && genBound.purpose === 'bgm' && genBound.runId === gen.run.id && genBound.id !== genSourceId
+          && !!genSourceRow && genSourceRow.purpose === 'source' && genSourceRow.runId === null && genSourceRow.deletedAt === null
+          && genSourceTags.includes('bgm_ai'),
+        '生乐产物按既有口径打 bgm_ai 标签',
+      )
       check(musicCalls.length === 1 && musicCalls[0]!.url === 'http://localhost:0/offline/api/v1/services/audio/music/generation', '出乐请求落在已批准实例的 baseUrl（不是当前默认那台）')
       check(musicCalls.length === 1 && musicCalls[0]!.body.model === 'fun-music-v1', '出乐请求用已批准实例的模型')
       const genUsage = (await db.select().from(usageRecords).where(eq(usageRecords.runId, gen.run.id))).filter((u) => u.kind === 'music')
@@ -570,7 +593,14 @@ async function main(): Promise<void> {
       } finally {
         globalThis.fetch = degFetch
       }
-      check(degPick.asset?.id === degTrackId && degPick.autoSelected === true && !!degPick.path, '生乐实例不可用 → 降级库内选曲（不硬断链）')
+      const degBound = degPick?.asset
+      let degBoundParams: Record<string, unknown> = {}
+      try { degBoundParams = JSON.parse(degBound?.params ?? '{}') as Record<string, unknown> } catch { /* 非法 JSON 按无回指处理 */ }
+      check(
+        !!degBound && degPick?.autoSelected === true && !!degPick?.path && degBound.id !== degTrackId
+          && degBound.purpose === 'bgm' && degBound.runId === deg.run.id && degBoundParams['source_asset_id'] === degTrackId,
+        '生乐实例不可用 → 降级库内选曲（不硬断链）',
+      )
       check(degCalls.length === 0, '钉实例缺失在端点解析期即被拦下（未发出任何出乐请求）')
       const degUsage = (await db.select().from(usageRecords).where(eq(usageRecords.runId, deg.run.id))).filter((u) => u.kind === 'music')
       check(degUsage.length === 0, '降级路径不产生任何生乐计费记录')

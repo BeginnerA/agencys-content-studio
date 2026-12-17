@@ -10,6 +10,11 @@ import { computed, ref, toRef } from 'vue'
 import Modal from '../../common/Modal.vue'
 import Icon from '../../common/Icon.vue'
 import { useComposeInputRework } from './use-compose-input-rework'
+import {
+  BGM_BINDING_ROW_EXPLAIN,
+  BGM_BINDING_ROW_LABEL,
+  audioCandidatesEmptyHint,
+} from '../../../lib/audio-candidates'
 import type { ComposeInputDiffView } from '../../../lib/types/rework'
 
 const props = defineProps<{
@@ -25,6 +30,7 @@ const {
   baseSfx,
   shotAxis,
   candidates,
+  hiddenBgmBindings,
   form,
   loading,
   submitting,
@@ -50,6 +56,9 @@ const {
 )
 
 const appliedNote = ref('')
+const emptyHint = computed(() =>
+  audioCandidatesEmptyHint(hiddenBgmBindings.value),
+)
 
 /** 可编辑图片镜（仅这些镜渲染时长输入）；motion 视频镜另列只读 */
 const durImageShots = computed(() =>
@@ -258,6 +267,12 @@ load()
         </div>
         <div class="crw-cur">
           当前：{{ baseBgm.name || '（无）' }}
+          <span
+            v-if="baseBgm.isBindingRow"
+            class="crw-tag"
+            :title="BGM_BINDING_ROW_EXPLAIN"
+            >{{ BGM_BINDING_ROW_LABEL }}（保留当前选择）</span
+          >
           <span v-if="form.bgmChoice === 'remove'" class="crw-tag danger"
             >将移除</span
           >
@@ -299,7 +314,9 @@ load()
           </div>
         </div>
         <div v-else class="crw-hint">
-          项目内暂无可换绑的音频素材（上传新素材请在「合成设置」走原绑定路径，不进入本返修闸）。
+          {{
+            emptyHint
+          }}（上传新素材请在「合成设置」走原绑定路径，不进入本返修闸）。
         </div>
       </section>
 
@@ -317,6 +334,12 @@ load()
             <span class="crw-sfxnm" :title="s.shotId">{{
               s.name || s.shotId
             }}</span>
+            <span
+              v-if="s.isBindingRow"
+              class="crw-tag"
+              :title="BGM_BINDING_ROW_EXPLAIN"
+              >{{ BGM_BINDING_ROW_LABEL }}（保留当前选择）</span
+            >
             <select
               class="crw-sfxsel"
               :value="sfxSelectValue(s.shotId)"
@@ -341,6 +364,7 @@ load()
             </select>
           </div>
         </div>
+        <div v-if="!candidates.length" class="crw-hint">{{ emptyHint }}</div>
       </section>
 
       <!-- ===== 逐镜时长（轻档）：仅图片镜可覆盖显示时长（本地重合成、零付费）；motion 视频镜显式不适用 ===== -->

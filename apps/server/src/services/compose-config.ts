@@ -330,28 +330,87 @@ export async function bindBgmFromUpload(
     .limit(1)
   const base = {
     name: file.name,
-    kind: 'audio' as const,
-    purpose: 'bgm',
     mime: mimeOfExt(ext),
     ext: ext.slice(1),
     sha256: hash,
-    params: { source: 'upload', original_name: file.name },
-    runId: run.id,
   }
+  const params = { source: 'upload', original_name: file.name }
   const src = existed[0]
   if (src && src.relPath) {
-    return await registerAsset(run.projectId, {
-      ...base,
-      relPath: src.relPath,
-      fileSize: src.fileSize ?? file.data.byteLength,
-      duration: src.duration ?? undefined,
-    })
+    return await bindBgmSlotFromAsset(
+      run,
+      {
+        ...base,
+        relPath: src.relPath,
+        fileSize: src.fileSize ?? file.data.byteLength,
+        duration: src.duration ?? undefined,
+      },
+      { params, softDeleteExisting: false },
+    )
   }
   ensureProjectDirs(run.projectId)
   const fileName = `${Date.now()}-${sanitizeName(file.name)}`
   const relPath = relPathOf(run.projectId, 'bgm', fileName)
   writeFileSync(absPathOf(relPath), file.data)
-  return await registerAsset(run.projectId, { ...base, relPath, fileSize: file.data.byteLength })
+  return await bindBgmSlotFromAsset(run, { ...base, relPath, fileSize: file.data.byteLength }, { params, softDeleteExisting: false })
+}
+
+/**
+ * BGM 槽位绑定内核（工作台与自动补乐共用）：先软删本 run 全部有效 bgm 绑定行，
+ * 再以源音频资产新建一条绑定行（params.source_asset_id 指回源资产，relPath 复用）。
+ * 源资产行本身保持原 purpose/runId/deletedAt，不被改写或软删。
+ */
+export interface BgmSlotSource {
+  id?: number
+  name: string
+  /** 源资产用途；仅用于拒绝把 binding 行再当源资产绑定 */
+  purpose?: string | null
+  /** 源资产 params（JSON 文本）；身份判定读取其中 source_asset_id 回指 */
+  params?: string | null
+  mime?: string | null
+  ext?: string | null
+  sha256?: string | null
+  relPath?: string | null
+  fileSize?: number | null
+  duration?: number | null
+}
+
+/** 是否为某次合成建立的 BGM 绑定行（写入侧拒绝链式绑定的共享判定：purpose=bgm 且带合法 source_asset_id 回指） */
+export function isBgmBindingRow(asset: { purpose?: string | null; params?: string | null | Record<string, unknown> }): boolean {
+  return asset.purpose === 'bgm' && sourceAssetIdOfParams(asset.params ?? null) !== null
+}
+
+/** 链式绑定（绑定行当源资产再绑）的中文拒绝文案（内核与画布预检共用） */
+export function bgmBindingRowMessage(asset: { id?: number; name?: string }): string {
+  return `资产 #${asset.id ?? asset.name} 是某次合成建立的 BGM 绑定行，不是原始音频资产；请改选项目素材库中的原始音频重新绑定`
+}
+
+export interface BindBgmSlotOptions {
+  params?: Record<string, unknown>
+  softDeleteExisting?: boolean
+}
+
+export async function bindBgmSlotFromAsset(
+  run: { id: number; projectId: number },
+  source: BgmSlotSource,
+  options: BindBgmSlotOptions = {},
+): Promise<Asset> {
+  if (isBgmBindingRow(source)) throw new WorkbenchError('bad_asset', bgmBindingRowMessage(source))
+  if (!source.relPath) throw new WorkbenchError('bad_asset', `资产 #${source.id ?? source.name} 无文件（relPath 缺失）`)
+  if (options.softDeleteExisting !== false) await softDeleteBgmRows(run.id)
+  return await registerAsset(run.projectId, {
+    name: source.name,
+    kind: 'audio',
+    purpose: 'bgm',
+    mime: source.mime ?? undefined,
+    ext: source.ext ?? undefined,
+    sha256: source.sha256 ?? undefined,
+    relPath: source.relPath,
+    fileSize: source.fileSize ?? undefined,
+    duration: source.duration ?? undefined,
+    params: options.params ?? { source: 'asset', source_asset_id: source.id ?? null, original_name: source.name },
+    runId: run.id,
+  })
 }
 
 /** 项目音频复制行绑定（relPath 复用；不污染源资产行） */
@@ -365,20 +424,41 @@ export async function bindBgmFromAsset(runId: number, assetId: number): Promise<
   if (a.deletedAt) throw new WorkbenchError('bad_asset', `资产 #${assetId} 已删除`)
   if (a.kind !== 'audio') throw new WorkbenchError('bad_asset', `资产 #${assetId} 类型不符（需 audio）`)
   if (!a.relPath) throw new WorkbenchError('bad_asset', `资产 #${assetId} 无文件（relPath 缺失）`)
-  await softDeleteBgmRows(run.id)
-  return await registerAsset(run.projectId, {
-    name: a.name,
-    kind: 'audio',
-    purpose: 'bgm',
-    mime: a.mime ?? undefined,
-    ext: a.ext ?? undefined,
-    sha256: a.sha256 ?? undefined,
-    relPath: a.relPath,
-    fileSize: a.fileSize ?? undefined,
-    duration: a.duration ?? undefined,
-    params: { source: 'asset', source_asset_id: assetId, original_name: a.name },
-    runId: run.id,
-  })
+  return await bindBgmSlotFromAsset(run, a)
+}
+
+/** 绑定行 params.source_asset_id（合法正整数才返回；非法/缺失返回 null；兼容 JSON 文本与已解析对象） */
+function sourceAssetIdOfParams(params: string | null | Record<string, unknown> | undefined): number | null {
+  if (!params) return null
+  try {
+    const p = typeof params === 'string' ? (JSON.parse(params) as Record<string, unknown>) : params
+    const sid = p['source_asset_id']
+    return typeof sid === 'number' && Number.isSafeInteger(sid) && sid > 0 ? sid : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * BGM 身份归一化唯一真源：绑定行沿 params.source_asset_id 解析到主源资产（防历史链递归，带环保护），
+ * 非绑定行原样返回自身 id 与行；无有效回指/断链则回退绑定行自身（兼容旧夹具）。
+ * diff 比较、目标校验、应用回执的 BGM 身份都经此归一化为源资产域。
+ */
+export async function resolveBgmSourceRef(row: Asset | null): Promise<{ id: number | null; row: Asset | null }> {
+  if (!row) return { id: null, row: null }
+  if (!isBgmBindingRow(row)) return { id: row.id, row }
+  let current = row
+  const seen = new Set<number>()
+  while (isBgmBindingRow(current) && !seen.has(current.id)) {
+    seen.add(current.id)
+    const sid = sourceAssetIdOfParams(current.params)
+    if (!sid || sid === current.id) break
+    const next = (await db.select().from(assets).where(eq(assets.id, sid)).limit(1))[0]
+    if (!next) break
+    current = next
+  }
+  if (!isBgmBindingRow(current) && current.id !== row.id) return { id: current.id, row: current }
+  return { id: row.id, row }
 }
 
 /** 移除 BGM（软删本 run 全部有效行） */

@@ -35,6 +35,7 @@ import {
   type TimelineAudioInput,
 } from './snapshot'
 import { recheckScope, type RecheckState } from './recheck'
+import { resolveBgmSourceRef } from '../compose-config'
 
 export class ReviewError extends Error {
   constructor(readonly code: string, message: string) {
@@ -140,6 +141,8 @@ interface ReviewContext {
   timeline: FinalTimeline | null
   audio: TimelineAudioInput | null
   assetSha: AssetShaLookup
+  /** BGM 资产 id → 源资产 id（绑定行经 params.source_asset_id 归一） */
+  bgmSourceId: (assetId: number | null) => number | null
   /** run 内仍存在且未删的资产 id（判基准成片是否还可见） */
   assetIds: Set<number>
   currentFinalId: number | null
@@ -237,10 +240,19 @@ async function loadContext(runId: number, stepKey: string): Promise<ReviewContex
   const timeline = final ? parseFinalTimeline(final.params) : null
   const audio = final ? parseTimelineAudio(final.params) : null
 
+  const bgmSourceIds = new Map<number, number>()
+  for (const a of runAssets) {
+    if (a.purpose !== 'bgm') continue
+    const ref = await resolveBgmSourceRef(a)
+    if (ref.id !== null && ref.id !== a.id) bgmSourceIds.set(a.id, ref.id)
+  }
+  const bgmSourceId = (assetId: number | null): number | null => (assetId === null ? null : bgmSourceIds.get(assetId) ?? assetId)
   const ids: Array<number | null> = [
     final?.id ?? null,
     ...(timeline?.segments.map((s) => s.assetId) ?? []),
     audio?.bgm?.assetId ?? null,
+    audio?.bgm?.assetId != null ? bgmSourceId(audio.bgm.assetId) : null,
+    ...bgmSourceIds.values(),
     ...(audio?.sfx.map((s) => s.assetId) ?? []),
   ]
   const shaMap = await loadShaMap(ids)
@@ -265,6 +277,7 @@ async function loadContext(runId: number, stepKey: string): Promise<ReviewContex
     timeline,
     audio,
     assetSha,
+    bgmSourceId,
     assetIds,
     currentFinalId: final?.id ?? null,
     code,
@@ -619,6 +632,7 @@ export async function recheckFinding(runId: number, fid: number): Promise<Findin
         timeline: ctx.timeline,
         audio: ctx.audio,
         assetSha: ctx.assetSha,
+        bgmSourceId: ctx.bgmSourceId,
       })
     : { state: 'unverifiable' as const, note: '基准快照不可读，无法自动比对（需人工看片）' }
 

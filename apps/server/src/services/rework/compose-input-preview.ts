@@ -16,7 +16,7 @@ import { assets, pipelineRuns, pipelineSteps, type Asset } from '../../db/schema
 import { hashJson } from '../../hash'
 import { isEasyChainRun } from '../../pipeline/chain'
 import { outputIdsOf, selectedMapOf, shotIdOfAsset } from '../shot/helpers'
-import { EASY_CHAIN_BGM_MESSAGE, EASY_CHAIN_SFX_MESSAGE, type ComposeConfig } from '../compose-config'
+import { EASY_CHAIN_BGM_MESSAGE, EASY_CHAIN_SFX_MESSAGE, bgmBindingRowMessage, isBgmBindingRow, resolveBgmSourceRef, type ComposeConfig } from '../compose-config'
 import { assessComposeInputCapability, type ComposeInputBaseline } from './capability'
 import {
   parseComposeInputChanges,
@@ -119,14 +119,16 @@ export async function validateAssetBindings(p: {
   projectId: number
   runId: number
   current: ComposeInputCurrentState
-}): Promise<{ errors: ComposeInputError[]; selections: ComposeInputSelection[] }> {
+}): Promise<{ errors: ComposeInputError[]; selections: ComposeInputSelection[]; changes: ComposeInputChange[] }> {
   const errors: ComposeInputError[] = []
   const selections: ComposeInputSelection[] = []
-  const audioTargets: Array<{ kind: 'bgm' | 'sfx'; assetId: number | null }> = []
+  const changes: ComposeInputChange[] = [...p.changes]
+  const audioTargets: Array<{ kind: 'bgm' | 'sfx'; assetId: number | null; index: number }> = []
   const selectTargets: Array<{ shotId: string; assetId: number }> = []
-  for (const c of p.changes) {
-    if (c.kind === 'bgm') audioTargets.push({ kind: 'bgm', assetId: c.assetId })
-    else if (c.kind === 'sfx') audioTargets.push({ kind: 'sfx', assetId: c.assetId })
+  for (let i = 0; i < changes.length; i++) {
+    const c = changes[i]!
+    if (c.kind === 'bgm') audioTargets.push({ kind: 'bgm', assetId: c.assetId, index: i })
+    else if (c.kind === 'sfx') audioTargets.push({ kind: 'sfx', assetId: c.assetId, index: i })
     else if (c.kind === 'shot-select') selectTargets.push({ shotId: c.shotId, assetId: c.assetId })
   }
 
@@ -144,17 +146,30 @@ export async function validateAssetBindings(p: {
     }
   }
 
-  // 音频换绑（bgm/sfx）：null=移除无需校验；否则须 kind=audio·未删·属本项目·有文件
+  // 音频换绑（bgm/sfx）：null=移除无需校验；否则须 kind=audio·未删·属本项目·有文件。
+  // BGM 目标身份经 resolveBgmSourceRef 归一化到源资产域（绑定行 id 与源资产 id 等价），
+  // 归一化后的 changes 同时供语义编译与 apply 使用，避免后续把绑定行当源资产再绑。
   const audioIds = audioTargets.map((t) => t.assetId).filter((id): id is number => id !== null)
   const audioMap = await loadAssetsById(audioIds)
   for (const t of audioTargets) {
     if (t.assetId === null) continue
-    const a = audioMap.get(t.assetId)
     const label = t.kind === 'bgm' ? 'BGM' : 'SFX'
-    if (!a || a.deletedAt !== null) { errors.push({ code: 'bad_asset', message: `${label} 目标资产 #${t.assetId} 不存在或已删除` }); continue }
-    if (a.projectId !== p.projectId) { errors.push({ code: 'bad_asset', message: `${label} 目标资产 #${t.assetId} 不属于本项目` }); continue }
-    if (a.kind !== 'audio') { errors.push({ code: 'bad_asset', message: `${label} 目标资产 #${t.assetId} 类型不符（需 audio）` }); continue }
-    if (!a.relPath) { errors.push({ code: 'bad_asset', message: `${label} 目标资产 #${t.assetId} 无文件（relPath 缺失）` }) }
+    let targetId = t.assetId
+    let a = audioMap.get(targetId)
+    if (t.kind === 'bgm' && a && a.deletedAt === null && a.projectId === p.projectId && a.kind === 'audio' && a.relPath) {
+      const ref = await resolveBgmSourceRef(a)
+      if (!ref.row || ref.id === null || isBgmBindingRow(ref.row)) {
+        errors.push({ code: 'bad_asset', message: bgmBindingRowMessage(a) })
+        continue
+      }
+      a = ref.row
+      targetId = ref.id
+      if (targetId !== t.assetId) changes[t.index] = { kind: 'bgm', assetId: targetId }
+    }
+    if (!a || a.deletedAt !== null) { errors.push({ code: 'bad_asset', message: `${label} 目标资产 #${targetId} 不存在或已删除` }); continue }
+    if (a.projectId !== p.projectId) { errors.push({ code: 'bad_asset', message: `${label} 目标资产 #${targetId} 不属于本项目` }); continue }
+    if (a.kind !== 'audio') { errors.push({ code: 'bad_asset', message: `${label} 目标资产 #${targetId} 类型不符（需 audio）` }); continue }
+    if (!a.relPath) { errors.push({ code: 'bad_asset', message: `${label} 目标资产 #${targetId} 无文件（relPath 缺失）` }) }
   }
 
   // 候选改选：目标资产定位其产出步 → 该步在用旧值须存在、同 kind、同 shotId（不越步骤）
@@ -184,7 +199,7 @@ export async function validateAssetBindings(p: {
       if (!matched) errors.push({ code: 'bad_asset', message: `候选改选目标资产 #${t.assetId} 不属于镜头 ${t.shotId} 在同一生成步骤内的同类候选` })
     }
   }
-  return { errors, selections }
+  return { errors, selections, changes }
 }
 
 /** 基准快照 → 当前状态（config/bgm/sfx 由 capability 基准；selectedByShot 由 shot-select 校验期回填）。export 供 apply 复用同一当前态口径 */
@@ -216,7 +231,7 @@ export async function buildComposeInputPreview(p: {
 
   // 需查库的资产校验（先于语义编译，fail closed；顺带回填 shot-select 在用旧值）
   const current = currentFromBaseline(baseline)
-  const { errors: assetErrors } = await validateAssetBindings({ changes: parsed.changes, projectId: baseline.projectId, runId: baseline.runId, current })
+  const { errors: assetErrors, changes: normalizedTargets } = await validateAssetBindings({ changes: parsed.changes, projectId: baseline.projectId, runId: baseline.runId, current })
   if (assetErrors.length > 0) {
     const { requestId } = await registerBlocked({ baseline, stepKey, requestKey: p.requestKey, sessionId: p.sessionId, rawChanges: p.changes, errors: assetErrors })
     return { outcome: 'blocked', requestId, code: assetErrors[0]?.code ?? 'bad_asset', message: assetErrors[0]?.message ?? '资产校验失败', errors: assetErrors }
@@ -245,7 +260,7 @@ export async function buildComposeInputPreview(p: {
     }
   }
 
-  const compiled = compileComposeInputChanges({ changes: parsed.changes, current })
+  const compiled = compileComposeInputChanges({ changes: normalizedTargets, current })
   if (!compiled.ok) {
     const { requestId } = await registerBlocked({ baseline, stepKey, requestKey: p.requestKey, sessionId: p.sessionId, rawChanges: p.changes, errors: compiled.errors })
     return { outcome: 'blocked', requestId, code: compiled.errors[0]?.code ?? 'compile_failed', message: compiled.errors[0]?.message ?? '变更编译失败', errors: compiled.errors }

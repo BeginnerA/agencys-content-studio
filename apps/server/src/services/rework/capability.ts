@@ -22,7 +22,7 @@ import {
   type PipelineRun,
   type PipelineStep,
 } from '../../db/schema'
-import { readComposeConfig, loadBgmAsset, loadSfxAssets, type ComposeConfig } from '../compose-config'
+import { readComposeConfig, loadBgmAsset, loadSfxAssets, isBgmBindingRow, resolveBgmSourceRef, type ComposeConfig } from '../compose-config'
 import { resolveBrandConfig } from '../brand-config'
 import { hashJson } from '../../hash'
 import { isAmbiguousSubmitted } from '../creation-chat/recipe'
@@ -106,13 +106,44 @@ function shotAxisFromParams(params: Record<string, unknown>): ComposeInputBaseli
   return out
 }
 
+/** 从成片 params 取生效 BGM 资产 id（优先 timeline.bgm.assetId，其次 params.bgm.asset_id） */
+function bgmAssetIdFromFinalParams(params: Record<string, unknown>): number | null {
+  const tl = params['timeline']
+  const tlBgm = tl && typeof tl === 'object' && !Array.isArray(tl) ? (tl as Record<string, unknown>)['bgm'] : null
+  if (tlBgm && typeof tlBgm === 'object' && !Array.isArray(tlBgm)) {
+    const id = (tlBgm as Record<string, unknown>)['assetId']
+    if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return id
+  }
+  const bgm = params['bgm']
+  if (bgm && typeof bgm === 'object' && !Array.isArray(bgm)) {
+    const id = (bgm as Record<string, unknown>)['asset_id']
+    if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return id
+  }
+  return null
+}
+
+/**
+ * 当前生效 BGM 的源资产身份：优先本 run 有效绑定行（经 resolveBgmSourceRef 归一到源资产），
+ * 无绑定行时回退成片实际生效的源资产（参考优先链指向用户源资产，不经绑定行）；
+ * 成片旧 timeline 若仍指向已移除的绑定行则不视为当前已绑定。
+ */
+async function effectiveBgmSource(runId: number, params: Record<string, unknown>): Promise<Asset | null> {
+  const binding = await loadBgmAsset(runId)
+  if (binding) return (await resolveBgmSourceRef(binding)).row
+  const finalBgmId = bgmAssetIdFromFinalParams(params)
+  if (finalBgmId === null) return null
+  const row = (await db.select().from(assets).where(eq(assets.id, finalBgmId)).limit(1))[0]
+  if (!row || isBgmBindingRow(row)) return null
+  return (await resolveBgmSourceRef(row)).row
+}
+
 /**
  * 从已固定的成片/步骤核心组装基准 + 指纹（门禁通过后调用）。timeline 缺失按全 null 计入
  * timelineCore（无字幕快照/旧成片仍可返修正由本函数不依赖字幕字段体现）。
  */
 async function buildBaseline(core: Core): Promise<ComposeInputBaseline> {
   const { run, compose, steps, final, params } = core
-  const bgm = await loadBgmAsset(run.id)
+  const bgm = await effectiveBgmSource(run.id, params)
   const sfxMap = await loadSfxAssets(run.id)
   const sfx: ComposeInputBaseline['sfx'] = []
   for (const [shotId, a] of sfxMap) sfx.push({ shotId, assetId: a.id, sha256: a.sha256 ?? null })
@@ -210,7 +241,7 @@ export async function computeFingerprintForComposeInputRecheck(runId: number, st
   // compose 步自身 status 归一为 succeeded：执行态不是过期因子（与字幕 computeFingerprintForComposeRecheck 同规则）
   const composeNorm: PipelineStep = { ...compose, status: 'succeeded' }
   const stepsNorm = steps.map((s) => (s.id === compose.id ? composeNorm : s))
-  const bgm = await loadBgmAsset(runId)
+  const bgm = await effectiveBgmSource(runId, params)
   const sfxMap = await loadSfxAssets(runId)
   const sfx: ComposeInputBaseline['sfx'] = []
   for (const [shotId, a] of sfxMap) sfx.push({ shotId, assetId: a.id, sha256: a.sha256 ?? null })

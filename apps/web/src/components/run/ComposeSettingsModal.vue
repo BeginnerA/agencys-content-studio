@@ -18,6 +18,13 @@ import {
   ASPECT_STRATEGY_OPTIONS,
 } from '../../lib/aspect'
 import { composeApi, projectApi } from '../../lib/api'
+import {
+  BGM_BINDING_ROW_EXPLAIN,
+  BGM_BINDING_ROW_LABEL,
+  audioCandidatesEmptyHint,
+  filterAudioCandidates,
+  isBgmBindingAsset,
+} from '../../lib/audio-candidates'
 import type {
   Asset,
   AspectStrategy,
@@ -38,6 +45,7 @@ const bgm = ref<Asset | null>(null)
 /** 轻松创作 run：配乐随批准方案冻结，工作台不渲染绑定/上传/移除（服务端同口径 409 拒绝） */
 const easyChain = ref(false)
 const candidates = ref<Asset[]>([])
+const hiddenBgmBindings = ref(0)
 const loading = ref(true)
 const busy = ref(false)
 const err = ref('')
@@ -84,7 +92,9 @@ onMounted(async () => {
     maStrategy.value = ma?.strategy === 'pad' ? 'pad' : 'crop'
     if (props.projectId > 0) {
       const r = await projectApi.assets(props.projectId, '?kind=audio&limit=50')
-      candidates.value = r.items
+      const filtered = filterAudioCandidates(r.items)
+      candidates.value = filtered.candidates
+      hiddenBgmBindings.value = filtered.hiddenBgmBindings
     }
     const s = await composeApi.listSfx(props.runId)
     sfxCount.value = s.items.length
@@ -118,6 +128,11 @@ function isBound(a: Asset): boolean {
   if (!p || typeof p !== 'object') return false
   return (p as Record<string, unknown>)['source_asset_id'] === a.id
 }
+
+const emptyHint = computed(() =>
+  audioCandidatesEmptyHint(hiddenBgmBindings.value),
+)
+const currentBindingRow = computed(() => isBgmBindingAsset(bgm.value))
 
 /** BGM 写操作成功文案后缀：轻松创作下绑定/上传/移除入口已隐藏（此值不可达）；非轻松链保留原文案 */
 const bgmEffectNote = computed(() =>
@@ -261,6 +276,12 @@ function fmtDur(sec: number | null): string {
             <div class="bg-row">
               <Icon name="speaker-wave" :size="13" />
               <span class="bg-nm" :title="bgm.name">{{ bgm.name }}</span>
+              <span
+                v-if="currentBindingRow"
+                class="muted bg-lb-tip"
+                :title="BGM_BINDING_ROW_EXPLAIN"
+                >{{ BGM_BINDING_ROW_LABEL }}（保留当前选择）</span
+              >
               <span class="muted mono">{{ fmtDur(bgm.duration) }}</span>
               <span class="grow" />
               <button
@@ -341,9 +362,7 @@ function fmtDur(sec: number | null): string {
                 />
               </div>
             </div>
-            <div v-else class="muted bg-none">
-              项目内暂无音频素材——可在「素材」页导入后回来绑定
-            </div>
+            <div v-else class="muted bg-none">{{ emptyHint }}</div>
 
             <div class="bg-row">
               <button class="btn sm" :disabled="busy" @click="pickUpload">

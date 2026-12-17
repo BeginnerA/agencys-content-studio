@@ -8,11 +8,14 @@
  *   指定资产必须属于该 run 的 final_video，拒绝跨 run/跨用途携带。
  */
 import { readFileSync } from 'node:fs'
+import { eq } from 'drizzle-orm'
 import { parsePixelSize } from '../../adapters/video-capabilities'
+import { db } from '../../db'
+import { assets, type Asset } from '../../db/schema'
+import { createLogger } from '../../logger'
 import { collectRunAssets } from '../export'
 import { absPathOf } from '../storage'
 import { probeMediaDuration } from '../ffmpeg'
-import type { Asset } from '../../db/schema'
 import {
   parseShotLines,
   planBestEffortTimeline,
@@ -20,6 +23,8 @@ import {
 } from '../../pipeline/actions/ffmpeg-merge/align'
 import { shotIdOfAsset, lineIdOfVoiceAsset, type Segment } from '../../pipeline/actions/ffmpeg-merge/segments'
 import { buildEditTimeline, type EditTimeline } from '../../pipeline/actions/ffmpeg-merge/timeline-snapshot'
+
+const log = createLogger('edit-exchange')
 
 export type EditExchangeErrorCode = 'no_final_video' | 'no_timeline' | 'bad_format'
 
@@ -87,6 +92,7 @@ async function recomputeTimeline(rows: Asset[], final: Asset, fp: Record<string,
   const mode: 'images' | 'motion' = imageIds.length > 0 ? 'images' : 'motion'
 
   const byId = new Map(rows.map((a) => [a.id, a]))
+  await includeDeclaredBgmRow(byId, fp)
   const shotRows = shotAssetIds.map((id) => byId.get(id)).filter((a): a is Asset => !!a && !!a.relPath)
   if (shotRows.length === 0) throw new EditExchangeError('no_timeline', '镜头资产均不可用，无法重算时间轴；请重新合成后再导出')
 
@@ -167,12 +173,48 @@ function buildMotionClipDurs(shotRows: Asset[]): Map<string, number> {
   return out
 }
 
+/** 成片 params.bgm.asset_id 可指向绑定行或源资产行（均可能不在步骤 output 收集面内）：补入取数集并补源回退 */
+async function includeDeclaredBgmRow(byId: Map<number, Asset>, fp: Record<string, unknown>): Promise<void> {
+  const assetId = numOr(safeObj(fp['bgm'])['asset_id'], 0)
+  if (!assetId) return
+  const loadRow = async (id: number): Promise<Asset | null> => {
+    const cached = byId.get(id)
+    if (cached) return cached
+    const row = (await db.select().from(assets).where(eq(assets.id, id)).limit(1))[0] ?? null
+    if (row) byId.set(row.id, row)
+    return row
+  }
+  const row = await loadRow(assetId)
+  if (!row) return
+  const srcId = sourceAssetIdOfBgmRow(row)
+  if (srcId && srcId !== row.id) await loadRow(srcId)
+}
+
+function sourceAssetIdOfBgmRow(row: Asset): number | null {
+  if (row.purpose !== 'bgm') return null
+  try {
+    const p = JSON.parse(row.params ?? '{}') as Record<string, unknown>
+    const sid = p['source_asset_id']
+    return typeof sid === 'number' && Number.isSafeInteger(sid) && sid > 0 ? sid : null
+  } catch {
+    return null
+  }
+}
+
 function parseBgm(v: unknown, byId: Map<number, Asset>): EditTimeline['bgm'] {
   const b = safeObj(v)
   const assetId = numOr(b['asset_id'], 0)
   if (!assetId) return null
-  const relPath = byId.get(assetId)?.relPath
-  if (!relPath) return null
+  const row = byId.get(assetId)
+  let relPath = row?.relPath ?? null
+  if (!relPath && row) {
+    const srcId = sourceAssetIdOfBgmRow(row)
+    relPath = srcId ? (byId.get(srcId)?.relPath ?? null) : null
+  }
+  if (!relPath) {
+    log.warn('存量成片时间轴重算：BGM 资产取不到文件路径，已降级为无 BGM', { assetId, rowFound: !!row })
+    return null
+  }
   return { assetId, relPath, volume: numOr(b['volume'], 1), fadeSec: numOr(b['fade'], 0) }
 }
 

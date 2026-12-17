@@ -7,8 +7,15 @@
  * - 轻松创作 run 自守：链种由合成配置回显判定，冻结时只说明「不做逐镜音效」，
  *   不渲染绑定/上传/移除（正常入口已隐藏，此自守防其他入口打开时说假话）
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { composeApi, projectApi } from '../../lib/api'
+import {
+  BGM_BINDING_ROW_EXPLAIN,
+  BGM_BINDING_ROW_LABEL,
+  audioCandidatesEmptyHint,
+  filterAudioCandidates,
+  isBgmBindingAsset,
+} from '../../lib/audio-candidates'
 import type { Asset } from '../../lib/types'
 import Icon from '../common/Icon.vue'
 import Modal from '../common/Modal.vue'
@@ -22,6 +29,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; changed: [] }>()
 
 const candidates = ref<Asset[]>([])
+const hiddenBgmBindings = ref(0)
 /** 轻松创作 run：不做逐镜音效（服务端同口径拒绝绑定），本弹层只渲染冻结说明 */
 const easyChain = ref(false)
 const loading = ref(true)
@@ -43,7 +51,9 @@ onMounted(async () => {
     // 冻结时不渲染候选列表，无需拉取项目音频
     if (!easyChain.value && props.projectId > 0) {
       const r = await projectApi.assets(props.projectId, '?kind=audio&limit=50')
-      candidates.value = r.items
+      const filtered = filterAudioCandidates(r.items)
+      candidates.value = filtered.candidates
+      hiddenBgmBindings.value = filtered.hiddenBgmBindings
     }
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e)
@@ -75,6 +85,11 @@ function isBound(a: Asset): boolean {
   if (!p || typeof p !== 'object') return false
   return (p as Record<string, unknown>)['source_asset_id'] === a.id
 }
+
+const emptyHint = computed(() =>
+  audioCandidatesEmptyHint(hiddenBgmBindings.value),
+)
+const currentBindingRow = computed(() => isBgmBindingAsset(current.value))
 
 function bind(a: Asset) {
   void wrap(async () => {
@@ -138,6 +153,12 @@ function fmtDur(sec: number | null): string {
               <span class="bg-nm" :title="current.name">{{
                 current.name
               }}</span>
+              <span
+                v-if="currentBindingRow"
+                class="muted bg-lb-tip"
+                :title="BGM_BINDING_ROW_EXPLAIN"
+                >{{ BGM_BINDING_ROW_LABEL }}（保留当前选择）</span
+              >
               <span class="muted mono">{{ fmtDur(current.duration) }}</span>
               <span class="grow" />
               <button class="btn sm danger" :disabled="busy" @click="remove">
@@ -197,9 +218,7 @@ function fmtDur(sec: number | null): string {
               />
             </div>
           </div>
-          <div v-else class="muted bg-none">
-            项目内暂无音频素材——可在「素材」页导入后回来绑定
-          </div>
+          <div v-else class="muted bg-none">{{ emptyHint }}</div>
 
           <div class="bg-row">
             <button class="btn sm" :disabled="busy" @click="pickUpload">

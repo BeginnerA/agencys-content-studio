@@ -4,7 +4,7 @@
  * 已退役不再预种——接口不再面向新用户，仅存量实例仍经 kit 适配器派发，
  * service_type 自由 text 零迁移）；供应商派发走 kit getMusicAdapter 注册表（能力真源在 kit）。
  * 降级红线：未配置/失败/超时 → 返回 null 由 smart-bgm 降级库内 auto，绝不断链；
- * 成功产物落 purpose='source' 音频资产（绑定动作在 smart-bgm.bindAsRunBgm 统一口径），
+ * 成功产物落 purpose='source' 音频资产（绑定动作由 compose-config.bindBgmSlotFromAsset 统一建独立绑定行），
  * 用量走既有 usage_records（kind='music'，second 口径，付费可见）。
  * 协议形态与契约纯函数（build/parse 系列）在 kit，探针 live 节经 globalThis.fetch 桩做契约测试（不真付费），本文件不直接触碰 HTTP。
  */

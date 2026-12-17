@@ -8,6 +8,10 @@ import { computed, onMounted, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import Modal from '../../components/common/Modal.vue'
 import { projectApi } from '../../lib/api'
+import {
+  audioCandidatesEmptyHint,
+  filterAudioCandidates,
+} from '../../lib/audio-candidates'
 import { REF_MAX_COUNT } from '../../lib/types'
 import type { Asset, Project } from '../../lib/types'
 
@@ -36,6 +40,7 @@ const projectId = ref(0)
 const loading = ref(false)
 const loadErr = ref('')
 const items = ref<Asset[]>([])
+const hiddenBgmBindings = ref(0)
 const total = ref(0)
 const loadedCount = ref(0)
 const PAGE = 100
@@ -86,13 +91,20 @@ async function loadAssets(reset = true): Promise<void> {
       `?limit=${PAGE}&offset=${offset}${kindQ}`,
     )
     const media = res.items.filter((a) => REF_KINDS.has(a.kind))
-    items.value = reset ? media : [...items.value, ...media]
+    const filtered = filterAudioCandidates(media)
+    items.value = reset
+      ? filtered.candidates
+      : [...items.value, ...filtered.candidates]
+    hiddenBgmBindings.value = reset
+      ? filtered.hiddenBgmBindings
+      : hiddenBgmBindings.value + filtered.hiddenBgmBindings
     total.value = res.total
     loadedCount.value = offset + res.items.length
   } catch (e) {
     loadErr.value = `素材加载失败：${(e as Error).message}`
     if (reset) {
       items.value = []
+      hiddenBgmBindings.value = 0
       total.value = 0
       loadedCount.value = 0
     }
@@ -171,7 +183,9 @@ function confirmPick(): void {
         {{
           search
             ? '没有匹配的媒体素材（仅图片 / 视频 / 音频可选）'
-            : '该项目暂无可选素材'
+            : hiddenBgmBindings > 0
+              ? audioCandidatesEmptyHint(hiddenBgmBindings)
+              : '该项目暂无可选素材'
         }}
       </div>
       <div v-else class="pk-grid">

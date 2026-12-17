@@ -6,6 +6,7 @@ import { budgetGuard, checkBudget, type BudgetGuard } from '../../budget'
 import { resolveLlmEndpoint } from '../../llm'
 import { resolveAudioEndpoint } from '../../tts'
 import { resolveUnitPrice, type UsageKind, type UsageUnit } from '../../usage'
+import { bgmBindingRowMessage, isBgmBindingRow } from '../../compose-config'
 import { loadInputPlan } from '../inputs'
 import { canvasOfNode, findNode } from '../nodes'
 import { safeParseSpec, specProblems, type InputPlan, type NodeSpec } from '../spec'
@@ -71,11 +72,12 @@ export async function preflightNode(nodeId: number, variants = 1): Promise<NodeP
   }
   if (spec.bgmAssetId != null) {
     const b = await db
-      .select({ id: assets.id, kind: assets.kind, deletedAt: assets.deletedAt })
+      .select({ id: assets.id, kind: assets.kind, purpose: assets.purpose, params: assets.params, deletedAt: assets.deletedAt })
       .from(assets)
       .where(and(eq(assets.id, spec.bgmAssetId), eq(assets.projectId, canvas.projectId)))
       .limit(1)
     if (!b[0] || b[0].deletedAt != null || b[0].kind !== 'audio') problems.push(`BGM 资产 #${spec.bgmAssetId} 不存在或不是本项目音频`)
+    else if (isBgmBindingRow(b[0])) problems.push(bgmBindingRowMessage(b[0]))
   }
   if (spec.genKind === 'llm') {
     // LLM 未配置 → readiness problem 引导 Settings（口径与 chatCompleteDetailed 抛错一致）

@@ -22,6 +22,8 @@ export interface RecheckInput {
   timeline: FinalTimeline | null
   audio: TimelineAudioInput | null
   assetSha: AssetShaLookup
+  /** BGM 资产 id → 源资产 id（绑定行经 params.source_asset_id 归一；缺省按自身 id，兼容旧调用） */
+  bgmSourceId?: (assetId: number | null) => number | null
 }
 
 interface Window {
@@ -162,10 +164,19 @@ function recheckAudio(p: RecheckInput): RecheckResult {
   const curSfx = shotId ? p.audio.sfx.filter((s) => s.shotId === shotId) : p.audio.sfx
 
   const diffs: string[] = []
-  if ((base.bgm?.assetId ?? null) !== (p.audio.bgm?.assetId ?? null)) {
-    diffs.push(`BGM 换绑 ${fmtId(base.bgm?.assetId ?? null)} → ${fmtId(p.audio.bgm?.assetId ?? null)}`)
+  // 身份比较键单点真源：(source_asset_id ?? id, sha256)；同一源曲重绑新建绑定行不报换绑
+  const sourceIdOf = (id: number | null): number | null => {
+    if (id === null) return null
+    return p.bgmSourceId ? (p.bgmSourceId(id) ?? id) : id
+  }
+  const baseBgmId = base.bgm ? sourceIdOf(base.bgm.assetId) : null
+  const curBgmId = p.audio.bgm ? sourceIdOf(p.audio.bgm.assetId) : null
+  if (baseBgmId !== curBgmId) {
+    diffs.push(`BGM 换绑 ${fmtId(baseBgmId)} → ${fmtId(curBgmId)}`)
   } else if (base.bgm && p.audio.bgm) {
-    if (base.bgm.sha256 && p.assetSha(base.bgm.assetId) && base.bgm.sha256 !== p.assetSha(base.bgm.assetId)) {
+    const baseSha = base.bgm.sha256 ?? p.assetSha(base.bgm.assetId) ?? (baseBgmId !== null ? p.assetSha(baseBgmId) : null)
+    const curSha = p.assetSha(p.audio.bgm.assetId) ?? (curBgmId !== null ? p.assetSha(curBgmId) : null)
+    if (baseSha && curSha && baseSha !== curSha) {
       diffs.push('BGM 内容变化')
     }
     if ((base.bgm.volume ?? null) !== (p.audio.bgm.volume ?? null)) diffs.push(`BGM 音量 ${base.bgm.volume} → ${p.audio.bgm.volume}`)

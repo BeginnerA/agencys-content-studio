@@ -5,8 +5,10 @@
  *   情绪来自 bgm-mood.aggregateRunMood（台词 emotionHint 聚合 + bge-small-zh 向量），无情绪/无模型 → 退化纯时长（零 diff）。
  * - music_gen：ai-provider-kit music 端点按 prompt 生成一首（付费，用量记录）；
  *   端点未配置/生成失败/超时 → 返回 null 由调用方降级 auto 库内（绝不断链）。
- * - 绑定语义与工作台 bindBgmFromAsset 同口径：purpose='bgm' + runId，先软删本 run 旧 bgm 行
- *   （至多 1 条有效不变量）→ 后续重合成经 loadBgmAsset 直接复用，不重复选曲/付费。
+ * - 绑定语义：与工作台共用槽位绑定内核（compose-config.bindBgmSlotFromAsset）——先软删本 run 旧绑定行，
+ *   再以候选源音频资产新建 purpose='bgm' + runId 的绑定行（params.source_asset_id 指回源资产）；
+ *   源资产行保持原 purpose/runId/deletedAt，不被改写或软删；本 run 至多 1 条有效绑定 →
+ *   后续重合成经 loadBgmAsset 直接复用，不重复选曲/付费。
  * 零 diff 红线：仅模板显式映射 params.bgm_mode ∈ {auto, music_gen}、非严格且用户未手绑时被调用——
  *   存量模板不声明 bgm_mode（桥不映射）→ 本模块不执行，BGM 路径逐字节 = 现行为。
  *   不限混剪态：短剧链（mengbao-episode v13）同样经 bgm_mode 显式 opt-in 接入智能选曲。
@@ -17,7 +19,7 @@ import { db } from '../db'
 import { assets, type Asset } from '../db/schema'
 import { absPathOf, registerAsset, relPathOf } from './storage'
 import { probeMediaDuration } from './ffmpeg'
-import { loadBgmAsset, loadAssetById } from './compose-config'
+import { bindBgmSlotFromAsset, loadBgmAsset, loadAssetById } from './compose-config'
 import { pickBgm, scanBgmLibrary, type BgmCandidate } from '../pipeline/actions/ffmpeg-merge/montage'
 import type { StepContext } from '../pipeline/context'
 import { generateMusicAsset } from './music-gen'
@@ -28,20 +30,6 @@ import type { EndpointSnapshot } from './creation-chat/recipe'
 import { parseJsonColumn } from './json-column'
 
 export interface SmartBgmResult { asset: Asset; autoSelected: true; source: 'library' | 'project' | 'generated' }
-
-/** 把选中的 bgm 行绑定到 run：软删旧行（至多 1 有效不变量）+ 新行 runId/purpose 落位 */
-async function bindAsRunBgm(projectId: number, runId: number, picked: Asset): Promise<Asset> {
-  const now = Date.now()
-  const olds = await db
-    .select()
-    .from(assets)
-    .where(and(eq(assets.runId, runId), eq(assets.purpose, 'bgm'), isNull(assets.deletedAt)))
-  for (const o of olds) {
-    await db.update(assets).set({ deletedAt: now, updatedAt: now }).where(eq(assets.id, o.id))
-  }
-  await db.update(assets).set({ purpose: 'bgm', runId, updatedAt: now }).where(eq(assets.id, picked.id))
-  return (await db.select().from(assets).where(eq(assets.id, picked.id)))[0]!
-}
 
 /** 情绪向量落位：有 mood 文本且本地 embedding 就绪才编码；否则 null（退化纯时长候选，不断链） */
 async function computeMoodEmbedding(meta: BgmMeta | null): Promise<{ vec: number[] | null; model: string | null }> {
@@ -117,6 +105,21 @@ async function importLibraryTrack(projectId: number, abs: string, name: string):
 
 
 
+/** 已被其它 run 的有效 BGM 绑定行占用的源资产 id 集合（按绑定行 params.source_asset_id 反查；本 run 绑定不计入） */
+async function occupiedBgmSourceIds(projectId: number, currentRunId?: number): Promise<Set<number>> {
+  const rows = await db
+    .select()
+    .from(assets)
+    .where(and(eq(assets.projectId, projectId), eq(assets.purpose, 'bgm'), isNull(assets.deletedAt)))
+  const ids = new Set<number>()
+  for (const row of rows) {
+    if (currentRunId !== undefined && row.runId === currentRunId) continue
+    const sid = parseJsonColumn<Record<string, unknown>>(row.params, {})['source_asset_id']
+    if (typeof sid === 'number' && Number.isSafeInteger(sid) && sid > 0) ids.add(sid)
+  }
+  return ids
+}
+
 /** 资产 params.moodEmbedding → 情绪向量（非法/缺失 → null，该候选退化为纯时长） */
 function moodVecOfAsset(a: Asset): number[] | null {
   const v = parseJsonColumn<Record<string, unknown>>(a.params, {})['moodEmbedding']
@@ -134,7 +137,8 @@ export async function countBgmCandidates(projectId: number, runId?: number): Pro
     .select()
     .from(assets)
     .where(and(eq(assets.projectId, projectId), eq(assets.kind, 'audio'), isNull(assets.deletedAt)))
-  const usable = rows.filter((a) => (a.runId === null || a.runId === runId) && a.relPath && existsSync(absPathOf(a.relPath)))
+  const occupied = await occupiedBgmSourceIds(projectId, runId)
+  const usable = rows.filter((a) => a.purpose !== 'bgm' && !occupied.has(a.id) && (a.runId === null || a.runId === runId) && a.relPath && existsSync(absPathOf(a.relPath)))
   let unlicensed = usable.filter((a) => parseJsonColumn<Record<string, unknown>>(a.params, {})['has_license'] === false).length
   const libFiles = scanBgmLibrary(process.env.MONTAGE_BGM_DIR)
   for (const f of libFiles) {
@@ -148,17 +152,18 @@ export async function countBgmCandidates(projectId: number, runId?: number): Pro
  *  mood 预聚合情绪（缺则内部计算）：情绪向量参与 pickBgm 档内排序，无情绪/无模型时退化纯时长（零 diff）。 */
 export async function resolveAutoBgm(ctx: StepContext, totalSec: number, mood?: RunMood | null): Promise<SmartBgmResult | null> {
   const projectId = ctx.run.projectId
-  // 候选 1：项目内音频资产（未删；未绑 run 或已绑本 run 皆可视作可用乐库——绑其他 run 的不抢）
+  // 候选 1：项目内音频资产（未删；未绑 run 或已绑本 run 皆可视作可用乐库——已被其他 run 绑定的源曲不抢）
   const rows = await db
     .select()
     .from(assets)
     .where(and(eq(assets.projectId, projectId), eq(assets.kind, 'audio'), isNull(assets.deletedAt)))
-  const usable = rows.filter((a) => (a.runId === null || a.runId === ctx.run.id) && a.relPath && existsSync(absPathOf(a.relPath)))
+  const occupied = await occupiedBgmSourceIds(projectId, ctx.run.id)
+  const usable = rows.filter((a) => a.purpose !== 'bgm' && !occupied.has(a.id) && (a.runId === null || a.runId === ctx.run.id) && a.relPath && existsSync(absPathOf(a.relPath)))
   // 候选 2：MONTAGE_BGM_DIR 曲库（逐文件首用复制入项目，成为候选 1 的一员）
   const libFiles = scanBgmLibrary(process.env.MONTAGE_BGM_DIR)
   for (const f of libFiles) {
     const imported = await importLibraryTrack(projectId, f.abs, f.name)
-    if (imported && imported.relPath && existsSync(absPathOf(imported.relPath)) && !usable.some((u) => u.id === imported.id)) usable.push(imported)
+    if (imported && imported.purpose !== 'bgm' && !occupied.has(imported.id) && imported.relPath && existsSync(absPathOf(imported.relPath)) && !usable.some((u) => u.id === imported.id)) usable.push(imported)
   }
   const runMood = mood ?? await aggregateRunMood(ctx)
   const cands: BgmCandidate[] = usable.map((a) => ({
@@ -174,7 +179,7 @@ export async function resolveAutoBgm(ctx: StepContext, totalSec: number, mood?: 
     return null
   }
   const row = usable.find((a) => a.id === picked.id)!
-  const bound = await bindAsRunBgm(projectId, ctx.run.id, row)
+  const bound = await bindBgmSlotFromAsset(ctx.run, row)
   ctx.log(`智能 BGM（auto）：选中 asset#${bound.id}（${bound.name}，${picked.durationSec ?? '?'}s / 片长 ${totalSec}s${runMood.text ? `，情绪「${runMood.text}」` : ''}）已绑定本 run`)
   let inLibrary = false
   try {
@@ -189,7 +194,7 @@ export async function resolveSmartBgm(ctx: StepContext, mode: 'auto' | 'music_ge
   if (mode === 'music_gen') {
     const asset = await generateMusicAsset(ctx, prompt, pin)
     if (asset) {
-      const bound = await bindAsRunBgm(ctx.run.projectId, ctx.run.id, asset)
+      const bound = await bindBgmSlotFromAsset(ctx.run, asset)
       ctx.log(`AI 生成 BGM 完成：asset#${bound.id}（${bound.duration ?? '?'}s）已绑定本 run`)
       return { asset: bound, autoSelected: true, source: 'generated' }
     }

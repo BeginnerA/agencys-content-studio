@@ -101,7 +101,18 @@ await runSections({
         const pid = proj!.id
         ensureProjectDirs(pid)
         const newRun = async () => (await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'mengbao-episode', templateSnapshot: '{}', status: 'running', input: '{}', createdAt: Date.now(), updatedAt: Date.now() } as never).returning())[0]!
-        const mkAudioFile = async (name: string, params: Record<string, unknown>, duration: number) => {
+        const paramsOf = (row: { params: string | null }): Record<string, unknown> => {
+        try {
+          return JSON.parse(row.params ?? '{}') as Record<string, unknown>
+        } catch {
+          return {}
+        }
+      }
+      const sourceIdOf = (row: { params: string | null }): number => {
+        const v = paramsOf(row)['source_asset_id']
+        return typeof v === 'number' ? v : -1
+      }
+      const mkAudioFile = async (name: string, params: Record<string, unknown>, duration: number) => {
           const rel = relPathOf(pid, 'audio', name)
           writeFileSync(absPathOf(rel), Buffer.from([0x49, 0x44, 0x33]))
           return registerAsset(pid, { name, kind: 'audio', purpose: 'source', relPath: rel, ext: 'mp3', mime: 'audio/mpeg', duration, params })
@@ -122,7 +133,10 @@ await runSections({
         const tense = await mkAudioFile('sel-tense.mp3', { moodEmbedding: [1, 0] }, 30)
         await mkAudioFile('sel-warm.mp3', { moodEmbedding: [0, 1] }, 30)
         const picked = await resolveAutoBgm({ run: { id: runSel.id, projectId: pid }, log: () => {} } as never, 20, { text: '紧张 情绪', vec: [1, 0] })
-        check(!!picked && picked.asset.id === tense.id, `情绪贴合驱动选曲：紧张 run 命中「紧张」向量曲（实际 ${picked?.asset.name}）`)
+        check(
+          !!picked && picked.asset.id !== tense.id && sourceIdOf(picked.asset) === tense.id,
+          `情绪贴合驱动选曲：紧张 run 命中「紧张」向量曲的独立绑定行（实际 ${picked?.asset.name}）`,
+        )
         const bound = (await db.select().from(assets).where(and(eq(assets.runId, runSel.id), eq(assets.purpose, 'bgm'), isNull(assets.deletedAt))))
         check(bound.length === 1, `选中后绑定本 run 有效 bgm 行恰 1 条（1 bgm/run 不变量，实际 ${bound.length}）`)
 
@@ -133,7 +147,10 @@ await runSections({
         const t3 = await mkAudioFile('tie-300.mp3', {}, 30) // 后建（updatedAt 较大）
         const noMood = await resolveAutoBgm({ run: { id: runTie.id, projectId: pid }, log: () => {} } as never, 20, { text: null, vec: null })
         // 两支 30s 同达标、无情绪 → updatedAt desc → 后建的 tie-300
-        check(!!noMood && (noMood.asset.id === t3.id || noMood.asset.id === t2.id), '无情绪向量 → 退回时长+时效纯时长规则选中（不断链）')
+        check(
+          !!noMood && noMood.asset.id !== t3.id && noMood.asset.id !== t2.id && sourceIdOf(noMood.asset) === t3.id,
+          '无情绪向量 → 退回时长+时效纯时长规则选中并建独立绑定行（不断链）',
+        )
         check(!!noMood && noMood.asset.name === 'tie-300.mp3', '零 diff：同长无情绪 tie → updatedAt desc 命中后建曲')
       } finally {
         globalThis.fetch = fetchBak

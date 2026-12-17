@@ -38,7 +38,7 @@ export interface ComposeInputApplyReceipt {
   resetSteps: string[]
   /** 旧终审批 gate 是否作废（新版本必复审） */
   gateInvalidated: boolean
-  /** 确认前后在用 BGM 资产 id（换绑记目标 assetId，非新注册行 id；无 BGM 变更则 from===to） */
+  /** 确认前后在用 BGM 源资产 id（均处于源资产域；无 BGM 变更则 from===to） */
   bgmFrom: number | null
   bgmTo: number | null
   /** 候选改选明细（在用旧值→新候选） */
@@ -126,9 +126,9 @@ export async function applyComposeInputRework(p: { requestId: string; previewHas
     return stale(row.id, '台账变更载荷损坏')
   }
   const current = currentFromBaseline(baseline)
-  const { errors: assetErrors, selections } = await validateAssetBindings({ changes, projectId: baseline.projectId, runId: baseline.runId, current })
+  const { errors: assetErrors, selections, changes: normalizedTargets } = await validateAssetBindings({ changes, projectId: baseline.projectId, runId: baseline.runId, current })
   if (assetErrors.length > 0) return stale(row.id, assetErrors[0]?.message ?? '资产校验在当前基准失败')
-  const compiled = compileComposeInputChanges({ changes, current })
+  const compiled = compileComposeInputChanges({ changes: normalizedTargets, current })
   if (!compiled.ok) return stale(row.id, compiled.errors[0]?.message ?? '变更在当前基准上不可应用')
   const repreviewHash = hashJson({ f: baseline.fingerprint, c: compiled.normalized.changes })
   if (repreviewHash !== preview.previewHash) return stale(row.id, '当前基准重算的预览指纹与确认时不一致（基准已漂移）')

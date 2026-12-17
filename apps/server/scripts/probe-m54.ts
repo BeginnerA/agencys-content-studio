@@ -191,7 +191,7 @@ await runSections({
     live: async () => {
       const { db } = await import('../src/db')
       const { projects, pipelineRuns, pipelineSteps, assets, usageRecords, apiConfigs } = await import('../src/db/schema')
-      const { eq, and } = await import('drizzle-orm')
+      const { eq, and, isNull } = await import('drizzle-orm')
       const { loadTemplate } = await import('../src/pipeline/loader')
       const { engine } = await import('../src/pipeline/engine')
       const { ensureProjectDirs, relPathOf, absPathOf, registerAsset } = await import('../src/services/storage')
@@ -244,6 +244,15 @@ await runSections({
         return { dur: Number(doc.format?.duration ?? 0), w: v.width ?? 0, h: v.height ?? 0, aStreams: (doc.streams ?? []).filter((s) => s.codec_type === 'audio').length }
       }
       const usageOf = (runId: number) => db.select().from(usageRecords).where(eq(usageRecords.runId, runId))
+      const paramsOf = (row: { params: string | null }): Record<string, unknown> => {
+        try {
+          return JSON.parse(row.params ?? '{}') as Record<string, unknown>
+        } catch {
+          return {}
+        }
+      }
+      const activeBgmOf = async (runId: number) =>
+        await db.select().from(assets).where(and(eq(assets.runId, runId), eq(assets.purpose, 'bgm'), isNull(assets.deletedAt)))
 
       const fetchBak = globalThis.fetch
       let runA = 0
@@ -283,9 +292,16 @@ await runSections({
         check(rB.status === 'completed', `run B 库内自动选曲 completed（实际 ${rB.status}${rB.error ? ` / ${String(rB.error).slice(0, 160)}` : ''}）`)
         const fvB = await finalOf(runB)
         const pb = JSON.parse(fvB.params ?? '{}') as Record<string, any>
-        check(pb.bgm?.auto_selected === true && pb.bgm?.asset_id === longId, `选曲命中 10s 曲（≥ 片长 8s 优先）+ auto_selected 溯源（实际 ${JSON.stringify(pb.bgm)}）`)
-        const boundB = (await db.select().from(assets).where(and(eq(assets.runId, runB), eq(assets.purpose, 'bgm')))).filter((a) => !a.deletedAt)
-        check(boundB.length === 1 && boundB[0]!.id === longId, '绑定语义：本 run 有效 bgm 行至多 1 条')
+        const boundB = await activeBgmOf(runB)
+        const boundBParams = boundB[0] ? paramsOf(boundB[0]) : {}
+        check(
+          pb.bgm?.auto_selected === true && boundB.length === 1 && pb.bgm?.asset_id === boundB[0]!.id && pb.bgm?.asset_id !== longId,
+          `选曲命中 10s 曲（≥ 片长 8s 优先）+ auto_selected 溯源到独立绑定行（实际 ${JSON.stringify(pb.bgm)}）`,
+        )
+        check(
+          boundB.length === 1 && boundBParams['source'] === 'asset' && boundBParams['source_asset_id'] === longId,
+          '绑定语义：本 run 有效 bgm 行至多 1 条且 params.source_asset_id 指回源曲（绑定行 id ≠ 源资产 id）',
+        )
         const infoB = streamInfo(absPathOf(fvB.relPath!))
         check(infoB.aStreams === 1, '成片含 1 条音轨（自动 BGM）')
         const vd = spawnSync(ffmpeg, ['-v', 'info', '-i', absPathOf(fvB.relPath!), '-af', 'volumedetect', '-f', 'null', '-'], { encoding: 'utf8', timeout: 60_000, windowsHide: true })
@@ -314,7 +330,13 @@ await runSections({
         check(rE.status === 'completed', `run E 非混剪链自动选曲 completed（实际 ${rE.status}${rE.error ? ` / ${String(rE.error).slice(0, 160)}` : ''}）`)
         const fvE = await finalOf(runE!.id)
         const pe = JSON.parse(fvE.params ?? '{}') as Record<string, any>
-        check(pe.bgm?.auto_selected === true && pe.bgm?.asset_id === eBgmId, `非混剪态 bgm_mode 即开关：命中 12s 新曲（≥ 片长 4s；2s 短曲不足、long 已绑 run B 不抢）（实际 ${JSON.stringify(pe.bgm)}）`)
+        const boundE = await activeBgmOf(runE!.id)
+        const boundEParams = boundE[0] ? paramsOf(boundE[0]) : {}
+        check(
+          pe.bgm?.auto_selected === true && boundE.length === 1 && pe.bgm?.asset_id === boundE[0]!.id && pe.bgm?.asset_id !== eBgmId &&
+            boundEParams['source_asset_id'] === eBgmId,
+          `非混剪态 bgm_mode 即开关：命中 12s 新曲（≥ 片长 4s；2s 短曲不足、long 已绑 run B 不抢）（实际 ${JSON.stringify(pe.bgm)}）`,
+        )
         check(pe.montage === null, '非混剪态 montage 溯源为 null（短剧 compose 形态零污染）')
         const infoE = streamInfo(absPathOf(fvE.relPath!))
         check(infoE.aStreams === 1, '非混剪成片含 1 条自动 BGM 音轨')
@@ -357,9 +379,19 @@ await runSections({
         check(call!.body.model === 'music-3.0' && call!.body.prompt === '轻快的相册回顾器乐' && call!.body.is_instrumental === true && call!.body.output_format === 'hex', '请求体契约：model/prompt 透传 + 纯音乐 hex 形态')
         const fvC = await finalOf(runC)
         const pc = JSON.parse(fvC.params ?? '{}') as Record<string, any>
-        check(pc.bgm?.auto_selected === true, `AI 生成 BGM 绑定 + auto_selected 溯源（实际 ${JSON.stringify(pc.bgm)}）`)
-        const aiRow = (await db.select().from(assets).where(and(eq(assets.projectId, pid), eq(assets.purpose, 'bgm'), eq(assets.runId, runC))))[0]!
-        check(String(aiRow.tags ?? '').includes('bgm_ai') && aiRow.duration === 5, '生成资产：tags bgm_ai + extra_info.music_duration 时长落行（5s）')
+        const aiBinding = (await activeBgmOf(runC))[0]!
+        const aiBindingParams = paramsOf(aiBinding)
+        const aiSourceId = typeof aiBindingParams['source_asset_id'] === 'number' ? aiBindingParams['source_asset_id'] : 0
+        const aiSourceRow = aiSourceId > 0 ? (await db.select().from(assets).where(eq(assets.id, aiSourceId)))[0]! : null
+        check(
+          pc.bgm?.auto_selected === true && !!aiSourceRow && pc.bgm?.asset_id === aiBinding.id && aiBinding.id !== aiSourceRow.id,
+          `AI 生成 BGM 绑定到独立绑定行且绑定行 id ≠ 源产物 id（实际 ${JSON.stringify(pc.bgm)}）`,
+        )
+        check(
+          !!aiSourceRow && aiSourceRow.purpose === 'source' && aiSourceRow.runId === null && aiSourceRow.deletedAt === null &&
+            String(aiSourceRow.tags ?? '').includes('bgm_ai') && aiSourceRow.duration === 5 && String(aiSourceRow.params ?? '').includes('"music_duration_ms":5000'),
+          '生成资产：源产物行带 tags bgm_ai + music_duration 5s 元数据且未被改写/软删',
+        )
         const usageC = await usageOf(runC)
         check(usageC.length === 1 && usageC[0]!.kind === 'music' && usageC[0]!.unit === 'second' && usageC[0]!.quantity === 5 && usageC[0]!.provider === 'minimax_music', `用量口径：kind=music/second/qty=5/provider=minimax_music（实际 ${JSON.stringify(usageC.map(u => ({ k: u.kind, q: u.quantity, p: u.provider })))}）`)
 
@@ -375,7 +407,13 @@ await runSections({
         const fvD = await finalOf(runD)
         const pd = JSON.parse(fvD.params ?? '{}') as Record<string, any>
         const shortRow = (await db.select().from(assets).where(and(eq(assets.projectId, pid), eq(assets.name, 'bgm-short.mp3'))))[0]!
-        check(pd.bgm?.auto_selected === true && pd.bgm?.asset_id === shortRow.id, `降级命中库内候选（2s 短曲；10s 已绑 run B 不抢）（实际 ${JSON.stringify(pd.bgm)}）`)
+        const boundD = await activeBgmOf(runD)
+        const boundDParams = boundD[0] ? paramsOf(boundD[0]) : {}
+        check(
+          pd.bgm?.auto_selected === true && boundD.length === 1 && pd.bgm?.asset_id === boundD[0]!.id &&
+            pd.bgm?.asset_id !== shortRow.id && boundDParams['source_asset_id'] === shortRow.id,
+          `降级命中库内候选并绑定独立行（2s 短曲；10s 已绑 run B 不抢）（实际 ${JSON.stringify(pd.bgm)}）`,
+        )
         const usageD = await usageOf(runD)
         check(usageD.length === 0, '生乐失败零计费（run D usage_records 0 行，付费面只在成功时计量）')
       } finally {

@@ -7,6 +7,10 @@ import { composeApi, projectApi } from '../../../lib/api'
 import { composeInputReworkApi, ReworkApiError } from '../../../lib/api/rework'
 import { newRequestKey } from '../../../lib/api/creation-chat'
 import { confirmDialog } from '../../../lib/confirm'
+import {
+  filterAudioCandidates,
+  isBgmBindingAsset,
+} from '../../../lib/audio-candidates'
 import type { Asset, ComposeConfig } from '../../../lib/types'
 import type {
   ComposeInputCapabilityView,
@@ -38,6 +42,8 @@ export interface SfxBaseline {
   shotId: string
   assetId: number
   name: string | null
+  /** 历史绑定行本身是合成绑定行时保留可见说明，不静默改选 */
+  isBindingRow: boolean
 }
 
 export interface ComposeInputReworkHooks {
@@ -119,13 +125,19 @@ export function useComposeInputRework(
 ) {
   const capability = ref<ComposeInputCapabilityView | null>(null)
   const baseConfig = ref<ComposeConfig>({})
-  const baseBgm = ref<{ assetId: number | null; name: string | null }>({
+  const baseBgm = ref<{
+    assetId: number | null
+    name: string | null
+    isBindingRow: boolean
+  }>({
     assetId: null,
     name: null,
+    isBindingRow: false,
   })
   const baseSfx = ref<SfxBaseline[]>([])
   const shotAxis = ref<ComposeInputShotAxisView[]>([])
   const candidates = ref<Asset[]>([])
+  const hiddenBgmBindings = ref(0)
   const form = ref<ComposeInputForm>({
     transition: 'none',
     transitionDuration: 0.5,
@@ -219,12 +231,14 @@ export function useComposeInputRework(
       baseBgm.value = {
         assetId: bgmRes.bgm?.id ?? null,
         name: bgmRes.bgm?.name ?? null,
+        isBindingRow: isBgmBindingAsset(bgmRes.bgm),
       }
       baseSfx.value = (sfxRes.items ?? [])
         .map((x) => ({
           shotId: x.shotId,
           assetId: x.asset.id,
           name: x.asset.name,
+          isBindingRow: isBgmBindingAsset(x.asset),
         }))
         .sort((a, b) =>
           a.shotId < b.shotId ? -1 : a.shotId > b.shotId ? 1 : 0,
@@ -241,7 +255,9 @@ export function useComposeInputRework(
           '?kind=audio&limit=50',
         )
         if (token !== epoch) return
-        candidates.value = r.items
+        const filtered = filterAudioCandidates(r.items)
+        candidates.value = filtered.candidates
+        hiddenBgmBindings.value = filtered.hiddenBgmBindings
       }
       resetPreview()
     } catch (err) {
@@ -369,6 +385,7 @@ export function useComposeInputRework(
     baseSfx,
     shotAxis,
     candidates,
+    hiddenBgmBindings,
     sfxByShot,
     form,
     loading,
