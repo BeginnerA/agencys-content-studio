@@ -9,10 +9,12 @@
  * 复制进隔离目录（loadTemplate 读隔离 TEMPLATES_DIR）。
  *
  * section（默认 all）：
- *   params     validateRunParams 矩阵（分组/字段/类型/尺寸正则/resolution 枚举/clamp/空值剔除/未知键）+
+ *   params     validateRunParams 矩阵（分组/字段/类型/尺寸正则/resolution 枚举/clamp/空值剔除/未知键/
+ *              null 清除覆盖 + 叠加层不被 null 遮蔽 + 型号键退场准入（已下线计入写侧错误但保留值、
+ *              计划下线与命名空间未证实变体都放行）+
  *              normalizeRunParamsOrThrow 严格抛错 + readRunParams 容错（坏 JSON/非法静默忽略/读侧 clamp）+
  *              prepareRunInput（_params 保留快照 / 非法 → bad_params / 全空省略 / 未知输入键仍静默丢弃 /
- *              参数校验先于输入校验）+ HTTP 真链路 400/202 + createStepContext 三层叠加（run > 项目 > 模板；
+ *              参数校验先于输入校验）+ HTTP 真链路 400/202（含已下线型号被拒且不落 run 行）+ createStepContext 三层叠加（run > 项目 > 模板；
  *              无 _params 逐字等价旧行为；坏快照容错）
  *   series     剧集实体 HTTP 全链：建剧（1..N 集行 / name·total 校验 / 资产归属 / 一项目一剧 409）+
  *              派生 status（无 run=行值 / 悬挂 runId 回落 / queued run 优先）+ 集编辑（title/status 白名单/
@@ -121,6 +123,7 @@ async function main(): Promise<void> {
 
   // ---- setup：隔离库 + 种子工厂 ----
   await initDb()
+  await (await import('./probes/channel-seed')).ensureProbeChannelConfigs({ image: true })
   const T0 = 1_700_000_000_000
 
   const mkProject = async (name: string, settings = '{}', templateKey = 'mengbao-episode'): Promise<number> =>
@@ -198,8 +201,48 @@ async function main(): Promise<void> {
     check(cBad.errors.length === 1 && Object.keys(cBad.params).length === 0, 'compliance.enabled 非布尔 → 错误且不写入')
     check(validateRunParams({ compliance: { nope: true } }).errors.length === 1, 'compliance 未知键 → 错误（白名单）')
 
+    // ---- 清除覆盖语义（热调把某项改回「跟随上层」的出口） ----
+    check(validateRunParams({ video: { provider: null, model: null } }).params.video?.provider === null, 'video.provider/model 的 null 保留（清除覆盖 → 回落默认实例）')
+    check(validateRunParams({ image: { size: null } }).params.image?.size === null, 'image.size 的 null 保留')
+    check(validateRunParams({ llm: { temperature: null } }).params.llm?.temperature === null, 'llm.temperature 的 null 保留（数字键同样可清除）')
+    check(validateRunParams({ audio: { ack_default: null } }).params.audio === undefined, 'ack_default 非 nullable：null 视同未设，不产生覆盖')
+    check(Object.keys(readRunParams('{"_params":{"video":{"provider":null}}}').video ?? {}).length === 0, 'readRunParams 剥除 null：清除的键不遮蔽项目设置')
+    const { mergeRunSettings } = await import('../src/pipeline/run-settings')
+    const cleared = mergeRunSettings({ video: { provider: 'tpl' } }, { video: { provider: 'proj', model: 'pm' } }, { video: { provider: null } })
+    check(cleared.video?.provider === 'proj' && cleared.video?.model === 'pm', '三层叠加剥除 null：清除后回落项目设置，而非被 null 遮蔽成空')
+
+    // ---- 型号键退场准入（样本取自退场真源，本探针不另立名单） ----
+    const { MODEL_RETIREMENTS } = await import('../src/adapters/model-retirement')
+    const sampleOf = (kind: 'retired' | 'scheduled'): string =>
+      Object.keys(MODEL_RETIREMENTS).find((m) => MODEL_RETIREMENTS[m]!.kind === kind)!
+    const RETIRED = sampleOf('retired')
+    const SCHEDULED = sampleOf('scheduled')
+    const RETIRED_END = MODEL_RETIREMENTS[RETIRED]!.serviceEnd
+    const rRetired = validateRunParams({ image: { model: RETIRED } })
+    // 逐条判据各取自身读数，缺错误时按空串判红，不让一枚缺失把后半节断言一起带走
+    const retiredMsg = rRetired.errors[0] ?? ''
+    check(
+      rRetired.errors.length === 1 && retiredMsg.includes('不可用') && retiredMsg.includes(RETIRED),
+      `image.model 命中已下线型号 → 一条准入错误（样本 ${RETIRED}）`,
+    )
+    check(retiredMsg.includes(RETIRED_END), '准入错误文案带停服日期（读者不必再查名单）')
+    check(rRetired.params.image?.model === RETIRED, '退场错误不丢键：值仍在（丢键会让叠加层静默换成另一个型号）')
+    check(validateRunParams({ video: { model: RETIRED } }).errors.length === 1, 'video.model 同样过退场闸')
+    check(validateRunParams({ image: { model: SCHEDULED } }).errors.length === 0, `计划下线只提示不拒绝（样本 ${SCHEDULED}：停新购≠停服）`)
+    check(validateRunParams({ image: { model: `probe/${RETIRED}` } }).errors.length === 0, '命名空间变体属未证实 → 不拒绝（不凭名字推断同一服务）')
+    check(validateRunParams({ image: { provider: RETIRED } }).errors.length === 0, '闸只按型号键生效：provider 键不判退场')
+    const rShape = validateRunParams({ image: { model: RETIRED } }, 'shape')
+    check(rShape.errors.length === 0 && rShape.params.image?.model === RETIRED, '形态档不判退场：配音注入闸的让位判据不被历史里的已下线型号带停')
+    const thrownRetired = await errOf(async () => normalizeRunParamsOrThrow({ video: { model: RETIRED } }))
+    check(thrownRetired instanceof RunParamsError, '严格模式：已下线型号 → RunParamsError（建 run 期即拒，不固化进快照）')
+    check(
+      JSON.stringify(readRunParams(JSON.stringify({ _params: { image: { model: RETIRED } } }))) === `{"image":{"model":"${RETIRED}"}}`,
+      'readRunParams 保留已下线型号：执行链照常看见它，不静默回落到别的型号',
+    )
+
     // ---- normalizeRunParamsOrThrow / readRunParams ----
     check(JSON.stringify(normalizeRunParamsOrThrow({ llm: { temperature: 1.5 } })) === '{"llm":{"temperature":1.5}}', '严格模式：合法透传')
+    check(JSON.stringify(normalizeRunParamsOrThrow({ video: { provider: null, model: 'm' } })) === '{"video":{"model":"m"}}', '严格模式（创建链路）：null 视同未设，不固化空值进快照')
     const thrown = await errOf(async () => normalizeRunParamsOrThrow({ llm: { temperature: 'x' } }))
     check(thrown instanceof RunParamsError, '严格模式：非法 → RunParamsError')
     check(JSON.stringify(readRunParams('{"_params":{"image":{"size":"832x1248"}}}')) === '{"image":{"size":"832x1248"}}', 'readRunParams 正常解析')
@@ -247,6 +290,10 @@ async function main(): Promise<void> {
     check(hb1.status === 400 && hb1.body?.error?.code === 'bad_params', `HTTP 非法 image.size → 400 bad_params（${hb1.status}）`)
     const hb2 = await jreq('POST', `/api/v1/projects/${pidP}/runs`, { template_key: 'video-plan', input: { genre: 'x', _params: { video: { resolution: '1440p' } } } })
     check(hb2.status === 400 && hb2.body?.error?.code === 'bad_params', 'HTTP resolution 1440p → 400 bad_params')
+    const nRet0 = (await db.select().from(pipelineRuns)).length
+    const hbRet = await jreq('POST', `/api/v1/projects/${pidP}/runs`, { template_key: 'video-plan', input: { genre: 'x', _params: { image: { model: RETIRED } } } })
+    check(hbRet.status === 400 && (hbRet.body?.error?.message ?? '').includes(RETIRED_END), `HTTP 已下线型号 → 400 且服务端原文带停服日期（样本 ${RETIRED}）`)
+    check((await db.select().from(pipelineRuns)).length === nRet0, '退场拒绝不落 run 行（闸在写侧，不是事后清库）')
     const runCountBefore = (await db.select().from(pipelineRuns)).length
     const hOk = await jreq('POST', `/api/v1/projects/${pidP}/runs`, { template_key: 'video-plan', input: { genre: 'x', _params: { video: { resolution: '1080p', duration: 99 }, llm: { temperature: 1.5 } } } })
     check(hOk.status === 202, `HTTP 合法 _params → 202（${hOk.status}）`)

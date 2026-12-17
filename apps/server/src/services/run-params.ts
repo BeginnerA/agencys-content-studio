@@ -3,6 +3,9 @@
  * - 载体：run.input._params（下划线内部键，对齐 run.input._compose 先例）——
  *   { image: {...}, video: {...}, audio: {...}, llm: {...} }，启动时快照、随 run 固化。
  * - 校验：键白名单 + 类型 + clamp（非法 → 抛 RunParamsError，路由层转 400）。
+ * - 退场准入：型号键（image.model / video.model）另按型号退场真源判定，已下线型号同样计入
+ *   写侧错误（转 400），但值保留不丢——丢键会把「已停服」伪装成「没配置」，三层叠加就静默
+ *   换成另一个型号，而静默替换正是退场真源明令禁止的行为。
  * - 生效：context.createStepContext 在 settings 合并链顶层叠加
  *   （run 覆盖 > 项目 settings > 模板 defaults）；action 零改动。
  * - 清除覆盖：nullable 字段传 null（路由层删键留痕），三层叠加只认非 null 值，
@@ -11,6 +14,7 @@
  */
 
 import { parseComposePixelSize, parsePixelSize, parseTierSpelling, RESOLUTION_DOMAIN_HINT } from '../adapters/video-capabilities'
+import { modelRetirementRejection } from '../adapters/model-retirement'
 
 /** 校验失败（路由层转 400 bad_params；services 不依赖路由层） */
 export class RunParamsError extends Error {
@@ -35,12 +39,21 @@ export interface RunParams {
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
 
+/**
+ * 校验模式（写侧准入与读侧形态分档，闸只在写侧落一次）：
+ * - `'write'`（默认）：形态 + 退场准入都计入 errors，所以建 run 与热调 PATCH 走同一道判定。
+ * - `'shape'`：只判形态。读侧消费者（如配音注入闸的让位判定）要按历史固化的值继续推理，
+ *   一条早已写进去的已下线型号不该把无关分组的判定一起带停。
+ */
+export type RunParamsCheckMode = 'write' | 'shape'
+
 type FieldRule =
   /**
    * nullable：null 表示「清除本 run 覆盖，回落到项目设置 / AI 配置默认实例」（热调消费）。
    * 路由层据此删键，叠加合并时也剥除 null，绝不以 null 遮蔽上层取值。
+   * guardRetired：本键的值是供应商型号名，写侧按退场真源判定（计划下线与未证实变体都不拒）。
    */
-  | { kind: 'string'; nullable?: boolean; transform?: (s: string) => string; test?: (s: string) => boolean; hint?: string; noCoerce?: boolean }
+  | { kind: 'string'; nullable?: boolean; transform?: (s: string) => string; test?: (s: string) => boolean; hint?: string; noCoerce?: boolean; guardRetired?: boolean }
   | { kind: 'number'; lo: number; hi: number; int?: boolean; nullable?: boolean }
   | { kind: 'boolean'; nullable?: boolean }
 
@@ -48,7 +61,7 @@ type FieldRule =
 const RULES: Record<ParamGroup, Record<string, FieldRule>> = {
   image: {
     provider: { kind: 'string', nullable: true, transform: (s) => s.trim() },
-    model: { kind: 'string', nullable: true, transform: (s) => s.trim() },
+    model: { kind: 'string', nullable: true, transform: (s) => s.trim(), guardRetired: true },
     size: {
       kind: 'string',
       nullable: true,
@@ -59,7 +72,7 @@ const RULES: Record<ParamGroup, Record<string, FieldRule>> = {
   },
   video: {
     provider: { kind: 'string', nullable: true, transform: (s) => s.trim() },
-    model: { kind: 'string', nullable: true, transform: (s) => s.trim() },
+    model: { kind: 'string', nullable: true, transform: (s) => s.trim(), guardRetired: true },
     // 档名按真源解析并就地归形（`720P` / `720` 存成 `720p`），值域提示与档位同源；
     // 像素串（WxH）在此拒掉并指路另一键：本键只发供应商，合成落盘尺寸是另一件事。
     resolution: {
@@ -111,8 +124,15 @@ export function runParamFields(group: ParamGroup): string[] {
   return Object.keys(RULES[group])
 }
 
-/** 校验结果（route 转 400 用）：错误列表（空 = 合法） */
-export function validateRunParams(raw: unknown): { params: RunParams; errors: string[] } {
+/**
+ * 校验结果（route 转 400 用）：错误列表（空 = 合法）。
+ * `mode` 缺省为写侧准入：调用方是「要不要让这次写入成立」的判定者时不必传参，
+ * 只有拿已存盘的历史值做读侧推理时才显式传 `'shape'`（见 RunParamsCheckMode）。
+ */
+export function validateRunParams(
+  raw: unknown,
+  mode: RunParamsCheckMode = 'write',
+): { params: RunParams; errors: string[] } {
   const errors: string[] = []
   if (raw === undefined || raw === null) return { params: {}, errors }
   if (typeof raw !== 'object' || Array.isArray(raw)) {
@@ -162,6 +182,13 @@ export function validateRunParams(raw: unknown): { params: RunParams; errors: st
           continue
         }
         out[key] = s
+        // 退场命中不丢键，只另报一条准入错误：丢键会让三层叠加静默换成另一个型号，
+        // 而「不可用」与「没配置」是两件事，界面与读侧都必须指认得出是哪一枚。
+        // 计划下线（停止新购）与命名空间未证实变体都不算命中，由退场真源单点判定。
+        if (rule.guardRetired && mode === 'write') {
+          const rejected = modelRetirementRejection(s)
+          if (rejected) errors.push(`_params.${group}.${key} 不可用（${rejected}）`)
+        }
       } else {
         const n = Number(v)
         if (!Number.isFinite(n)) {
@@ -179,6 +206,7 @@ export function validateRunParams(raw: unknown): { params: RunParams; errors: st
 /**
  * 严格模式：非法即抛（run 创建链路用）。
  * 创建期没有既有覆盖可清，null 一律视同未设，不把惰性空值固化进 run 快照。
+ * 退场准入按默认模式计入，所以已下线型号在建 run 期就被拒，不会固化进快照。
  */
 export function normalizeRunParamsOrThrow(raw: unknown): RunParams {
   const { params, errors } = validateRunParams(raw)
@@ -195,12 +223,14 @@ export function normalizeRunParamsOrThrow(raw: unknown): RunParams {
  * run.input JSON → 集级覆盖（损坏/缺省 → {}；context 每步解析用）。
  * 剥除 null 值：null 仅是热调的「清除覆盖」信号，不得参与三层合并
  * （否则会把项目设置的值遮蔽成空，而不是回落到项目设置）。
+ * 只判形态：读的是存盘值，退场准入属写入侧的判定；这里既不计退场错误也不丢键——
+ * 丢键等于替使用者改写成另一个型号，执行链必须照常看见它并据此失败。
  */
 export function readRunParams(inputJson: string | null): RunParams {
   if (!inputJson) return {}
   try {
     const obj = JSON.parse(inputJson) as { _params?: unknown }
-    const { params } = validateRunParams(obj._params)
+    const { params } = validateRunParams(obj._params, 'shape')
     for (const group of Object.values(params)) {
       for (const [key, v] of Object.entries(group)) {
         if (v === null) delete group[key]

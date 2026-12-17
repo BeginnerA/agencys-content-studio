@@ -492,9 +492,10 @@ export async function assertLaunchVoice(
   // run 级 _params 存在未过白名单的非法形态（容器为字符串/数组、非法声线值等）：闸门让位——
   // 注入/确认都建立在「解析后的合法参数」上，会对非法容器重建顶掉用户原写法（非法变成隐形成功），
   // 报错还会把白名单问题错位成声线缺失。建 run 链路的严格白名单按 bad_params 精确拒绝，闸不抢它的报错。
-  // 判据与白名单同源（validateRunParams.errors 非空 ⇔ 建 run 必拒），不另立形态标准；
+  // 判据与白名单同源，但只取形态档：退场准入同样让建 run 必拒，可它是「这一枚型号已停服」而不是
+  // 「这份参数读不懂」——历史快照里一条已下线的视频型号不该把配音注入一起带停，故不参与本让位。
   // 批量入口阶段 A 已先跑同一校验，本让位只影响直启预闸的执行顺序。
-  if (validateRunParams(input['_params']).errors.length > 0) return { injectVoice: null, error: null }
+  if (validateRunParams(input['_params'], 'shape').errors.length > 0) return { injectVoice: null, error: null }
   // 平台默认音频实例的型号已停服务：注入与确认都建立在「该端点还能出声」上——确认不能确认
   // 一个已停服务的型号，与「没有可确认的对象」同一判据，绝对拒绝（不给勾选放行通道）。
   if (info.retirement) {
