@@ -620,15 +620,36 @@ async function loadPacks(): Promise<void> {
         >
           <span
             class="bar"
-            :class="creationStatusTone(c.status, c.runStatus)"
+            :class="
+              creationStatusTone(
+                c.status,
+                c.hasExecutable,
+                c.confirmable,
+                c.runStatus,
+              )
+            "
             aria-hidden="true"
           />
           <div class="it-top">
             <span
               class="badge"
-              :class="creationStatusTone(c.status, c.runStatus)"
+              :class="
+                creationStatusTone(
+                  c.status,
+                  c.hasExecutable,
+                  c.confirmable,
+                  c.runStatus,
+                )
+              "
             >
-              {{ creationStatusLabel(c.status, c.confirmable, c.runStatus) }}
+              {{
+                creationStatusLabel(
+                  c.status,
+                  c.hasExecutable,
+                  c.confirmable,
+                  c.runStatus,
+                )
+              }}
             </span>
             <span class="it-meta">
               <span class="it-time muted">{{ fmtTime(c.updatedAt) }}</span>

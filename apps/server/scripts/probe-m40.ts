@@ -14,10 +14,14 @@
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元（保 parseProbeOutput 精确）。
  */
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 
-const { cleanup: envCleanup } = isolatedEnv('m40', { bridge: ['templates', 'prompts'] })
+const { cleanup: envCleanup, tmp } = isolatedEnv('m40', { bridge: ['templates', 'prompts'] })
+// 曲库候选只认项目内音频资产与 MONTAGE_BGM_DIR；把后者固定到隔离空目录，让预检通过/拒绝只由夹具决定。
+process.env.MONTAGE_BGM_DIR = join(tmp, 'bgm-library')
+mkdirSync(process.env.MONTAGE_BGM_DIR, { recursive: true })
 process.env.PROBE_M40_KEY = 'probe-offline-secret-key-40a1'
 
 const SECTIONS = ['meta', 'contract', 'draft', 'plan', 'confirm', 'delete'] as const
@@ -205,15 +209,24 @@ async function main(): Promise<void> {
         await insert({ name: 'llm', providerKey: 'deepseek_llm', serviceType: 'llm', model: 'probe-llm', pricing: '{"tokens_in":2,"tokens_out":8}' })
         await insert({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'probe-tts', extra: { voice: 'probe-voice' }, pricing: '{"char":0.1}' })
         await insert({ name: 'image', providerKey: 'openai_image', serviceType: 'image', model: 'probe-img', pricing: '{"image":0.1}' })
-        await insert({ name: 'video', providerKey: 'siliconflow_video', serviceType: 'video', model: 'Wan2.2-I2V-A14B', extra: { creationCapabilities: { model: 'Wan2.2-I2V-A14B', verified: true, modes: ['i2v', 't2v'], durations: [10], aspectRatios: ['9:16', '16:9', '1:1'], resolution: '720p' } }, pricing: '{"second":0.1}' })
+        await insert({ name: 'video', providerKey: 'minimax_video', serviceType: 'video', model: 'MiniMax-H3', pricing: '{"second":0.1}' })
+      }
+      const seedBgmCandidate = async (projectId: number): Promise<void> => {
+        const { registerAsset, relPathOf, absPathOf } = await import('../src/services/storage')
+        const rel = relPathOf(projectId, 'audio', 'm40-bgm-candidate.mp3')
+        mkdirSync(join(absPathOf(rel), '..'), { recursive: true })
+        writeFileSync(absPathOf(rel), Buffer.from('ID3 probe audio placeholder'))
+        await registerAsset(projectId, { name: 'm40-bgm-candidate.mp3', kind: 'audio', purpose: 'source', relPath: rel, ext: 'mp3', mime: 'audio/mpeg', fileSize: 27, duration: 30, tags: [], params: {} })
       }
       try {
         await seedEndpoints()
         stubReply = () => llmReply(JSON.stringify({ kind: 'plan', message: '方案已生成，确认后开始制作', project: suggestion(), plan: makePlan('dynamic') }))
         const first = await mkDraftSession('draft', '做一条 30 秒的咖啡科普短视频')
+        await seedBgmCandidate(first.projectId)
         const detail = await sendCreationMessage(first.sessionId, { content: '做一条 30 秒的咖啡科普短视频，轻松一点。', requestKey: `m40msg1${Date.now()}` })
         const [p1] = await db.select().from(projects).where(eq(projects.id, first.projectId))
-        check(detail.session.status === 'ready', 'stub 规划走通 → 会话进入 ready')
+        const pf1 = detail.session.preflight as { issues?: Array<{ code?: string; message?: string }> } | null
+        check(detail.session.status === 'ready' && detail.session.confirmable === true, `stub 规划走通且预检通过 → 会话进入 ready（实际状态 ${detail.session.status} / confirmable=${String(detail.session.confirmable)} / 预检 ${JSON.stringify(pf1?.issues ?? [])}）`)
         check(p1!.name === '咖啡冲煮风味指南' && p1!.genre === 'talking_head' && p1!.templateKey === 'mengbao-episode', '规划即智能填写：名称/载体/模板取建议值')
         check(JSON.parse(p1!.tags).join(',') === '咖啡,科普,冲煮' && (p1!.brief ?? '').includes('30 秒短视频'), '规划即智能填写：标签与简介落库（用户不必再改一遍）')
         check(p1!.status === 'draft', '规划完成仍是 draft —— 未点开始制作就不立项')
@@ -231,17 +244,30 @@ async function main(): Promise<void> {
         const [p2] = await db.select().from(projects).where(eq(projects.id, first.projectId))
         const msgs2 = await db.select().from(creationMessages).where(eq(creationMessages.sessionId, first.sessionId))
         const assistant2 = msgs2.filter((m) => m.role === 'assistant').map((m) => m.content).find((c) => c.includes('立项信息已按平台真源调整'))
-        check(detail2.session.status === 'ready' && p2!.templateKey === 'talking-clip' && p2!.genre === 'talking_head', '越界建议 → 逐项回落真源值（模板按载体回落专业默认 talking-clip）')
+        // 判据：非法载体 documentary 不在字典 → 回落规则派生载体（dynamic+science → talking_head）；
+        // 非法模板 no-such-template → 按载体回落专业默认 talking-clip。项目已备 BGM 候选，第二版方案预检通过 → ready。
+        check(detail2.session.status === 'ready' && p2!.templateKey === 'talking-clip' && p2!.genre === 'talking_head', `越界建议 → 逐项回落真源值（实际 ready=${detail2.session.status} / 模板=${p2!.templateKey} / 载体=${p2!.genre}）`)
         check(!!assistant2 && assistant2.includes('在平台不存在') && assistant2.includes('不在平台字典'), '回落过程随回复可见（不静默降级）')
         check(p2!.name === '咖啡冲煮进阶', '同批次内合法字段照常采纳（只回退出问题的那一项）')
         const [s2] = await db.select().from(creationSessions).where(eq(creationSessions.id, first.sessionId))
         check(s2!.planHash === hashWithMeta, '立项建议变化不改 planHash（同一方案不会因元信息重算而作废）')
 
-        // 无建议（旧模型/省略 project）→ 规则派生兜底
+        // 无建议（旧模型/省略 project）→ 规则派生兜底；该影子项目无 BGM 候选，预检必拒：
+        // 双向夹逼的另一端——规划完成但预检被拒时不得落 ready，且拒绝原因必须在会话面可见。
         stubReply = () => llmReply(JSON.stringify({ kind: 'plan', message: '方案已生成', plan: makePlan('slideshow') }))
         const second = await mkDraftSession('draft', '把长文做成图文配音视频')
-        await sendCreationMessage(second.sessionId, { content: '把长文做成图文配音视频。', requestKey: `m40msg3${Date.now()}` })
+        const detail3 = await sendCreationMessage(second.sessionId, { content: '把长文做成图文配音视频。', requestKey: `m40msg3${Date.now()}` })
         const [p3] = await db.select().from(projects).where(eq(projects.id, second.projectId))
+        const pf3 = detail3.session.preflight as { issues?: Array<{ code?: string; message?: string }> } | null
+        const planCard3 = detail3.sideCards.find((c) => c.key === 'planCard')
+        const reasonText = typeof planCard3?.props.reason === 'string' ? planCard3.props.reason : ''
+        check(
+          detail3.session.status === 'draft'
+            && detail3.session.confirmable === false
+            && !!pf3?.issues?.some((i) => i.code === 'bgm_library_empty' && typeof i.message === 'string' && i.message.includes('当前没有可用背景音乐'))
+            && reasonText.includes('当前没有可用背景音乐'),
+          `规划完成但预检被拒 → 不落 ready 且拒绝原因在会话面可见（实际状态 ${detail3.session.status} / confirmable=${String(detail3.session.confirmable)} / 原因 ${reasonText || '无'}）`,
+        )
         check(p3!.genre === 'note' && p3!.templateKey === 'note-clip' && JSON.parse(p3!.tags).includes('轻松创作'), 'LLM 未给 project → 规则派生兜底填写（图文→note-clip，不留脏值）')
 
         // 已立项项目不被后续规划覆写
@@ -285,7 +311,7 @@ async function main(): Promise<void> {
         await insertCfg({ name: 'llm', providerKey: 'deepseek_llm', serviceType: 'llm', model: 'probe-llm', pricing: '{"tokens_in":2,"tokens_out":8}' })
         await insertCfg({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'probe-tts', extra: { voice: 'probe-voice' }, pricing: '{"char":0.1}' })
         await insertCfg({ name: 'image', providerKey: 'openai_image', serviceType: 'image', model: 'probe-img', pricing: '{"image":0.1}' })
-        await insertCfg({ name: 'video', providerKey: 'siliconflow_video', serviceType: 'video', model: 'Wan2.2-I2V-A14B', extra: { creationCapabilities: { model: 'Wan2.2-I2V-A14B', verified: true, modes: ['i2v', 't2v'], durations: [10], aspectRatios: ['9:16', '16:9', '1:1'], resolution: '720p' } }, pricing: '{"second":0.1}' })
+        await insertCfg({ name: 'video', providerKey: 'minimax_video', serviceType: 'video', model: 'MiniMax-H3', pricing: '{"second":0.1}' })
 
         // 直建「待确认」会话（项目为 draft 影子态，旁路 LLM）
         // 前置不就绪时判红一条并返回 null，调用方据此早退。不这么做的后果：会话被静默写成 draft、

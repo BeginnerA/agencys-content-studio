@@ -45,16 +45,14 @@ const projectId = computed(() => session.value?.projectId ?? null)
 // 确认前项目仍是 draft 影子态（不进项目列表）：此时不暴露「项目」入口，避免点进半成品
 const projectIsDraft = computed(() => session.value?.project?.isDraft === true)
 
-// 状态徽标（与列表页共用 creationStatusLabel/Tone）：ready 但预检未过时显「待完善配置」；started 控制态按 run 真实状态派生（progress 已带 run 状态）
-const confirmable = computed(
-  () =>
-    session.value?.status === 'ready' &&
-    session.value?.preflight?.ready === true,
-)
+// 状态徽标（与列表页共用 creationStatusLabel/Tone）：有可执行方案但不可确认时显「待完善配置」；started 控制态按 run 真实状态派生（progress 已带 run 状态）
+const hasExecutable = computed(() => session.value?.hasExecutable === true)
+const confirmable = computed(() => session.value?.confirmable === true)
 const statusLabel = computed(() =>
   session.value
     ? creationStatusLabel(
         session.value.status,
+        hasExecutable.value,
         confirmable.value,
         detail.value?.progress?.status ?? null,
       )
@@ -64,6 +62,8 @@ const statusBadge = computed(() =>
   session.value
     ? creationStatusTone(
         session.value.status,
+        hasExecutable.value,
+        confirmable.value,
         detail.value?.progress?.status ?? null,
       )
     : 'pending',

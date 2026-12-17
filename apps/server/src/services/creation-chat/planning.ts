@@ -13,7 +13,8 @@ import { buildProjectMemoryContext } from './memory-context'
 import { resolveNativeDialogueCaps } from '@agencys/ai-provider-kit'
 import { resolveStrictAsrEndpoint } from '../strict-asr'
 import { resolveDialogueAsrPolicy } from '../dialogue-asr-policy'
-import { recordUsage, resolveUnitPrice, recordLlmUsage } from '../usage'
+import { attachPlanningTurnUsageToRun, PLANNING_TURN_META_KEY, recordUsage, resolveUnitPrice, recordLlmUsage } from '../usage'
+import { createLogger } from '../../logger'
 import { checkBudget } from '../budget'
 import { creationPlanSchema, CreationError, parsePlanningReply, createSessionSchema, initialDraftSchema, messageSchema, messageFingerprint, MAX_REFS_ANALYSIS, MAX_IMAGE_ANALYSIS, PLAN_DURATION_MIN, PLAN_DURATION_MAX, PLAN_SHOT_DURATION_MAX, type CreationPlan, type CreationRef, type RefsAnalysisEntry, type ImageAnalysisEntry } from './contract'
 import { hashJson } from '../../hash'
@@ -25,13 +26,54 @@ import { normalizeRefsAnalysis, normalizeImageAnalysis, parseStoryboardDraft, re
 import { loadReverseSeed, seedContext, selectUnseededRefs } from './reverse-pack'
 import { countBgmCandidates } from '../smart-bgm'
 import { applyCreationPresets, resolveCreationPresetHint } from './presets'
-import { activeProject, creationDetail, creationWrite, sessionRow } from './store'
+import { activeProject, creationDetail, creationWrite, readyStatusFromPreflight, sessionRow } from './store'
 import { beginPlanningProgress, endPlanningProgress, setPlanningPhase } from './planning-progress'
 import { parseAgentReply, type AgentReply, type PlanningReply } from './agent/reply-schema'
 import { normalizeAgentReply, decisionHashOf } from './agent/normalize'
 import { buildTemplateCatalog, type CatalogEntry } from './agent/template-catalog'
 import { getRole, resolveRole } from './agent/roles'
 import { agentModeEnabled, buildAgentSystemMessages, persistRouteDecision, insertHandoffIfChanged } from './agent-run'
+import { AGENT_TOOL_SCHEMAS } from './agent-tool-schemas'
+import type { ToolChannelUsage } from './agent-tool-channel'
+import { agentLoopSpec, executeAgentTool } from './agent-tools'
+import { AGENT_LOOP_DEFAULT_MAX_STEPS, createAgentLoopRunRow, runAgentToolLoop, type AgentLoopSummary } from './agent-loop'
+import { DIRECT_EXECUTION_SYSTEM_MESSAGE, persistAgentDelivery, persistAgentLoopFailure } from './planning-agent-delivery'
+
+
+const log = createLogger('creation-planning')
+
+/** 规划期模型请求前的既有预算闸：与规划首轮共用同一个 checkBudget 判定单点 */
+async function assertPlanningBudget(projectId: number, messages: unknown[], prices: Array<number | null>): Promise<void> {
+  const budget = await checkBudget({ projectId, estimatedCost: Buffer.byteLength(JSON.stringify(messages)) * (prices[0] ?? 0) + 24000 * (prices[1] ?? 0) })
+  if (budget) throw new CreationError(budget.code, budget.message, 409)
+}
+
+/** 规划期每次模型请求（含工具中间轮）的用量入账：沿用规划既有 tokens_in/tokens_out 口径 */
+async function recordPlanningAgentUsage(params: {
+  projectId: number
+  runId: number | null
+  provider: string
+  model: string | null | undefined
+  prices: Array<number | null>
+  sessionId: number
+  requestKey: string
+  planningTurn: string
+  usage: ToolChannelUsage | null
+}): Promise<void> {
+  for (const [index, unit] of (['tokens_in', 'tokens_out'] as const).entries()) {
+    await recordUsage({
+      projectId: params.projectId,
+      runId: params.runId,
+      kind: 'llm',
+      provider: params.provider,
+      model: params.model,
+      quantity: params.usage ? (index === 0 ? params.usage.promptTokens : params.usage.completionTokens) : 0,
+      unit,
+      unitPrice: params.usage ? params.prices[index] : null,
+      meta: { sessionId: params.sessionId, requestKey: params.requestKey, usageMissing: !params.usage, [PLANNING_TURN_META_KEY]: params.planningTurn },
+    })
+  }
+}
 
 import { jsonRecord } from './projection'
 export { messageSchema, createSessionSchema } from './contract'
@@ -169,6 +211,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
   if (!claimed) return creationDetail(id)
   // agent 模式：新会话默认进入，legacy 会话（agentMode 非 1）逐字走旧路径零回归。
   const isAgent = claimed.agentMode === 1
+  const planningTurn = isAgent ? `p${id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : null
   const catalog: CatalogEntry[] = isAgent ? buildTemplateCatalog() : []
   // 阶段进度登记（内存旁信道）：等待期 detail.session.planning 实时透出「阶段 + 已进行秒数」，
   // 把「只有转圈」升级为阶段式反馈；未claimed（重复/建议路径）不经过此处，无泄漏。
@@ -218,7 +261,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
         for (const [index, unit] of (['tokens_in', 'tokens_out'] as const).entries()) await recordUsage({
           projectId: claimed.projectId, kind: 'llm', provider: ep.providerKey, model: ep.model,
           quantity: draftResult.usage ? (index === 0 ? draftResult.usage.promptTokens : draftResult.usage.completionTokens) : 0,
-          unit, unitPrice: draftResult.usage ? prices[index] : null, meta: { sessionId: id, requestKey: input.requestKey, purpose: 'storyboard_draft' },
+          unit, unitPrice: draftResult.usage ? prices[index] : null, meta: { sessionId: id, requestKey: input.requestKey, purpose: 'storyboard_draft', ...(planningTurn ? { [PLANNING_TURN_META_KEY]: planningTurn } : {}) },
         })
         const draft = parseStoryboardDraft(draftResult.content)
         if (draft) {
@@ -296,24 +339,159 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     // 反推参考视频：解析与分镜初稿已在规划期产出 → 确定性令模型走 plan 形直出方案（与图片反推同形），
     // 不再落 video-reverse 的「确认执行计划」决策卡（专业独立交付包只作升级建议）。
     if (isAgent) messages.push(...buildVideoReversePlanNudge(input.content, analyses.length))
-    // 预算估算取 reasoning+正文 的典型用量（24000）而非上限——上限只用于防 provider 拒单，不该把预算内规划硬挡
-    const budget = await checkBudget({ projectId: claimed.projectId, estimatedCost: Buffer.byteLength(JSON.stringify(messages)) * (prices[0] ?? 0) + 24000 * (prices[1] ?? 0) })
-    if (budget) throw new CreationError(budget.code, budget.message, 409)
-    setPlanningPhase(id, 'model')
-    // [截断修复] 与 ai-text 同源实测：deepseek-flash 等推理模型先产 reasoning_content 挤占输出预算，
-    // 10000 上限在方案正文写出前即 finish_reason=length（表层报「方案输出被截断」，缩短要求也无法规避）；
-    // 放宽到 64000（deepseek 可用上限），并把超时从默认 120s 放宽到 10 分钟（长思维链下 2 分钟会被 abort）
-    const result = await chatCompleteDetailed(messages, { ...ep, baseUrl: ep.baseUrl.replace(/\/+$/, ''), model: ep.model! }, { maxTokens: 64000, temperature: 0.5, allowEmptyContent: true, timeoutMs: 600_000 })
-    for (const [index, unit] of (['tokens_in', 'tokens_out'] as const).entries()) await recordUsage({
-      projectId: claimed.projectId, kind: 'llm', provider: ep.providerKey, model: ep.model,
-      quantity: result.usage ? (index === 0 ? result.usage.promptTokens : result.usage.completionTokens) : 0,
-      unit, unitPrice: result.usage ? prices[index] : null, meta: { sessionId: id, requestKey: input.requestKey, usageMissing: !result.usage },
-    })
-    if (ep.apiKey && result.content.includes(ep.apiKey)) throw new CreationError('unsafe_output', '模型输出包含敏感信息，已拒绝保存', 422)
+    let finalContent: string
+    let finalFinishReason: string | null | undefined
+    if (isAgent) {
+      // 直接执行模式：与自主 run 共用同一套循环核心，下发全部工具并跳过确认直接交付
+      messages.push({ role: 'system', content: DIRECT_EXECUTION_SYSTEM_MESSAGE })
+      const toolEndpoint = { baseUrl: ep.baseUrl.replace(/\/+$/, ''), apiKey: ep.apiKey, model: ep.model! }
+      const agentMessages: Record<string, unknown>[] = messages.map((m) => ({ ...m }))
+      const activePlanningTurn = planningTurn as string
+      let run: Awaited<ReturnType<typeof createAgentLoopRunRow>> | null = null
+      const ensureRun = async () => {
+        if (!run) {
+          const created = await createAgentLoopRunRow({ projectId: claimed.projectId, goal: input.content, inputExtra: { session_id: id } })
+          run = created
+          try {
+            await attachPlanningTurnUsageToRun({ projectId: claimed.projectId, runId: created.id, planningTurn: activePlanningTurn })
+          } catch (error) {
+            log.warn(`规划轮用量回填 run 失败（不影响制作流程）：${String(error)}`)
+          }
+          return created
+        }
+        return run
+      }
+      const maxSteps = AGENT_LOOP_DEFAULT_MAX_STEPS
+      type CompatReply = { reply: AgentReply; content: string; finishReason: string | null }
+      setPlanningPhase(id, 'model')
+      const core = await runAgentToolLoop<CompatReply>({
+        projectId: claimed.projectId,
+        messages: agentMessages,
+        endpoint: toolEndpoint,
+        maxSteps,
+        channel: {
+          tools: AGENT_TOOL_SCHEMAS,
+          toolChoice: 'auto',
+          temperature: 0.5,
+          maxTokens: 64000,
+          timeoutMs: 600_000,
+        },
+        guardBudget: async (ctx) => {
+          try {
+            await assertPlanningBudget(claimed.projectId, ctx.messages, prices)
+            return null
+          } catch (error) {
+            if (error instanceof CreationError) return { code: error.code, message: error.message }
+            throw error
+          }
+        },
+        onModelResponse: async (response) => {
+          await recordPlanningAgentUsage({
+            projectId: claimed.projectId,
+            runId: run?.id ?? null,
+            provider: ep.providerKey,
+            model: ep.model,
+            prices,
+            sessionId: id,
+            requestKey: input.requestKey,
+            planningTurn: activePlanningTurn,
+            usage: response.usage,
+          })
+        },
+        executeTool: async (tc) => {
+          const activeRun = await ensureRun()
+          return await executeAgentTool({ run: activeRun, template: agentLoopSpec, toolCallId: tc.id }, tc.name, tc.arguments)
+        },
+        onNoToolText: (content, finishReason) => {
+          if (run) {
+            return {
+              matched: false,
+              feedback: '本轮已调用工具并产生真实产物，不能退回方案或确认流程；请依据工具真实返回的资产编号直接输出 {"delivery":{"asset_ids":[...],"summary":"..."}}，仍需操作请继续调用工具。',
+            }
+          }
+          try {
+            const reply = parseAgentReply(content, finishReason)
+            return { matched: true, value: { reply, content, finishReason } }
+          } catch {
+            return { matched: false }
+          }
+        },
+      })
+      const summaryForRun = (termination: AgentLoopSummary['termination']): AgentLoopSummary => ({
+        termination,
+        goal: input.content,
+        max_steps: maxSteps,
+        steps: core.steps,
+        rounds: core.rounds,
+        model_calls: core.model_calls,
+        delivery: core.delivery,
+        tool_events: core.tool_events,
+        budget_block: core.budget_block,
+        error: core.error,
+      })
+      if (core.termination === 'delivered' && core.delivery) {
+        const deliveredRun = await ensureRun()
+        const delivery = core.delivery
+        if (ep.apiKey && JSON.stringify(delivery).includes(ep.apiKey)) {
+          const message = '模型输出包含敏感信息，已拒绝保存'
+          await persistAgentLoopFailure({
+            sessionId: id,
+            claimed,
+            run: deliveredRun,
+            runSummary: { ...summaryForRun('model_error'), error: message },
+            termination: 'model_error',
+            error: message,
+          })
+          endPlanningProgress(id)
+          return creationDetail(id)
+        }
+        await persistAgentDelivery({
+          sessionId: id,
+          claimed,
+          run: deliveredRun,
+          delivery,
+          runSummary: summaryForRun('delivered'),
+        })
+        endPlanningProgress(id)
+        return creationDetail(id)
+      }
+      if (core.termination !== 'compat' || !core.compat) {
+        const termination = core.termination === 'compat' ? 'model_error' : core.termination
+        const error = core.error ?? '制作未完成'
+        await persistAgentLoopFailure({
+          sessionId: id,
+          claimed,
+          run,
+          runSummary: run ? summaryForRun(termination) : null,
+          termination,
+          error,
+        })
+        endPlanningProgress(id)
+        return creationDetail(id)
+      }
+      finalContent = core.compat.content
+      finalFinishReason = core.compat.finishReason
+    } else {
+      // 预算估算取 reasoning+正文 的典型用量（24000）而非上限——上限只用于防 provider 拒单，不该把预算内规划硬挡
+      await assertPlanningBudget(claimed.projectId, messages, prices)
+      setPlanningPhase(id, 'model')
+      // [截断修复] 与 ai-text 同源实测：deepseek-flash 等推理模型先产 reasoning_content 挤占输出预算，
+      // 10000 上限在方案正文写出前即 finish_reason=length（表层报「方案输出被截断」，缩短要求也无法规避）；
+      // 放宽到 64000（deepseek 可用上限），并把超时从默认 120s 放宽到 10 分钟（长思维链下 2 分钟会被 abort）
+      const result = await chatCompleteDetailed(messages, { ...ep, baseUrl: ep.baseUrl.replace(/\/+$/, ''), model: ep.model! }, { maxTokens: 64000, temperature: 0.5, allowEmptyContent: true, timeoutMs: 600_000 })
+      for (const [index, unit] of (['tokens_in', 'tokens_out'] as const).entries()) await recordUsage({
+        projectId: claimed.projectId, kind: 'llm', provider: ep.providerKey, model: ep.model,
+        quantity: result.usage ? (index === 0 ? result.usage.promptTokens : result.usage.completionTokens) : 0,
+        unit, unitPrice: result.usage ? prices[index] : null, meta: { sessionId: id, requestKey: input.requestKey, usageMissing: !result.usage },
+      })
+      finalContent = result.content
+      finalFinishReason = result.finishReason
+    }
+    if (ep.apiKey && finalContent.includes(ep.apiKey)) throw new CreationError('unsafe_output', '模型输出包含敏感信息，已拒绝保存', 422)
     setPlanningPhase(id, 'validating')
     let parsed: AgentReply | PlanningReply
     try {
-      parsed = isAgent ? parseAgentReply(result.content, result.finishReason) : parsePlanningReply(result.content, result.finishReason)
+      parsed = isAgent ? parseAgentReply(finalContent, finalFinishReason) : parsePlanningReply(finalContent, finalFinishReason)
     } catch (err) {
       // 纯图片反推意图 + 本轮已反推出交付物：决策模型未产出合法视频方案（clarify/plan/route 三形皆不合）时不判死，
       // 把已从参考图反推出的可投产提示词作为交付物透出（前端随 payload.imageAnalysis 渲染），并追问下一步。
@@ -397,7 +575,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
       const [project] = await tx.select().from(projects).where(and(eq(projects.id, claimed.projectId), isNull(projects.deletedAt)))
       if (!project) throw new CreationError('project_deleted', '项目已删除，规划结果未采纳', 409)
       const plan = reply.kind === 'plan' ? reply.plan : null
-      const updated = await tx.update(creationSessions).set({ status: plan ? 'ready' : 'draft', plan: plan ? JSON.stringify(plan) : null,
+      const updated = await tx.update(creationSessions).set({ status: readyStatusFromPreflight(!!plan, pf), plan: plan ? JSON.stringify(plan) : null,
         planRevision: claimed.planRevision + 1, planHash: plan ? hashJson({ plan, execution: pf?.execution }) : null,
         preflight: pf ? JSON.stringify(pf) : null, updatedAt: Date.now(), error: null,
         ...(easyDecision ? { decision: JSON.stringify(easyDecision), decisionHash: decisionHashOf(easyDecision) } : {}),
@@ -580,7 +758,7 @@ export async function refreshPreflight(id: number) {
     const plan = creationPlanSchema.parse(JSON.parse(s.plan))
     const pf = await preflightPlan(s.projectId, plan)
     const hash = hashJson({ plan, execution: pf.execution })
-    await db.update(creationSessions).set({ preflight: JSON.stringify(pf), planHash: hash, planRevision: s.planRevision + (hash !== s.planHash ? 1 : 0), updatedAt: Date.now() }).where(eq(creationSessions.id, id))
+    await db.update(creationSessions).set({ status: readyStatusFromPreflight(true, pf), preflight: JSON.stringify(pf), planHash: hash, planRevision: s.planRevision + (hash !== s.planHash ? 1 : 0), updatedAt: Date.now() }).where(eq(creationSessions.id, id))
     return creationDetail(id)
   })
 }
