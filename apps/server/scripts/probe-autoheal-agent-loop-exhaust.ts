@@ -138,7 +138,7 @@ async function probeReentryStillRejected(): Promise<void> {
 
   check(state.agentLoopRequests.length === 2, `桩共收到首轮与再入轮两次外层模型请求（${state.agentLoopRequests.length} 次）`)
   const reentryText = messageText(state.agentLoopRequests[1])
-  check(reentryText.includes('上一轮自主循环未完成') && reentryText.includes('终态：model_error') && reentryText.includes('错误原文：') && reentryText.includes('HTTP 500') && reentryText.includes('已执行步数：0/5 步'), `再入上下文携带首轮终态、错误原文与已跑步数（${excerpt(reentryText, '上一轮自主循环未完成')}）`)
+  check(reentryText.includes('上一轮自主循环未完成') && reentryText.includes('终态：model_error') && reentryText.includes('错误原文：模型请求失败（HTTP 500）：') && !reentryText.includes('模型请求失败：模型请求失败') && reentryText.includes('已执行步数：0/5 步'), `再入上下文携带首轮终态、单层前缀错误原文与已跑步数（${excerpt(reentryText, '上一轮自主循环未完成')}）`)
   check(reentryText.includes(goal), '再入消息保留原始目标描述')
 
   const stop = entries[entries.length - 1]

@@ -119,7 +119,7 @@ export async function probeAgentLoopEnter(): Promise<void> {
   const retry = entries.find((e) => e.decision === 'retry')
   const result = entries.find((e) => e.decision === 'result')
   const retryKeys = retry ? Object.keys(retry).sort().join(',') : ''
-  check(!!retry && retry.actor === 'auto_heal' && retry.reason === 'provider_rejected' && retry.attempt === 1 && typeof retry.at === 'number' && typeof retry.failedAt === 'number' && String(retry.previousError ?? '').includes('HTTP 500') && hasChinese(retry.detail), '自愈留痕形状与通用支路同构')
+  check(!!retry && retry.actor === 'auto_heal' && retry.reason === 'provider_rejected' && retry.attempt === 1 && typeof retry.at === 'number' && typeof retry.failedAt === 'number' && String(retry.previousError ?? '').includes('模型请求失败（HTTP 500）：') && !String(retry.previousError ?? '').includes('模型请求失败：模型请求失败') && String(retry.detail ?? '').startsWith('模型请求失败（HTTP 500）：') && hasChinese(retry.detail), '自愈留痕形状与通用支路同构')
   check(retryKeys === 'actor,at,attempt,decision,detail,failedAt,previousError,reason', `重投留痕字段集合与通用支路一致（${retryKeys || '无'}）`)
   check(!!result && result.reason === 'retry_succeeded' && result.actor === 'auto_heal', '留痕记录再入成功结果')
   check(entries.filter((e) => e.decision === 'dispatch' || e.decision === 'retry').length === 1, '同一 run 至多一次自愈派发')
@@ -420,7 +420,7 @@ export async function probeAgentLoopReconcile(): Promise<void> {
             detail: '供应商明确未受理，已登记同 run 再入',
             attempt: 1,
             failedAt: base,
-            previousError: '模型请求失败：模型请求失败（HTTP 500）：probe injected provider rejection',
+            previousError: '模型请求失败（HTTP 500）：probe injected provider rejection',
           },
         ],
       }),

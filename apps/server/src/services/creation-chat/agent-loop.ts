@@ -35,6 +35,16 @@ export function normalizeAgentLoopMaxSteps(maxSteps: number | undefined): number
 
 export type AgentLoopTermination = 'delivered' | 'max_steps' | 'budget_blocked' | 'model_error'
 
+const MODEL_REQUEST_ERROR_PREFIX = '模型请求失败'
+
+/** 模型请求失败统一前缀：内层通道已带该前缀时原样保留，网络异常等无前缀错误才补齐。 */
+function formatModelRequestError(message: unknown): string {
+  const text = typeof message === 'string' ? message.trim() : ''
+  if (!text) return `${MODEL_REQUEST_ERROR_PREFIX}：未返回错误详情`
+  if (text.startsWith(MODEL_REQUEST_ERROR_PREFIX)) return text
+  return `${MODEL_REQUEST_ERROR_PREFIX}：${text}`
+}
+
 export interface AgentLoopSummary {
   termination: AgentLoopTermination
   goal: string
@@ -200,7 +210,7 @@ export async function runAgentToolLoop<TCompat = undefined>(opts: AgentToolLoopO
       response = await chatWithTools(endpoint, messages, opts.channel)
     } catch (error) {
       termination = 'model_error'
-      errorMessage = `模型请求失败：${(error as Error).message}`
+      errorMessage = formatModelRequestError((error as Error).message)
       break
     }
     modelCalls += 1
