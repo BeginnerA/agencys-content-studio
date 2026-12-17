@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import RunFormModal from '../../components/run/RunFormModal.vue'
 import PublishModal from '../../components/run/PublishModal.vue'
@@ -16,8 +17,11 @@ import BrandPanel from './BrandPanel.vue'
 import CreationPanel from './CreationPanel.vue'
 import UploadModal from './UploadModal.vue'
 import FetchSourceModal from './FetchSourceModal.vue'
+import AgentLoopDialog from './AgentLoopDialog.vue'
 
 const s = useProjectDetailPage()
+// 自主循环弹窗开关（入口在页头动作区，与启动/批量表单并列）
+const showAgentLoop = ref(false)
 const {
   projectId,
   TABS,
@@ -93,6 +97,13 @@ const {
         </button>
         <button class="btn primary" @click="showRunForm = true">
           <Icon name="bolt" :size="14" /> 启动流水线
+        </button>
+        <button
+          class="btn"
+          title="一句话目标交给自主循环，由模型自行选工具并交付终态产物"
+          @click="showAgentLoop = true"
+        >
+          <Icon name="bolt" :size="14" /> 自主循环
         </button>
         <button
           class="btn"
@@ -209,6 +220,14 @@ const {
       :prefill-input="runFormPrefill"
       @done="onRunCreated"
       @close="closeRunForm"
+    />
+
+    <!-- 自主循环 -->
+    <AgentLoopDialog
+      v-if="showAgentLoop"
+      :project-id="projectId"
+      @done="showAgentLoop = false"
+      @close="showAgentLoop = false"
     />
 
     <!-- 上传素材 -->

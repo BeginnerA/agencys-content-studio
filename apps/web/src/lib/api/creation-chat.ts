@@ -1,5 +1,7 @@
-import { api, ApiError, type Items } from './core'
+import { api, ApiError, LONG_TIMEOUT_MS, type Items } from './core'
 import type {
+  AgentLoopStartBody,
+  AgentLoopStartResult,
   CreationAttachmentResult,
   CreationCandidateStep,
   CreationChainAdvanceBody,
@@ -28,6 +30,8 @@ import type { ApiErrorBody } from '../types'
 // ===== 对话式「一句话成片」REST（统一挂 /api/v1/creation-sessions） =====
 
 const BASE = '/api/v1/creation-sessions'
+/** 自主循环端点：服务端把 creation-chat 路由组直接挂在 /api/v1 下，实际路径不带 creation-chat 段 */
+export const AGENT_LOOPS_PATH = '/api/v1/agent-loops'
 
 /** 生成 8–120 位 [a-zA-Z0-9_-] 请求/幂等键（服务端 requestKeySchema 约束）；浏览器 crypto 随机 */
 export function newRequestKey(prefix = 'req'): string {
@@ -63,6 +67,9 @@ function presetBody(
 
 export const creationChatApi = {
   list: () => api.get<Items<CreationSessionListItem>>(BASE),
+  /** 启动一条自主循环 run（goal 必填；maxSteps 缺省时不下发，由服务端默认步数上限兜底；接口同步等循环结束，使用长超时） */
+  startAgentLoop: (body: AgentLoopStartBody) =>
+    api.post<AgentLoopStartResult>(AGENT_LOOPS_PATH, body, LONG_TIMEOUT_MS),
   create: (
     content: string,
     requestKey: string,

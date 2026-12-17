@@ -32,6 +32,7 @@ import { makeDictSection } from './web-dict-audit'
 import { makeVisibleSection } from './web-visible-audit'
 import { makeSampleSection } from './web-sample-audit'
 import { makeMemorySection } from './web-memory-audit'
+import { makeAgentLoopSection } from './web-agent-loop-audit'
 
 const { cleanup: envCleanup } = isolatedEnv('weblogic')
 
@@ -690,7 +691,7 @@ void (async () => {
 
   log.info(`前端纯逻辑回归：模块 ${TARGETS.length} 个，全部经 node:vm 加载（假 DOM 与假定时器，不进真时钟）`)
 
-  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'visible', 'sample', 'viewport', 'format', 'memory'] as const
+  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'visible', 'sample', 'viewport', 'format', 'memory', 'agent-loop'] as const
   await runSections({
     log,
     title: '前端纯逻辑',
@@ -710,6 +711,8 @@ void (async () => {
       format: makeFormatSection(check),
       // 记忆注入开关是跨包内部键，判据面在 web-memory-audit.ts（本文件已逼近单文件行数上限）
       memory: makeMemorySection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
+      // 自主循环前端入口判据在 web-agent-loop-audit.ts（本文件已逼近单文件行数上限）
+      'agent-loop': makeAgentLoopSection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
     },
     cleanup: envCleanup,
   })

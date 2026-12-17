@@ -9,6 +9,7 @@ import { pendingOf } from '../../lib/pending'
 import type { Project, TemplateMeta } from '../../lib/types'
 import { runStatus, fmtTime } from '../../lib/format'
 import { projectGenreText } from '../../lib/scene'
+import { templateDisplayName } from '../../lib/run-kind-labels'
 
 const projects = ref<Project[]>([])
 const templates = ref<TemplateMeta[]>([])
@@ -59,7 +60,7 @@ const filteredProjects = computed(() =>
 
 /** 模板 key → 短名（列表未载/未知 key 回退原 key） */
 function tplName(key: string): string {
-  return templates.value.find((t) => t.key === key)?.name ?? key
+  return templateDisplayName(key, templates.value)
 }
 
 async function load() {

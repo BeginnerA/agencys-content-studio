@@ -18,6 +18,7 @@ import {
 } from '../../lib/edit-exchange'
 import { confirmDialog } from '../../lib/confirm'
 import { PLATFORM_TEXT } from '../../lib/format'
+import { templateDisplayName } from '../../lib/run-kind-labels'
 import { assetIds } from './internals'
 import type { ComputedRef, Ref } from 'vue'
 import type {
@@ -58,7 +59,7 @@ export function useRunExtras(deps: {
 
   /** 模板 key → 短名（未载/未知 key 回退原 key） */
   function tplName(key: string): string {
-    return tplMetas.value.find((t) => t.key === key)?.name ?? key
+    return templateDisplayName(key, tplMetas.value)
   }
 
   /** 完成态：当前模板声明的推荐下游（引用不存在/未加载的 key 静默过滤） */

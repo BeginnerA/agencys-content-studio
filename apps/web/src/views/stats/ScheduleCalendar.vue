@@ -20,6 +20,7 @@ import type {
   TemplateMeta,
 } from '../../lib/types'
 import { fmtTime } from '../../lib/format'
+import { templateDisplayName } from '../../lib/run-kind-labels'
 
 const router = useRouter()
 const route = useRoute()
@@ -237,7 +238,7 @@ function statusOf(s: string) {
   return STATUS_MAP[s] ?? { text: s, cls: '' }
 }
 function tplName(key: string) {
-  return templates.value.find((t) => t.key === key)?.name ?? key
+  return templateDisplayName(key, templates.value)
 }
 function projName(id: number) {
   return projects.value.find((p) => p.id === id)?.name ?? `#${id}`

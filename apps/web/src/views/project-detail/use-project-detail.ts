@@ -22,6 +22,7 @@ import type {
   TemplateMeta,
 } from '../../lib/types'
 import { PLATFORM_TEXT } from '../../lib/format'
+import { templateDisplayName } from '../../lib/run-kind-labels'
 import { getSocket, studioOff, studioOn } from '../../lib/socket'
 
 export function useProjectDetailPage() {
@@ -598,7 +599,7 @@ export function useProjectDetailPage() {
 
   /** 模板 key → 短名（未载/未知 key 回退原 key） */
   function tplName(key: string): string {
-    return tplMetas.value.find((t) => t.key === key)?.name ?? key
+    return templateDisplayName(key, tplMetas.value)
   }
 
   /** 默认模板透传给运行入口（启动/批量弹窗预选与徽章） */

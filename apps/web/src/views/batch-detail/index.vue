@@ -17,6 +17,7 @@ import {
   inputSummary,
 } from '../../lib/format'
 import { getSocket, studioOff, studioOn } from '../../lib/socket'
+import { templateDisplayName } from '../../lib/run-kind-labels'
 import type { StudioEventMap } from '../../lib/socket'
 
 const route = useRoute()
@@ -41,7 +42,7 @@ const tplMetas = ref<TemplateMeta[]>([])
 
 /** 模板 key → 短名（未载/未知 key 回退原 key） */
 function tplName(key: string): string {
-  return tplMetas.value.find((t) => t.key === key)?.name ?? key
+  return templateDisplayName(key, tplMetas.value)
 }
 
 async function loadTplMetas() {
