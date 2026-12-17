@@ -98,7 +98,7 @@ export function resolveVideoInstanceCapabilities(
   }
   return {
     kind: 'unverified',
-    error: new CreationError('capabilities_unverified', `视频模型能力待核实：该模型暂无平台背书档位，请在实例扩展参数 creationCapabilities 中声明精确 model、verified、modes、durations、aspectRatios${resolutionConsumption === 'tier' ? `和 resolution（可选档：${RESOLUTION_DOMAIN_HINT}）` : '（该通道不按档位消费画质，无需声明 resolution）'}，或更换已支持模型`, 422),
+    error: new CreationError('capabilities_unverified', `视频模型能力待核实：该模型暂无平台背书档位，可在该视频实例「高级 · 其他透传参数」JSON 的 creationCapabilities 中声明精确 model、verified、modes、durations、aspectRatios${resolutionConsumption === 'tier' ? `和 resolution（可选档：${RESOLUTION_DOMAIN_HINT}）` : '（该通道不按档位消费画质，无需声明 resolution）'}，或更换已支持模型`, 422),
     modelCaps: null,
     resolutionConsumption,
   }

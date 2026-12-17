@@ -1,0 +1,225 @@
+/**
+ * 自主 Agent 循环的工具声明（JSON Schema），不含执行逻辑；
+ * 执行体在 agent-tools.ts，一律调用既有动作与服务真源。
+ *
+ * 创作方案的载荷形状不在这里手写：它由宿主方案校验器派生（agent-plan-shape.ts），
+ * 声明与判定同源，改校验器即改声明，漂移会被对账探针打红。
+ */
+import { PLAN_SHOT_ITEM_SCHEMA, PLAN_SHAPE_BRIEF, PLAN_SHAPE_SCHEMA, SHOT_ASSET_SHAPE_TEXT } from './agent-plan-shape'
+
+export interface ToolSchema {
+  type: 'function'
+  function: {
+    name: string
+    description: string
+    parameters: Record<string, unknown>
+  }
+}
+
+const actionKeyField = {
+  type: 'string',
+  description: '幂等键：同一键重复调用只复放首次成功产物，不二次执行或计费；缺省使用本次工具调用编号',
+}
+
+const stringArrayProps = (description: string) => ({
+  type: 'array',
+  items: { type: 'number' },
+  description,
+})
+
+export const AGENT_TOOL_SCHEMAS: ToolSchema[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'list_project_assets',
+      description: '列出当前项目的资产台账（含运行产物、用户素材与历史音频，标注 BGM 绑定行身份）。',
+      parameters: {
+        type: 'object',
+        properties: { include_deleted: { type: 'boolean', description: '是否包含已删除（回收站）资产' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cost_snapshot',
+      description: '查询当前项目的成本快照、本 run 用量、预算护栏与剩余未计价项。',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_capabilities',
+      description: '列出已启用的模型实例、型号在册/退场状态与能力声明（视频能力矩阵、图像参考图能力、配音声线）。',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_text_asset',
+      description: '读取本项目某个文本资产的全文。',
+      parameters: {
+        type: 'object',
+        properties: { asset_id: { type: 'number', description: '文本资产编号' } },
+        required: ['asset_id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'preflight',
+      description: `对一份创作方案执行预检，返回是否就绪、拒绝原因与估算。\n${PLAN_SHAPE_BRIEF}`,
+      parameters: {
+        type: 'object',
+        properties: { plan: { ...PLAN_SHAPE_SCHEMA, description: '待预检的创作方案对象（形状与跨字段约束见工具说明）' } },
+        required: ['plan'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_text',
+      description: '调用文本模型生成文本资产（可携带参考文本资产内容）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: '本次生成指令' },
+          reference_asset_ids: stringArrayProps('要注入提示词的参考文本资产编号'),
+          output_format: { type: 'string', description: 'markdown|lines-json|storyboard-json 等输出格式，缺省 markdown' },
+          output_purpose: { type: 'string', description: '产物用途标签，缺省 text' },
+          idempotency_key: actionKeyField,
+        },
+        required: ['prompt'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_image',
+      description: '调用图像模型按分镜列表生成镜头图片，返回产物资产编号。',
+      parameters: {
+        type: 'object',
+        properties: {
+          shots: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                image_prompt: { type: 'string' },
+                duration: { type: 'number' },
+                motion_prompt: { type: 'string' },
+                lines: { type: 'array', items: { type: 'string' } },
+              },
+              required: ['id', 'image_prompt'],
+            },
+          },
+          image_size: { type: 'string', description: '像素尺寸，如 832x1248' },
+          output_purpose: { type: 'string', description: '产物用途标签，缺省 shot_image' },
+          provider: { type: 'string', description: '指定图像供应商键' },
+          model: { type: 'string', description: '指定图像型号' },
+          idempotency_key: actionKeyField,
+        },
+        required: ['shots'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_audio',
+      description: '调用配音模型把台词列表合成为语音资产，返回产物资产编号。',
+      parameters: {
+        type: 'object',
+        properties: {
+          lines: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                text: { type: 'string' },
+                speaker: { type: 'string' },
+                voice_hint: { type: 'string' },
+                emotion_hint: { type: 'string' },
+              },
+              required: ['text'],
+            },
+          },
+          voice: { type: 'string', description: '声线标识，缺省沿用项目/实例配置' },
+          idempotency_key: actionKeyField,
+        },
+        required: ['lines'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_video',
+      description: '调用视频模型按分镜列表生成镜头视频；未在册或已退场型号会被响亮拒绝并列可选键。',
+      parameters: {
+        type: 'object',
+        properties: {
+          shots: { type: 'array', items: { type: 'object' } },
+          voices: stringArrayProps('可选：作为音轨参考的语音资产编号'),
+          prompt_field: { type: 'string', description: '分镜对象中的提示词字段名，缺省 image_prompt' },
+          duration: { type: 'number', description: '单镜时长（秒）' },
+          aspect_ratio: { type: 'string', description: '画幅，如 9:16' },
+          resolution: { type: 'string', description: '分辨率档位' },
+          provider: { type: 'string', description: '指定视频供应商键' },
+          model: { type: 'string', description: '指定视频型号' },
+          idempotency_key: actionKeyField,
+        },
+        required: ['shots'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'compose',
+      description: '调用本地合成把镜头图片/视频、配音、字幕与已绑定 BGM 合成为成片，返回产物资产编号。',
+      parameters: {
+        type: 'object',
+        properties: {
+          images: stringArrayProps('镜头图片资产编号'),
+          motion_clips: stringArrayProps('镜头视频资产编号'),
+          shots: { type: 'array', items: { type: 'number' }, description: `分镜 JSON 文本资产编号。${SHOT_ASSET_SHAPE_TEXT}` },
+          plan: { ...PLAN_SHAPE_SCHEMA, description: '可选：显式携带创作方案；省略即沿用本次预检通过的那份方案。被拒后重提交请整份重新生成，别只改一处（形状与跨字段约束见 preflight 说明）' },
+          voices: stringArrayProps('配音资产编号'),
+          subtitle: stringArrayProps('字幕资产编号'),
+          resolution: { type: 'string' },
+          fps: { type: 'number' },
+          duration_per_shot: { type: 'number' },
+          bgm_mode: { type: 'string' },
+          transition: { type: 'string' },
+          idempotency_key: actionKeyField,
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'bind_bgm',
+      description: '把本项目的一条音频资产绑定为当前 run 的 BGM（写入回指凭据 params.source_asset_id）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          source_asset_id: { type: 'number', description: '源音频资产编号' },
+          idempotency_key: actionKeyField,
+        },
+        required: ['source_asset_id'],
+      },
+    },
+  },
+]
+
+export const AGENT_TOOL_NAMES: string[] = AGENT_TOOL_SCHEMAS.map((t) => t.function.name)
+

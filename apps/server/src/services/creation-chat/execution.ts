@@ -23,13 +23,11 @@ import { confirmRoute, routeDecisionOf } from './route-execution'
 import { assertStartKeyAvailable, mapStartKeyConflict } from './start-key'
 import { setWorkflowStatus } from '../workflow'
 import { resolveAudioEndpoint, resolveTtsVoice } from '../tts'
-import {
-  assertNoDerivedSuccessor,
-  assertResumeTasksEligible,
-  claimRunForResume,
-  resetRunForResume,
-  startResumedRunInPlace,
-} from '../run-resume'
+import { assertNoDerivedSuccessor, assertResumeTasksEligible, claimRunForResume, resetRunForResume, startResumedRunInPlace } from '../run-resume'
+
+// 确认产出的三个文本资产里只有已批准脚本归本 run 所有（按 runId 取批准稿的毕业链依赖它）；
+// 台词/分镜 JSON 与方案引用的库内素材保持无归属，避免被按 runId 的版本清理、摘要或聚合范围误收。
+export const RUN_OWNED_SOURCE_PURPOSES: ReadonlySet<string> = new Set(['script'])
 
 /**
  * 确认即立项：点「开始制作」前项目一直为 draft 影子态，本函数在同一事务里
@@ -61,10 +59,11 @@ async function confirmEasy(id: number, raw: unknown): Promise<{ runId: number }>
     if (s.runId) return { runId: s.runId, start: false }
     await assertStartKeyAvailable(id, request.idempotencyKey)
     await activeProject(s.projectId)
-    if (s.status !== 'ready' || !s.plan || !s.preflight) throw new CreationError('not_ready', '请先完成有效方案和预检', 409)
+    if (!s.plan || !s.preflight) throw new CreationError('not_ready', '请先完成有效方案和预检', 409)
     const plan = creationPlanSchema.parse(JSON.parse(s.plan))
     const pf = await preflightPlan(s.projectId, plan)
     if (!pf.ready || !pf.execution) throw new CreationError(pf.issues[0]?.code ?? 'preflight_failed', pf.issues[0]?.message ?? '预检未通过', 409)
+    if (s.status !== 'ready') throw new CreationError('not_ready', '请先完成有效方案和预检', 409)
     // 路 B 分流：预检已按策略判定免核验（estimatedDialogue）的对白放行启动；
     // strict 对白（逐字 ASR 路线）执行链仍冻结（需真实配置合格 whisper-1 后另立项解冻），不可达路径不假开放。
     if (plan.performance === 'dialogue' && !pf.execution.estimatedDialogue) throw new CreationError('dialogue_unavailable', '严格 ASR 对白执行链正在接线，尚未开放制作；如需立即创作请在设置中关闭「人物对白严格 ASR 核验」（需视频模型支持原生对白）', 422)
@@ -80,20 +79,62 @@ async function confirmEasy(id: number, raw: unknown): Promise<{ runId: number }>
       pf.execution.resolution = mapResolution(vp.provider, request.resolution, vp.model)
     }
     return db.transaction(async (tx) => {
-      const [project] = await tx.select().from(projects).where(and(eq(projects.id, s.projectId), isNull(projects.deletedAt)))
+      const [project] = await tx
+        .select()
+        .from(projects)
+        .where(and(eq(projects.id, s.projectId), isNull(projects.deletedAt)))
       if (!project) throw new CreationError('project_deleted', '项目已删除，不能启动', 409)
       // 立项：智能填写（已含规划时写入的草稿行值）+ 用户覆盖，逐项过真源校验；非法值回落且可见
-      const base = projectMetaFromRow({ name: project.name, genre: project.genre, templateKey: project.templateKey, tags: parseJson<string[]>(project.tags, []), brief: project.brief }, plan)
+      const base = projectMetaFromRow(
+        {
+          name: project.name,
+          genre: project.genre,
+          templateKey: project.templateKey,
+          tags: parseJson<string[]>(project.tags, []),
+          brief: project.brief,
+        },
+        plan,
+      )
       const { meta, notes } = sanitizeProjectMeta(request.project, plan, base)
-      await tx.update(projects).set({ name: meta.name, genre: meta.genre, templateKey: meta.templateKey, tags: JSON.stringify(meta.tags), brief: meta.brief, status: 'active', updatedAt: Date.now() }).where(eq(projects.id, project.id))
-      const claimed = await tx.update(creationSessions).set({ status: 'starting', startKey: request.idempotencyKey })
-        .where(and(eq(creationSessions.id, id), eq(creationSessions.status, 'ready'), eq(creationSessions.planHash, request.planHash), eq(creationSessions.planRevision, request.planRevision), isNull(creationSessions.runId))).returning()
+      await tx
+        .update(projects)
+        .set({
+          name: meta.name,
+          genre: meta.genre,
+          templateKey: meta.templateKey,
+          tags: JSON.stringify(meta.tags),
+          brief: meta.brief,
+          status: 'active',
+          updatedAt: Date.now(),
+        })
+        .where(eq(projects.id, project.id))
+      const claimed = await tx
+        .update(creationSessions)
+        .set({ status: 'starting', startKey: request.idempotencyKey })
+        .where(and(eq(creationSessions.id, id), eq(creationSessions.status, 'ready'), eq(creationSessions.planHash, request.planHash), eq(creationSessions.planRevision, request.planRevision), isNull(creationSessions.runId)))
+        .returning()
       if (!claimed.length) throw new CreationError('conflict', '方案已被确认或修改，请刷新', 409)
       const contents = [plan.script, JSON.stringify(plan.lines), JSON.stringify(plan.shots)]
-      const specs = [{ name: '已批准脚本.md', purpose: 'script', format: 'markdown' }, { name: '已批准台词.json', purpose: 'lines', format: 'lines-json' }, { name: '已批准分镜.json', purpose: 'storyboard', format: 'storyboard-json' }]
-      const sources = []
+      const specs = [
+        { name: '已批准脚本.md', purpose: 'script', format: 'markdown' },
+        { name: '已批准台词.json', purpose: 'lines', format: 'lines-json' },
+        {
+          name: '已批准分镜.json',
+          purpose: 'storyboard',
+          format: 'storyboard-json',
+        },
+      ]
+      const sources: { id: number; hash: string }[] = []
       for (let i = 0; i < specs.length; i++) {
-        const a = await writeTextAsset(s.projectId, { ...specs[i]!, content: contents[i]!, params: { creationSessionId: id, revision: s.planRevision } }, tx)
+        const a = await writeTextAsset(
+          s.projectId,
+          {
+            ...specs[i]!,
+            content: contents[i]!,
+            params: { creationSessionId: id, revision: s.planRevision },
+          },
+          tx,
+        )
         sources.push({ id: a.id, hash: hashJson(contents[i]) })
       }
       // 审阅闸：勾选即切到基模板自身声明的同构带闸变体（review_variant 元数据，单一真源在各 YAML，非硬编码 -review 后缀）；
@@ -102,10 +143,29 @@ async function confirmEasy(id: number, raw: unknown): Promise<{ runId: number }>
       const baseTemplate = plan.performance === 'dialogue' ? 'easy-dialogue' : 'easy-video'
       const reviewVariant = request.reviewGate ? templateFlags(baseTemplate).reviewVariant : undefined
       const templateKey = reviewVariant ?? baseTemplate
-      const recipe = recipeSchema.parse({ ...pf.execution, sessionId: id, sources, templateHash: hashJson(loadTemplate(templateKey)) })
-      const run = await createRunRow({ projectId: s.projectId, templateKey, creationSessionId: id, chainKind: 'easy', input: {
-        script: [sources[0]!.id], lines: [sources[1]!.id], shots: [sources[2]!.id], recipe: JSON.stringify(recipe), motion: plan.mode === 'dynamic', i2v: recipe.videoMode === 'i2v',
-      } }, tx)
+      const recipe = recipeSchema.parse({
+        ...pf.execution,
+        sessionId: id,
+        sources,
+        templateHash: hashJson(loadTemplate(templateKey)),
+      })
+      const run = await createRunRow(
+        {
+          projectId: s.projectId,
+          templateKey,
+          creationSessionId: id,
+          chainKind: 'easy',
+          input: {
+            script: [sources[0]!.id],
+            lines: [sources[1]!.id],
+            shots: [sources[2]!.id],
+            recipe: JSON.stringify(recipe),
+            motion: plan.mode === 'dynamic',
+            i2v: recipe.videoMode === 'i2v',
+          },
+        },
+        tx,
+      )
       // 启动方式开关落 _compose（brandApply / subtitleBurn）：仅逐次关闭时落对应 false 键（默认不写键 → run.input 与旧版逐字一致）；不入 recipe/planHash。
       // createRunRow→normalizeInput 只保留模板声明 inputs 与 _params（非声明的 _compose 会被静默丢弃），
       // 故与工作台 updateComposeConfig 同法在建好后直接落库该内部键；合成期 ffmpeg-merge 读取；
@@ -117,14 +177,67 @@ async function confirmEasy(id: number, raw: unknown): Promise<{ runId: number }>
         const cur = JSON.parse(run.input) as Record<string, unknown>
         const prev = cur['_compose']
         const base = prev && typeof prev === 'object' && !Array.isArray(prev) ? (prev as Record<string, unknown>) : {}
-        await tx.update(pipelineRuns).set({ input: JSON.stringify({ ...cur, _compose: { ...base, ...composeFlags } }), updatedAt: Date.now() }).where(eq(pipelineRuns.id, run.id))
+        await tx
+          .update(pipelineRuns)
+          .set({
+            input: JSON.stringify({
+              ...cur,
+              _compose: { ...base, ...composeFlags },
+            }),
+            updatedAt: Date.now(),
+          })
+          .where(eq(pipelineRuns.id, run.id))
       }
-      await tx.update(assets).set({ runId: run.id }).where(eq(assets.id, sources[0]!.id))
-      await tx.update(creationSessions).set({ approvedPlan: JSON.stringify(recipe), status: 'started', runId: run.id, updatedAt: Date.now(), error: null }).where(eq(creationSessions.id, id))
-      await tx.insert(creationMessages).values({ sessionId: id, role: 'assistant', content: '方案已确认，正在自动制作。取消只停止后续提交，在途请求仍可能计费。', payload: JSON.stringify({ kind: 'run', runId: run.id }), createdAt: Date.now() })
+      const ownedSourceIds = specs.flatMap((spec, i) => (RUN_OWNED_SOURCE_PURPOSES.has(spec.purpose) ? [sources[i]!.id] : []))
+      if (ownedSourceIds.length !== 1) throw new CreationError('source_ownership_invalid', '确认来源归属配置异常：已批准来源中归属本次运行的脚本应恰为一份，请检查脚本归属配置后重试；本次确认未生效', 409)
+      const ownedSource = await tx
+        .update(assets)
+        .set({ runId: run.id })
+        .where(and(eq(assets.id, ownedSourceIds[0]!), isNull(assets.runId)))
+        .returning({ id: assets.id })
+      if (ownedSource.length !== 1) throw new CreationError('conflict', '方案来源归属冲突，请刷新后重试', 409)
+      await tx
+        .update(creationSessions)
+        .set({
+          approvedPlan: JSON.stringify(recipe),
+          status: 'started',
+          runId: run.id,
+          updatedAt: Date.now(),
+          error: null,
+        })
+        .where(eq(creationSessions.id, id))
+      await tx.insert(creationMessages).values({
+        sessionId: id,
+        role: 'assistant',
+        content: '方案已确认，正在自动制作。取消只停止后续提交，在途请求仍可能计费。',
+        payload: JSON.stringify({ kind: 'run', runId: run.id }),
+        createdAt: Date.now(),
+      })
       // 立项字段被真源修正过 → 补一条可见消息（不静默降级；无调整不打扰）
-      if (notes.length) await tx.insert(creationMessages).values({ sessionId: id, role: 'assistant', content: `已创建项目《${meta.name}》。${renderMetaNotes(notes).trim()}`, payload: JSON.stringify({ kind: 'project', projectId: project.id, notes }), createdAt: Date.now() })
-      else await tx.insert(creationMessages).values({ sessionId: id, role: 'assistant', content: `已创建项目《${meta.name}》（载体：${meta.genre} · 模板：${meta.templateKey}），可在项目页随时调整。`, payload: JSON.stringify({ kind: 'project', projectId: project.id, notes: [] }), createdAt: Date.now() })
+      if (notes.length)
+        await tx.insert(creationMessages).values({
+          sessionId: id,
+          role: 'assistant',
+          content: `已创建项目《${meta.name}》。${renderMetaNotes(notes).trim()}`,
+          payload: JSON.stringify({
+            kind: 'project',
+            projectId: project.id,
+            notes,
+          }),
+          createdAt: Date.now(),
+        })
+      else
+        await tx.insert(creationMessages).values({
+          sessionId: id,
+          role: 'assistant',
+          content: `已创建项目《${meta.name}》（载体：${meta.genre} · 模板：${meta.templateKey}），可在项目页随时调整。`,
+          payload: JSON.stringify({
+            kind: 'project',
+            projectId: project.id,
+            notes: [],
+          }),
+          createdAt: Date.now(),
+        })
       return { runId: run.id, start: true }
     })
   })
@@ -139,39 +252,49 @@ export async function cancelCreation(id: number): Promise<void> {
   if (s.workflowId) await setWorkflowStatus(s.workflowId, 'cancelled').catch(() => undefined)
 }
 
-export const retryCreationSchema = confirmationSchema.extend({
-  runId: z.number().int().positive(),
-  /** 用户已在供应商侧核实失败且愿意重新提交的任务；已知外部 ID 默认仅恢复查询。 */
-  verifiedFailedTaskIds: z.array(z.number().int().positive()).max(100).default([]),
-  /** 用户显式接受「已批准端点已漂移」：按当前配置重钉端点快照后就地续跑（可能改用不同模型/价格）。 */
-  acceptConfigDrift: z.boolean().default(false),
-}).strict()
-interface RetryLink { from: number; to: number; key: string }
+export const retryCreationSchema = confirmationSchema
+  .extend({
+    runId: z.number().int().positive(),
+    /** 用户已在供应商侧核实失败且愿意重新提交的任务；已知外部 ID 默认仅恢复查询。 */
+    verifiedFailedTaskIds: z.array(z.number().int().positive()).max(100).default([]),
+    /** 用户显式接受「已批准端点已漂移」：按当前配置重钉端点快照后就地续跑（可能改用不同模型/价格）。 */
+    acceptConfigDrift: z.boolean().default(false),
+  })
+  .strict()
+interface RetryLink {
+  from: number
+  to: number
+  key: string
+}
 
 /** 配置漂移就地续跑：按 configId 重解析当前实例并刷新端点快照（新 configHash/model/unitPrice）。
  *  实例已删除/不可解析 → 不能凭空换到别的实例，仍抛 configuration_changed（须重新规划）。 */
 async function rePinEndpoint(service: 'audio' | 'image' | 'video' | 'music', pin: EndpointSnapshot): Promise<EndpointSnapshot> {
   let ep
   try {
-    ep = await resolveEndpoint(service, pin.provider, { configId: pin.configId })
+    ep = await resolveEndpoint(service, pin.provider, {
+      configId: pin.configId,
+    })
   } catch {
     throw new CreationError('configuration_changed', `已批准的${service}实例已被删除或不可解析，无法就地续跑，请重新规划`, 409)
   }
   // 生乐按秒计价，必须走在最前：否则会落进图像兜底，按「张」反查价格。
-  const spec = service === 'music'
-    ? ({ kind: 'music', unit: 'second' } as const)
-    : service === 'audio'
-      ? ({ kind: 'tts', unit: 'char' } as const)
-      : service === 'video'
-        ? ({ kind: 'video', unit: 'second' } as const)
-        : ({ kind: 'image', unit: 'image' } as const)
-  const price = await resolveUnitPrice({ configId: ep.configId, provider: ep.providerKey, model: ep.model, ...spec })
-  return { configId: ep.configId, configHash: ep.configHash, provider: ep.providerKey, model: ep.model!, unitPrice: price !== null && price >= 0 ? price : null }
+  const spec = service === 'music' ? ({ kind: 'music', unit: 'second' } as const) : service === 'audio' ? ({ kind: 'tts', unit: 'char' } as const) : service === 'video' ? ({ kind: 'video', unit: 'second' } as const) : ({ kind: 'image', unit: 'image' } as const)
+  const price = await resolveUnitPrice({
+    configId: ep.configId,
+    provider: ep.providerKey,
+    model: ep.model,
+    ...spec,
+  })
+  return {
+    configId: ep.configId,
+    configHash: ep.configHash,
+    provider: ep.providerKey,
+    model: ep.model!,
+    unitPrice: price !== null && price >= 0 ? price : null,
+  }
 }
-export async function retryCreation(
-  id: number,
-  raw: unknown,
-): Promise<{ runId: number; mode: 'same_run' }> {
+export async function retryCreation(id: number, raw: unknown): Promise<{ runId: number; mode: 'same_run' }> {
   const request = retryCreationSchema.parse(raw)
   const result = await creationWrite(async () => {
     const s = await sessionRow(id)
@@ -179,7 +302,12 @@ export async function retryCreation(
     const prior = history.find((r) => r.key === request.idempotencyKey)
     if (prior) {
       if (prior.from !== request.runId) throw new CreationError('idempotency_conflict', '恢复请求键冲突', 409)
-      return { runId: prior.to, mode: 'same_run' as const, start: false, run: null }
+      return {
+        runId: prior.to,
+        mode: 'same_run' as const,
+        start: false,
+        run: null,
+      }
     }
     if (s.runId !== request.runId || s.planHash !== request.planHash || s.planRevision !== request.planRevision) {
       throw new CreationError('stale_run', '运行或方案已变化，请刷新', 409)
@@ -206,11 +334,17 @@ export async function retryCreation(
         }
         const next = await rePinEndpoint(service as 'audio' | 'image' | 'video' | 'music', pin)
         if (next.model !== pin.model || next.unitPrice !== pin.unitPrice) {
-          drift.push({ service, from: pin.model ?? pin.provider, to: next.model ?? next.provider })
+          drift.push({
+            service,
+            from: pin.model ?? pin.provider,
+            to: next.model ?? next.provider,
+          })
         }
         eps[service] = next
         if (service === 'audio' && recipe.voice) {
-          const ep = await resolveAudioEndpoint(pin.provider, { configId: pin.configId })
+          const ep = await resolveAudioEndpoint(pin.provider, {
+            configId: pin.configId,
+          })
           const resolved = resolveTtsVoice(ep.providerKey, ep.model, ep.voice || recipe.voice)
           if (resolved.issue) throw new CreationError('voice_incompatible', resolved.issue, 422)
           if (resolved.voice) recipe.voice = resolved.voice
@@ -238,16 +372,7 @@ export async function retryCreation(
     }
     const tasks = await db.select().from(genTasks).where(eq(genTasks.runId, src.id))
     // 既无外部任务号又无已捕获产物的请求才需人工核验；已有缓存产物的失败任务确定性复用，不重复付费。
-    if (
-      tasks.some(
-        (t) =>
-          t.status !== 'succeeded' &&
-          t.attempts > 0 &&
-          !t.taskId &&
-          !t.resultAssetId &&
-          !request.verifiedFailedTaskIds.includes(t.id),
-      )
-    ) {
+    if (tasks.some((t) => t.status !== 'succeeded' && t.attempts > 0 && !t.taskId && !t.resultAssetId && !request.verifiedFailedTaskIds.includes(t.id))) {
       throw new CreationError('needs_verification', '存在受理状态不明的请求，请先在供应商侧核验，不能自动重复提交', 409)
     }
     // 本 run 尚未绑定乐曲 → 仍可能出乐，未计价与预算都要按「这笔钱可能还会花」计；已有绑定则复用不再计费。
@@ -256,10 +381,16 @@ export async function retryCreation(
     if (unpriced.length && !request.acceptUnpriced) {
       throw new CreationError('unpriced', `恢复仍有未计价项：${unpriced.join('、')}；请确认接受后重试`, 409)
     }
-    const budget = await checkBudget({ projectId: s.projectId, estimatedCost: remainingCost(recipe, tasks, musicPending) })
+    const budget = await checkBudget({
+      projectId: s.projectId,
+      estimatedCost: remainingCost(recipe, tasks, musicPending),
+    })
     if (budget) throw new CreationError(budget.code, budget.message, 409)
     const outcome = await db.transaction(async (tx) => {
-      const [project] = await tx.select().from(projects).where(and(eq(projects.id, s.projectId), isNull(projects.deletedAt)))
+      const [project] = await tx
+        .select()
+        .from(projects)
+        .where(and(eq(projects.id, s.projectId), isNull(projects.deletedAt)))
       if (!project) throw new CreationError('project_deleted', '项目已删除', 409)
       const claim = await tx
         .update(creationSessions)
@@ -277,14 +408,17 @@ export async function retryCreation(
         continuity: { kind: 'off' },
         source: 'creation_retry',
         previousError: src.error,
-        ...(recipeRewritten
-          ? { configRepin: { recipe, previousRecipeHash, drift } }
-          : {}),
+        ...(recipeRewritten ? { configRepin: { recipe, previousRecipeHash, drift } } : {}),
       })
       history.push({ from: src.id, to: src.id, key: request.idempotencyKey })
       await tx
         .update(creationSessions)
-        .set({ status: 'started', runId: src.id, runHistory: JSON.stringify(history), updatedAt: Date.now() })
+        .set({
+          status: 'started',
+          runId: src.id,
+          runHistory: JSON.stringify(history),
+          updatedAt: Date.now(),
+        })
         .where(eq(creationSessions.id, id))
       await tx.insert(creationMessages).values({
         sessionId: id,
@@ -299,7 +433,10 @@ export async function retryCreation(
         }),
         createdAt: Date.now(),
       })
-      return { run: (await tx.select().from(pipelineRuns).where(eq(pipelineRuns.id, src.id)))[0]!, start: true }
+      return {
+        run: (await tx.select().from(pipelineRuns).where(eq(pipelineRuns.id, src.id)))[0]!,
+        start: true,
+      }
     })
     return { runId: src.id, mode: 'same_run' as const, ...outcome }
   })

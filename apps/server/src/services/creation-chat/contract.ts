@@ -2,6 +2,8 @@ import { z } from 'zod'
 import { hashJson } from '../../hash'
 import { CAPS_RESOLUTIONS, parseTierSpelling, type CapsResolution } from '../../adapters/video-capabilities'
 
+/** 方案内一切标识符的唯一形状（镜头 id / 台词 id / 角色 id / 说话人 / 逐镜绑定）。
+ *  工具面的形状说明由派生出的 JSON Schema 原样带出这条正则，呈现层不再抄第二份。 */
 const id = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/)
 const text = (max: number) => z.string().trim().min(1).max(max)
 /** 参考解析产物条目上限（每个已采纳视频内容参考至多一条，与 refs 总上限同量级，服务端 slice 收口后进 schema） */
@@ -84,7 +86,7 @@ export const PLAN_LINES_MAX = 48
 /** 单镜时长硬上界（秒）：契约 schema 与 clamp 选档共用此常数，避免模型档位高于契约时钳出非法方案 */
 export const PLAN_SHOT_DURATION_MAX = 15
 
-export const creationPlanSchema = z.object({
+const creationPlanObject = z.object({
   title: text(100),
   summary: text(1200),
   genre: z.enum(['science', 'story', 'product']),
@@ -119,38 +121,94 @@ export const creationPlanSchema = z.object({
   // 缺省不挂键 = 存量方案逐字节零漂移，执行期按「无配乐」现状处理。
   music: z.enum(['library', 'generated', 'off']).optional(),
   cast: z.array(z.object({ id, name: text(40), appearance: text(400), voice: text(200) }).strict()).min(2).max(4).optional(),
-}).strict().superRefine((plan, ctx) => {
-  const issue = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message })
-  if (new Set(plan.shots.map((s) => s.id)).size !== plan.shots.length) issue('镜头 ID 必须唯一')
-  if (new Set(plan.lines.map((l) => l.id)).size !== plan.lines.length) issue('台词 ID 必须唯一')
-  const mapped = plan.shots.flatMap((s) => s.lines)
-  const ids = new Set(plan.lines.map((l) => l.id))
-  if (mapped.length !== ids.size || new Set(mapped).size !== mapped.length || mapped.some((l) => !ids.has(l))) {
-    issue('每句台词必须且只能关联一个镜头，不允许遗漏或幽灵台词')
-  }
-  if (mapped.join('|') !== plan.lines.map((l) => l.id).join('|')) issue('台词顺序必须与镜头播放顺序一致')
-  if (Math.abs(plan.shots.reduce((n, s) => n + s.duration, 0) - plan.duration) > 0.01) issue('镜头时长总和必须等于成片时长')
-  if (plan.performance !== 'dialogue') {
-    if (plan.cast || plan.lines.some((l) => l.speaker !== undefined) || plan.shots.some((s) => s.characters !== undefined)) issue('角色与说话人字段仅适用于人物对白')
-    return
-  }
-  if (plan.mode !== 'dynamic') issue('人物对白必须使用动态视频，不可降级为图文')
-  if (!plan.cast) issue('人物对白必须包含角色表')
-  const castIds = new Set(plan.cast?.map((c) => c.id) ?? [])
-  if (castIds.size !== plan.cast?.length) issue('角色 ID 必须唯一')
-  if (plan.lines.some((l) => !l.speaker || !castIds.has(l.speaker))) issue('每句对白必须指定已登记角色')
-  if (new Set(plan.lines.map((l) => l.speaker)).size < 2) issue('人物对白至少需要两名角色实际发言')
-  const turns = plan.lines.filter((l, i) => i === 0 || l.speaker !== plan.lines[i - 1]!.speaker).length
-  if (turns < 3) issue('人物对白至少需要三次交替发言')
-  for (const shot of plan.shots) {
-    const present = new Set(shot.characters ?? [])
-    if (!present.size || present.size !== shot.characters?.length || [...present].some((c) => !castIds.has(c))) issue(`镜头 ${shot.id} 的出场角色缺失、重复或未登记`)
-    const lines = plan.lines.filter((l) => shot.lines.includes(l.id))
-    if (!lines.length || new Set(lines.map((l) => l.speaker)).size !== 1) issue(`镜头 ${shot.id} 必须且只能有一名发言角色`)
-    if (lines.some((l) => !l.speaker || !present.has(l.speaker))) issue(`镜头 ${shot.id} 的发言角色必须出场`)
+}).strict()
+
+type ParsedPlan = z.infer<typeof creationPlanObject>
+
+/**
+ * 方案跨字段不变量的唯一真源：契约判定（下面的 superRefine）、工具面的形状说明、
+ * 以及拒绝回执里的「本次已符合的关键约束」三处都读这一份，呈现层不再另抄规则。
+ * `issues` 返回「此刻该说出口的每一条中文原因」——逐镜不变量对不合格的每一镜各给一条，
+ * 判定值域与文案与逐条写法完全一致；返回空数组即代表该条成立。
+ */
+export interface PlanInvariant {
+  /** narration = 仅非人物对白方案判；dialogue = 仅人物对白方案判；all = 两种形态都判 */
+  applies: 'all' | 'dialogue' | 'narration'
+  /** 供形状说明与已符合项引用的一句话标签 */
+  label: string
+  issues: (plan: ParsedPlan) => string[]
+}
+
+export const PLAN_INVARIANTS: readonly PlanInvariant[] = [
+  { applies: 'all', label: '镜头 ID 互不重复', issues: (p) => (new Set(p.shots.map((s) => s.id)).size === p.shots.length ? [] : ['镜头 ID 必须唯一']) },
+  { applies: 'all', label: '台词 ID 互不重复', issues: (p) => (new Set(p.lines.map((l) => l.id)).size === p.lines.length ? [] : ['台词 ID 必须唯一']) },
+  {
+    applies: 'all',
+    label: '每句台词恰好挂在一名镜头下',
+    issues: (p) => {
+      const mapped = p.shots.flatMap((s) => s.lines)
+      const ids = new Set(p.lines.map((l) => l.id))
+      return mapped.length !== ids.size || new Set(mapped).size !== mapped.length || mapped.some((l) => !ids.has(l)) ? ['每句台词必须且只能关联一个镜头，不允许遗漏或幽灵台词'] : []
+    },
+  },
+  { applies: 'all', label: '台词顺序与镜头播放顺序一致', issues: (p) => (p.shots.flatMap((s) => s.lines).join('|') === p.lines.map((l) => l.id).join('|') ? [] : ['台词顺序必须与镜头播放顺序一致']) },
+  { applies: 'all', label: '镜头时长总和等于成片时长', issues: (p) => (Math.abs(p.shots.reduce((n, s) => n + s.duration, 0) - p.duration) <= 0.01 ? [] : ['镜头时长总和必须等于成片时长']) },
+  {
+    applies: 'narration',
+    label: '非对白方案不带角色与说话人字段',
+    issues: (p) => (p.cast || p.lines.some((l) => l.speaker !== undefined) || p.shots.some((s) => s.characters !== undefined) ? ['角色与说话人字段仅适用于人物对白'] : []),
+  },
+  { applies: 'dialogue', label: '人物对白必须动态视频', issues: (p) => (p.mode === 'dynamic' ? [] : ['人物对白必须使用动态视频，不可降级为图文']) },
+  { applies: 'dialogue', label: '人物对白必须带角色表', issues: (p) => (p.cast ? [] : ['人物对白必须包含角色表']) },
+  { applies: 'dialogue', label: '角色 ID 互不重复', issues: (p) => (new Set(p.cast?.map((c) => c.id) ?? []).size === p.cast?.length ? [] : ['角色 ID 必须唯一']) },
+  { applies: 'dialogue', label: '每句对白指定已登记角色', issues: (p) => { const castIds = new Set(p.cast?.map((c) => c.id) ?? []); return p.lines.some((l) => !l.speaker || !castIds.has(l.speaker)) ? ['每句对白必须指定已登记角色'] : [] } },
+  { applies: 'dialogue', label: '至少两名角色实际发言', issues: (p) => (new Set(p.lines.map((l) => l.speaker)).size >= 2 ? [] : ['人物对白至少需要两名角色实际发言']) },
+  {
+    applies: 'dialogue',
+    label: '至少三次交替发言',
+    issues: (p) => (p.lines.filter((l, i) => i === 0 || l.speaker !== p.lines[i - 1]!.speaker).length >= 3 ? [] : ['人物对白至少需要三次交替发言']),
+  },
+  {
+    applies: 'dialogue',
+    label: '每镜出场角色齐全且唯一发言',
+    issues: (p) => {
+      const castIds = new Set(p.cast?.map((c) => c.id) ?? [])
+      const messages: string[] = []
+      for (const shot of p.shots) {
+        const present = new Set(shot.characters ?? [])
+        if (!present.size || present.size !== shot.characters?.length || [...present].some((c) => !castIds.has(c))) messages.push(`镜头 ${shot.id} 的出场角色缺失、重复或未登记`)
+        const lines = p.lines.filter((l) => shot.lines.includes(l.id))
+        if (!lines.length || new Set(lines.map((l) => l.speaker)).size !== 1) messages.push(`镜头 ${shot.id} 必须且只能有一名发言角色`)
+        if (lines.some((l) => !l.speaker || !present.has(l.speaker))) messages.push(`镜头 ${shot.id} 的发言角色必须出场`)
+      }
+      return messages
+    },
+  },
+]
+
+/** 该条不变量对当前方案是否参与判定（人物对白与非对白分属两套附加约束） */
+export function planInvariantApplies(applies: PlanInvariant['applies'], plan: { performance?: string }): boolean {
+  const dialogue = plan.performance === 'dialogue'
+  return applies === 'all' || (applies === 'dialogue' ? dialogue : !dialogue)
+}
+
+/** 逐条不变量的判定结论（空数组 = 本条不适用于该方案形态）：供工具面回执列出「已符合项」，不改判定值域 */
+export function planInvariantAudit(plan: ParsedPlan): Array<{ label: string; applies: boolean; messages: string[] }> {
+  return PLAN_INVARIANTS.map((inv) => ({ label: inv.label, applies: planInvariantApplies(inv.applies, plan), messages: planInvariantApplies(inv.applies, plan) ? inv.issues(plan) : [] }))
+}
+
+export const creationPlanSchema = creationPlanObject.superRefine((plan, ctx) => {
+  for (const inv of PLAN_INVARIANTS) {
+    if (!planInvariantApplies(inv.applies, plan)) continue
+    for (const message of inv.issues(plan)) ctx.addIssue({ code: z.ZodIssueCode.custom, message })
   }
 })
 export type CreationPlan = z.infer<typeof creationPlanSchema>
+
+/** 形状层（= 方案校验器去掉跨字段不变量的同一份声明，不新增任何规则）：
+ *  工具面回执要把「结构合没合」与「跨字段不变量合没合」分两段说，故单独露一个只判形状的出口。 */
+export const creationPlanShapeSchema = creationPlanObject
+export type ParsedPlanShape = ParsedPlan
 
 export function isDialoguePlan(plan: CreationPlan): boolean {
   return plan.performance === 'dialogue'

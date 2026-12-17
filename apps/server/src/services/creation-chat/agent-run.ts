@@ -13,7 +13,7 @@ import { loadPromptTemplate, type ChatMessage } from '../llm'
 import { loadTemplate, validateTemplateText } from '../../pipeline/loader'
 import { prepareRunInput } from '../run-create'
 import { CreationError, type PlanningReply } from './contract'
-import { creationWrite } from './store'
+import { creationWrite, readyStatusFromPreflight } from './store'
 import type { AgentDecision } from './agent/decision-schema'
 import { normalizeAgentReply, decisionHashOf, type NormalizeContext } from './agent/normalize'
 import { buildTemplateCatalog, renderCatalogForPrompt, type CatalogEntry } from './agent/template-catalog'
@@ -153,7 +153,7 @@ export async function persistRouteDecision(
     const [project] = await tx.select().from(projects).where(and(eq(projects.id, claimed.projectId), isNull(projects.deletedAt)))
     if (!project) throw new CreationError('project_deleted', '项目已删除，规划结果未采纳', 409)
     const updated = await tx.update(creationSessions).set({
-      status: pf.ready ? 'ready' : 'draft',
+      status: readyStatusFromPreflight(true, pf),
       plan: null, planHash: null, preflight: JSON.stringify(pf),
       decision: JSON.stringify(decision), decisionHash: hash,
       planRevision: claimed.planRevision + 1,

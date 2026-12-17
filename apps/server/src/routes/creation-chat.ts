@@ -17,6 +17,10 @@ import { creationDetail, listCreationSessions } from '../services/creation-chat/
 import { applyReversePack, listReversePacks, saveReversePack } from '../services/creation-chat/reverse-pack-store'
 import { InvalidRunInputError } from '../services/run-create'
 import { jsonError } from '../services/http-error'
+import { createAgentLoopRun } from '../services/creation-chat/agent-loop'
+import { BudgetBlockedError } from '../services/budget'
+import { CALLER_HEADER, readCallerId } from '../services/run-delete'
+import { toRunView } from '../services/run-view'
 
 export const creationChatRoutes = new Hono()
 const path = '/creation-sessions'
@@ -47,10 +51,29 @@ function route(fn: (c: Context) => Promise<Response>) {
       // 建 run 契约的输入类拒绝（含声线闸 voice_required）保留领域码与指引原样透出——
       // 与直启/批量入口同口径；落进默认 503 会把「缺声线凭证」伪装成服务不可用，用户无从补救
       if (error instanceof InvalidRunInputError) return jsonError(c, 400, error.code, error.message)
+      if (error instanceof BudgetBlockedError) return jsonError(c, 409, error.code, error.message)
       return jsonError(c, 503, 'creation_failed', '创作请求未完成，请刷新核对状态；不会自动重复提交')
     }
   }
 }
+// 自主 Agent 循环：一句目标描述即交由模型在循环内选工具、观察真实返回并交付终态产物；归属戳沿用 X-Caller-Id。
+creationChatRoutes.post('/agent-loops', route(async (c) => {
+  const req = (await body(c)) as { projectId?: unknown; goal?: unknown; maxSteps?: unknown }
+  if (typeof req?.projectId !== 'number' || !Number.isInteger(req.projectId) || req.projectId <= 0) {
+    throw new CreationError('bad_project', 'projectId 需为正整数', 400)
+  }
+  if (typeof req.goal !== 'string' || !req.goal.trim()) throw new CreationError('bad_goal', '目标描述不能为空', 400)
+  let maxSteps: number | undefined
+  if (req.maxSteps !== undefined) {
+    if (typeof req.maxSteps !== 'number' || !Number.isInteger(req.maxSteps) || req.maxSteps < 1 || req.maxSteps > 50) {
+      throw new CreationError('bad_max_steps', 'maxSteps 需为 1..50 的整数', 400)
+    }
+    maxSteps = req.maxSteps
+  }
+  const callerId = readCallerId(c.req.header(CALLER_HEADER)) ?? undefined
+  const result = await createAgentLoopRun({ projectId: req.projectId, goal: req.goal, callerId, maxSteps })
+  return c.json({ run: toRunView(result.run), summary: result.summary }, 201)
+}))
 creationChatRoutes.get(path, route(async (c) => c.json({ items: await listCreationSessions() })))
 // 反推参考包：跨项目列出 / 从包开新创作（deferred，不自动规划、零计费）。声明在 /:id 之前，避免被会话编号路由吞掉。
 creationChatRoutes.get(`${path}/reverse-packs`, route(async (c) => c.json({ items: await listReversePacks() })))

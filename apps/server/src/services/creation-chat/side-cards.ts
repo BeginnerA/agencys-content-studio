@@ -26,6 +26,8 @@ export interface SideCardsInput {
   hasPlan: boolean
   /** ready 态是否真的可确认（status=ready 且预检 ready） */
   confirmable: boolean
+  /** 预检未过时的中文原因（与 preflight.issues 同义；通过或无问题时为 null） */
+  reason?: string | null
   /** chain 工作流 id（有则制作中出 chainProgress） */
   workflowId: number | null
   /** chain 段间待续跑批准（有已落定段 + 仍有后续段未起 + 链 active）：出 chainAwaiting 批准卡 */
@@ -54,14 +56,28 @@ export function computeSideCards(i: SideCardsInput): SideCard[] {
   // 规划在途：只出进度卡，避免与后续态混叠
   if (i.status === 'planning') return [{ key: 'planning', props: {} }]
 
-  // 尚未起 run：按待确认 / 引导分派
+  // 尚未起 run：有方案/决策就出对应确认卡（预检未过也保留卡片并透出原因）；无方案才走交付/追问/引导。
   if (!i.hasRun) {
-    if (i.status === 'ready') {
-      if (i.decisionMode && i.decisionMode !== 'easy') return [{ key: 'decisionCard', props: { mode: i.decisionMode, confirmable: i.confirmable } }]
-      if (i.hasPlan) return [{ key: 'planCard', props: { confirmable: i.confirmable } }]
-      return [{ key: 'guide', props: {} }]
+    if (i.decisionMode && i.decisionMode !== 'easy') {
+      return [
+        {
+          key: 'decisionCard',
+          props: {
+            mode: i.decisionMode,
+            confirmable: i.confirmable,
+            reason: i.reason ?? null,
+          },
+        },
+      ]
     }
-    // draft / starting 前瞬态 / 需求含糊（clarify 后回到 draft）：
+    if (i.hasPlan)
+      return [
+        {
+          key: 'planCard',
+          props: { confirmable: i.confirmable, reason: i.reason ?? null },
+        },
+      ]
+    // 无方案 draft / 需求含糊（clarify 后回到 draft）：
     // 若本轮是纯图片反推交付（无方案无 run但携反推产物）→ 右侧出成果卡；否则若为 clarify 待补充态→ 下一步卡；否则引导卡。
     if (i.hasReverseDeliverable) return [{ key: 'reverseAnalysis', props: {} }]
     if (i.awaitingClarify) return [{ key: 'clarify', props: {} }]

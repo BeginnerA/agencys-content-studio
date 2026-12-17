@@ -27,11 +27,22 @@ export async function sessionRow(id: number): Promise<CreationSession> {
   return session
 }
 export async function activeProject(id: number): Promise<void> {
-  const [project] = await db.select().from(projects).where(and(eq(projects.id, id), isNull(projects.deletedAt)))
+  const [project] = await db
+    .select()
+    .from(projects)
+    .where(and(eq(projects.id, id), isNull(projects.deletedAt)))
   if (!project) throw new CreationError('project_deleted', '项目不存在或已删除，无法新增制作', 409)
 }
 export const parseJson = <T>(raw: string | null, fallback: T): T => {
-  try { return raw ? JSON.parse(raw) as T : fallback } catch { return fallback }
+  try {
+    return raw ? (JSON.parse(raw) as T) : fallback
+  } catch {
+    return fallback
+  }
+}
+/** 可确认态的唯一判定：方案可执行且预检通过才成立。所有写入口共用，只降不升由调用方按显式动作决定。 */
+export function readyStatusFromPreflight(hasExecutable: boolean, preflight: { ready?: boolean } | null | undefined): 'ready' | 'draft' {
+  return hasExecutable && preflight?.ready === true ? 'ready' : 'draft'
 }
 
 /**
@@ -42,7 +53,13 @@ async function runProjection(session: CreationSession, run: PipelineRun, withDia
   const steps = await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, run.id)).orderBy(asc(pipelineSteps.seq))
   const tasks = await db.select().from(genTasks).where(eq(genTasks.runId, run.id))
   const projection = await loadCreationProjection(session, run, steps, tasks)
-  if (withDiagnosis) projection.progress.diagnosis = diagnoseRun({ run, steps, tasks, progress: projection.progress })
+  if (withDiagnosis)
+    projection.progress.diagnosis = diagnoseRun({
+      run,
+      steps,
+      tasks,
+      progress: projection.progress,
+    })
   return projection
 }
 
@@ -59,23 +76,47 @@ export async function creationDetail(id: number) {
   const decisionParsed = agentDecisionSchema.safeParse(parseJson<unknown>(session.decision, null))
   const decision = decisionParsed.success ? decisionParsed.data : null
   const decisionMode = decision && decision.mode !== 'easy' ? decision.mode : null
-  const preflightReady = parseJson<{ ready?: boolean } | null>(session.preflight, null)?.ready === true
+  const preflightParsed = parseJson<{
+    ready?: boolean
+    issues?: Array<{ message?: unknown }>
+  } | null>(session.preflight, null)
+  const preflightReady = preflightParsed?.ready === true
   const confirmable = session.status === 'ready' && preflightReady
+  const preflightReason = Array.isArray(preflightParsed?.issues)
+    ? preflightParsed.issues
+        .map((issue) => (typeof issue?.message === 'string' ? issue.message.trim() : ''))
+        .filter(Boolean)
+        .join('；') || null
+    : null
+  const hasExecutable = !!session.plan || (decision !== null && decision.mode !== 'easy')
   const runStatus = projection?.progress?.status ?? null
   // 纯图片反推交付判定：最新一条 assistant 消息携非空 imageAnalysis（是否抬为右侧成果卡由 computeSideCards 统一按状态门控）
   const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
-  const lastAssistantPayload = parseJson<{ imageAnalysis?: unknown; kind?: string; questions?: unknown } | null>(lastAssistant?.payload ?? null, null)
+  const lastAssistantPayload = parseJson<{
+    imageAnalysis?: unknown
+    kind?: string
+    questions?: unknown
+  } | null>(lastAssistant?.payload ?? null, null)
   const hasReverseDeliverable = Array.isArray(lastAssistantPayload?.imageAnalysis) && (lastAssistantPayload!.imageAnalysis as unknown[]).length > 0
   // 待你补充态：最新一条 assistant 为 clarify 且携追问（右侧下一步卡据此取代固定 guide）
   const awaitingClarify = lastAssistantPayload?.kind === 'clarify' && Array.isArray(lastAssistantPayload?.questions) && (lastAssistantPayload!.questions as unknown[]).length > 0
   // chain 段间待续跑投影：纯读派生——active 正常等待（既有口径逐字不变）或 paused 且明确 continuity input
   // 阻塞 → 出批准卡（不回写会话态）；budget/failure 一律不伪装待承接。
   let chainAwaiting = false
-  let chainContinuityBlock: { code: string; target: Extract<TargetRequest, { kind: 'workflow' }> } | null = null
+  let chainContinuityBlock: {
+    code: string
+    target: Extract<TargetRequest, { kind: 'workflow' }>
+  } | null = null
   if (session.workflowId && decisionMode === 'chain' && session.status === 'started') {
     const wf = await getWorkflow(session.workflowId)
     const wfRuns = wf
-      ? await db.select({ seq: pipelineRuns.workflowSeq, status: pipelineRuns.status }).from(pipelineRuns).where(eq(pipelineRuns.workflowId, session.workflowId))
+      ? await db
+          .select({
+            seq: pipelineRuns.workflowSeq,
+            status: pipelineRuns.status,
+          })
+          .from(pipelineRuns)
+          .where(eq(pipelineRuns.workflowId, session.workflowId))
       : []
     if (wf && wf.status === 'active') {
       const total = parseSegments(wf.segments).length
@@ -86,11 +127,13 @@ export async function creationDetail(id: number) {
     } else if (wf && wf.status === 'paused') {
       // 链曾因输入/预算阻塞过 → paused；仅当「最新落定段已完成 + 未熔断 + 只读定位确有 continuity 阻塞」
       // 才视为等待批准。段失败/取消（不自动重试语义）与预算熔断都不得伪装成「待你批准续跑」。
-      const settled = [...wfRuns].filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status))
-        .sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0))[0]
+      const settled = [...wfRuns].filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0))[0]
       if (settled && settled.status === 'completed' && !(await checkBudget({ projectId: session.projectId }))) {
         const block = await readWorkflowContinuityBlock(session.projectId, session.workflowId, db)
-        if (block) { chainAwaiting = true; chainContinuityBlock = block }
+        if (block) {
+          chainAwaiting = true
+          chainContinuityBlock = block
+        }
       }
     }
   }
@@ -100,6 +143,7 @@ export async function creationDetail(id: number) {
     decisionMode,
     hasPlan: !!session.plan,
     confirmable,
+    reason: preflightReason,
     workflowId: session.workflowId ?? null,
     chainAwaiting,
     hasRun: !!run,
@@ -112,11 +156,21 @@ export async function creationDetail(id: number) {
   })
   return {
     session: {
-      id, projectId: session.projectId, status: session.status, plan: parseJson(session.plan, null),
-      planRevision: session.planRevision, planHash: session.planHash, preflight: parseJson(session.preflight, null),
-      runId: session.runId, runHistory: parseJson(session.runHistory, []), error: session.error,
+      id,
+      projectId: session.projectId,
+      status: session.status,
+      plan: parseJson(session.plan, null),
+      planRevision: session.planRevision,
+      planHash: session.planHash,
+      preflight: parseJson(session.preflight, null),
+      hasExecutable,
+      confirmable,
+      runId: session.runId,
+      runHistory: parseJson(session.runHistory, []),
+      error: session.error,
       // Agent 化旁注：agentMode 标记新会话；decision 为归一后权威决策（含 roleKey/team/rationale/各模式执行体），legacy 无 decision 时为 null
-      agentMode: session.agentMode === 1, decision,
+      agentMode: session.agentMode === 1,
+      decision,
       // route 确认闸真源：decisionHash 参与确认（语义同 planHash，改动即作废旧确认）；easy/legacy 为 null
       decisionHash: session.decisionHash ?? null,
       workflowId: session.workflowId ?? null,
@@ -126,20 +180,47 @@ export async function creationDetail(id: number) {
       chainContinuityBlock,
       // 规划在途进度（内存旁信道）：阶段 + 已进行秒数；非 planning 态恒为 null，不残留旧进度
       planning: session.status === 'planning' ? planningProgress(id) : null,
-      initialDraft: initial?.success && initial.data.deferPlanning ? { content: initial.data.content, requestKey: initial.data.requestKey } : null,
-      createdAt: session.createdAt, updatedAt: session.updatedAt, projectDeleted: !project || project.deletedAt !== null,
+      initialDraft:
+        initial?.success && initial.data.deferPlanning
+          ? {
+              content: initial.data.content,
+              requestKey: initial.data.requestKey,
+            }
+          : null,
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+      projectDeleted: !project || project.deletedAt !== null,
       // 立项预览：未转正项目以 draft 影子态存在（不进项目列表），确认时才写入完整信息并转正
       project: project
         ? {
-            id: project.id, name: project.name, genre: project.genre, templateKey: project.templateKey,
-            tags: parseJson<string[]>(project.tags, []), brief: project.brief ?? '',
-            status: project.status, isDraft: project.status === 'draft' && project.deletedAt === null,
+            id: project.id,
+            name: project.name,
+            genre: project.genre,
+            templateKey: project.templateKey,
+            tags: parseJson<string[]>(project.tags, []),
+            brief: project.brief ?? '',
+            status: project.status,
+            isDraft: project.status === 'draft' && project.deletedAt === null,
           }
         : null,
     },
     // 角色署名：助手消息带 agentRole（注册表 key）+ roleName（中文名）；无角色的历史消息两者皆 null，前端回落「策划助手」
-    messages: messages.filter((m) => jsonRecord(m.payload).kind !== 'initial_draft').map((m) => ({ id: m.id, role: m.role, content: m.content, payload: parseJson(m.payload, null), requestKey: m.requestKey, agentRole: m.agentRole ?? null, roleName: m.agentRole ? getRole(m.agentRole)?.name ?? null : null, createdAt: m.createdAt })),
-    planningUsage: { cost: planning.reduce((n, u) => n + (u.cost ?? 0), 0), unpriced: planning.filter((u) => u.cost === null).length },
+    messages: messages
+      .filter((m) => jsonRecord(m.payload).kind !== 'initial_draft')
+      .map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        payload: parseJson(m.payload, null),
+        requestKey: m.requestKey,
+        agentRole: m.agentRole ?? null,
+        roleName: m.agentRole ? (getRole(m.agentRole)?.name ?? null) : null,
+        createdAt: m.createdAt,
+      })),
+    planningUsage: {
+      cost: planning.reduce((n, u) => n + (u.cost ?? 0), 0),
+      unpriced: planning.filter((u) => u.cost === null).length,
+    },
     progress: projection?.progress ?? null,
     artifacts: projection?.artifacts ?? { shots: [], documents: [] },
     result: projection?.result ?? null,
@@ -151,17 +232,37 @@ export async function creationDetail(id: number) {
 }
 
 export async function listCreationSessions() {
-  const rows = await db.select({ session: creationSessions, name: projects.name, run: pipelineRuns }).from(creationSessions)
+  const rows = await db
+    .select({
+      session: creationSessions,
+      name: projects.name,
+      run: pipelineRuns,
+    })
+    .from(creationSessions)
     .innerJoin(projects, and(eq(projects.id, creationSessions.projectId), isNull(projects.deletedAt)))
     // 会话 status 是控制态（started 后不回写）；带出 run 真实状态供列表派生「已完成/失败/取消」显示
     .leftJoin(pipelineRuns, eq(pipelineRuns.id, creationSessions.runId))
-    .orderBy(desc(creationSessions.updatedAt)).limit(100)
-  return Promise.all(rows.map(async ({ session, name, run }) => ({
-    id: session.id, projectId: session.projectId, name, status: session.status, runId: session.runId, updatedAt: session.updatedAt,
-    runStatus: run?.projectId !== session.projectId ? null : run.status === 'completed' ? (await runProjection(session, run, false)).progress.status : run.status,
-    // 「待确认」须真的可确认：status=ready 但预检未过（缺配置/超预算）时置 false，前端据此改显「待完善配置」，不再误导
-    confirmable: session.status === 'ready' && parseJson<{ ready?: boolean } | null>(session.preflight, null)?.ready === true,
-  })))
+    .orderBy(desc(creationSessions.updatedAt))
+    .limit(100)
+  return Promise.all(
+    rows.map(async ({ session, name, run }) => ({
+      id: session.id,
+      projectId: session.projectId,
+      name,
+      status: session.status,
+      runId: session.runId,
+      updatedAt: session.updatedAt,
+      runStatus: run?.projectId !== session.projectId ? null : run.status === 'completed' ? (await runProjection(session, run, false)).progress.status : run.status,
+      // 「待确认」须真的可确认：status=ready 但预检未过（缺配置/超预算）时置 false，前端据此改显「待完善配置」，不再误导
+      confirmable: session.status === 'ready' && parseJson<{ ready?: boolean } | null>(session.preflight, null)?.ready === true,
+      hasExecutable:
+        !!session.plan ||
+        (() => {
+          const parsed = agentDecisionSchema.safeParse(parseJson<unknown>(session.decision, null))
+          return parsed.success && parsed.data.mode !== 'easy'
+        })(),
+    })),
+  )
 }
 
 export async function notifyCreationSettled(runId: number): Promise<void> {
@@ -175,7 +276,15 @@ export async function notifyCreationSettled(runId: number): Promise<void> {
  * 纯 creation-chat 层旁路，不改编排器核心（advanceWorkflow 对 autoAdvance=0 仅发段完成事件、保持 active）。
  */
 async function notifyChainSegmentAwaiting(runId: number): Promise<void> {
-  const [run] = await db.select({ workflowId: pipelineRuns.workflowId, status: pipelineRuns.status, seq: pipelineRuns.workflowSeq }).from(pipelineRuns).where(eq(pipelineRuns.id, runId)).limit(1)
+  const [run] = await db
+    .select({
+      workflowId: pipelineRuns.workflowId,
+      status: pipelineRuns.status,
+      seq: pipelineRuns.workflowSeq,
+    })
+    .from(pipelineRuns)
+    .where(eq(pipelineRuns.id, runId))
+    .limit(1)
   if (!run || run.workflowId == null || run.status !== 'completed') return
   const [session] = await db.select().from(creationSessions).where(eq(creationSessions.workflowId, run.workflowId)).limit(1)
   if (!session || session.status !== 'started') return
@@ -184,12 +293,27 @@ async function notifyChainSegmentAwaiting(runId: number): Promise<void> {
   const total = parseSegments(wf.segments).length
   const seq = run.seq ?? 0
   if (seq + 1 >= total) return // 末段落定：无后续段可批准
-  const dup = (await db.select({ payload: creationMessages.payload }).from(creationMessages).where(eq(creationMessages.sessionId, session.id)))
-    .some((m) => { const p = parseJson<Record<string, unknown>>(m.payload, {}); return p['kind'] === 'chain-await' && p['workflowId'] === run.workflowId && p['seq'] === seq })
+  const dup = (await db.select({ payload: creationMessages.payload }).from(creationMessages).where(eq(creationMessages.sessionId, session.id))).some((m) => {
+    const p = parseJson<Record<string, unknown>>(m.payload, {})
+    return p['kind'] === 'chain-await' && p['workflowId'] === run.workflowId && p['seq'] === seq
+  })
   if (dup) return
   const decision = agentDecisionSchema.safeParse(parseJson<unknown>(session.decision, null))
   const agentRole = decision.success && decision.data.mode === 'chain' ? decision.data.roleKey : null
-  await db.insert(creationMessages).values({ sessionId: session.id, role: 'assistant', agentRole, content: `第 ${seq + 1} 段已完成（共 ${total} 段）。请在右侧核对成果后批准继续下一段（段间不自动级联计费）。`, payload: JSON.stringify({ kind: 'chain-await', workflowId: run.workflowId, seq, nextSeq: seq + 1, totalSegments: total }), createdAt: Date.now() })
+  await db.insert(creationMessages).values({
+    sessionId: session.id,
+    role: 'assistant',
+    agentRole,
+    content: `第 ${seq + 1} 段已完成（共 ${total} 段）。请在右侧核对成果后批准继续下一段（段间不自动级联计费）。`,
+    payload: JSON.stringify({
+      kind: 'chain-await',
+      workflowId: run.workflowId,
+      seq,
+      nextSeq: seq + 1,
+      totalSegments: total,
+    }),
+    createdAt: Date.now(),
+  })
 }
 
 /**
@@ -204,31 +328,72 @@ async function notifyChainSegmentAwaiting(runId: number): Promise<void> {
  *      但 error 明示「可能已计费，请核验」——不替用户假定安全。
  */
 export async function reconcileCreationSessions(): Promise<void> {
-  await db.update(creationSessions).set({ status: 'draft', error: '规划被服务重启中断，可能已计费。请核验后发送新消息重试', preflight: null, updatedAt: Date.now() }).where(eq(creationSessions.status, 'planning'))
+  await db
+    .update(creationSessions)
+    .set({
+      status: 'draft',
+      error: '规划被服务重启中断，可能已计费。请核验后发送新消息重试',
+      preflight: null,
+      updatedAt: Date.now(),
+    })
+    .where(eq(creationSessions.status, 'planning'))
   const stuck = await db.select().from(creationSessions).where(eq(creationSessions.status, 'starting'))
   for (const s of stuck) {
     // 关联核对顺序：会话自带 runId 优先；否则取该链 seq 最小的段落 run（首段认领即恢复「制作中」真相）
-    let adoptedRunId: number | null = s.runId == null ? null : (await db.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.id, s.runId)).limit(1))[0]?.id ?? null
+    let adoptedRunId: number | null = s.runId == null ? null : ((await db.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.id, s.runId)).limit(1))[0]?.id ?? null)
     if (adoptedRunId == null && s.workflowId != null) {
       adoptedRunId = (await db.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.workflowId, s.workflowId)).orderBy(asc(pipelineRuns.workflowSeq), asc(pipelineRuns.id)).limit(1))[0]?.id ?? null
     }
     if (adoptedRunId != null) {
-      const [owned] = await db.update(creationSessions).set({ status: 'started', runId: adoptedRunId, error: null, updatedAt: Date.now() })
-        .where(and(eq(creationSessions.id, s.id), eq(creationSessions.status, 'starting'))).returning()
+      const [owned] = await db
+        .update(creationSessions)
+        .set({
+          status: 'started',
+          runId: adoptedRunId,
+          error: null,
+          updatedAt: Date.now(),
+        })
+        .where(and(eq(creationSessions.id, s.id), eq(creationSessions.status, 'starting')))
+        .returning()
       if (!owned) continue // 已被别的路径落定（并发窗口）：不重复留痕
-      await db.insert(creationMessages).values({ sessionId: s.id, role: 'system', content: '服务重启打断了启动动作：已按编排链关联认领既有运行，未重复建任务、未重复计费。', payload: JSON.stringify({ kind: 'reconcile', adoptedRunId, workflowId: s.workflowId }), createdAt: Date.now() })
+      await db.insert(creationMessages).values({
+        sessionId: s.id,
+        role: 'system',
+        content: '服务重启打断了启动动作：已按编排链关联认领既有运行，未重复建任务、未重复计费。',
+        payload: JSON.stringify({
+          kind: 'reconcile',
+          adoptedRunId,
+          workflowId: s.workflowId,
+        }),
+        createdAt: Date.now(),
+      })
       continue
     }
     const draftChain = s.workflowId != null ? await getWorkflow(s.workflowId) : null
     const cancelledDraft = !!draftChain && draftChain.status === 'draft'
     if (cancelledDraft) await setWorkflowStatus(s.workflowId!, 'cancelled')
-    const error = cancelledDraft
-      ? '服务重启打断了启动动作，该编排链尚未起任何段落，已作废未启动的草稿链。请重新确认启动。'
-      : '服务重启打断了启动动作，且无可核对的执行关联（可能已计费）。请先核验运行/编排链列表，再重新确认启动。'
-    const [released] = await db.update(creationSessions).set({ status: s.decision || s.plan ? 'ready' : 'draft', error, updatedAt: Date.now() })
-      .where(and(eq(creationSessions.id, s.id), eq(creationSessions.status, 'starting'))).returning()
+    const error = cancelledDraft ? '服务重启打断了启动动作，该编排链尚未起任何段落，已作废未启动的草稿链。请重新确认启动。' : '服务重启打断了启动动作，且无可核对的执行关联（可能已计费）。请先核验运行/编排链列表，再重新确认启动。'
+    const [released] = await db
+      .update(creationSessions)
+      .set({
+        status: s.decision || s.plan ? 'ready' : 'draft',
+        error,
+        updatedAt: Date.now(),
+      })
+      .where(and(eq(creationSessions.id, s.id), eq(creationSessions.status, 'starting')))
+      .returning()
     if (!released) continue
-    await db.insert(creationMessages).values({ sessionId: s.id, role: 'system', content: error, payload: JSON.stringify({ kind: 'reconcile', workflowId: s.workflowId ?? null, cancelledDraft }), createdAt: Date.now() })
+    await db.insert(creationMessages).values({
+      sessionId: s.id,
+      role: 'system',
+      content: error,
+      payload: JSON.stringify({
+        kind: 'reconcile',
+        workflowId: s.workflowId ?? null,
+        cancelledDraft,
+      }),
+      createdAt: Date.now(),
+    })
   }
   // 旧版通用续跑遗留的孤儿派生 run：按 resumed_from_run_id 回填链归属（只补齐，不新建、不拉起、零计费）。
   const orphans = await db
@@ -240,7 +405,12 @@ export async function reconcileCreationSessions(): Promise<void> {
     if (!source || source.workflowId == null) continue
     await db
       .update(pipelineRuns)
-      .set({ workflowId: source.workflowId, workflowSeq: source.workflowSeq, chainKind: source.chainKind, updatedAt: Date.now() })
+      .set({
+        workflowId: source.workflowId,
+        workflowSeq: source.workflowSeq,
+        chainKind: source.chainKind,
+        updatedAt: Date.now(),
+      })
       .where(and(eq(pipelineRuns.id, orphan.id), isNull(pipelineRuns.workflowId)))
   }
   // 制作中会话仍指向已终态 run、而链内还有未回绑的派生 run → 认领它并恢复被段失败暂停的链。
@@ -251,14 +421,11 @@ export async function reconcileCreationSessions(): Promise<void> {
     .where(and(eq(creationSessions.status, 'started'), isNotNull(creationSessions.workflowId)))
   for (const s of started) {
     const runs = await db.select().from(pipelineRuns).where(eq(pipelineRuns.workflowId, s.workflowId!))
-    const current = s.runId == null ? null : runs.find((r) => r.id === s.runId) ?? null
+    const current = s.runId == null ? null : (runs.find((r) => r.id === s.runId) ?? null)
     if (current && !['completed', 'failed', 'cancelled'].includes(current.status)) continue
-    const candidate = runs
-      .filter((r) => r.resumedFromRunId != null && !['completed', 'failed', 'cancelled'].includes(r.status))
-      .sort((a, b) => b.id - a.id)[0]
+    const candidate = runs.filter((r) => r.resumedFromRunId != null && !['completed', 'failed', 'cancelled'].includes(r.status)).sort((a, b) => b.id - a.id)[0]
     if (!candidate) continue
     await rebindCreationSession(db, s, s.runId ?? candidate.resumedFromRunId ?? candidate.id, candidate.id, 'resume-adopt')
     await activatePausedWorkflow(s.workflowId)
   }
 }
-
