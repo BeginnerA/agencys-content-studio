@@ -255,7 +255,7 @@ export function useCompliancePanel() {
     const ok = await confirmDialog({
       title: '恢复出厂基准词',
       message:
-        '用内置《广告法》基准地板重建词库文件？当前词库内容会被整体覆盖，不可撤销。',
+        '用代码内置的出厂词库（广告极限词 + 各内容禁令与标识义务法规族）重建词库文件？当前词库内容会被整体覆盖，不可撤销。',
       confirmText: '恢复出厂',
       danger: true,
     })

@@ -5,59 +5,26 @@ import { COMPLIANCE_DIR } from '../env'
 import { db } from '../db'
 import { assets, type Asset } from '../db/schema'
 import { createLogger } from '../logger'
+import { BASE_RULES, type ComplianceRule } from './compliance-base'
 
 // 合规审核服务：本地词库（workspace/compliance/words.txt，零外部服务）+ LLM 复审解析
 // + 产物标记写回（assets.params.compliance，对齐 image-check params.quality 零新列先例）。
 // 纯函数面（parseRules/scanText/parseLlmVerdict/overallStatus/renderComplianceReport）探针直测；
 // LLM 复审调用在 compliance_check action 编排（探针不真实调用）。
-// 注意：内置词库为小型基准词表，误放/误杀均可能——产物 = 标记与拦截语义，非法务意见。
+// 注意：词库为标记/拦截用途，误放/误杀均可能——产物是风险标记，非法务意见。
 
 const log = createLogger('compliance')
 
-/** 词库行格式：类别|词|级别|允许次数（block|warn；级别缺省 warn；允许次数缺省 0=出现即命中）；# 注释；空行跳过 */
-export interface ComplianceRule {
-  category: string
-  word: string
-  level: 'block' | 'warn'
-  /** 放行配额：文本里出现 ≤ 该次数不算违规（0 = 出现一次即命中，即旧语义） */
-  maxCount: number
-}
-
 /**
- * 内置《广告法》极限词高频基准地板：仅在 words.txt 文件缺失/读取异常时兜底启用，
+ * 内置基准地板（广告极限词 + 各内容禁令族 + 标识义务类）：仅在 words.txt 文件缺失/读取异常时兜底启用，
  * 修复「词库缺失 → 合规扫描静默空转、产物误导为 pass」这一真实降级隐患（违「不静默降级」）。
  * 用户词库文件在位时**绝不并入**（现网命中集逐字零变化，probe-m24 文件路径零回归）。
  * 这是标记/拦截语义的地板，非完整法务词库，不构成法务意见（沿用此前免责）。
+ * 数据与 ComplianceRule 类型本体都在 compliance-base.ts（与出厂 words.txt 逐条同序镜像，
+ * 由 probe-compliance-coverage 对账）；此处再导出，令既有 `from './compliance'` 的读侧与探针零改动。
  */
-export const BASE_RULES: ComplianceRule[] = [
-  { category: '广告', word: '最便宜', level: 'block', maxCount: 0 },
-  { category: '广告', word: '最佳', level: 'block', maxCount: 0 },
-  { category: '广告', word: '最好', level: 'block', maxCount: 0 },
-  { category: '广告', word: '最优', level: 'block', maxCount: 0 },
-  { category: '广告', word: '第一', level: 'block', maxCount: 0 },
-  { category: '广告', word: '首选', level: 'block', maxCount: 0 },
-  { category: '广告', word: '绝对', level: 'block', maxCount: 0 },
-  { category: '广告', word: '极致', level: 'block', maxCount: 0 },
-  { category: '广告', word: '顶尖', level: 'block', maxCount: 0 },
-  { category: '广告', word: '顶级', level: 'block', maxCount: 0 },
-  { category: '广告', word: '独家', level: 'block', maxCount: 0 },
-  { category: '广告', word: '唯一', level: 'block', maxCount: 0 },
-  { category: '广告', word: '万能', level: 'block', maxCount: 0 },
-  { category: '广告', word: '100%', level: 'block', maxCount: 0 },
-  { category: '广告', word: '百分百', level: 'block', maxCount: 0 },
-  { category: '广告', word: '无副作用', level: 'block', maxCount: 0 },
-  { category: '广告', word: '根治', level: 'block', maxCount: 0 },
-  { category: '广告', word: '包治', level: 'block', maxCount: 0 },
-  { category: '广告', word: '永不复发', level: 'block', maxCount: 0 },
-  { category: '广告', word: '史无前例', level: 'block', maxCount: 0 },
-  { category: '广告', word: '国家级', level: 'warn', maxCount: 0 },
-  { category: '广告', word: '世界级', level: 'warn', maxCount: 0 },
-  { category: '广告', word: '纯天然', level: 'warn', maxCount: 0 },
-  { category: '广告', word: '行业领先', level: 'warn', maxCount: 0 },
-  { category: '医疗', word: '无效退款', level: 'block', maxCount: 0 },
-  { category: '医疗', word: '药到病除', level: 'block', maxCount: 0 },
-  { category: '医疗', word: '立竿见影', level: 'warn', maxCount: 0 },
-]
+export { BASE_RULES }
+export type { ComplianceRule }
 
 export interface ComplianceHit {
   word: string

@@ -267,7 +267,8 @@ export interface RuleExpect {
   word: unknown
 }
 
-function requireExpect(expect: RuleExpect | undefined): { category: string; word: string } {  if (!expect || typeof expect !== 'object') throw new ComplianceRulesError('bad_expect', '缺少 expect（该行的当前类别与词）')
+function requireExpect(expect: RuleExpect | undefined): { category: string; word: string } {
+  if (!expect || typeof expect !== 'object') throw new ComplianceRulesError('bad_expect', '缺少 expect（该行的当前类别与词）')
   const category = requireCategory(expect.category)
   const word = sanitizeWord(expect.word, MAX_WORD_LEN)
   if (!word) throw new ComplianceRulesError('bad_expect', 'expect.word 清洗后为空')
@@ -321,7 +322,7 @@ export function deleteRule(lineNo: number, expect: RuleExpect | undefined, dir: 
   return { ok: true, total: effectiveTotal(readRulesDoc(dir).lines) }
 }
 
-/** 用代码内置基准地板重建词库文件（真源只有 BASE_RULES 一份，不另存出厂副本）；按类别分组渲染 */
+/** 用代码内置地板重建词库文件（重建源只有 BASE_RULES 一份，不另存出厂副本文件）；按类别分组渲染，分组法源注释不随重建保留 */
 export function resetToBuiltin(dir: string = COMPLIANCE_DIR): AddRulesResult {
   const lines: RuleLine[] = NEW_FILE_HEADER.map((raw) => ({ lineNo: -1, kind: 'comment' as RuleLineKind, raw }))
   const order: string[] = []
