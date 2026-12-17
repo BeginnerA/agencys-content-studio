@@ -590,6 +590,10 @@ const {
   max-height: 270px;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* 滚动条槽宽由全局 ::-webkit-scrollbar 定为 10px：滚动区外扩进卡片内边距再补同宽右内边距，
+     列宽不变，滚动条不再贴着末列输入框 */
+  margin-right: -10px;
+  padding-right: 10px;
 }
 .ep-row {
   display: grid;

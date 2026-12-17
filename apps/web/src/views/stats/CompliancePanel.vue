@@ -571,6 +571,10 @@ td.cp-op .btn + .btn {
   max-height: 360px;
   overflow-y: auto;
   overflow-x: hidden;
+  /* 滚动条槽宽由全局 ::-webkit-scrollbar 定为 10px：把滚动区外扩进卡片内边距再补同宽右内边距，
+     列宽与位置都不变，滚动条不再贴着末列、也不再压在吸顶表头旁 */
+  margin-right: -10px;
+  padding-right: 10px;
 }
 /* 表头吸顶：滚动时列名与「操作」列保持可见；border-collapse 下吸顶边框会消失，改用内阴影补分隔线 */
 .cp-rules-scroll th {
