@@ -3,6 +3,13 @@
 import type { ResumeConfigDrift } from './base'
 import type { BudgetGuard, RunDiagnosis } from './creation-diagnosis'
 import type { Approval } from './continuity'
+import type { AgentDecisionView, SideCardView } from './creation-chat-view'
+
+export type {
+  AgentDecisionView,
+  InputSpecView,
+  SideCardView,
+} from './creation-chat-view'
 
 export interface CreationLine {
   id: string
@@ -278,13 +285,25 @@ export const CREATION_STATUS_LABELS: Record<CreationSessionStatus, string> = {
   starting: '启动中',
   started: '制作中',
 }
+/** 「待完善配置」判定：已有可执行方案但当前不可确认（不依赖会话控制态是否为 ready） */
+export function isPendingConfiguration(
+  status: CreationSessionStatus,
+  hasExecutable: boolean,
+  confirmable: boolean,
+): boolean {
+  if (status === 'planning' || status === 'started' || status === 'starting')
+    return false
+  return hasExecutable && !confirmable
+}
 /** 「待确认」仅当预检通过才成立；有方案但预检未过（confirmable=false）→ 明确为「待完善配置」 */
 export function creationStatusLabel(
   status: CreationSessionStatus,
-  confirmable = true,
+  hasExecutable: boolean,
+  confirmable: boolean,
   runStatus?: string | null,
 ): string {
-  if (status === 'ready' && !confirmable) return '待完善配置'
+  if (isPendingConfiguration(status, hasExecutable, confirmable))
+    return '待完善配置'
   // [修复] 会话 status 是控制态（started 后不回写）：制作启动后按 run 真实状态派生，避免已完成仍显「制作中」
   if ((status === 'started' || status === 'starting') && runStatus) {
     if (runStatus === 'completed') return '已完成'
@@ -299,6 +318,8 @@ export function creationStatusLabel(
 /** 列表/详情共用：状态 → 徽标与强调条色调（全局 .badge 语义色同名类） */
 export function creationStatusTone(
   status: CreationSessionStatus,
+  hasExecutable: boolean,
+  confirmable: boolean,
   runStatus?: string | null,
 ): string {
   if (status === 'started' || status === 'starting') {
@@ -309,6 +330,8 @@ export function creationStatusTone(
     if (runStatus === 'waiting_input') return 'waiting_input'
     return 'running'
   }
+  if (isPendingConfiguration(status, hasExecutable, confirmable))
+    return 'pending'
   return status === 'planning'
     ? 'running'
     : status === 'ready'
@@ -405,6 +428,10 @@ export interface CreationSessionView {
   planRevision: number
   planHash: string | null
   preflight: CreationPreflight | null
+  /** 已有可执行方案（方案体或非 easy 的 Agent 决策） */
+  hasExecutable: boolean
+  /** 当前真的可点确认（仅预检通过且处于可确认态） */
+  confirmable: boolean
   runId: number | null
   runHistory: unknown[]
   error: string | null
@@ -564,49 +591,6 @@ export interface CreationResult {
   duration: number | null
 }
 
-/** 输入物化描述的前端只读视图（与后端 inputSpecItemSchema 对齐：kind + 对应载荷） */
-export interface InputSpecView {
-  kind: 'text' | 'number' | 'boolean' | 'asset' | 'assets' | 'default' | 'prev'
-  value?: string | number | boolean
-  assetId?: number
-  assetIds?: number[]
-  ref?: string
-  source?: string
-}
-
-/** Agent 调度决策视图（服务端归一后下发的只读展示形态，与后端 agentDecisionSchema 对齐） */
-export interface AgentDecisionView {
-  mode: 'easy' | 'template' | 'chain' | 'synth'
-  roleKey: string
-  team: Array<{ roleKey: string; stage: string }>
-  confidence: number
-  rationale: string
-  templateRun?: {
-    templateKey: string
-    catalogSnapshot?: { key: string; version: number }
-    inputSpec?: Record<string, InputSpecView>
-  } | null
-  chain?: Array<{
-    templateKey: string
-    title: string
-    inputSpec?: Record<string, InputSpecView>
-  }> | null
-  synth?: {
-    name: string
-    templateKey: string
-    stepCount: number
-    inputSpec?: Record<string, InputSpecView>
-  } | null
-  escalateTo?: { templateKey: string; reason: string } | null
-  capabilityNotes?: string[]
-}
-
-/** 服务端下发的面板卡片描述（key = 前端组件注册表键；props = 渲染分支最小标记） */
-export interface SideCardView {
-  key: string
-  props: Record<string, unknown>
-}
-
 /** 会话详情：create/send/preflight/cancel 统一返回体 */
 export interface CreationDetail {
   session: CreationSessionView
@@ -639,7 +623,9 @@ export interface CreationSessionListItem {
   updatedAt: number
   /** [修复] 关联制作任务的真实状态（queued|running|completed|failed|cancelled…）；控制态 started 不回写，列表据此派生显示 */
   runStatus: string | null
-  /** status=ready 且预检通过（真的可点确认）才为 true；否则列表显示「待完善配置」 */
+  /** 已有可执行方案（方案体或非 easy 的 Agent 决策） */
+  hasExecutable: boolean
+  /** 当前真的可确认（预检通过且处于可确认态）才为 true；有可执行方案但不可确认时列表显示「待完善配置」 */
   confirmable: boolean
 }
 
