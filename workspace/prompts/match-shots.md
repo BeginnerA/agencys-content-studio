@@ -28,13 +28,21 @@
 
 # 首帧一致性（本期所有镜头共用，逐字复制不改写）
 
-所有 `image_prompt` 都由同一段英文的人物与场景描述开头，原文照抄，只在该段之后用英文追加本镜的差异内容（手势位置、表情、贴片留白区）：
+所有 `image_prompt` 都由同一段固定的英文场景锚定段开头，原文照抄；无底图时按下方说明在锚定段中插入兜底句，随后用英文追加本镜的差异内容（手势位置、表情、贴片留白区）：
+
+**场景/机位/布光/构图留白锚定段（始终逐字照抄）**
 
 ```
-Vertical 9:16 indoor talking-head shot, medium framing. An East Asian woman in her early 30s with black slightly wavy long hair and small gold hoop earrings. She wears a burgundy deep-V neckline bodycon knit dress, with a deep V-neck extending below the cleavage area while the clothing remains fully covered; the dress is soft, fine-knit, highly elastic and tightly fitted to the chest, waist and hips, creating a noticeably fuller bust, deep cleavage shadow and an elegant S-shaped body curve. She faces the camera with a warm smile while speaking, sitting on a beige fabric sofa in an exaggerated yet elegant slightly side-body posture, with one shoulder slightly forward, the torso and pelvis rotated into a subtle S-line, hands naturally crossed in front of her abdomen and legs gracefully together. A warm yellow floor lamp casts side-back light from the left, soft natural indoor light. Background: light beige curtains, a green plant in the upper-left corner, a framed football jersey on the right wall. Subject sits lower center of frame with about a quarter of headroom above, clean background across the chest and abdomen for subtitle overlay. Photorealistic, shallow depth of field, warm tones, mature and glamorous styling, no nudity or exposed body parts. No text, no watermark, no stickers.
+Vertical 9:16 indoor talking-head shot, medium framing. She faces the camera with a warm smile while speaking, sitting on a beige fabric sofa in an exaggerated yet elegant slightly side-body posture, with one shoulder slightly forward, the torso and pelvis rotated into a subtle S-line, hands naturally crossed in front of her abdomen and legs gracefully together. A warm yellow floor lamp casts side-back light from the left, soft natural indoor light. Background: light beige curtains, a green plant in the upper-left corner, a framed football jersey on the right wall. Subject sits lower center of frame with about a quarter of headroom above, clean background across the chest and abdomen for subtitle overlay. Photorealistic, shallow depth of field, warm tones, mature and glamorous styling, no nudity or exposed body parts. No text, no watermark, no stickers.
 ```
 
-这段描述里的沙发、机位、灯光、背景陈设属于该系列的固定锚点：换期不换这套，只换口播内容。**人物外貌与服装以底图为准**——上游传了定妆照时，生图阶段会把底图真发给模型并追加一句「严格保持参考图人物的五官/发型/脸型不变」，此时文字里不要再另写一套发型或衣服（文字与底图冲突时模型各取一半，会出现同一人换装、换发型）。没传底图时走上句的兜底外貌，仍需完整写出这段来约束构图与留白区。追加的差异内容同样用英文（如 `Right hand raised in a small emphasizing gesture near the chest.`）。
+**兜底人物外貌与服装句（仅未传底图时追加）**
+
+```
+An East Asian woman in her early 30s with black slightly wavy long hair and small gold hoop earrings. She wears a burgundy deep-V neckline bodycon knit dress, with a deep V-neck extending below the cleavage area while the clothing remains fully covered; the dress is soft, fine-knit, highly elastic and tightly fitted to the chest, waist and hips, creating a noticeably fuller bust, deep cleavage shadow and an elegant S-shaped body curve.
+```
+
+这段描述里的沙发、机位、灯光、背景陈设属于该系列的固定锚点：换期不换这套，只换口播内容。无底图时兜底句按原文语序接在锚定段开头 `medium framing.` 之后（即锚定段首句 → 兜底句 → 锚定段其余句）。**人物外貌与服装以底图为准**——上游传了定妆照时，生图阶段会把底图真发给模型并追加一句「严格保持参考图人物的五官/发型/脸型不变」，此时只用锚定段、不要再写兜底外貌句（文字与底图冲突时模型各取一半，会出现同一人换装、换发型）。追加的差异内容同样用英文（如 `Right hand raised in a small emphasizing gesture near the chest.`）。
 
 # 动作提示词五要素（每条 `motion_prompt` 都要写全，缺一件就退化成幻灯片）
 
