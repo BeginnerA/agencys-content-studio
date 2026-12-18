@@ -3,6 +3,7 @@
 
 export * from './base'
 export * from './api'
+export * from './balance'
 export * from './template'
 export * from './entity'
 export * from './batch'

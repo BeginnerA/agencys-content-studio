@@ -3,6 +3,8 @@ import type {
   ApiConfig,
   ApiErrorBody,
   ApiProvider,
+  BalanceCapabilityItem,
+  BalanceQueryResult,
   BrandConfig,
   BrandSlotKey,
   FetchModelsResult,
@@ -65,6 +67,25 @@ export const vendorApi = {
     ),
   remove: (id: number) =>
     api.del<{ ok: boolean }>(`/api/v1/vendor-credentials/${id}`),
+}
+
+/**
+ * 厂商账户余额（只读旁证）：能力面纯本地读，查询面一次点击一轮出网、零落库零缓存。
+ * 余额接口按厂商口径不产生调用费，但只在显式点「查余额」时发请求，不做自动刷新。
+ */
+export const balanceApi = {
+  /** 逐条密钥说明「能不能查余额、查得到什么语义」 */
+  capabilities: () =>
+    api.get<Items<BalanceCapabilityItem>>(
+      '/api/v1/vendor-credentials/balance-capabilities',
+    ),
+  /** 现查该条密钥对应厂商账户的余额（同步等厂商回包，多通道逐个查 → 走 LONG） */
+  query: (id: number) =>
+    api.post<BalanceQueryResult>(
+      `/api/v1/vendor-credentials/${id}/balance`,
+      undefined,
+      LONG_TIMEOUT_MS,
+    ),
 }
 
 /**

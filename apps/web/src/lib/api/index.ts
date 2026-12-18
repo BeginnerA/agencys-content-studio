@@ -51,7 +51,13 @@ export {
   uploadFiles,
 } from './assets'
 
-export { configApi, vendorApi, brandAssetApi, voiceCloneApi } from './config'
+export {
+  configApi,
+  vendorApi,
+  balanceApi,
+  brandAssetApi,
+  voiceCloneApi,
+} from './config'
 
 export { canvasApi, creationApi } from './canvas'
 export type { AddNodeBody, CanvasNodePatch } from './canvas'

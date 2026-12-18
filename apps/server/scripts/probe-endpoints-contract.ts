@@ -70,8 +70,10 @@ const GAP_BASELINE = 102
  * 故总数另钉一条，路由文件读不到或声明形态变化都会判红。
  * 336 = 335 + 「一句话任务」解析端点（POST /projects/:id/one-liner，由 probe-m77 覆盖，余量未升）。
  * 337 = 336 + 自主 Agent 循环端点 POST /agent-loops（由探针 agent-loop 的 HTTP 入口真实请求覆盖，余量未升）。
+ * 339 = 337 + GET /vendor-credentials/balance-capabilities + POST /vendor-credentials/:id/balance
+ * （厂商账户余额两枚端点，均由 probe-balance 以真实请求覆盖：能力面纯本地读、查询面 fetch 全程打桩，余量未升）。
  */
-const DECLARED_BASELINE = 337
+const DECLARED_BASELINE = 339
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const
 

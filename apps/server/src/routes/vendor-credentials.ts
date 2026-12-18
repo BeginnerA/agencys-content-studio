@@ -1,11 +1,12 @@
 import { Hono } from 'hono'
 import { asc, eq } from 'drizzle-orm'
 import { db } from '../db'
-import { apiConfigs, vendorCredentials } from '../db/schema'
+import { apiConfigs, apiProviders, vendorCredentials } from '../db/schema'
 import { resolveApiKey, writeSecret, deleteSecret } from '../services/secrets'
 import { vendorPriorityRank, SEED_VENDOR_KEYS } from '../db/seed'
 import { HttpError, h, idParam, notFound } from './helpers'
 import { parseJsonColumn } from '../services/json-column'
+import { balanceCapabilities, fetchBalance, type BalanceAmount, type BalanceCapability, type BalanceKind, type BalanceReading } from '../adapters/balance'
 
 export const vendorRoutes = new Hono()
 
@@ -113,6 +114,149 @@ vendorRoutes.delete('/vendor-credentials/:id', h(async (c) => {
     await db.delete(vendorCredentials).where(eq(vendorCredentials.id, id))
   }
   return c.json({ ok: true })
+}))
+
+// ===== 账户余额（厂商侧只读旁证；余额接口本身不计费，但出网只在显式点「查余额」时发生）=====
+
+/**
+ * 界面取舍投影：把能力矩阵的三字段（supported / implemented / authKind）折成展示态。
+ * 厂商事实全部取自依赖包，宿主只决定「放按钮 / 只给说明 / 不作声」，不另立第二份名单。
+ */
+type BalanceSurfaceState = 'queryable' | 'needs_other_key' | 'no_api' | 'no_balance_concept' | 'unlisted'
+
+/** authKind → 中文措辞（措辞属界面域；凭证形态这一事实由依赖包判定） */
+const NEEDS_OTHER_KEY_PHRASE: Record<string, string> = {
+  separate_admin_key: '官方余额接口只认厂商另发的管理类密钥，本机这把生成用密钥查不到',
+  cloud_ak_sk_signed: '官方余额接口走云账号 AK/SK 签名体系，与生成用的 API 密钥不是同一把凭证',
+  gateway_access_token: '网关余额接口要的是控制台系统访问令牌，不是中继用的模型 API 密钥',
+  same_key: '接口口径已登记但本版依赖包尚未启用，需先在真实账号上钉住响应字段',
+}
+
+interface BalanceChannel {
+  providerKey: string
+  serviceType: string
+  channelName: string
+  /** 账户主语义：cash 是钱，resource_pack 是次数 */
+  kind: BalanceKind | null
+}
+
+/** 一次出网后的对外读数（厂商原始响应不入此视图） */
+interface BalanceReadingView extends BalanceChannel {
+  primary: BalanceAmount | null
+  amounts: BalanceAmount[]
+  asOf: string
+  fetchedAt: string
+  source: BalanceReading['source']
+  note: string
+}
+
+interface BalancePlan {
+  state: BalanceSurfaceState
+  reason: string
+  /** 需要出网的通道；同一厂商的多个通道指向同一余额端点时已合并，state 非 queryable 则为空 */
+  targets: BalanceChannel[]
+}
+
+function balanceSurfaceState(caps: BalanceCapability[]): Pick<BalancePlan, 'state' | 'reason'> {
+  if (caps.some((r) => r.implemented)) return { state: 'queryable', reason: '' }
+  const gated = caps.find((r) => r.supported)
+  if (gated) {
+    return { state: 'needs_other_key', reason: NEEDS_OTHER_KEY_PHRASE[gated.authKind] ?? '需要厂商侧另行开通的凭证' }
+  }
+  if (caps.length === 0) return { state: 'unlisted', reason: '该厂商标识未在供应商目录登记，无从判断有没有余额接口' }
+  if (caps.every((r) => r.authKind === 'none')) {
+    return { state: 'no_balance_concept', reason: '该厂商没有账户余额概念：本地自托管运行时，或读数只在厂商控制台可见' }
+  }
+  return { state: 'no_api', reason: '厂商未提供任何可用 API 凭证形态的余额查询接口' }
+}
+
+/**
+ * 目录行按 vendor 归组：厂商→通道映射取库里的供应商目录，余额再按目录键查依赖包矩阵。
+ * 去重口径用 endpointHint（矩阵里同端点的通道逐字段同文），因为可灵图像/视频共用一个账户端点，
+ * 按通道各发一次只是把同一个数字问两遍。
+ */
+async function loadVendorChannels(): Promise<Map<string, Array<{ provider: { key: string; name: string; serviceType: string; defaultUrl: string }; cap: BalanceCapability }>>> {
+  const rows = await db
+    .select({ key: apiProviders.key, name: apiProviders.name, serviceType: apiProviders.serviceType, vendor: apiProviders.vendor, defaultUrl: apiProviders.defaultUrl })
+    .from(apiProviders)
+  const out = new Map<string, Array<{ provider: { key: string; name: string; serviceType: string; defaultUrl: string }; cap: BalanceCapability }>>()
+  for (const r of rows) {
+    if (!r.vendor) continue
+    const list = out.get(r.vendor) ?? []
+    list.push({ provider: { key: r.key, name: r.name, serviceType: r.serviceType, defaultUrl: r.defaultUrl ?? '' }, cap: balanceCapabilities(r.key) })
+    out.set(r.vendor, list)
+  }
+  return out
+}
+
+function balancePlanFor(rows: Array<{ provider: { key: string; name: string; serviceType: string; defaultUrl: string }; cap: BalanceCapability }>): BalancePlan {
+  const surface = balanceSurfaceState(rows.map((r) => r.cap))
+  const targets: BalanceChannel[] = []
+  const seenEndpoint = new Set<string>()
+  for (const { provider, cap } of rows) {
+    if (!cap.implemented) continue
+    if (seenEndpoint.has(cap.endpointHint)) continue
+    seenEndpoint.add(cap.endpointHint)
+    targets.push({ providerKey: provider.key, serviceType: provider.serviceType, channelName: provider.name, kind: cap.kind })
+  }
+  return { ...surface, targets }
+}
+
+// GET /vendor-credentials/balance-capabilities —— 逐条密钥说明「能不能查余额、查得到什么语义」；纯本地读，零出网
+vendorRoutes.get('/vendor-credentials/balance-capabilities', h(async (c) => {
+  const channels = await loadVendorChannels()
+  const creds = (await db.select().from(vendorCredentials).orderBy(asc(vendorCredentials.name))).filter((r) => r.isActive === 1)
+  return c.json({
+    items: creds.map((cred) => {
+      const plan = balancePlanFor(channels.get(cred.vendor) ?? [])
+      return {
+        credentialId: cred.id,
+        vendor: cred.vendor,
+        name: cred.name,
+        hasKey: !!resolveApiKey(cred.apiKeyRef),
+        state: plan.state,
+        reason: plan.reason,
+        channels: plan.state === 'queryable' ? plan.targets : [],
+      }
+    }),
+  })
+}))
+
+// POST /vendor-credentials/:id/balance —— 用该条密钥现查厂商账户余额（一次点击一轮出网，零落库、零缓存）。
+// 不受预算闸拦截：预算耗尽时用户恰恰需要知道账户还剩多少，而这些端点按厂商口径不产生调用费。
+vendorRoutes.post('/vendor-credentials/:id/balance', h(async (c) => {
+  const id = idParam(c)
+  const rows = await db.select().from(vendorCredentials).where(eq(vendorCredentials.id, id)).limit(1)
+  const cred = rows[0]
+  if (!cred) return notFound(c, `凭证 ${id}`)
+  const byVendor = await loadVendorChannels()
+  const providerByKey = new Map((byVendor.get(cred.vendor) ?? []).map((r) => [r.provider.key, r.provider]))
+  const plan = balancePlanFor(byVendor.get(cred.vendor) ?? [])
+  if (plan.state !== 'queryable') return c.json({ credentialId: cred.id, vendor: cred.vendor, state: plan.state, reason: plan.reason, readings: [] })
+
+  const apiKey = resolveApiKey(cred.apiKeyRef)
+  const readings: BalanceReadingView[] = []
+  for (const target of plan.targets) {
+    const endpoint = await fetchBalance({
+      providerKey: target.providerKey,
+      baseUrl: cred.baseUrl?.trim() || providerByKey.get(target.providerKey)?.defaultUrl || '',
+      apiKey,
+    })
+    readings.push({
+      providerKey: endpoint.providerKey,
+      serviceType: target.serviceType,
+      channelName: target.channelName,
+      kind: endpoint.kind ?? target.kind,
+      primary: endpoint.primary,
+      amounts: endpoint.amounts,
+      asOf: endpoint.asOf,
+      fetchedAt: endpoint.fetchedAt,
+      source: endpoint.source,
+      // 厂商原始响应不外传：只保留归一后的读数，避免把厂商内部字段带进界面与日志
+      note: endpoint.note ?? '',
+    })
+  }
+  return c.json({ credentialId: cred.id, vendor: cred.vendor, state: plan.state, reason: '', readings })
 }))
 
 /** 内部：更新凭证字段（revive=true 时顺带复活软删行，供 POST upsert 新建同名条目使用） */

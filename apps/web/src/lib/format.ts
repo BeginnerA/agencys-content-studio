@@ -158,6 +158,38 @@ export function fmtCost(n: number | null | undefined): string {
   return `¥${n < 1 ? n.toFixed(4) : n.toFixed(2)}`
 }
 
+/** 非货币量纲的中文单位（币种走符号，不在此表） */
+const BALANCE_UNIT_TEXT: Record<string, string> = {
+  count: '次',
+  token: 'token',
+  characters: '字符',
+  seconds: '秒',
+  percent: '%',
+  quota: '额度',
+}
+
+/**
+ * 余额数值展示：CNY/USD 前挂符号，其余量纲后缀带单位（不拿「次」吞掉秒 / 字符）。
+ * 欠费为负原样带符号，绝不夹到 0；整数量不补小数位，非整数按量级收敛到 4 位 / 2 位。
+ */
+export function fmtBalanceAmount(
+  n: number | null | undefined,
+  unit: string | null | undefined,
+): string {
+  if (n === null || n === undefined) return '—'
+  const u = unit ?? 'count'
+  const sign = n < 0 ? '-' : ''
+  const abs = Math.abs(n)
+  const num = Number.isInteger(abs)
+    ? String(abs)
+    : abs < 1
+      ? abs.toFixed(4)
+      : abs.toFixed(2)
+  if (u === 'CNY') return `${sign}¥${num}`
+  if (u === 'USD') return `${sign}$${num}`
+  return `${num} ${BALANCE_UNIT_TEXT[u] ?? u}`
+}
+
 const BATCH_TEXT: Record<string, string> = {
   running: '进行中',
   completed: '已完成',
