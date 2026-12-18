@@ -208,14 +208,15 @@ async function main(): Promise<void> {
     }
   }
 
-  // ---- 不可满足形状：3 个镜头 × 模型最大 8 秒 < 最短成片 30 秒 ----
-  const short = clampPlanToCaps(narrationPlan([10, 10, 10], 30) as never, caps, true)
+  // ---- 不可满足形状：2 个镜头 × 模型最大 4 秒 = 8 秒 < 最短成片 10 秒 ----
+  const smallCaps = { ...caps, durations: [1, 2, 3, 4] } as VideoModelCaps
+  const short = clampPlanToCaps(narrationPlan([5, 5], 10) as never, smallCaps, true)
   const u = short.report.unsatisfiable
   check(!!u, '镜头和低于最短成片时钳制报告给出不可满足标记')
   check(u?.kind === 'too_short', `不可满足类型为镜头和过短（实际 ${u?.kind ?? '无'}）`)
-  check(u?.maxShotSeconds === 8 && u?.shotCount === 3 && u?.sumSeconds === 24, `拒绝原因带模型最大镜长/镜数/钳后和（${u?.maxShotSeconds}/${u?.shotCount}/${u?.sumSeconds}）`)
-  check(u?.minShots === 4 && u!.minShots > u!.shotCount, `给出达到最短成片所需最少镜头数且严格大于现镜头数（实际 ${u?.minShots}）`)
-  check(u?.message.includes('3 个镜头即使都按最长档也只能凑到 24 秒') === true, `文案的凑秒上限取可达上限而非当前钳后和（${u?.message.slice(0, 60)}…）`)
+  check(u?.maxShotSeconds === 4 && u?.shotCount === 2 && u?.sumSeconds === 8, `拒绝原因带模型最大镜长/镜数/钳后和（${u?.maxShotSeconds}/${u?.shotCount}/${u?.sumSeconds}）`)
+  check(u?.minShots === 3 && u!.minShots > u!.shotCount, `给出达到最短成片所需最少镜头数且严格大于现镜头数（实际 ${u?.minShots}）`)
+  check(u?.message.includes('2 个镜头即使都按最长档也只能凑到 8 秒') === true, `文案的凑秒上限取可达上限而非当前钳后和（${u?.message.slice(0, 60)}…）`)
   check(creationPlanSchema.safeParse(short.plan).success, '钳制函数不返回违反自身契约的方案（原方案仍合法，拒绝由调用方统一执行）')
 
   // 调用方（规划链）必须按同一入口拒绝；用户可见文案不得是通用兜底。
@@ -227,30 +228,37 @@ async function main(): Promise<void> {
   }
   const shown = planningFailureMessage(rejected)
   check(rejected instanceof CreationError && rejected.code === 'plan_unsatisfiable', `规划链抛可诊断拒绝（实际 ${rejected instanceof CreationError ? rejected.code : String(rejected)}）`)
-  check(shown.includes('8') && shown.includes('3 个镜头') && shown.includes('30') && shown.includes('增加镜头') && shown.includes('模型'), `拒绝文案点名最大镜长/镜数/最短时长与两条出路（${shown.slice(0, 80)}…）`)
+  check(shown.includes('单镜最长 4 秒') && shown.includes('2 个镜头') && shown.includes('成片最短总时长 10 秒') && shown.includes('至少 3 个') && shown.includes('增加镜头') && shown.includes('模型'), `拒绝文案点名最大镜长/镜数/最短时长与两条出路（${shown.slice(0, 80)}…）`)
   check(shown.includes('本次请求可能已计费'), '拒绝文案保留计费事实提示')
   check(!shown.includes('规划未完成'), '拒绝文案不是「规划未完成」兼容兜底')
 
-  // 排满镜头上限仍不够：只能换支持更长镜长的模型
+  // 单镜 1 秒档：10 秒下限仍需 10 个镜头（未超镜头上限 16），按 too_short 给出最少镜头数
   const oneSecond = { ...caps, durations: [1] } as VideoModelCaps
   const impossible = clampPlanToCaps(narrationPlan([15, 15], 30) as never, oneSecond, true)
-  check(impossible.report.unsatisfiable?.kind === 'shot_limit' && impossible.report.unsatisfiable.message.includes('支持更长镜长') && impossible.report.unsatisfiable.message.includes('16'), `镜头上限也无法满足时只建议换模型（${impossible.report.unsatisfiable?.kind ?? '无'}）`)
+  check(impossible.report.unsatisfiable?.kind === 'too_short' && impossible.report.unsatisfiable.minShots === 10 && impossible.report.unsatisfiable.message.includes('至少 10 个') && impossible.report.unsatisfiable.message.includes('支持更长镜长'), `单镜 1 秒档低于最短成片时按 too_short 给出最少 10 镜（${impossible.report.unsatisfiable?.kind ?? '无'}）`)
+  // 排满 16 镜仍不够（单镜最长 0.5 秒 × 16 = 8 秒 < 10 秒）：只能换支持更长镜长的模型
+  const halfSecond = { ...caps, durations: [0.5] } as VideoModelCaps
+  const shotLimited = clampPlanToCaps(narrationPlan([15, 15], 30) as never, halfSecond, true)
+  check(shotLimited.report.unsatisfiable?.kind === 'shot_limit' && shotLimited.report.unsatisfiable.message.includes('支持更长镜长') && shotLimited.report.unsatisfiable.message.includes('16'), `排满镜头上限也不可达时只建议换模型（${shotLimited.report.unsatisfiable?.kind ?? '无'}）`)
 
   // ---- 可达但钳后和过短：必须补齐，不得误判不可满足 ----
-  const wideCaps = { ...caps, durations: [5, 15] } as VideoModelCaps
-  const fillable = clampPlanToCaps(narrationPlan([5, 5, 5, 5], 60) as never, wideCaps, true)
-  check(!fillable.report.unsatisfiable, '4 镜×5s、档位含 15s（可达 60s）不判不可满足')
-  check(fillable.plan.duration === 30 && fillable.plan.shots.reduce((n, s) => n + s.duration, 0) === 30, `可达方案被补齐到最短成片且镜头和=成片时长（duration ${fillable.plan.duration}）`)
+  const fillCaps = { ...caps, durations: [1, 2, 3] } as VideoModelCaps
+  const fillable = clampPlanToCaps(narrationPlan([1, 1, 4, 4], 10) as never, fillCaps, true)
+  check(!fillable.report.unsatisfiable, '4 镜 snap 后 1+1+3+3=8s、档位最长 3s（可达 12s）不判不可满足')
+  check(fillable.plan.duration === 10 && fillable.plan.shots.reduce((n, s) => n + s.duration, 0) === 10 && fillable.plan.shots.map((s) => s.duration).join('/') === '3/1/3/3' && fillable.report.notes.some((n) => n.includes('镜头时长补齐到成片最短 10 秒')), `可达方案被补齐到最短成片且镜头和=成片时长（duration ${fillable.plan.duration} / 镜头 ${fillable.plan.shots.map((s) => s.duration).join('/')}）`)
   check(
-    fillable.plan.shots.every((s) => wideCaps.durations.includes(s.duration)),
+    fillable.plan.shots.every((s) => fillCaps.durations.includes(s.duration)),
     '补齐后的单镜时长仍落在模型档位内',
   )
   check(creationPlanSchema.safeParse(fillable.plan).success, '补齐结果满足方案契约')
+  const wideCaps = { ...caps, durations: [5, 15] } as VideoModelCaps
+  const aboveMin = clampPlanToCaps(narrationPlan([5, 5, 5, 5], 20) as never, wideCaps, true)
+  check(!aboveMin.report.unsatisfiable && aboveMin.report.changed === false && aboveMin.plan.duration === 20 && aboveMin.plan.shots.every((s) => s.duration === 5), `4×5=20s 已高于最短成片 10s：原样通过不补齐（duration ${aboveMin.plan.duration}）`)
 
   // 契约单镜上界优先于模型档位：档位含 >15 时，补齐与上取都不得产出违反契约的镜头
   const overTierCaps = { ...caps, durations: [5, 15, 20] } as VideoModelCaps
   const bounded = clampPlanToCaps(narrationPlan([5, 5], 30) as never, overTierCaps, true)
-  check(!bounded.report.unsatisfiable && bounded.plan.duration === 30 && bounded.plan.shots.every((s) => s.duration <= 15 && overTierCaps.durations.includes(s.duration)), `补齐目标受契约单镜上界约束（镜头 ${bounded.plan.shots.map((s) => s.duration).join('/')}）`)
+  check(!bounded.report.unsatisfiable && bounded.plan.duration === 10 && bounded.plan.shots.every((s) => s.duration <= 15 && overTierCaps.durations.includes(s.duration)), `恰在下界不额外补齐且受契约单镜上界约束（镜头 ${bounded.plan.shots.map((s) => s.duration).join('/')}）`)
   check(creationPlanSchema.safeParse(bounded.plan).success, '档位含 20s 时补齐结果仍满足方案契约')
   const snappedOver = clampPlanToCaps(narrationPlan([16, 16], 32) as never, overTierCaps, true)
   check(snappedOver.plan.shots.every((s) => s.duration <= 15) && creationPlanSchema.safeParse(snappedOver.plan).success, `snap 档位选择同样过滤契约外档位（镜头 ${snappedOver.plan.shots.map((s) => s.duration).join('/')}）`)
@@ -322,7 +330,7 @@ async function main(): Promise<void> {
   check(!ok.report.unsatisfiable && ok.report.changed === false && ok.plan.duration === 32, `4×8=32 方案原样通过（duration ${ok.plan.duration}）`)
   check(creationPlanSchema.safeParse(ok.plan).success, '4×8=32 钳制结果满足契约')
 
-  // 声明合法且严格窄于背书表：实例只声明 2 秒档，16 镜 × 2 秒 = 32 秒恰好过最短成片 30 秒；
+  // 声明合法且严格窄于背书表：实例只声明 2 秒档，16 镜 × 2 秒 = 32 秒高于最短成片 10 秒；
   // 有意选定为按声明档位照常通过（4 秒等背书档位不得偷偷补回，也不得误判不可满足）。
   const narrowCapsModel = { ...caps, durations: [2], defaultDuration: 2 } as VideoModelCaps
   const narrowClamped = clampPlanToCaps(
@@ -530,7 +538,7 @@ async function main(): Promise<void> {
     check(!!badIssue && !badPf.ready && !!badPfIssue && badPfIssue.message.includes(badIssue.message) && badPfIssue.message.includes('2/3/4/5/6/7/8 秒') && !badPfIssue.message.includes('15 秒'), `脏数据越界声明的读侧预检透出与能力出口同源的可行动文案（${badPfIssue?.message.slice(0, 110) ?? '无'}…）`)
     await put(`/api/v1/api-configs/${videoConfigId}`, { extra: { creationCapabilities: validCaps } })
 
-    // 声明合法且严格窄于背书表：只声明 2 秒档，16 镜 × 2 秒 = 32 秒压过最短成片 30 秒；读侧预检不被更宽档位覆盖。
+    // 声明合法且严格窄于背书表：只声明 2 秒档，16 镜 × 2 秒 = 32 秒高于最短成片 10 秒；读侧预检不被更宽档位覆盖。
     const narrowCaps = { ...validCaps, durations: [2] }
     const narrowUpdate = await put(`/api/v1/api-configs/${videoConfigId}`, { extra: { creationCapabilities: narrowCaps } })
     if (narrowUpdate.status >= 400) throw new Error(`窄声明配置写入失败：HTTP ${narrowUpdate.status} ${JSON.stringify(narrowUpdate.json)}`)

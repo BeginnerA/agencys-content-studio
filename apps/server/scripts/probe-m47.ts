@@ -421,9 +421,12 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     const padded = structuredClone(dialogueFixture())
     padded.lines[0]!.text = '超长台词。'.repeat(20)
     padded.shots[0]!.duration = 2
-    padded.duration = 26
+    padded.shots[1]!.duration = 2.5
+    padded.shots[2]!.duration = 2.5
+    padded.shots[3]!.duration = 2
+    padded.duration = 9
     check(!!await errOf(() => estimatedDialogueSrt(creationPlanSchema.parse(padded), padded.shots.map((s: { id: string; duration: number }) => ({ shotId: s.id, duration: s.duration, videoDuration: 8 })))),
-      '窗口区间被越界时拒绝（不截断不伪造）')
+      '成片总长低于最短下限时拒绝（不截断不伪造）')
   },
 
   // ============ action：dialogue_subtitle estimated 分支（零网络零计费 + 守卫） ============

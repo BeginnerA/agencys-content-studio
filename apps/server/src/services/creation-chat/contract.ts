@@ -76,10 +76,10 @@ export const imageAnalysisEntrySchema = z.object({
 }).strict()
 export type ImageAnalysisEntry = z.infer<typeof imageAnalysisEntrySchema>
 
-// 总时长上限单一真源（可回退参数：若上线后截断/成本问题显著，把 MAX 下调即全链同步）。
+// 成片时长区间单一真源（下限 10 秒容纳短片；上限可回退：若上线后截断/成本问题显著，把 MAX 下调即全链同步）。
 // 消费点：本文件 schema / clamp.ts 钳制 / planning.ts caps 注入 / route-hint.ts 超上限信号 / dialogue.ts 文案。
 // 单镜 1–15s 不动（受视频模型 caps 档位硬约束，放开无效）；>90s 长内容走毕业通道，不靠膨胀 easy-*。
-export const PLAN_DURATION_MIN = 30
+export const PLAN_DURATION_MIN = 10
 export const PLAN_DURATION_MAX = 90
 export const PLAN_SHOTS_MAX = 16
 export const PLAN_LINES_MAX = 48

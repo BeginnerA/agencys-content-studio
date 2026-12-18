@@ -8,7 +8,7 @@
  * 断言聚焦收口契约（一处不落）：
  *   - schema：新边界 90/16/48 合法，91/17/49 拒绝；单镜 16s 仍拒（caps 档位硬约束未放开）；
  *     旧边界 60/12/36 逐字合法（向后兼容）；superRefine「镜头和=duration」在新范围仍成立；
- *   - clamp：总时长重算不再把 61–90 钳回 60（spec 最大风险点专项）；>90 标记超上限、<30 先按档位可达性补齐，
+ *   - clamp：总时长重算不再把 61–90 钳回 60（spec 最大风险点专项）；>90 标记超上限、<10 先按档位可达性补齐，
  *     真不可达才标记过短——越界一律交调用方统一拒绝，不产出违反契约的方案；
  *   - drift：五处写死点全部收敛到真源常数——caps 注入文案、提示词真源、route-hint 阈值、
  *     dialogue 容量文案、65000 截断闸「显式未放宽」（取断言路径：maxTokens=64000 才是有效闸）；
@@ -100,15 +100,28 @@ async function main(): Promise<void> {
     schema: async () => {
       const {
         creationPlanSchema,
+        PLAN_DURATION_MIN,
         PLAN_DURATION_MAX,
         PLAN_SHOTS_MAX,
         PLAN_LINES_MAX,
       } = await import('../src/services/creation-chat/contract')
       check(
-        PLAN_DURATION_MAX === 90 &&
+        PLAN_DURATION_MIN === 10 &&
+          PLAN_DURATION_MAX === 90 &&
           PLAN_SHOTS_MAX === 16 &&
           PLAN_LINES_MAX === 48,
-        '真源常数取定值：90s / 16 镜 / 48 句（spec §二 自行拍板档位）',
+        '真源常数取定值：10–90s / 16 镜 / 48 句（下限 10s 单一真源）',
+      )
+      check(
+        creationPlanSchema.safeParse(makePlan(2, 5)).success,
+        '2 镜×5s=10s 合法（最短成片新下界；旧下限下会被拒）',
+      )
+      const nineSeconds = makePlan(2, 5)
+      nineSeconds.shots[1]!.duration = 4
+      nineSeconds.duration = 9
+      check(
+        !creationPlanSchema.safeParse(nineSeconds).success,
+        '2 镜 5s+4s=9s → 拒绝（低于最短成片 10s 仍被拒）',
       )
       check(
         creationPlanSchema.safeParse(makePlan(6, 15)).success,
@@ -173,6 +186,8 @@ async function main(): Promise<void> {
     clamp: async () => {
       const { clampPlanToCaps } =
         await import('../src/services/creation-chat/clamp')
+      const { creationPlanSchema } =
+        await import('../src/services/creation-chat/contract')
       const caps = {
         modes: ['dynamic'],
         durations: [5, 10, 15],
@@ -209,7 +224,15 @@ async function main(): Promise<void> {
           over.plan.duration === 30,
         '镜头和 150s → 标记超上限（too_long / 和 150 / 原方案原样，拒绝由调用方统一执行）',
       )
-      // ④ 镜头和=20（低于下界）：先看可达性——4×15=60 可达就补齐到 30 秒；只有真不可达才拒绝
+      // ④ 恰好 10s（新下限）：原本低于 30s 会拒的 2×5=10s 现原样合法通过
+      const exactMin = clampPlanToCaps(makePlan(2, 5) as never, caps, true)
+      check(
+        !exactMin.report.unsatisfiable &&
+          exactMin.report.changed === false &&
+          exactMin.plan.duration === 10,
+        '2×5=10s 恰好命中新下限 → 不拒绝不补齐（旧下限 30s 下曾不可满足）',
+      )
+      // 镜头和=20（已高于新下限）：只重算 duration，不补齐不误判
       const underReachable = clampPlanToCaps(
         { ...makePlan(4, 5), duration: 60 } as never,
         caps,
@@ -217,30 +240,89 @@ async function main(): Promise<void> {
       )
       check(
         !underReachable.report.unsatisfiable &&
-          underReachable.plan.duration === 30 &&
-          underReachable.plan.shots.reduce((n, s) => n + s.duration, 0) === 30,
-        '4×5=20s 但档位最长 15s（可达 60s）→ 补齐到最短成片 30s，不误判不可满足',
+          underReachable.plan.duration === 20 &&
+          underReachable.plan.shots.reduce((n, s) => n + s.duration, 0) === 20 &&
+          underReachable.report.notes.some((n: string) =>
+            n.includes('成片时长 60→20s'),
+          ),
+        '4×5=20s 高于最短成片 10s → 仅重算 duration=20s，不补齐不误判',
       )
       const narrowCaps = {
         modes: ['dynamic'],
-        durations: [5, 10],
+        durations: [1, 3],
         aspectRatios: ['9:16'],
         resolutions: ['720p'],
-        defaultDuration: 5,
+        defaultDuration: 1,
         defaultResolution: '720p',
       } as never
       const under = clampPlanToCaps(
-        { ...makePlan(2, 5), duration: 60 } as never,
+        { ...makePlan(2, 1), duration: 60 } as never,
         narrowCaps,
         true,
       )
       check(
         under.report.unsatisfiable?.kind === 'too_short' &&
-          under.report.unsatisfiable.minShots === 3 &&
+          under.report.unsatisfiable.minShots === 4 &&
           under.report.unsatisfiable.message.includes(
-            '2 个镜头即使都按最长档也只能凑到 20 秒',
-          ),
-        '2×5=10s 且档位最长 10s（可达 20s）→ too_short，文案凑秒取可达上限，建议镜头数严格大于现镜头数',
+            '2 个镜头即使都按最长档也只能凑到 6 秒',
+          ) &&
+          under.report.unsatisfiable.message.includes(
+            '低于成片最短总时长 10 秒',
+          ) &&
+          under.report.unsatisfiable.message.includes('至少 4 个'),
+        '2×1=2s 且档位最长 3s（可达 6s<10s）→ too_short，文案凑秒取可达上限且最少镜头数 ceil(10/3)=4',
+      )
+      // ⑤ 合成侧可达性：10s 方案的分镜时长经 parseShotDurations → computeShotSegments（默认 duration_per_shot=4）可拼出 10s 成片
+      const { parseShotDurations, computeShotSegments } =
+        await import('../src/pipeline/actions/ffmpeg-merge/segments')
+      const { absPathOf } = await import('../src/services/storage')
+      const { mkdirSync, writeFileSync } = await import('node:fs')
+      const { dirname } = await import('node:path')
+      const imgRow = (id: number, rel: string, shotId: string) => {
+        const abs = absPathOf(rel)
+        mkdirSync(dirname(abs), { recursive: true })
+        writeFileSync(abs, Uint8Array.from([137, 80, 78, 71]))
+        return { id, kind: 'image', relPath: rel, params: JSON.stringify({ shotId }) }
+      }
+      const twoShots = makePlan(2, 5)
+      const twoRows = [imgRow(1, 'm59-10s/a.png', 's1'), imgRow(2, 'm59-10s/b.png', 's2')]
+      const twoComp = computeShotSegments(
+        twoRows as never,
+        'images',
+        parseShotDurations(JSON.stringify({ shots: twoShots.shots })),
+        4,
+      )
+      check(
+        twoComp.segments.length === 2 &&
+          twoComp.segments.every((seg) => seg.explicit && seg.durSec === 5) &&
+          twoComp.segments.reduce((n, seg) => n + seg.durSec, 0) === 10,
+        '10s 方案 2×5s → 合成侧逐镜取分镜时长 5s+5s=10s（默认 duration_per_shot=4 下为显式覆盖）',
+      )
+      const threeShots = makePlan(3, 4)
+      threeShots.duration = 10
+      threeShots.shots[1]!.duration = 3
+      threeShots.shots[2]!.duration = 3
+      const threeRows = [
+        imgRow(3, 'm59-10s/c.png', 's1'),
+        imgRow(4, 'm59-10s/d.png', 's2'),
+        imgRow(5, 'm59-10s/e.png', 's3'),
+      ]
+      const threeComp = computeShotSegments(
+        threeRows as never,
+        'images',
+        parseShotDurations(JSON.stringify({ shots: threeShots.shots })),
+        4,
+      )
+      check(
+        creationPlanSchema.safeParse(threeShots).success &&
+          threeComp.segments.length === 3 &&
+          threeComp.segments.reduce((n, seg) => n + seg.durSec, 0) === 10,
+        '10s 方案 4s+3s+3s → 合成侧同样精确拼出 10s（多镜组合可达）',
+      )
+      const noOverride = computeShotSegments(twoRows as never, 'images', new Map(), 4)
+      check(
+        noOverride.segments.every((seg) => !seg.explicit && seg.durSec === 4),
+        '空镜无分镜时长覆盖时回退默认 duration_per_shot=4s（explicit=false）',
       )
     },
 
@@ -265,14 +347,15 @@ async function main(): Promise<void> {
       } as never
       const msg = buildCapsConstraintMessage(caps, true)!
       check(
-        msg.includes('30–90 秒') && !msg.includes('30–60'),
-        'caps 注入文案区间 = 30–90（与契约真源同步，不谎报）',
+        msg.includes('10–90 秒') && !msg.includes('30–90') && !msg.includes('30–60'),
+        'caps 注入文案区间 = 10–90（与契约真源同步，不谎报）',
       )
       // ② 提示词真源（creation-plan.md）随新范围，且无旧区间残留
       const { loadPromptTemplate } = await import('../src/services/llm')
       const tpl = loadPromptTemplate('creation-plan.md')
       check(
-        tpl.includes('30–90 秒') &&
+        tpl.includes('10–90 秒') &&
+          !tpl.includes('30–90') &&
           tpl.includes('最多 16 个') &&
           tpl.includes('1–48 项') &&
           !tpl.includes('30–60'),
@@ -336,8 +419,8 @@ async function main(): Promise<void> {
         dlgMsg = e instanceof Error ? e.message : ''
       }
       check(
-        dlgMsg.includes('30–90 秒') && !dlgMsg.includes('30–60'),
-        'dialogue 容量报错文案区间同步 30–90（不再指老上限）',
+        dlgMsg.includes('10–90 秒') && !dlgMsg.includes('30–90') && !dlgMsg.includes('30–60'),
+        'dialogue 容量报错文案区间同步 10–90（不再指老上限）',
       )
       // ⑤ 截断闸 65000 显式未放宽（取断言路径：maxTokens=64000 才是有效输出闸，
       //    典型 90s/16 镜 plan ≈ 4–6 万字符仍在其内；放宽此防御闸只会放大异常输出面）
