@@ -419,7 +419,7 @@ async function submit() {
         <input
           v-model="name"
           type="text"
-          placeholder="如：主用图像 / DeepSeek 网关"
+          placeholder="如：主用文本 / 备用网关"
           @input="nameTouched = true"
         />
       </label>
@@ -441,7 +441,7 @@ async function submit() {
           :placeholder="
             provider.defaultUrl
               ? '留空即使用默认端点'
-              : '如 https://api.deepseek.com/v1'
+              : '如 https://api.example.com/v1'
           "
         />
       </label>
