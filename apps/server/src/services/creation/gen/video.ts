@@ -3,7 +3,7 @@ import { db } from '../../../db'
 import { genTasks } from '../../../db/schema'
 import type { Canvas, GenTask } from '../../../db/schema'
 import type { GeneratedVideo, VideoAdapter, VideoGenRequest } from '../../../adapters/types'
-import { ProviderHttpError, type VideoTaskQueryResult } from '@agencys/ai-provider-kit'
+import type { VideoTaskQueryResult } from '@agencys/ai-provider-kit'
 import { emitStudioEvent } from '../../events'
 import { createLogger } from '../../../logger'
 import { isRetryableProviderError } from '../../provider-error'
@@ -43,7 +43,7 @@ export async function pollCanvasVideoTask(
       try {
         fetched = await adapter.fetchResult(thirdPartyId, endpoint)
       } catch (err) {
-        if (err instanceof ProviderHttpError && !isRetryableProviderError(err)) throw err
+        if (!isRetryableProviderError(err)) throw err
         log.warn(`轮询查询异常（继续等待）: ${(err as Error).message}`)
       }
       if (fetched) {
@@ -55,7 +55,7 @@ export async function pollCanvasVideoTask(
       try {
         res = await adapter.query(thirdPartyId, endpoint)
       } catch (err) {
-        if (err instanceof ProviderHttpError && !isRetryableProviderError(err)) throw err
+        if (!isRetryableProviderError(err)) throw err
         log.warn(`轮询查询异常（继续等待）: ${(err as Error).message}`)
       }
       if (res) {

@@ -4,7 +4,7 @@ import { assets, genTasks, type CharacterRow, type GenTask } from '../../db/sche
 import { buildVideoRequest, getVideoAdapter } from '../../adapters/video'
 import { resolveEndpoint, type EndpointPin } from '../../adapters/provider'
 import type { GeneratedVideo, VideoAdapter, VideoGenRequest } from '../../adapters/types'
-import { ProviderHttpError, type VideoTaskQueryResult } from '@agencys/ai-provider-kit'
+import type { VideoTaskQueryResult } from '@agencys/ai-provider-kit'
 import { assetToDataUri } from '../../services/asset-ref'
 import { loadEntityIndex } from '../../services/character'
 import { probeMediaDuration } from '../../services/ffmpeg'
@@ -20,7 +20,7 @@ import type { StepContext } from '../context'
 import type { StepResult } from '../types'
 import { RunCancelledError } from '../types'
 import { runCancelled } from '../cancel'
-import { mediaFailure, isRetryableProviderError } from '../../services/provider-error'
+import { mediaFailure, isRetryableProviderError, extractAcceptedTaskId } from '../../services/provider-error'
 import { pinOf } from '../../services/endpoint-pin'
 import { reconcileVideoTiers, tierAdjustmentNote } from '../../services/video-tier'
 import type { VideoParamAdjustment } from '../../adapters/video-capabilities'
@@ -545,19 +545,33 @@ async function runOneTask(
         localValidationError = cfg.approved.firstFrameReadFailureMessage
       }
       const msg = localValidationError ?? mediaFailure(err, cfg.approved !== undefined)
+      const acceptedId = extractAcceptedTaskId(err) ?? (task.taskId || undefined)
+      let finalMsg = msg
+      if (acceptedId) {
+        task.taskId = acceptedId
+        try {
+          await db
+            .update(genTasks)
+            .set({ taskId: acceptedId, updatedAt: nowMs() })
+            .where(eq(genTasks.id, task.id))
+        } catch (persistErr) {
+          finalMsg = `${finalMsg}（已产生受理号 ${acceptedId}，落库失败请人工补录）`
+          ctx.log(`shot ${shotId} 受理号 ${acceptedId} 落库失败（请人工补录）：${(persistErr as Error).message}`)
+        }
+      }
       const retryable = localValidationError === null && isRetryableProviderError(err)
       if (attempts >= maxAttempts || !retryable) {
         await db
           .update(genTasks)
-          .set({ status: 'failed', errorMsg: msg, completedAt: nowMs(), updatedAt: nowMs() })
+          .set({ status: 'failed', errorMsg: finalMsg, completedAt: nowMs(), updatedAt: nowMs() })
           .where(eq(genTasks.id, task.id))
-        emitStudioEvent({ type: 'task.updated', runId: ctx.run.id, taskId: task.id, status: 'failed', error: msg })
+        emitStudioEvent({ type: 'task.updated', runId: ctx.run.id, taskId: task.id, status: 'failed', error: finalMsg })
         ctx.log(
-          `shot ${shotId} 视频生成失败（${retryable ? `已尝试 ${attempts}/${maxAttempts} 次` : '不可重试或结果未知，不自动重投'}）：${msg}`,
+          `shot ${shotId} 视频生成失败（${retryable ? `已尝试 ${attempts}/${maxAttempts} 次` : '不可重试或结果未知，不自动重投'}）：${finalMsg}`,
         )
-        return { shotId, error: msg }
+        return { shotId, error: finalMsg }
       }
-      ctx.log(`shot ${shotId} 第 ${attempts}/${maxAttempts} 次失败，1.5s 后重试：${msg}`)
+      ctx.log(`shot ${shotId} 第 ${attempts}/${maxAttempts} 次失败，1.5s 后重试：${finalMsg}`)
       await sleep(1500)
     }
   }
@@ -587,7 +601,7 @@ async function pollVideoTask(
       try {
         fetched = await adapter.fetchResult(taskId, endpoint)
       } catch (err) {
-        if (err instanceof ProviderHttpError && !isRetryableProviderError(err)) throw err
+        if (!isRetryableProviderError(err)) throw err
         ctx.log(`shot 轮询查询异常（继续等待）: ${mediaFailure(err, pinned)}`)
       }
       if (fetched) {
@@ -599,7 +613,7 @@ async function pollVideoTask(
       try {
         res = await adapter.query(taskId, endpoint)
       } catch (err) {
-        if (err instanceof ProviderHttpError && !isRetryableProviderError(err)) throw err
+        if (!isRetryableProviderError(err)) throw err
         ctx.log(`shot 轮询查询异常（继续等待）: ${mediaFailure(err, pinned)}`)
       }
       if (res) {

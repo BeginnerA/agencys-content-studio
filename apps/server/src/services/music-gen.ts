@@ -8,7 +8,7 @@
  * 用量走既有 usage_records（kind='music'，second 口径，付费可见）。
  * 协议形态与契约纯函数（build/parse 系列）在 kit，探针 live 节经 globalThis.fetch 桩做契约测试（不真付费），本文件不直接触碰 HTTP。
  */
-import { writeFileSync, readFileSync } from 'node:fs'
+import { existsSync, writeFileSync, readFileSync } from 'node:fs'
 import { and, desc, eq } from 'drizzle-orm'
 import { resolveEndpoint } from '../adapters/provider'
 import { modelRetirementNotice, modelRetirementRejection } from '../adapters/model-retirement'
@@ -18,7 +18,8 @@ import { absPathOf, registerAsset, relPathOf, sha256Hex } from './storage'
 import { labelGeneratedFile } from './compliance-label'
 import { probeMediaDuration } from './ffmpeg'
 import { recordUsage } from './usage'
-import { genTasks, type Asset } from '../db/schema'
+import { mediaFailure, extractAcceptedTaskId } from './provider-error'
+import { assets, genTasks, type Asset } from '../db/schema'
 import type { StepContext } from '../pipeline/context'
 import type { EndpointSnapshot } from './creation-chat/recipe'
 
@@ -88,7 +89,11 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?:
           params: taskParams,
         })
         taskRowId = row.id
-        await db.update(genTasks).set({ status: 'processing', updatedAt: Date.now() }).where(eq(genTasks.id, row.id))
+        // 提交前先持久化 attempts：提交在途/结果未知也能被 isAmbiguousSubmitted 识别为不可盲投
+        await db
+          .update(genTasks)
+          .set({ status: 'processing', attempts: 1, errorMsg: null, updatedAt: Date.now() })
+          .where(eq(genTasks.id, row.id))
       } else {
         taskRowId = mine.id
         let samePrompt = false
@@ -99,26 +104,75 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?:
           samePrompt = false
         }
         if (!samePrompt) {
-          resumeTaskId = undefined
+          // prompt 变化：旧受理失效，清 taskId 且归零重排
           await db
             .update(genTasks)
-            .set({ taskId: null, prompt, params: taskParams, status: 'pending', errorMsg: null, updatedAt: Date.now() })
+            .set({
+              taskId: null,
+              prompt,
+              params: taskParams,
+              status: 'pending',
+              attempts: 0,
+              errorMsg: null,
+              resultAssetId: null,
+              completedAt: null,
+              updatedAt: Date.now(),
+            })
             .where(eq(genTasks.id, mine.id))
-        } else if (mine.taskId) {
-          resumeTaskId = mine.taskId
+          mine.taskId = null
+          mine.attempts = 0
+          mine.status = 'pending'
         }
-        await db
-          .update(genTasks)
-          .set({
-            status: 'processing',
-            provider: ep.providerKey,
-            model: model || null,
-            prompt,
-            params: taskParams,
-            errorMsg: null,
-            updatedAt: Date.now(),
-          })
-          .where(eq(genTasks.id, mine.id))
+        if (samePrompt && mine.status === 'succeeded' && mine.resultAssetId != null) {
+          const existingAsset = (await db.select().from(assets).where(eq(assets.id, mine.resultAssetId)).limit(1))[0]
+          if (
+            existingAsset &&
+            existingAsset.deletedAt == null &&
+            !!existingAsset.relPath &&
+            existsSync(absPathOf(existingAsset.relPath))
+          ) {
+            ctx.log(`AI 生乐复用既有成功产物（asset#${existingAsset.id}），不重复调用供应商`)
+            return existingAsset
+          }
+        }
+        if (samePrompt && mine.taskId) {
+          resumeTaskId = mine.taskId
+          await db
+            .update(genTasks)
+            .set({
+              status: 'processing',
+              provider: ep.providerKey,
+              model: model || null,
+              prompt,
+              params: taskParams,
+              errorMsg: null,
+              updatedAt: Date.now(),
+            })
+            .where(eq(genTasks.id, mine.id))
+        } else if (samePrompt && mine.status === 'failed' && mine.attempts > 0) {
+          // 同 prompt、无受理号且已尝试过：结果未知，禁止自动重投（避免重复计费）
+          ctx.log(
+            `AI 生乐此前提交结果未知（attempts=${mine.attempts}，无受理号），待人工核验，本次不自动重投，已降级库内`,
+          )
+          return null
+        } else {
+          // 新提交（prompt 变化 / 显式重置 attempts=0 / 首次）：提交前先递增并持久化 attempts
+          const nextAttempts = mine.attempts + 1
+          await db
+            .update(genTasks)
+            .set({
+              taskId: mine.taskId ?? null,
+              status: 'processing',
+              attempts: nextAttempts,
+              provider: ep.providerKey,
+              model: model || null,
+              prompt,
+              params: taskParams,
+              errorMsg: null,
+              updatedAt: Date.now(),
+            })
+            .where(eq(genTasks.id, mine.id))
+        }
       }
     } catch (err) {
       ctx.log(`AI 生乐任务台账读写失败（继续生成不影响结果）：${(err as Error).message}`)
@@ -191,19 +245,38 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?:
     }
     return asset
   } catch (err) {
+    const acceptedId = extractAcceptedTaskId(err)
+    let errorMsg = mediaFailure(err, pin != null)
+    if (acceptedId) {
+      let persisted = false
+      if (taskRowId != null) {
+        try {
+          await db
+            .update(genTasks)
+            .set({ taskId: acceptedId, updatedAt: Date.now() })
+            .where(eq(genTasks.id, taskRowId))
+          persisted = true
+        } catch (persistErr) {
+          ctx.log(`AI 生乐受理号 ${acceptedId} 落库失败（请人工补录）：${(persistErr as Error).message}`)
+        }
+      }
+      if (!persisted) {
+        errorMsg = `${errorMsg}（已产生受理号 ${acceptedId}，落库失败请人工补录）`
+        if (taskRowId == null) ctx.log(`AI 生乐已产生受理号 ${acceptedId}，但当前无任务行可落库，请人工补录`)
+      }
+    }
     if (taskRowId != null) {
       const now = Date.now()
-      await db
-        .update(genTasks)
-        .set({
-          status: 'failed',
-          errorMsg: ((err as Error).message || 'AI 生乐失败').slice(0, 500),
-          completedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(genTasks.id, taskRowId))
+      try {
+        await db
+          .update(genTasks)
+          .set({ status: 'failed', errorMsg: (errorMsg || 'AI 生乐失败').slice(0, 800), completedAt: now, updatedAt: now })
+          .where(eq(genTasks.id, taskRowId))
+      } catch (persistErr) {
+        ctx.log(`AI 生乐失败状态落库失败（降级库内继续）：${(persistErr as Error).message}`)
+      }
     }
-    ctx.log(`AI 生乐失败（降级库内）：${(err as Error).message}`)
+    ctx.log(`AI 生乐失败（降级库内）：${errorMsg}`)
     return null
   }
 }

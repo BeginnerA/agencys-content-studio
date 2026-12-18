@@ -15,6 +15,11 @@ export function isProviderHttpError(err: unknown): err is ProviderHttpError {
   return err instanceof ProviderHttpError
 }
 
+/** 从已受理后失败的结构化错误中取回受理号（宿主用于补落库/续跑，不静默丢弃） */
+export function extractAcceptedTaskId(err: unknown): string | undefined {
+  return isProviderHttpError(err) && typeof err.taskId === 'string' && err.taskId ? err.taskId : undefined
+}
+
 /**
  * 账户余额类硬失败：钱不到位时重试与「核验供应商任务状态」都没有意义，必须先充值。
  * 只认现场确证过的形态（MiniMax 任务错误 [1008] insufficient balance、HTTP 402、

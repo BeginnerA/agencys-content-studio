@@ -25,9 +25,9 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const SRC_DIR = resolve(HERE, '..', 'src')
 const DEFINITION_FILE = 'services/provider-error.ts'
 
-/** 已挂归类器的调用点基线（ai-image 1 / ai-video 2 / strict-tts 1） */
-const CALL_SITE_BASELINE = 4
-const CALL_FILE_BASELINE = 3
+/** 已挂归类器的调用点基线（ai-image 1 / ai-video 3 / strict-tts 1 / music-gen 1） */
+const CALL_SITE_BASELINE = 6
+const CALL_FILE_BASELINE = 4
 /** 同族第二套 HTTP 文案拼装点余量（net.ts / tts.ts / tts-clone.ts）——收敛后应下降 */
 const SECOND_IMPL_BASELINE = 3
 /** 原始错误文本直写用户可见错误字段的未归类清单（相对 src，正斜杠） */

@@ -767,13 +767,8 @@ export async function recoverInterruptedState(): Promise<{ requeued: number[] }>
     .from(genTasks)
     .where(and(isNotNull(genTasks.runId), inArray(genTasks.status, ['pending', 'processing'])))
   for (const task of stuckTasks) {
-    const errorMsg = task.taskId
-      ? RESTART_INTERRUPTED_MSG
-      : `${RESTART_INTERRUPTED_MSG}（提交在途无受理号，结果未知，待人工核对，未自动重投）`
-    await db
-      .update(genTasks)
-      .set({ status: 'failed', errorMsg, completedAt: t, updatedAt: t })
-      .where(eq(genTasks.id, task.id))
+    const errorMsg = !task.taskId && task.attempts > 0 ? `${RESTART_INTERRUPTED_MSG}（提交在途无受理号，结果未知，待人工核对，未自动重投）` : RESTART_INTERRUPTED_MSG
+    await db.update(genTasks).set({ status: 'failed', errorMsg, completedAt: t, updatedAt: t }).where(eq(genTasks.id, task.id))
   }
   const runningRuns = await db.select().from(pipelineRuns).where(eq(pipelineRuns.status, 'running'))
   for (const run of runningRuns) {

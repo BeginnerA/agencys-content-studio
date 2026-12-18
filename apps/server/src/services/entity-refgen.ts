@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { db } from '../db'
 import { characters, genTasks, projects, type CharacterRow, type GenTask } from '../db/schema'
 import { buildImageRequest } from '../adapters/provider'
@@ -14,7 +14,7 @@ import { scheduleImageCheck } from './image-check'
 import { saveGeneratedMedia } from './net'
 import { combineStyleSnippets, resolveProjectStyleSnippets } from './style-preset'
 import { recordUsage } from './usage'
-import { isRetryableProviderError } from './provider-error'
+import { isRetryableProviderError, extractAcceptedTaskId } from './provider-error'
 
 /**
  * 素材页批量生成参考图（⑥）：
@@ -299,8 +299,15 @@ export async function cancelEntityRefTask(taskId: number): Promise<{ ok: true }>
 export async function runEntityRefTask(taskId: number): Promise<void> {
   await acquireSlot()
   try {
-    const task = await reloadTask(taskId)
-    if (!task || task.status !== 'pending') return // 排队期间被取消 / 已被领取
+    // 原子认领：仅 pending 行可被领取（并发恢复/重复入队只有一个 runner 命中）
+    const task = (
+      await db
+        .update(genTasks)
+        .set({ status: 'processing', attempts: sql`${genTasks.attempts} + 1`, errorMsg: null, updatedAt: nowMs() })
+        .where(and(eq(genTasks.id, taskId), eq(genTasks.status, 'pending')))
+        .returning()
+    )[0]
+    if (!task) return // 排队期间被取消 / 已被其他 worker 认领
     const parsed = parseRefGenParams(task.params)
     if (!parsed) {
       await failTask(task, 0, '任务 params 非批量生成域')
@@ -313,17 +320,34 @@ export async function runEntityRefTask(taskId: number): Promise<void> {
       return
     }
     let attempts = task.attempts
+    let firstAttempt = true
     for (;;) {
       if (await taskCancelled(taskId)) return
-      attempts += 1
-      await db.update(genTasks).set({ status: 'processing', attempts, errorMsg: null, updatedAt: nowMs() }).where(eq(genTasks.id, taskId))
+      if (!firstAttempt) {
+        attempts += 1
+        await db.update(genTasks).set({ status: 'processing', attempts, errorMsg: null, updatedAt: nowMs() }).where(eq(genTasks.id, taskId))
+      }
+      firstAttempt = false
       emitRefGen(task.projectId, taskId, parsed.entity_id, 'processing')
       try {
         await executeOnce(taskId, task, entity, parsed.variant_index)
         return
       } catch (err) {
         if (err instanceof RefGenCancelled) return
-        const msg = (err as Error).message
+        let msg = (err as Error).message
+        const acceptedId = extractAcceptedTaskId(err) ?? (task.taskId || undefined)
+        if (acceptedId) {
+          task.taskId = acceptedId
+          try {
+            await db
+              .update(genTasks)
+              .set({ taskId: acceptedId, updatedAt: nowMs() })
+              .where(eq(genTasks.id, taskId))
+          } catch (persistErr) {
+            msg = `${msg}（已产生受理号 ${acceptedId}，落库失败请人工补录）`
+            log.warn(`ref-gen task ${taskId} 受理号 ${acceptedId} 落库失败（请人工补录）：${(persistErr as Error).message}`)
+          }
+        }
         // 预算熔断是稳定结论而非瞬时故障：重试只会再撞同一道闸，直接落终态留痕（errorMsg 供素材页可见）
         if (err instanceof BudgetBlockedError) {
           await failTask(task, parsed.entity_id, msg)
@@ -455,11 +479,6 @@ function emitRefGen(projectId: number, taskId: number, entityId: number, status:
   emitStudioEvent({ type: 'entity.ref_gen', projectId, taskId, entityId, status, error })
 }
 
-async function reloadTask(taskId: number): Promise<GenTask | null> {
-  const rows = await db.select().from(genTasks).where(eq(genTasks.id, taskId)).limit(1)
-  return rows[0] ?? null
-}
-
 async function taskCancelled(taskId: number): Promise<boolean> {
   const rows = await db.select({ status: genTasks.status }).from(genTasks).where(eq(genTasks.id, taskId)).limit(1)
   return rows[0]?.status === 'cancelled'
@@ -485,7 +504,7 @@ const REFGEN_RESTART_IN_FLIGHT_MSG = '服务重启中断：提交在途无受理
 export async function recoverEntityRefTasks(): Promise<{ failed: number; resumed: number; requeued: number }> {
   const now = nowMs()
   const rows = await db
-    .select({ id: genTasks.id, status: genTasks.status, taskId: genTasks.taskId, params: genTasks.params })
+    .select({ id: genTasks.id, status: genTasks.status, taskId: genTasks.taskId, attempts: genTasks.attempts, params: genTasks.params })
     .from(genTasks)
     .where(
       and(
@@ -508,19 +527,23 @@ export async function recoverEntityRefTasks(): Promise<{ failed: number; resumed
       continue
     }
     if (r.taskId) {
-      await db
+      const migrated = await db
         .update(genTasks)
         .set({ status: 'pending', errorMsg: null, updatedAt: now })
-        .where(eq(genTasks.id, r.id))
-      resumed += 1
-      toRequeue.push(r.id)
+        .where(and(eq(genTasks.id, r.id), eq(genTasks.status, 'processing'), eq(genTasks.attempts, r.attempts)))
+        .returning({ id: genTasks.id })
+      if (migrated.length > 0) {
+        resumed += 1
+        toRequeue.push(r.id)
+      }
       continue
     }
-    await db
+    const failedRow = await db
       .update(genTasks)
       .set({ status: 'failed', errorMsg: REFGEN_RESTART_IN_FLIGHT_MSG, completedAt: now, updatedAt: now })
-      .where(eq(genTasks.id, r.id))
-    failed += 1
+      .where(and(eq(genTasks.id, r.id), eq(genTasks.status, 'processing'), eq(genTasks.attempts, r.attempts)))
+      .returning({ id: genTasks.id })
+    if (failedRow.length > 0) failed += 1
   }
   for (const id of toRequeue) {
     void runEntityRefTask(id).catch((err) => log.error(`ref-gen task ${id} crashed: ${(err as Error).message}`))

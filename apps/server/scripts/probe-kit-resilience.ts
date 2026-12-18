@@ -12,23 +12,24 @@
  * 运行（apps/server 目录）：
  *   node --import tsx scripts/probe-kit-resilience.ts
  */
-import type { InputPlan, NodeSpec } from '../src/services/creation'
+import type { NodeSpec } from '../src/services/creation'
 import { isolatedEnv, makeChecker } from './probe-lib'
+import {
+  bytes,
+  json,
+  makeEmptyPlan,
+  makeNodeFactory,
+  makeWaitTerminal,
+  MP3_BYTES,
+  PNG_1X1,
+  PNG_BYTES,
+  seedResilienceWorkspace,
+} from './probes/kit-resilience-lib'
 
 const ENV = isolatedEnv('kit-resilience')
 
-type Reply = Response
-const json = (body: unknown, status = 200): Response =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
-const bytes = (data: Buffer | Uint8Array | string, type: string): Response =>
-  new Response(data, { status: 200, headers: { 'content-type': type } })
-
-const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
-const PNG_BYTES = Buffer.from(PNG_1X1, 'base64')
-const MP3_BYTES = Uint8Array.from([0x49, 0x44, 0x33, 0x00, 0x01, 0x02])
-
 async function main(): Promise<void> {
-  const { initDb, db } = await import('../src/db')
+  const { initDb, db, sqlite } = await import('../src/db')
   await initDb()
   const {
     projects,
@@ -49,7 +50,7 @@ async function main(): Promise<void> {
   const { generateMusicAsset } = await import('../src/services/music-gen')
   const { makeCreateTask } = await import('../src/pipeline/context')
   const { ProviderHttpError, getVideoAdapter, registerVideoAdapter } = await import('@agencys/ai-provider-kit')
-  const { isRetryableProviderError } = await import('../src/services/provider-error')
+  const { isRetryableProviderError, extractAcceptedTaskId } = await import('../src/services/provider-error')
 
   const log = createLogger('probe-kit-resilience')
   const checker = makeChecker(log)
@@ -57,105 +58,21 @@ async function main(): Promise<void> {
 
   const T0 = Date.now()
   process.env.PROBE_KIT_RESILIENCE_KEY = 'probe-key-resilience'
-  const pid = (
-    await db
-      .insert(projects)
-      .values({ name: '宿主断网重启探针', genre: 'other', templateKey: 'probe-kit-resilience', settings: '{}', tags: '[]', createdAt: T0, updatedAt: T0 })
-      .returning()
-  )[0]!.id
-  ensureProjectDirs(pid)
-  const canvas = (
-    await db.insert(canvases).values({ projectId: pid, name: '恢复探针画布', createdAt: T0, updatedAt: T0 }).returning()
-  )[0]!
-
-  // 实例配置：comfyui 图像（异步内部轮询 + 受理号续跑）、openai 图像（重试判据）、google 视频、mureka 音乐
-  await db.insert(apiConfigs).values([
-    {
-      providerKey: 'comfyui_image',
-      serviceType: 'image',
-      name: 'probe comfy image',
-      baseUrl: 'http://probe-comfy.local',
-      apiKeyRef: 'env:PROBE_KIT_RESILIENCE_KEY',
-      model: 'probe-model',
-      extra: JSON.stringify({ workflow_json: JSON.stringify({ '1': { inputs: {} } }) }),
-      priority: 0,
-      isDefault: 1,
-      isActive: 1,
-      createdAt: T0,
-      updatedAt: T0,
-    },
-    {
-      providerKey: 'openai_image',
-      serviceType: 'image',
-      name: 'probe openai image',
-      baseUrl: 'http://probe-openai.local/v1',
-      apiKeyRef: 'env:PROBE_KIT_RESILIENCE_KEY',
-      model: 'gpt-image-2',
-      extra: '{}',
-      priority: 1,
-      isDefault: 0,
-      isActive: 1,
-      createdAt: T0,
-      updatedAt: T0,
-    },
-    {
-      providerKey: 'google_video',
-      serviceType: 'video',
-      name: 'probe google video',
-      baseUrl: 'http://probe-video.local',
-      apiKeyRef: 'env:PROBE_KIT_RESILIENCE_KEY',
-      model: 'gemini-omni-1.1-flash',
-      extra: '{}',
-      priority: 0,
-      isDefault: 1,
-      isActive: 1,
-      createdAt: T0,
-      updatedAt: T0,
-    },
-    {
-      providerKey: 'mureka_music',
-      serviceType: 'music',
-      name: 'probe mureka music',
-      baseUrl: 'http://probe-music.local',
-      apiKeyRef: 'env:PROBE_KIT_RESILIENCE_KEY',
-      model: 'auto',
-      extra: '{}',
-      priority: 0,
-      isDefault: 1,
-      isActive: 1,
-      createdAt: T0,
-      updatedAt: T0,
-    },
-  ])
-
-  const emptyPlan = (over: Partial<InputPlan> = {}): InputPlan => ({
-    referenceAssetIds: [],
-    firstFrameAssetId: null,
-    lastFrameAssetId: null,
-    sourceAssetId: null,
-    promptText: null,
-    videoAssetIds: [],
-    audioAssetIds: [],
-    textInputs: [],
-    promptSource: null,
-    textSources: [],
-    entitySources: [],
-    problems: [],
-    notes: [],
-    ...over,
+  const { pid, canvas } = await seedResilienceWorkspace({
+    db,
+    projects,
+    canvases,
+    apiConfigs,
+    ensureProjectDirs,
+    T0,
   })
 
-  const mkNode = async (spec: NodeSpec) =>
-    (
-      await db
-        .insert(canvasNodes)
-        .values({ canvasId: canvas.id, kind: 'gen', spec: JSON.stringify(spec), createdAt: T0, updatedAt: T0 })
-        .returning()
-    )[0]!
+  const emptyPlan = makeEmptyPlan
+  const mkNode = makeNodeFactory({ db, canvasNodes, canvasId: canvas.id, T0 })
 
   type Sent = { url: string; method: string; body?: string }
   let sent: Sent[] = []
-  let handler: (url: string, method: string, init?: RequestInit) => Promise<Reply> = async (url) => {
+  let handler: (url: string, method: string, init?: RequestInit) => Promise<Response> = async (url) => {
     throw new Error(`未配置 fetch 桩：${url}`)
   }
   const realFetch = globalThis.fetch
@@ -167,14 +84,7 @@ async function main(): Promise<void> {
   }) as typeof fetch
 
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
-  const waitTerminal = async (taskId: number, timeoutMs = 20_000): Promise<void> => {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      const row = (await db.select().from(genTasks).where(eq(genTasks.id, taskId)))[0]
-      if (!row || ['succeeded', 'failed', 'cancelled'].includes(row.status)) return
-      await sleep(100)
-    }
-  }
+  const waitTerminal = makeWaitTerminal({ db, genTasks, eq, sleep })
 
   try {
     // ================= 1) 画布图像：onAccepted 落库 + resumeTaskId 零 POST =================
@@ -268,6 +178,14 @@ async function main(): Promise<void> {
             new ProviderHttpError({ provider: 'p', stage: 'submit', kind: 'timeout', message: 'timeout' }),
           ),
         '自动重投判据：仅 ProviderHttpError && retryable===true（429 可重试；timeout 结果未知与普通 Error 否）',
+      )
+      check(
+        extractAcceptedTaskId(
+          new ProviderHttpError({ provider: 'p', stage: 'query', taskId: 'accepted-42', message: '落库失败' }),
+        ) === 'accepted-42' &&
+          extractAcceptedTaskId(new Error('plain')) === undefined &&
+          extractAcceptedTaskId(new ProviderHttpError({ provider: 'p', stage: 'query', message: '无受理号' })) === undefined,
+        'extractAcceptedTaskId：仅带非空 taskId 的 ProviderHttpError 返回受理号（普通 Error/无 taskId 返回 undefined）',
       )
 
       const openaiSpec: NodeSpec = { genKind: 'image', prompt: '重试判据', provider: 'openai_image', model: 'gpt-image-2' }
@@ -382,6 +300,82 @@ async function main(): Promise<void> {
       } finally {
         registerVideoAdapter('google_video', originalVideoAdapter)
       }
+
+      // 轮询错误分诊：普通 Error 与非可重试 ProviderHttpError 立即抛出（不再空转到超时）；可重试错误继续轮询
+      const { pollCanvasVideoTask } = await import('../src/services/creation/gen/video')
+      const errRow = (
+        await db
+          .insert(genTasks)
+          .values({
+            projectId: pid,
+            runId: null,
+            stepId: null,
+            canvasNodeId: null,
+            kind: 'video',
+            params: '{}',
+            status: 'processing',
+            attempts: 1,
+            createdAt: T0,
+            updatedAt: T0,
+          })
+          .returning()
+      )[0]!
+      const dummyReq = { prompt: '视频轮询分诊', baseUrl: 'http://probe-video.local', apiKey: 'k' }
+      const plainErr = new Error('适配器本地解析失败')
+      const plainStart = Date.now()
+      const plainCaught = await (async () => {
+        try {
+          await pollCanvasVideoTask(
+            errRow.id,
+            { provider: 'google_video', query: async () => { throw plainErr } } as never,
+            dummyReq,
+            'task-plain',
+          )
+          return null
+        } catch (e) {
+          return e
+        }
+      })()
+      check(
+        plainCaught === plainErr && Date.now() - plainStart < 1_000,
+        `视频轮询普通 Error 立即抛出（不再等 10 分钟；耗时 ${Date.now() - plainStart}ms）`,
+      )
+      const authErr = new ProviderHttpError({ provider: 'google_video', stage: 'query', status: 401, kind: 'auth', message: 'auth' })
+      const authCaught = await (async () => {
+        try {
+          await pollCanvasVideoTask(
+            errRow.id,
+            { provider: 'google_video', query: async () => { throw authErr } } as never,
+            dummyReq,
+            'task-auth',
+          )
+          return null
+        } catch (e) {
+          return e
+        }
+      })()
+      check(authCaught === authErr, '视频轮询非可重试 ProviderHttpError 立即抛出')
+      let retryableCalls = 0
+      const retryableResult = await pollCanvasVideoTask(
+        errRow.id,
+        {
+          provider: 'google_video',
+          query: async () => ({ status: 'processing' }),
+          fetchResult: async () => {
+            retryableCalls += 1
+            if (retryableCalls === 1) {
+              throw new ProviderHttpError({ provider: 'google_video', stage: 'query', status: 503, kind: 'server', message: '503' })
+            }
+            return { kind: 'base64' as const, data: PNG_1X1, mime: 'image/png' }
+          },
+        } as never,
+        dummyReq,
+        'task-retryable',
+      )
+      check(
+        retryableCalls === 2 && retryableResult?.kind === 'base64',
+        `视频轮询可重试 ProviderHttpError 继续轮询并取回产物（calls=${retryableCalls}）`,
+      )
     }
 
     // ================= 4) recoverCanvasTasks 新语义 =================
@@ -452,6 +446,45 @@ async function main(): Promise<void> {
         inFlightAfter.status === 'failed' &&
           inFlightAfter.errorMsg === '服务重启中断：提交在途无受理号，结果未知，待人工核对（未自动重投）',
         'recoverCanvasTasks：processing 无受理号 → failed 待人工核对',
+      )
+
+      // 并发两次恢复：同一 pending / processing+taskId 任务只被一个 runner 认领执行（只出一次 POST）
+      const raceNode = await mkNode(spec)
+      const mkRace = async (opts: { status: string; taskId?: string | null; attempts?: number }) =>
+        (
+          await db
+            .insert(genTasks)
+            .values({
+              projectId: pid,
+              canvasNodeId: raceNode.id,
+              kind: 'image',
+              provider: 'comfyui_image',
+              model: 'probe-model',
+              prompt: '并发恢复',
+              params: '{}',
+              status: opts.status,
+              taskId: opts.taskId ?? null,
+              attempts: opts.attempts ?? 0,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .returning({ id: genTasks.id })
+        )[0]!.id
+      const racePending = await mkRace({ status: 'pending' })
+      const raceResumed = await mkRace({ status: 'processing', taskId: 'resume-race-canvas', attempts: 1 })
+      promptSeq = 100
+      sent = []
+      await Promise.all([recoverCanvasTasks(), recoverCanvasTasks()])
+      await waitTerminal(racePending)
+      await waitTerminal(raceResumed)
+      const racePendingAfter = (await db.select().from(genTasks).where(eq(genTasks.id, racePending)))[0]!
+      const raceResumedAfter = (await db.select().from(genTasks).where(eq(genTasks.id, raceResumed)))[0]!
+      check(
+        racePendingAfter.status === 'succeeded' &&
+          raceResumedAfter.status === 'succeeded' &&
+          raceResumedAfter.taskId === 'resume-race-canvas' &&
+          sent.filter((r) => r.method === 'POST').length === 1,
+        `并发两次 recoverCanvasTasks 只执行一次（POST=${sent.filter((r) => r.method === 'POST').length}）`,
       )
     }
 
@@ -548,9 +581,28 @@ async function main(): Promise<void> {
           inFlightAfter.errorMsg === '服务重启中断：提交在途无受理号，结果未知，待人工核对（未自动重投）',
         'recoverEntityRefTasks：processing 无受理号 → failed 待人工核对',
       )
+
+      // 并发两次恢复：同一 pending / processing+taskId 任务只被一个 runner 认领执行（只出一次 POST）
+      await db.update(characters).set({ refAssetIds: '[]' }).where(eq(characters.id, entityId))
+      const racePending = await mk({ status: 'pending' })
+      const raceResumed = await mk({ status: 'processing', taskId: 'ref-resume-race', attempts: 1 })
+      promptSeq = 100
+      sent = []
+      await Promise.all([recoverEntityRefTasks(), recoverEntityRefTasks()])
+      await waitTerminal(racePending)
+      await waitTerminal(raceResumed)
+      const racePendingAfter = (await db.select().from(genTasks).where(eq(genTasks.id, racePending)))[0]!
+      const raceResumedAfter = (await db.select().from(genTasks).where(eq(genTasks.id, raceResumed)))[0]!
+      check(
+        racePendingAfter.status === 'succeeded' &&
+          raceResumedAfter.status === 'succeeded' &&
+          raceResumedAfter.taskId === 'ref-resume-race' &&
+          sent.filter((r) => r.method === 'POST').length === 1,
+        `并发两次 recoverEntityRefTasks 只执行一次（POST=${sent.filter((r) => r.method === 'POST').length}）`,
+      )
     }
 
-    // ================= 6) 音乐生成：onAccepted 落库 + resumeTaskId 续跑 + 假上下文旧行为 =================
+    // ================= 6) 音乐生成：受理号落库 / 结果未知不重投 / 成功行复用 / 续跑 / 假上下文 =================
     {
       const now = Date.now()
       const runId = (
@@ -574,11 +626,20 @@ async function main(): Promise<void> {
           ...(withCreateTask ? { createTask } : {}),
         }) as never
       let logs: string[] = []
-      let mode: 'first' | 'resume' | 'fake' = 'first'
+      let mode: 'first' | 'resume' | 'fake' | 'timeout' | 'after-reset' | 'trigger' = 'first'
       handler = async (url, method) => {
         if (url === 'http://probe-music.local/v1/instrumental/generate' && method === 'POST') {
           if (mode === 'resume') throw new Error('resume 路径不应出现 POST')
-          return json({ id: mode === 'fake' ? 'music-task-fake' : 'music-task-1', status: 'preparing' })
+          if (mode === 'timeout') throw new TypeError('fetch failed')
+          const id =
+            mode === 'fake'
+              ? 'music-task-fake'
+              : mode === 'after-reset'
+                ? 'music-task-after-reset'
+                : mode === 'trigger'
+                  ? 'music-task-trigger'
+                  : 'music-task-1'
+          return json({ id, status: 'preparing' })
         }
         if (url.startsWith('http://probe-music.local/v1/instrumental/query/')) {
           const id = decodeURIComponent(url.split('/query/')[1]!.split('?')[0]!)
@@ -587,26 +648,46 @@ async function main(): Promise<void> {
         if (url.endsWith('.mp3')) return bytes(MP3_BYTES, 'audio/mpeg')
         throw new Error(`未知请求：${method} ${url}`)
       }
+      const musicRows = async () =>
+        await db
+          .select()
+          .from(genTasks)
+          .where(and(eq(genTasks.runId, runId), eq(genTasks.stepId, stepId)))
+          .orderBy(desc(genTasks.id))
       const ctx = mkCtx(true)
       sent = []
       logs = []
       const asset1 = await generateMusicAsset(ctx, '轻快开场纯音乐')
-      const rows1 = await db
-        .select()
-        .from(genTasks)
-        .where(and(eq(genTasks.runId, runId), eq(genTasks.stepId, stepId)))
-        .orderBy(desc(genTasks.id))
+      const rows1 = await musicRows()
       const musicRow = rows1.find((r) => r.kind === 'music')
       check(
-        asset1 !== null && !!musicRow && musicRow.taskId === 'music-task-1' && musicRow.status === 'succeeded' && musicRow.resultAssetId === asset1.id,
-        `音乐生成 onAccepted 落库任务行（taskId=${musicRow?.taskId}/status=${musicRow?.status}）`,
+        asset1 !== null &&
+          !!musicRow &&
+          musicRow.taskId === 'music-task-1' &&
+          musicRow.status === 'succeeded' &&
+          musicRow.resultAssetId === asset1.id &&
+          musicRow.attempts === 1,
+        `音乐生成 onAccepted 落库任务行（taskId=${musicRow?.taskId}/status=${musicRow?.status}/attempts=${musicRow?.attempts}）`,
       )
       check(
         sent.filter((r) => r.method === 'POST').length === 1,
         `音乐生成首次提交 1 次 POST（实得 ${sent.filter((r) => r.method === 'POST').length}）`,
       )
 
-      // 同 run/step/同 prompt 再跑：已有 taskId → resumeTaskId 零 POST
+      // 已成功行同 prompt 重入：直接复用既有资产，不再查询/下载/登记资产与用量
+      sent = []
+      logs = []
+      const assetReuse = await generateMusicAsset(ctx, '轻快开场纯音乐')
+      check(
+        asset1 !== null && assetReuse !== null && assetReuse.id === asset1.id && sent.length === 0 && logs.some((s) => s.includes('复用既有成功产物')),
+        `音乐已成功行重入直接复用既有资产（asset#${assetReuse?.id}，请求数=${sent.length}）`,
+      )
+
+      // 已受理但未成功（模拟中断后保留 taskId）：同 prompt 走 resumeTaskId 零 POST
+      await db
+        .update(genTasks)
+        .set({ status: 'failed', resultAssetId: null, errorMsg: '中断后续跑' })
+        .where(eq(genTasks.id, musicRow!.id))
       mode = 'resume'
       sent = []
       logs = []
@@ -620,17 +701,78 @@ async function main(): Promise<void> {
         `音乐生成续跑日志区分复用已受理任务（日志：${logs.find((s) => s.includes('复用已受理任务')) ?? '无'}）`,
       )
 
+      // 提交网络失败（无受理号）：attempts≥1 且 errorMsg 落库；同 prompt 再入零 POST 返回 null；重置 attempts=0 后才可重发
+      mode = 'timeout'
+      sent = []
+      logs = []
+      const assetTimeout = await generateMusicAsset(ctx, '超时失败测试音乐')
+      const timeoutRow = (await musicRows())[0]!
+      check(
+        assetTimeout === null &&
+          timeoutRow.status === 'failed' &&
+          timeoutRow.attempts === 1 &&
+          timeoutRow.taskId === null &&
+          !!timeoutRow.errorMsg &&
+          sent.filter((r) => r.method === 'POST').length === 1,
+        `音乐提交网络失败落 attempts/errorMsg 且无受理号（attempts=${timeoutRow.attempts}/errorMsg=${String(timeoutRow.errorMsg).slice(0, 30)}）`,
+      )
+      mode = 'resume'
+      sent = []
+      logs = []
+      const assetGuard = await generateMusicAsset(ctx, '超时失败测试音乐')
+      check(
+        assetGuard === null && sent.length === 0 && logs.some((s) => s.includes('结果未知') && s.includes('不自动重投')),
+        `同 prompt 结果未知再入零 POST 且降级返回 null（请求数=${sent.length}）`,
+      )
+      await db.update(genTasks).set({ attempts: 0 }).where(eq(genTasks.id, timeoutRow.id))
+      mode = 'after-reset'
+      sent = []
+      logs = []
+      const assetReset = await generateMusicAsset(ctx, '超时失败测试音乐')
+      const resetRow = (await musicRows())[0]!
+      check(
+        assetReset !== null &&
+          resetRow.status === 'succeeded' &&
+          resetRow.taskId === 'music-task-after-reset' &&
+          sent.filter((r) => r.method === 'POST').length === 1,
+        `显式重置 attempts=0 后才允许重新提交（taskId=${resetRow.taskId}）`,
+      )
+
+      // 受理号落库失败（模拟 DB 更新被拒）：受理号写入持久 errorMsg 并写日志，绝不静默丢弃
+      await sqlite.execute(
+        `CREATE TRIGGER probe_block_taskid_update BEFORE UPDATE ON gen_tasks WHEN NEW.task_id IS NOT NULL AND OLD.task_id IS NULL BEGIN SELECT RAISE(ABORT, 'probe db down'); END`,
+      )
+      try {
+        mode = 'trigger'
+        sent = []
+        logs = []
+        const assetTrigger = await generateMusicAsset(ctx, '落库失败受理号保留测试')
+        const triggerRow = (await musicRows())[0]!
+        check(
+          assetTrigger === null &&
+            triggerRow.status === 'failed' &&
+            triggerRow.taskId === null &&
+            String(triggerRow.errorMsg).includes('已产生受理号 music-task-trigger') &&
+            String(triggerRow.errorMsg).includes('落库失败请人工补录'),
+          `受理号落库失败写入持久 errorMsg（errorMsg=${String(triggerRow.errorMsg).slice(-48)}）`,
+        )
+        check(
+          logs.some((s) => s.includes('music-task-trigger') && s.includes('落库失败')),
+          `受理号落库失败写日志（日志含受理号）`,
+        )
+      } finally {
+        await sqlite.execute('DROP TRIGGER IF EXISTS probe_block_taskid_update')
+      }
+
       // 假上下文（无 createTask）：保持旧行为，不持久化任务行
       mode = 'fake'
       sent = []
       logs = []
+      const rowsBeforeFake = (await musicRows()).length
       const assetFake = await generateMusicAsset(mkCtx(false), '假上下文音乐')
-      const rowsAfterFake = await db
-        .select()
-        .from(genTasks)
-        .where(and(eq(genTasks.runId, runId), eq(genTasks.stepId, stepId)))
+      const rowsAfterFake = await musicRows()
       check(
-        assetFake !== null && rowsAfterFake.length === 1 && sent.filter((r) => r.method === 'POST').length === 1,
+        assetFake !== null && rowsAfterFake.length === rowsBeforeFake && sent.filter((r) => r.method === 'POST').length === 1,
         `假上下文音乐生成走旧行为（不新建任务行；行数=${rowsAfterFake.length}）`,
       )
     }

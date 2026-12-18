@@ -1,9 +1,9 @@
-import { and, eq, inArray, isNotNull } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { db } from '../../../db'
 import { canvasEdges, canvasNodes, genTasks } from '../../../db/schema'
 import type { Canvas, CanvasNode, GenTask } from '../../../db/schema'
 import { createLogger } from '../../../logger'
-import { isRetryableProviderError } from '../../provider-error'
+import { extractAcceptedTaskId, isRetryableProviderError } from '../../provider-error'
 import { resolveProjectStyleSnippets } from '../../style-preset'
 import { loadInputPlan } from '../inputs'
 import { canvasOfNode, findNode } from '../nodes'
@@ -12,7 +12,7 @@ import { executeOnce } from './execute'
 import { buildNodeTaskParams, extendTaskParams } from './params'
 import { preflightNode } from './preflight'
 import { decodeExecSnapshot, encodeExecSnapshot } from './snapshot'
-import { CanvasTaskCancelled, emitCanvasChanged, nowMs, reloadTask, sleep, taskCancelled } from './video'
+import { CanvasTaskCancelled, emitCanvasChanged, nowMs, sleep, taskCancelled } from './video'
 
 const log = createLogger('creation-gen')
 
@@ -131,8 +131,15 @@ async function resolveExecInput(
 async function runCanvasTask(taskId: number): Promise<void> {
   await acquireSlot()
   try {
-    const task = await reloadTask(taskId)
-    if (!task || task.status !== 'pending') return // 排队期间被取消
+    // 原子认领：仅 pending 行可被领取（并发恢复/重复入队只有一个 runner 命中）
+    const task = (
+      await db
+        .update(genTasks)
+        .set({ status: 'processing', attempts: sql`${genTasks.attempts} + 1`, errorMsg: null, updatedAt: nowMs() })
+        .where(and(eq(genTasks.id, taskId), eq(genTasks.status, 'pending')))
+        .returning()
+    )[0]
+    if (!task) return // 已被其他 worker 认领 / 已取消
     const node = task.canvasNodeId != null ? await findNode(task.canvasNodeId) : null
     if (!node || node.kind !== 'gen') {
       await failTask(taskId, '画布节点缺失', null)
@@ -151,20 +158,37 @@ async function runCanvasTask(taskId: number): Promise<void> {
     const { input } = resolved
     if (!input.fromSnapshot) log.info(`canvas task ${taskId} 无执行快照（存量行）→ 按当前节点配置实时解析`)
     let attempts = task.attempts
+    let firstAttempt = true
     for (;;) {
       if (await taskCancelled(taskId)) return // 任务行已 cancelled（取消端点）
-      attempts += 1
-      await db
-        .update(genTasks)
-        .set({ status: 'processing', attempts, errorMsg: null, updatedAt: nowMs() })
-        .where(eq(genTasks.id, taskId))
+      if (!firstAttempt) {
+        attempts += 1
+        await db
+          .update(genTasks)
+          .set({ status: 'processing', attempts, errorMsg: null, updatedAt: nowMs() })
+          .where(eq(genTasks.id, taskId))
+      }
+      firstAttempt = false
       emitCanvasChanged(canvas, node.id)
       try {
         await executeOnce(taskId, task, node, canvas, input.spec, input.plan)
         return
       } catch (err) {
         if (err instanceof CanvasTaskCancelled) return
-        const msg = (err as Error).message
+        let msg = (err as Error).message
+        const acceptedId = extractAcceptedTaskId(err) ?? (task.taskId || undefined)
+        if (acceptedId) {
+          task.taskId = acceptedId
+          try {
+            await db
+              .update(genTasks)
+              .set({ taskId: acceptedId, updatedAt: nowMs() })
+              .where(eq(genTasks.id, taskId))
+          } catch (persistErr) {
+            msg = `${msg}（已产生受理号 ${acceptedId}，落库失败请人工补录）`
+            log.warn(`canvas task ${taskId} 受理号 ${acceptedId} 落库失败（请人工补录）：${(persistErr as Error).message}`)
+          }
+        }
         const retryable = isRetryableProviderError(err)
         if (attempts >= MAX_ATTEMPTS || !retryable) {
           await failTask(taskId, msg, canvas, node.id)
@@ -201,7 +225,7 @@ const RESTART_IN_FLIGHT_MSG = '服务重启中断：提交在途无受理号，�
 export async function recoverCanvasTasks(): Promise<{ failed: number; resumed: number; requeued: number }> {
   const now = nowMs()
   const rows = await db
-    .select({ id: genTasks.id, status: genTasks.status, kind: genTasks.kind, taskId: genTasks.taskId })
+    .select({ id: genTasks.id, status: genTasks.status, kind: genTasks.kind, taskId: genTasks.taskId, attempts: genTasks.attempts })
     .from(genTasks)
     .where(and(isNotNull(genTasks.canvasNodeId), inArray(genTasks.status, ['pending', 'processing'])))
   let failed = 0
@@ -215,19 +239,23 @@ export async function recoverCanvasTasks(): Promise<{ failed: number; resumed: n
       continue
     }
     if (row.taskId && (row.kind === 'image' || row.kind === 'video')) {
-      await db
+      const migrated = await db
         .update(genTasks)
         .set({ status: 'pending', errorMsg: null, updatedAt: now })
-        .where(eq(genTasks.id, row.id))
-      resumed += 1
-      toRequeue.push(row.id)
+        .where(and(eq(genTasks.id, row.id), eq(genTasks.status, 'processing'), eq(genTasks.attempts, row.attempts)))
+        .returning({ id: genTasks.id })
+      if (migrated.length > 0) {
+        resumed += 1
+        toRequeue.push(row.id)
+      }
       continue
     }
-    await db
+    const failedRow = await db
       .update(genTasks)
       .set({ status: 'failed', errorMsg: RESTART_IN_FLIGHT_MSG, completedAt: now, updatedAt: now })
-      .where(eq(genTasks.id, row.id))
-    failed += 1
+      .where(and(eq(genTasks.id, row.id), eq(genTasks.status, 'processing'), eq(genTasks.attempts, row.attempts)))
+      .returning({ id: genTasks.id })
+    if (failedRow.length > 0) failed += 1
   }
   for (const id of toRequeue) {
     void runCanvasTask(id).catch((err) => log.error(`canvas task ${id} crashed: ${(err as Error).message}`))

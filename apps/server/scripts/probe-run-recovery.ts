@@ -84,6 +84,7 @@ async function main(): Promise<void> {
   const sSkipped = await mkStep(rDone, 1, 'skipped')
 
   // ---- 场景 4b：启动恢复仅收口 run 链生成任务；画布/素材域任务留给各自恢复器 ----
+  const { RESTART_INTERRUPTED_MSG } = await import('../src/pipeline/step-reconcile')
   await db.insert(genTasks).values([
     { projectId: pid, runId: rRestart, stepId: sCut, kind: 'audio', params: '{}', status: 'pending', attempts: 0, createdAt: now, updatedAt: now },
     { projectId: pid, runId: rRestart, stepId: sCut, kind: 'audio', params: '{}', status: 'processing', attempts: 1, createdAt: now, updatedAt: now },
@@ -118,11 +119,14 @@ async function main(): Promise<void> {
     `启动恢复：画布/素材域任务不被引擎收口（画布任务保持 ${canvasPending[0]?.status ?? '缺失'}）`,
   )
   const failedTasks = await db.select().from(genTasks).where(and(eq(genTasks.projectId, pid), eq(genTasks.status, 'failed')))
+  const failedPending = failedTasks.find((t) => t.attempts === 0)
+  const failedProcessing = failedTasks.find((t) => t.attempts === 1)
   check(
     failedTasks.length === 2 &&
       failedTasks.every((t) => String(t.errorMsg).includes('服务重启导致任务中断') && t.completedAt != null) &&
-      failedTasks.every((t) => String(t.errorMsg).includes('提交在途无受理号，结果未知，待人工核对，未自动重投')),
-    `启动恢复：run 链 pending/processing 任务收口 failed，无受理号带「结果未知/待人工核对」后缀（${failedTasks.length} 枚）`,
+      failedPending?.errorMsg === RESTART_INTERRUPTED_MSG &&
+      String(failedProcessing?.errorMsg).includes('提交在途无受理号，结果未知，待人工核对，未自动重投'),
+    `启动恢复：attempts=0 只写通用中断文案，attempts>0 且无受理号才带「结果未知/待人工核对」后缀（${failedTasks.length} 枚）`,
   )
   const keptTask = await db.select().from(genTasks).where(and(eq(genTasks.projectId, pid), eq(genTasks.status, 'succeeded')))
   check(keptTask.length === 1 && keptTask[0]!.runId === rLegacy, '启动恢复：succeeded 生成任务不被误改')
@@ -147,7 +151,7 @@ async function main(): Promise<void> {
 
   // ---- 场景 7：中断任务仍持受理号时不得进重投名单 ----
   // 现场形态：供应商侧已渲染完，本地被重启打断；勾上重投会清掉受理号，把一次免费取回变成一次重新付费。
-  const { RESTART_INTERRUPTED_MSG, isRestartInterruptedTask, requeueStaleFailedSteps, staleFailedStepKeys } =
+  const { isRestartInterruptedTask, requeueStaleFailedSteps, staleFailedStepKeys } =
     await import('../src/pipeline/step-reconcile')
   const { isResubmittableTask } = await import('../src/services/run-resume')
   const rAccept = await mkRun('running')

@@ -14,7 +14,7 @@ import { assetInput, entityInput, safeRecordExecSnapshot, type ExecInputSpec } f
 import type { StepContext } from '../context'
 import { RunCancelledError, StepError, type StepResult } from '../types'
 import { runCancelled } from '../cancel'
-import { mediaFailure, isRetryableProviderError } from '../../services/provider-error'
+import { mediaFailure, isRetryableProviderError, extractAcceptedTaskId } from '../../services/provider-error'
 import { pinOf } from '../../services/endpoint-pin'
 import { buildIdentityRefMap, pickExistingRefs } from './reference-reuse'
 import { collectRefAssetIds, collectRefSelection, mergeRefIds, MAX_REFS_PER_SHOT, type SelectedRef } from '../../services/ref-selection'
@@ -564,7 +564,20 @@ async function runOneTask(
       }
       return null
     } catch (err) {
-      const msg = mediaFailure(err, cfg.approved !== undefined)
+      let msg = mediaFailure(err, cfg.approved !== undefined)
+      const acceptedId = extractAcceptedTaskId(err) ?? (task.taskId || undefined)
+      if (acceptedId) {
+        task.taskId = acceptedId
+        try {
+          await db
+            .update(genTasks)
+            .set({ taskId: acceptedId, updatedAt: nowMs() })
+            .where(eq(genTasks.id, task.id))
+        } catch (persistErr) {
+          msg = `${msg}（已产生受理号 ${acceptedId}，落库失败请人工补录）`
+          ctx.log(`shot ${shotId} 受理号 ${acceptedId} 落库失败（请人工补录）：${(persistErr as Error).message}`)
+        }
+      }
       const retryable = isRetryableProviderError(err)
       if (attempts >= maxAttempts || !retryable) {
         await db
