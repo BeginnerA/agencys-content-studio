@@ -1,11 +1,11 @@
 import { eq } from 'drizzle-orm'
 import type { CreationPlan } from '../../../src/services/creation-chat/contract'
+import { easyFixtureTemplate, type EasyFixtureKey } from '../easy-fixture'
 
 /** 构造完整批准链的离线夹具；不开放产品确认入口，不启动引擎。 */
-export async function seedDialogueRun(plan: CreationPlan, templateKey = 'easy-dialogue', i2v = false) {
+export async function seedDialogueRun(plan: CreationPlan, templateKey: EasyFixtureKey = 'easy-dialogue', i2v = false) {
   const { db, initDb } = await import('../../../src/db')
   const { apiConfigs, projects, creationSessions, pipelineRuns } = await import('../../../src/db/schema')
-  const { loadTemplate } = await import('../../../src/pipeline/loader')
   const { hashJson } = await import('../../../src/hash')
   const { recipeSchema } = await import('../../../src/services/creation-chat/recipe')
   const { preflightPlan } = await import('../../../src/services/creation-chat/preflight')
@@ -36,7 +36,8 @@ export async function seedDialogueRun(plan: CreationPlan, templateKey = 'easy-di
     const asset = await writeTextAsset(project!.id, { content, name: ['批准脚本.md', '批准台词.json', '批准分镜.json'][i]!, purpose: ['script', 'lines', 'storyboard'][i]! })
     sources.push({ id: asset.id, hash: hashJson(content) })
   }
-  const template = loadTemplate(templateKey)
+  // 退场对白模板出厂盘已无 YAML：历史批准链落库口径的模板对象取自冻结夹具
+  const template = await easyFixtureTemplate(templateKey)
   const recipe = recipeSchema.parse({ ...pf.execution, sessionId: session!.id, sources, templateHash: hashJson(template) })
   const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey, chainKind: 'easy', templateSnapshot: JSON.stringify(template), status: 'failed',
     input: JSON.stringify({ recipe: JSON.stringify(recipe), script: [sources[0]!.id], lines: [sources[1]!.id], shots: [sources[2]!.id], motion: true, i2v }), createdAt: now, updatedAt: now }).returning()

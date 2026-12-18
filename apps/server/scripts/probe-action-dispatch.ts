@@ -11,6 +11,7 @@
  */
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { EASY_FIXTURE_KEYS, easyFixtureTemplate, type EasyFixtureKey } from './probes/easy-fixture'
 import { isolatedEnv, makeChecker, runSections } from './probe-lib'
 
 const { cleanup } = isolatedEnv('action-dispatch', { bridge: ['templates'] })
@@ -110,6 +111,8 @@ async function main(): Promise<void> {
     const { recipeSchema } = await import('../src/services/creation-chat/recipe')
     const { loadTemplate } = await import('../src/pipeline/loader')
     const { hashJson } = await import('../src/hash')
+    // 历史轻松创作 run 的模板基准取自退场冻结夹具（出厂盘已无该文件，快照口径与历史落库逐字一致）
+    const easyVideoTpl = await easyFixtureTemplate('easy-video')
     const plan = creationPlanSchema.parse({
       title: '链身份探针', summary: '完整批准旁白方案', genre: 'story', duration: 30,
       aspectRatio: '9:16', language: 'zh-CN', mode: 'slideshow', style: '纪实',
@@ -129,7 +132,7 @@ async function main(): Promise<void> {
       voice: '亲和女声',
       imageSize: '1024x1024',
       resolution: '720p',
-      templateHash: hashJson(loadTemplate('easy-video')),
+      templateHash: hashJson(easyVideoTpl),
       sources: [1, 2, 3].map((id) => ({ id, hash: 'c'.repeat(64) })),
       refs: [],
       ...overrides,
@@ -151,11 +154,14 @@ async function main(): Promise<void> {
         templateSnapshot?: string
       } = {},
     ): Promise<number> => {
+      const snapshotFallback = EASY_FIXTURE_KEYS.includes(key as EasyFixtureKey)
+        ? await easyFixtureTemplate(key as EasyFixtureKey) // 退场键的快照来自冻结夹具，不再要求出厂盘有文件
+        : loadTemplate(key)
       const run = (
         await db.insert(pipelineRuns).values({
           projectId: project.id,
           templateKey: key,
-          templateSnapshot: options.templateSnapshot ?? JSON.stringify(loadTemplate(key)),
+          templateSnapshot: options.templateSnapshot ?? JSON.stringify(snapshotFallback),
           input: options.input ?? '{}',
           chainKind,
           status: 'queued',
@@ -439,7 +445,6 @@ async function main(): Promise<void> {
     const { db, initDb } = await import('../src/db')
     const { projects, pipelineRuns, pipelineSteps } = await import('../src/db/schema')
     const { eq } = await import('drizzle-orm')
-    const { loadTemplate } = await import('../src/pipeline/loader')
     const { getAction, registerChainAction } = await import('../src/pipeline/action-registry')
     const { literal } = await import('../src/pipeline/actions/literal')
     const { engine } = await import('../src/pipeline/engine')
@@ -455,7 +460,7 @@ async function main(): Promise<void> {
     )[0]
     if (!project) throw new Error('链分派探针项目插入失败')
 
-    const template = structuredClone(loadTemplate('easy-video'))
+    const template = structuredClone(await easyFixtureTemplate('easy-video'))
     template.key = 'probe-action-chain-engine'
     template.defaults = { audio: { frozen: false } }
     template.steps = [{

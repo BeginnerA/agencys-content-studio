@@ -17,6 +17,7 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
+import { easyFixtureTemplate } from './probes/easy-fixture'
 
 const { cleanup: envCleanup } = isolatedEnv('m31', { bridge: ['templates', 'prompts'] })
 process.env.PROBE_M31_KEY = 'probe-m31-offline-secret-key-7a1d'
@@ -153,8 +154,9 @@ async function main(): Promise<void> {
     const { writeTextAsset } = await import('../src/services/storage')
     const { hashJson } = await import('../src/hash')
     const { recipeSchema } = await import('../src/services/creation-chat/recipe')
-    const { loadTemplate } = await import('../src/pipeline/loader')
     const templateKey = 'easy-video'
+    // 退场模板出厂盘已无 YAML：历史落库口径的模板对象取自冻结夹具
+    const template = await easyFixtureTemplate(templateKey)
     const s0 = (await db.select().from(creationSessions).where(eq(creationSessions.id, ready.sessionId)))[0]!
     const contents = [ready.plan.script, JSON.stringify(ready.plan.lines), JSON.stringify(ready.plan.shots)]
     const specs = [
@@ -175,7 +177,7 @@ async function main(): Promise<void> {
       ...ready.pf.execution,
       sessionId: ready.sessionId,
       sources,
-      templateHash: hashJson(loadTemplate(templateKey)),
+      templateHash: hashJson(template),
     })
     const tRun = Date.now()
     const [run] = await db
@@ -185,7 +187,7 @@ async function main(): Promise<void> {
         templateKey,
         chainKind: 'easy',
         status: 'queued',
-        templateSnapshot: JSON.stringify(loadTemplate(templateKey)),
+        templateSnapshot: JSON.stringify(template),
         input: JSON.stringify({
           script: [sources[0]!.id],
           lines: [sources[1]!.id],
@@ -424,7 +426,6 @@ async function main(): Promise<void> {
       const { db } = await import('../src/db')
       const { assets, pipelineRuns, pipelineSteps } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { loadTemplate } = await import('../src/pipeline/loader')
       const { createStepContext } = await import('../src/pipeline/context')
       const { bootstrapActions } = await import('../src/bootstrap-actions')
       bootstrapActions()

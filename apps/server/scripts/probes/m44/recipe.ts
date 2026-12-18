@@ -1,5 +1,6 @@
 import type { Checker } from '../../probe-lib'
 import type { CreationPlan } from '../../../src/services/creation-chat/contract'
+import { easyFixtureTemplate } from '../easy-fixture'
 
 export async function probeRecipe({ check }: Checker, plan: CreationPlan): Promise<void> {
   const { recipeSchema, isCreationTemplate } = await import('../../../src/services/creation-chat/recipe')
@@ -36,14 +37,14 @@ export async function probeRecipe({ check }: Checker, plan: CreationPlan): Promi
     { ...dialogue, asr: { ...dialogue.asr, configHash: 'd'.repeat(64) } },
     { ...dialogue, plan: { ...plan, cast: plan.cast!.map((c) => ({ ...c, voice: c.voice + '略紧张' })) } },
   ]) check(hashJson(changed) !== hashJson(dialogue), 'ASR 价格、配置和角色声线变化均改变批准摘要')
-  const { loadTemplate } = await import('../../../src/pipeline/loader')
   // 对白模板含产品专属 action（dialogue_subtitle），取实现前先经组合根装配注册表
   const { bootstrapActions } = await import('../../../src/bootstrap-actions')
   bootstrapActions()
   const { getAction } = await import('../../../src/pipeline/actions')
-  for (const key of ['easy-dialogue']) {
+  for (const key of ['easy-dialogue'] as const) {
     check(isCreationTemplate(key), '对白模板纳入统一批准链与专业端阻断集合')
-    const template = loadTemplate(key)
+    // 退场对白模板出厂盘已无 YAML：DAG 形状断言改按冻结夹具核验
+    const template = await easyFixtureTemplate(key)
     check(template.steps.every((s) => s.action !== 'tts') && template.steps.find((s) => s.key === 'captions')?.action === 'dialogue_subtitle', '对白 DAG 原声转写且不含 TTS')
     check(template.steps.find((s) => s.key === 'compose')?.gate?.mode === 'required' && template.steps.find((s) => s.key === 'frames')?.gate?.mode === 'required', '对白模板同时强制首帧与最终人工审阅')
     check(template.steps.every((s) => typeof getAction(s.action) === 'function'), '对白模板 action 均已注册')

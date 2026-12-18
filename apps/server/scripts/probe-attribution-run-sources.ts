@@ -17,6 +17,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { easyFixtureTemplate } from './probes/easy-fixture'
 import { isolatedEnv, makeChecker, quotedSource, REPO_ROOT, runSections, type Checker } from './probe-lib'
 
 const { cleanup } = isolatedEnv('attribution-run-sources', {
@@ -235,7 +236,6 @@ await runSections({
 
       // 轻松创作写侧（确认开工）已随批次②退场：按历史 easy run 形状直插夹具（不开放产品确认入口、不启动引擎），
       // 继续验证「已批准脚本归本 run 所有、台词/分镜与共享素材无归属」及按 runId 清理的破坏边界。
-      const { loadTemplate } = await import('../src/pipeline/loader')
       const { recipeSchema } = await import('../src/services/creation-chat/recipe')
       const { writeTextAsset } = await import('../src/services/storage')
       const [session] = await db
@@ -253,7 +253,8 @@ await runSections({
           updatedAt: now,
         })
         .returning()
-      const template = loadTemplate('easy-video')
+      // 模板形状来自退场冻结夹具：出厂盘已无该 YAML，历史 easy run 的快照与哈希口径不变
+      const template = await easyFixtureTemplate('easy-video')
       const sources = []
       for (const [i, content] of [plan.script, JSON.stringify(plan.lines), JSON.stringify(plan.shots)].entries()) {
         const asset = await writeTextAsset(pid, {

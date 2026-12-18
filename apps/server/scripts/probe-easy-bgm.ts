@@ -10,6 +10,7 @@
  */
 import { cpSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { easyFixtureTemplate } from './probes/easy-fixture'
 import { isolatedEnv, makeChecker, REPO_ROOT, runSections, type Checker } from './probe-lib'
 
 const { cleanup: envCleanup, tmp } = isolatedEnv('easy-bgm', { bridge: ['prompts'] })
@@ -125,10 +126,10 @@ async function main(): Promise<void> {
   const makeHistoricalEasyRun = async (mode: 'dynamic' | 'slideshow' = 'slideshow', planOver: Record<string, unknown> = {}, projectId?: number) => {
     const ready = await makeReadySession(mode, planOver, projectId)
     if (!ready.pf.ready || !ready.pf.execution) throw new Error('历史 easy run 夹具前置预检未通过：' + ready.pf.issues.map((i) => i.code).join(','))
-    const { loadTemplate } = await import('../src/pipeline/loader')
     const { recipeSchema } = await import('../src/services/creation-chat/recipe')
     const { writeTextAsset } = await import('../src/services/storage')
-    const template = loadTemplate('easy-video')
+    // 退场模板形状取自冻结快照夹具：出厂盘已无 easy-video.yaml，历史 run 快照与哈希口径逐字不变
+    const template = await easyFixtureTemplate('easy-video')
     const sources = []
     for (const [i, content] of [ready.plan.script, JSON.stringify(ready.plan.lines), JSON.stringify(ready.plan.shots)].entries()) {
       const asset = await writeTextAsset(ready.projectId, {

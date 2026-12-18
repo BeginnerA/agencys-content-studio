@@ -17,6 +17,7 @@
  * allowlist 之外的地址数恒为 0。
  * 退出码：0 = 全部断言通过；1 = 有失败。
  */
+import { easyFixtureTemplate } from './probes/easy-fixture'
 import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 
 const { cleanup } = isolatedEnv('llmtrunc', { bridge: ['templates', 'prompts'] })
@@ -81,7 +82,6 @@ async function main(): Promise<void> {
   const { projects, pipelineRuns, pipelineSteps, assets, apiConfigs, characters, genTasks } =
     await import('../src/db/schema')
   const { and, eq } = await import('drizzle-orm')
-  const { loadTemplate } = await import('../src/pipeline/loader')
   const { engine } = await import('../src/pipeline/engine')
   const { bootstrapActions } = await import('../src/bootstrap-actions')
   const { resolveLlmEndpoint, LLM_SAFE_MAX_TOKENS } = await import('../src/services/llm')
@@ -102,8 +102,11 @@ async function main(): Promise<void> {
   if (!projectRow) throw new Error('探针项目插入失败')
 
   /** 单步文本生成模板：默认正文无 schema（markdown），正是残片会被静默接受的那条通道。 */
-  const buildTemplate = (stepParams: Record<string, unknown>): { key: string; snapshot: string } => {
-    const template = structuredClone(loadTemplate('easy-video'))
+  const buildTemplate = async (
+    stepParams: Record<string, unknown>,
+  ): Promise<{ key: string; snapshot: string }> => {
+    // 以退场 easy 模板的冻结快照作结构底座（键/步骤随后整体覆盖，出厂盘已无该文件）
+    const template = structuredClone(await easyFixtureTemplate('easy-video'))
     template.key = `probe-trunc-${String(stepParams['output_format'] ?? 'markdown')}`
     template.inputs = []
     template.defaults = {
@@ -127,7 +130,7 @@ async function main(): Promise<void> {
   const runOne = async (
     stepParams: Record<string, unknown>,
   ): Promise<{ stepStatus: string | undefined; stepError: string; assetCount: number; runStatus: string | undefined }> => {
-    const { key, snapshot } = buildTemplate(stepParams)
+    const { key, snapshot } = await buildTemplate(stepParams)
     const run = (
       await db
         .insert(pipelineRuns)
@@ -261,8 +264,9 @@ async function main(): Promise<void> {
     }
 
     /** 两步模板：先产出条目清单，再按清单逐项生成（逐项路径每次调用只写一份产物，正是逐任务重跑那条通道）。 */
-    const snapshot = (() => {
-      const template = structuredClone(loadTemplate('easy-video'))
+    const snapshot = await (async () => {
+      // 结构底座同 buildTemplate：退场 easy 模板的冻结快照，键与步骤随后整体覆盖
+      const template = structuredClone(await easyFixtureTemplate('easy-video'))
       template.key = 'probe-trunc-batch'
       template.inputs = []
       template.defaults = { ...(template.defaults ?? {}), llm: { temperature: 0.2, max_tokens: LLM_SAFE_MAX_TOKENS } }

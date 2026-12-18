@@ -4,6 +4,7 @@
  * 静态 import 会把 src 拉到隔离之前加载。
  */
 import { type Checker } from '../../probe-lib'
+import { EASY_FIXTURE_KEYS, easyFixtureTemplate, type EasyFixtureKey } from '../easy-fixture'
 
 /** 3 镜 × 10 秒 = 30 秒（与此前同夹具，最小化漂移） */
 export function makePlan(mode: 'dynamic' | 'slideshow') {
@@ -133,6 +134,10 @@ export function makeCtx(checker: Checker, tmp: string) {
     const { recipeSchema } = await import('../../../src/services/creation-chat/recipe')
     const { loadTemplate } = await import('../../../src/pipeline/loader')
     const templateKey = opts.templateKey ?? 'easy-video'
+    // 退场批准模板出厂盘已无 YAML：历史落库口径的模板对象取自冻结夹具，未退场键仍走盘
+    const template = EASY_FIXTURE_KEYS.includes(templateKey as EasyFixtureKey)
+      ? await easyFixtureTemplate(templateKey as EasyFixtureKey)
+      : loadTemplate(templateKey)
     const s = (await db.select().from(creationSessions).where(eq(creationSessions.id, ready.sessionId)))[0]!
     const contents = [ready.plan.script, JSON.stringify(ready.plan.lines), JSON.stringify(ready.plan.shots)]
     const specs = [
@@ -153,7 +158,7 @@ export function makeCtx(checker: Checker, tmp: string) {
       ...ready.pf.execution,
       sessionId: ready.sessionId,
       sources,
-      templateHash: hashJson(loadTemplate(templateKey)),
+      templateHash: hashJson(template),
     })
     // 建 run 入口已拒绝对退场批准模板建行：按历史落库口径直插 pipeline_runs（chainKind='easy' 历史身份 + 冻结模板快照）
     const tRun = Date.now()
@@ -164,7 +169,7 @@ export function makeCtx(checker: Checker, tmp: string) {
         templateKey,
         chainKind: 'easy',
         status: 'queued',
-        templateSnapshot: JSON.stringify(loadTemplate(templateKey)),
+        templateSnapshot: JSON.stringify(template),
         input: JSON.stringify({
           script: [sources[0]!.id],
           lines: [sources[1]!.id],

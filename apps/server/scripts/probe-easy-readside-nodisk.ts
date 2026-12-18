@@ -6,13 +6,15 @@
  *     字幕读模型、返修能力与预览等读端点均正常返回，不因模板文件缺失而炸栈；
  *   - 对白最终审阅批准在模板文件缺席时仍按批准快照核验并推进到后续业务检查（成片缺失 409）；
  *   - 快照哈希与已批准方案不一致时仍被拒绝（闸未被拆除）；
- *   - 模板文件仍在磁盘且与快照一致时行为不变；磁盘被改写且哈希不一致时仍抛原业务错误；
+ *   - 夹具写回本探针隔离工作区磁盘且与快照一致时行为不变；隔离盘被改写且哈希不一致时仍抛原业务错误；
+ *   - 出厂盘（workspace/templates）已无退场三键的 YAML，读侧任何环节不得依赖其存在。
  *   - 磁盘模板损坏（非 ENOENT 读取/解析异常）不被吞掉，原样上抛。
  *
  * 退出码：0 = 全部断言通过；1 = 有 FAIL。
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { EASY_FIXTURE_TEXT, easyFixtureTemplate, stageEasyFixtures } from './probes/easy-fixture'
 import { isolatedEnv, makeChecker, REPO_ROOT, runSections } from './probe-lib'
 import type { CreationPlan } from '../src/services/creation-chat/contract'
 import type { Template } from '../src/pipeline/types'
@@ -302,13 +304,19 @@ async function main(): Promise<void> {
     })
 
   const run = async (): Promise<void> => {
-    const narrationTemplate = validateTemplateText(readFileSync(join(REAL_TEMPLATES, 'easy-video.yaml'), 'utf8'), 'easy-video')
-    const dialogueTemplate = validateTemplateText(readFileSync(join(REAL_TEMPLATES, 'easy-dialogue.yaml'), 'utf8'), 'easy-dialogue')
+    // 历史模板夹具取自退场冻结文本（与当年出厂 YAML 逐字一致），不再要求出厂盘仍留有该文件
+    const narrationTemplate = validateTemplateText(EASY_FIXTURE_TEXT['easy-video'], 'easy-video')
+    const dialogueTemplate = validateTemplateText(EASY_FIXTURE_TEXT['easy-dialogue'], 'easy-dialogue')
     check(narrationTemplate.ok && !!narrationTemplate.template, '历史旁白模板夹具校验通过并可取得模板对象')
     check(dialogueTemplate.ok && !!dialogueTemplate.template, '历史对白模板夹具校验通过并可取得模板对象')
     const narrationTpl = narrationTemplate.template!
     const dialogueTpl = dialogueTemplate.template!
     check(/^[0-9a-f]{64}$/.test(hashJson(narrationTpl)) && /^[0-9a-f]{64}$/.test(hashJson(dialogueTpl)), '两份历史模板摘要均为 64 位十六进制')
+
+    // 退场落地事实：出厂盘已删掉这三份 YAML，任何读侧环节都不得依赖它们仍在出厂目录里
+    for (const key of RETIRED_KEYS) {
+      check(!existsSync(join(REAL_TEMPLATES, `${key}.yaml`)) && !existsSync(join(REAL_TEMPLATES, `${key}.yml`)), `出厂盘已无退场模板文件：${key}`)
+    }
 
     const listedKeys = new Set(listTemplates().map((m) => m.key))
     for (const key of RETIRED_KEYS) {
@@ -361,9 +369,15 @@ async function main(): Promise<void> {
     check(tamperedError === '已批准模板版本发生变化，请重新规划', '快照篡改被原业务错误原文拒绝，模板闸未被拆除')
     check(engineStarts === 0 && engineApproves === 0, '快照篡改的批准拒绝未触达引擎')
 
-    for (const key of RETIRED_KEYS) copyFileSync(join(REAL_TEMPLATES, `${key}.yaml`), join(TMP_TEMPLATES, `${key}.yaml`))
+    // 「模板文件回到磁盘」阶段：把冻结夹具写进本探针隔离工作区（出厂盘已无这三份，退场语义由上方出厂断言钉死）
+    stageEasyFixtures(TMP_TEMPLATES)
     invalidateTemplate()
-    check(RETIRED_KEYS.every((key) => templateFileOf(key) !== null) && hashJson(loadTemplate('easy-video')) === hashJson(narrationTpl) && hashJson(loadTemplate('easy-dialogue')) === hashJson(dialogueTpl), '模板文件回到磁盘后加载结果与夹具快照同源同哈希')
+    check(
+      RETIRED_KEYS.every((key) => templateFileOf(key) !== null),
+      '夹具写回隔离工作区后退场三键按磁盘寻址全部可见（仅隔离目录，非出厂盘）',
+    )
+    check(hashJson(loadTemplate('easy-video')) === hashJson(await easyFixtureTemplate('easy-video')), '隔离盘旁白模板按键加载结果与冻结快照夹具同源同哈希')
+    check(hashJson(loadTemplate('easy-dialogue')) === hashJson(await easyFixtureTemplate('easy-dialogue')), '隔离盘对白模板按键加载结果与冻结快照夹具同源同哈希')
     const gateDiskSame = await approveGate(runDialogue.sessionId, 'probe-b3a-gate-disk-same')
     check(gateDiskSame.status === 409 && errorCode(gateDiskSame.body) === 'delivery_missing', '模板文件在磁盘且与快照一致时对白最终审阅批准行为不变（409 delivery_missing）')
     check(engineStarts === 0 && engineApproves === 0, '模板文件在场且一致的批准未触达引擎')
@@ -373,7 +387,7 @@ async function main(): Promise<void> {
     const driftedText = diskText.replace(/^name: .*$/m, 'name: 轻松创作 · 原生人物对白（磁盘已改）')
     writeFileSync(dialogueFile, driftedText)
     invalidateTemplate()
-    check(driftedText !== diskText && hashJson(loadTemplate('easy-dialogue')) !== hashJson(dialogueTpl), '磁盘模板改写后加载摘要与批准快照不一致')
+    check(driftedText !== diskText && hashJson(loadTemplate('easy-dialogue')) !== hashJson(await easyFixtureTemplate('easy-dialogue')), '隔离盘改写后按键加载摘要与冻结快照夹具不一致（磁盘改写确被读到）')
     const gateDiskDrift = await approveGate(runDialogue.sessionId, 'probe-b3a-gate-disk-drift')
     check(gateDiskDrift.status === 503 && errorCode(gateDiskDrift.body) === 'creation_failed', '磁盘模板仍可读且哈希不一致时最终审阅批准照旧被拒绝')
     const [dialogueRow] = await db.select().from(schema.pipelineRuns).where(eq(schema.pipelineRuns.id, runDialogue.runId)).limit(1)

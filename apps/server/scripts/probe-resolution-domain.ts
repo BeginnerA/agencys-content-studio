@@ -178,8 +178,6 @@ async function sectionConsumption(): Promise<void> {
   // 登记表形态与线上字面量形态必须是同一档的双射：归一不该换档，换档必须被看见
   const { mapResolution } = shell
   const pairs: Array<[string, string, readonly string[]]> = [
-    ['minimax_video', 'MiniMax-H3', ['768p', '2k']],
-    ['minimax_video', 'MiniMax-H3-Max', ['480p', '768p']],
     ['volcengine_video', 'doubao-seedance-2-0', ['480p', '720p']],
     ['aliyun_bailian_video', 'wan3.0-video', ['480p', '720p', '1080p']],
   ]
@@ -218,7 +216,7 @@ async function sectionPrefill(): Promise<void> {
       name: 'probe-resolution-domain',
       genre: 'drama_short',
       brief: null,
-      templateKey: 'easy-video',
+      templateKey: 'mengbao-episode',
       status: 'active',
       settings: '{}',
       tags: '[]',
@@ -247,22 +245,23 @@ async function sectionPrefill(): Promise<void> {
   }
 
   await seedVideo('volcengine_video', 'doubao-seedance-2-0')
-  const volc = (await resolveRunPrefill(pid, 'easy-video')).overrides.video
+  // 预填的档位候选只由「模板是否含视频步骤」与后端实例背书决定，样本取在册短剧模板（genre 与本项目一致）
+  const volc = (await resolveRunPrefill(pid, 'mengbao-episode')).overrides.video
   check(volc?.consumption === 'tier' && JSON.stringify(volc?.selectableResolutions) === JSON.stringify(['480p', '720p']), `火山候选 = 背书档位（实得 ${volc?.selectableResolutions.join('|') ?? 'null'}）`)
   check(volc?.defaultResolution === '720p', `火山推荐默认落在候选内（实得 ${JSON.stringify(volc?.defaultResolution)}）`)
 
   await seedVideo('minimax_video', 'MiniMax-H3')
-  const mm = (await resolveRunPrefill(pid, 'easy-video')).overrides.video
+  const mm = (await resolveRunPrefill(pid, 'mengbao-episode')).overrides.video
   check(JSON.stringify(mm?.selectableResolutions) === JSON.stringify(['768p', '2k']), `背书档位与旧输入白名单无交集时如实给出该家档位，不再回落成一套选不到的假档（实得 ${mm?.selectableResolutions.join('|') ?? 'null'}）`)
   check(mm?.defaultResolution === '768p', `minimax 默认档由值域真源给出（实得 ${JSON.stringify(mm?.defaultResolution)}）`)
 
   await seedVideo('localai_video', 'probe-local')
-  const la = (await resolveRunPrefill(pid, 'easy-video')).overrides.video
+  const la = (await resolveRunPrefill(pid, 'mengbao-episode')).overrides.video
   check(la?.consumption === 'wh' && (la?.selectableResolutions.length ?? -1) === 0 && la?.defaultResolution === null, `像素端点不给档位候选（consumption=${la?.consumption}，候选 ${la?.selectableResolutions.length ?? 'null'} 项）`)
   check(!!la && !('resolutions' in la), '预填只给一份档位候选，不再并存「展示档位」与「可选档位」两套口径')
 
   await seedVideo('mystery_video', 'probe-x')
-  check((await resolveRunPrefill(pid, 'easy-video')).overrides.video === null, '未登记模型仍不背书（fail-closed 不变）')
+  check((await resolveRunPrefill(pid, 'mengbao-episode')).overrides.video === null, '未登记模型仍不背书（fail-closed 不变）')
   await db.delete(apiConfigs).where(eq(apiConfigs.serviceType, 'video'))
   await db.delete(projects).where(eq(projects.id, pid))
 }

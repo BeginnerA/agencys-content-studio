@@ -170,8 +170,8 @@ export const HELP_GROUPS: HelpGroup[] = [
       },
       {
         name: 'review_variant',
-        desc: '轻松创作时勾「审阅闸」就切到这个同构带闸模板执行；没声明的模板勾选无效（不靠 -review 后缀猜）',
-        example: 'easy-video-review',
+        desc: '历史兼容字段：曾用于轻松创作批准链，指向一个「同结构但带审阅闸门」的变体模板；批准链已下线，出厂模板都不再使用此字段，新建模板一般不用写',
+        example: 'quick-video',
       },
     ],
   },

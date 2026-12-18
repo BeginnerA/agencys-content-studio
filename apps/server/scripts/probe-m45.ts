@@ -3,7 +3,7 @@
  *   cd apps/server && npx tsx scripts/probe-m45.ts [--section=gate|preflight|confirm]
  *
  * 隔离策略：isolatedEnv('m45') 一次性临时目录（独立 studio.db + workspace），必须在任何 src import 前调用。
- * 模板目录只读拷贝进隔离区（preflight 的 templateHash 需要 easy-video），prompts 走 junction 桥接。
+ * 模板目录只读拷贝进隔离区（批准链退场后出厂盘已无 easy-*，本探针的模板判定全部走内存真源，不依赖 easy 文件落盘），prompts 走 junction 桥接。
  * 零网络、零付费：fetch 全阻断，只放行 seedEndpoints 的假 LLM 端点（/chat/completions）；
  * 媒体调用计数断言 =0（品牌叠加是合成期 ffmpeg 处理，开关任何取值都不得起生成）。engine.startRun / isRunning 全程 stub。
  *
@@ -203,6 +203,17 @@ async function main(): Promise<void> {
       const httpConfirm = await app.request(`/api/v1/creation-sessions/${d.sessionId}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planRevision: s.planRevision, planHash: s.planHash, idempotencyKey: 'm45-http', acceptUnpriced: false, brandApply: false }) })
       const httpConfirmBody = (await httpConfirm.json()) as { error?: { code?: string; message?: string } }
       check(httpConfirm.status === 410 && httpConfirmBody.error?.code === 'easy_retired' && (httpConfirmBody.error?.message ?? '').includes('轻松创作批准链已下线'), '确认路由透出 410 easy_retired（不落 503/500）')
+
+      // 历史 easy run 断点续跑：专业端路由按链标记委派会话 retryCreation，批准链退场后应统一 410，既不落 409 核验引导也不真续引擎
+      const resumeProject = await mkProject(`m45-resume-${Date.now()}`)
+      const { db } = await import('../src/db')
+      const { pipelineRuns, creationSessions } = await import('../src/db/schema')
+      const resumeNow = Date.now()
+      const [histRun] = await db.insert(pipelineRuns).values({ projectId: resumeProject, templateKey: 'easy-video', chainKind: 'easy', status: 'failed', input: '{}', startedAt: resumeNow, createdAt: resumeNow, updatedAt: resumeNow }).returning()
+      await db.insert(creationSessions).values({ projectId: resumeProject, requestKey: `m45-resume-${resumeNow}`, status: 'started', runId: histRun!.id, createdAt: resumeNow, updatedAt: resumeNow }).returning()
+      const httpResume = await app.request(`/api/v1/runs/${histRun!.id}/resume`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      const httpResumeBody = (await httpResume.json()) as { error?: { code?: string; message?: string } }
+      check(httpResume.status === 410 && httpResumeBody.error?.code === 'easy_retired' && (httpResumeBody.error?.message ?? '').includes('仅可查看历史产物'), '历史 easy run 续跑路由统一退场：410 easy_retired（不落 409 核验引导、不触发任何续跑生成）')
 
       // 契约：确认与重合成 schema 保留（历史读侧契约兼容），默认值与 strict 语义不变
       check(recomposeSchema.parse({ idempotencyKey: 'm45-rec-absent' }).subtitleBurn === undefined, 'recomposeSchema 不传 subtitleBurn → undefined（不传=不改，沿用 run 既有值）')

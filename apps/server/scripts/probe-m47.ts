@@ -21,6 +21,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { easyFixtureTemplate } from './probes/easy-fixture'
 import { isolatedEnv, makeChecker, runSections } from './probe-lib'
 import type { Asset } from '../src/db/schema'
 
@@ -105,13 +106,12 @@ async function buildEstimatedHarness(name: string, opts: { audioSource?: string;
   const { compileDialogueShot } = await import('../src/services/creation-chat/dialogue')
   const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
   const { hashJson } = await import('../src/hash')
-  const { loadTemplate } = await import('../src/pipeline/loader')
   const now = Date.now()
   const plan = creationPlanSchema.parse(dialogueFixture())
   const [project] = await db.insert(projects).values({ name, createdAt: now, updatedAt: now }).returning()
   const recipe = recipeSchema.parse({ sessionId: 1, plan, endpoints: { video: pin(1, 'volcengine_video', 'doubao-seedance-2-0-260128') },
     videoMode: 't2v', requestDurations: reqDurations(plan), imageSize: '1024x1024', resolution: '720p',
-    templateHash: hashJson(loadTemplate('easy-dialogue')), sources: [1, 2, 3].map((id) => ({ id, hash: 'c'.repeat(64) })), refs: [], estimatedDialogue: true })
+    templateHash: hashJson(await easyFixtureTemplate('easy-dialogue')), sources: [1, 2, 3].map((id) => ({ id, hash: 'c'.repeat(64) })), refs: [], estimatedDialogue: true })
   const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'easy-dialogue', chainKind: 'easy',
     input: JSON.stringify({ recipe: JSON.stringify(recipe), motion: true, i2v: false }), createdAt: now, updatedAt: now }).returning()
   const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'captions', actionKey: 'dialogue_subtitle', createdAt: now, updatedAt: now }).returning()
@@ -159,13 +159,12 @@ async function buildMotionHarness(name: string, opts: { stripAudio?: boolean; st
   const { compileDialogueShot } = await import('../src/services/creation-chat/dialogue')
   const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
   const { hashJson } = await import('../src/hash')
-  const { loadTemplate } = await import('../src/pipeline/loader')
   const now = Date.now()
   const plan = creationPlanSchema.parse(dialogueFixture())
   const [project] = await db.insert(projects).values({ name, createdAt: now, updatedAt: now }).returning()
   const recipe = recipeSchema.parse({ sessionId: 1, plan, endpoints: { video: pin(1, 'volcengine_video', 'doubao-seedance-2-0-260128') },
     videoMode: 't2v', requestDurations: reqDurations(plan), imageSize: '1024x1024', resolution: '720p',
-    templateHash: hashJson(loadTemplate('easy-dialogue')), sources: [1, 2, 3].map((id) => ({ id, hash: 'c'.repeat(64) })), refs: [],
+    templateHash: hashJson(await easyFixtureTemplate('easy-dialogue')), sources: [1, 2, 3].map((id) => ({ id, hash: 'c'.repeat(64) })), refs: [],
     ...(opts.strict ? { asr: asrPin } : { estimatedDialogue: true }) })
   const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'easy-dialogue', chainKind: 'easy',
     input: JSON.stringify({ recipe: JSON.stringify(recipe), motion: true, i2v: false }), createdAt: now, updatedAt: now }).returning()
@@ -211,7 +210,6 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
     const { hashJson } = await import('../src/hash')
     const { recipeSchema, frozenSettings } = await import('../src/services/creation-chat/recipe')
-    const { loadTemplate } = await import('../src/pipeline/loader')
     const { db, initDb } = await import('../src/db')
     const { projects, pipelineRuns, pipelineSteps, creationSessions } = await import('../src/db/schema')
     const { eq } = await import('drizzle-orm')
@@ -220,10 +218,12 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     await noNetwork(async () => {
       const dialoguePlan = creationPlanSchema.parse(dialogueFixture())
       const narrationPlan = creationPlanSchema.parse(narrationFixture())
+      // 退场模板哈希/快照一律取自冻结夹具（出厂盘已无该 YAML，历史落库口径逐字复现）
+      const dlgTpl = await easyFixtureTemplate('easy-dialogue')
       const mk = (over: Record<string, unknown> = {}) => recipeSchema.parse({ sessionId: 1, plan: dialoguePlan,
         endpoints: { video: pin(1, 'volcengine_video', 'doubao-seedance-2-0-260128') }, videoMode: 't2v',
         requestDurations: reqDurations(dialoguePlan), imageSize: '1024x1024', resolution: '720p',
-        templateHash: hashJson(loadTemplate('easy-dialogue')), sources: [1, 2, 3].map((id) => ({ id, hash: 'c'.repeat(64) })), refs: [], ...over })
+        templateHash: hashJson(dlgTpl), sources: [1, 2, 3].map((id) => ({ id, hash: 'c'.repeat(64) })), refs: [], ...over })
       const estimated = mk({ estimatedDialogue: true })
       check(estimated.estimatedDialogue === true && estimated.asr === undefined, 'estimated 对白 recipe：免核验标记合法且无 ASR 快照')
       const strict = mk({ asr: asrPin })
@@ -234,7 +234,7 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
       check(String(await errOf(() => mk({ asr: asrPin, estimatedDialogue: true }))).includes('互斥'), 'ASR 快照与免核验标记互斥')
       const narration = recipeSchema.parse({ sessionId: 1, plan: narrationPlan,
         endpoints: { audio: pin(2, 'openai_audio', 'tts-1') }, videoMode: 'none', requestDurations: {}, voice: '亲和女声',
-        imageSize: '1024x1024', resolution: '720p', templateHash: hashJson(loadTemplate('easy-video')),
+        imageSize: '1024x1024', resolution: '720p', templateHash: hashJson(await easyFixtureTemplate('easy-video')),
         sources: [1, 2, 3].map((id) => ({ id, hash: 'c'.repeat(64) })), refs: [] })
       check(!JSON.stringify(narration).includes('estimatedDialogue'), '存量 narration recipe 零新增键（planHash 基线不动）')
       check(String(await errOf(() => recipeSchema.parse({ ...narration, estimatedDialogue: true }))).includes('旁白不得携带'), '旁白携带免核验标记 → 拒绝')
@@ -254,7 +254,7 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
       const frozen = recipeSchema.parse({ ...estimated, sessionId: 1, sources })
       const [row] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'easy-dialogue', chainKind: 'easy',
         input: JSON.stringify({ recipe: JSON.stringify(frozen), motion: true, i2v: false, script: [sources[0]!.id], lines: [sources[1]!.id], shots: [sources[2]!.id] }),
-        templateSnapshot: JSON.stringify(loadTemplate('easy-dialogue')), createdAt: now, updatedAt: now }).returning()
+        templateSnapshot: JSON.stringify(dlgTpl), createdAt: now, updatedAt: now }).returning()
       await db.insert(pipelineSteps).values({ runId: row!.id, seq: 1, stepKey: 'captions', actionKey: 'dialogue_subtitle', createdAt: now, updatedAt: now })
       // assertRecipeSources 要求 run 关联已批准会话（approvedPlan 哈希 ≡ hashJson(recipe)）
       await db.insert(creationSessions).values({ projectId: project!.id, requestKey: `m47-recipe-${now}`, status: 'started',
@@ -338,7 +338,6 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     const { preflightPlan } = await import('../src/services/creation-chat/preflight')
     const { confirmCreation } = await import('../src/services/creation-chat/execution')
     const { snapshotStrictAsr } = await import('../src/services/strict-asr')
-    const { loadTemplate } = await import('../src/pipeline/loader')
     const engine = await import('../src/pipeline/engine')
     await initDb()
     await db.delete(apiConfigs)
@@ -355,7 +354,7 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     await insertCfg({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'tts-1', pricing: { char: 0.01 } })
     await insertCfg({ name: 'asr', providerKey: 'openai_audio', serviceType: 'audio', model: 'tts-1', extra: { asr_model: 'whisper-1', asr_protocol: 'openai_verbose_json' }, pricing: { asr: { model: 'whisper-1', second: 0.02 } } })
     const plan = creationPlanSchema.parse(dialogueFixture())
-    const templateHash = hashJson(loadTemplate('easy-dialogue'))
+    const templateHash = hashJson(await easyFixtureTemplate('easy-dialogue'))
     const origStart = engine.engine.startRun.bind(engine.engine)
     const started: number[] = []
     engine.engine.startRun = ((runId: number): 'started' => { started.push(runId); return 'started' }) as typeof engine.engine.startRun

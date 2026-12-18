@@ -17,6 +17,7 @@ import { existsSync, readdirSync, readFileSync, cpSync, mkdirSync, rmSync } from
 import { spawnSync } from 'node:child_process'
 import { basename, join } from 'node:path'
 import { REPO_ROOT, formatSummary, isolatedEnv, makeChecker, parseProbeOutput, runSections, type Checker, type ProbeResult } from './probe-lib'
+import { stageEasyFixtures } from './probes/easy-fixture'
 import { percentile, seedDataset } from './bench-stress'
 import type { Logger } from '../src/logger'
 
@@ -191,8 +192,10 @@ async function main(): Promise<void> {
           `引用闭包闸把被代码引用的模板逐一点名缺失（悬空 ${m?.[2] ?? '?'}/${m?.[1] ?? '?'}）`,
         )
 
-        // 审阅变体目标：代码从不直接命名它，只有模板间的 review_variant 指针看得见
-        fill(factoryYamls.filter((f) => f !== 'easy-video-review.yaml'))
+        // 审阅变体目标：代码从不直接命名它，只有模板间的 review_variant 指针看得见。
+        // easy 三份已退场出厂盘：场景改把带指针的退场基模板从冻结夹具铺进隔离工作区、不铺变体，指针同样悬空
+        fill()
+        stageEasyFixtures(tplDir, ['easy-video'])
         const noVariant = runValidator()
         check(noVariant.code !== 0 && /review_variant/.test(noVariant.out), 'review_variant 指向缺失模板被判红')
 

@@ -1,11 +1,11 @@
 import { and, eq } from 'drizzle-orm'
 import type { Checker } from '../../probe-lib'
+import { easyFixtureTemplate } from '../easy-fixture'
 
 /** 使用真实对白 DAG 和闸门，仅把媒体动作替换成离线 literal；不作为音画质量验收。 */
 export async function probeDialogueEngine({ check }: Checker): Promise<void> {
   const { db, initDb } = await import('../../../src/db')
   const { projects, pipelineRuns, pipelineSteps } = await import('../../../src/db/schema')
-  const { loadTemplate } = await import('../../../src/pipeline/loader')
   const { engine } = await import('../../../src/pipeline/engine')
   const { ensureProjectDirs } = await import('../../../src/services/storage')
   await initDb()
@@ -24,9 +24,10 @@ export async function probeDialogueEngine({ check }: Checker): Promise<void> {
   const fetch = globalThis.fetch
   globalThis.fetch = async () => { throw new Error('引擎探针禁止联网') }
   try {
-    for (const key of ['easy-dialogue']) {
+    for (const key of ['easy-dialogue'] as const) {
       for (const i2v of [false, true]) {
-        const template = structuredClone(loadTemplate(key))
+        // 对白模板出厂盘已下架：DAG 形状取自退场冻结夹具，仅换键名与动作后离线跑引擎
+        const template = structuredClone(await easyFixtureTemplate(key))
         template.key = 'm44-offline-engine'
         template.steps = template.steps.map((s) => ({ ...s, action: 'literal', batch: undefined, inputs: {}, params: { payload: s.key } }))
         const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: template.key, chainKind: 'route',

@@ -17,7 +17,7 @@ const props = defineProps<{
   plan: CreationPlan | null
 }>()
 
-// 中途审阅：勾选即本次用带闸门的同构变体模板（仅旁白 easy-video → easy-video-review）；对白 easy-dialogue 已内置首帧审阅闸（恒走带闸模板，不展示本勾选）
+// 批准链已下线：此勾选曾把旁白方案切到带闸门的同构变体模板（仅旁白生效），变体模板已删除、历史会话确认统一拒绝；保留勾选只为历史方案卡片原样渲染
 const reviewGate = ref(false)
 // 画质档位：'' = 模型默认（confirm 不传键）。预检重建后所选档不在新 choices 内 → 清空，不拿旧档撞 422
 const resolution = ref('')
@@ -35,7 +35,7 @@ watch(
 )
 
 const dynamic = computed(() => props.plan?.mode === 'dynamic')
-// 对白模板已内置首帧审阅闸（原 easy-dialogue-review 已合并入 easy-dialogue）→ 无“免审/审阅”可选项，隐藏审阅勾选
+// 历史对白方案卡片：对白模板当年已内置首帧审阅闸（其审阅变体早已合并回主模板）→ 沿用旧规则隐藏审阅勾选，保证历史行渲染与当年一致
 const dialogue = computed(() => props.plan?.performance === 'dialogue')
 const bgmCount = computed(
   () => props.plan?.refs.filter((r) => r.role === 'bgm').length ?? 0,

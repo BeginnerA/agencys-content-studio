@@ -3,7 +3,7 @@ import Icon from '../../components/common/Icon.vue'
 
 /**
  * 确认卡「首帧后暂停审阅」勾选（独立轻组件：确认卡本体已近红线长度）。
- * 勾选 = 本次改用带闸门的同构变体模板（easy-video-review）；不勾选即免审（不声明 skip_label，行为与旧版逐字一致）。
+ * 轻松创作批准链已下线：此勾选当年把本次切到带闸门的同构变体模板，该变体已随模板删除，历史会话点确认统一返回业务错误，本组件只为历史方案卡片保留渲染。
  * 费用语义如实说明：闸门只推迟高费用生成，不减少任何计费。
  */
 const props = defineProps<{ modelValue: boolean; dynamic: boolean }>()

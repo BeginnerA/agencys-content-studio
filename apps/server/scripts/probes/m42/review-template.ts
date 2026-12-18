@@ -1,12 +1,13 @@
 /** review-template 分册：变体模板同构 / 确认选键 / 哈希收口 / 恢复路径零破坏 */
 import { type M42Ctx } from './lib'
+import { easyFixtureTemplate } from '../easy-fixture'
 
 export async function runReviewTemplate(ctx: M42Ctx): Promise<void> {
   const { check, errOf, codeOf, makeReadySession, makeEasyRun, seedEndpoints } = ctx
       const { db } = await import('../../../src/db')
       const { apiConfigs, creationSessions, pipelineRuns, pipelineSteps, genTasks, projects } = await import('../../../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { loadTemplate, listTemplates } = await import('../../../src/pipeline/loader')
+      const { listTemplates } = await import('../../../src/pipeline/loader')
       const { hashJson } = await import('../../../src/hash')
       const { isCreationTemplate, recipeOf, assertRecipeSources } = await import('../../../src/services/creation-chat/recipe')
       const { isEasyChainRun } = await import('../../../src/pipeline/chain')
@@ -17,11 +18,12 @@ export async function runReviewTemplate(ctx: M42Ctx): Promise<void> {
       engine.engine.startRun = ((runId: number) => { void runId; started += 1; return 'started' }) as typeof engine.engine.startRun
 
       try {
-        check(isCreationTemplate('easy-video') && isCreationTemplate('easy-video-review') && isCreationTemplate('easy-dialogue') && !isCreationTemplate('easy-dialogue-review') && listTemplates().filter((t) => isCreationTemplate(t.key)).length === 3 && !isCreationTemplate('quick-video') && !isCreationTemplate('talking-clip'), '创作内部模板判定由 visibility 元数据派生（单一真源）：含旁白原模板+审阅变体+对白单模板恰 3 份（-review 已合并），且不误伤其它模板')
-        const dlg = loadTemplate('easy-dialogue')
+        // 三退场键的模板对象已改由冻结夹具供给：盘上不再出厂，判定口径改走退场名单
+        check(isCreationTemplate('easy-video') && isCreationTemplate('easy-video-review') && isCreationTemplate('easy-dialogue') && !isCreationTemplate('easy-dialogue-review') && listTemplates().filter((t) => isCreationTemplate(t.key)).length === 0 && !isCreationTemplate('quick-video') && !isCreationTemplate('talking-clip'), '创作内部模板判定由退场名单短路（单一真源）：三份退场模板离盘后盘上恰 0 份、按键仍判内部（-review 已合并），且不误伤其它模板')
+        const dlg = await easyFixtureTemplate('easy-dialogue')
         check(!!dlg.steps.find((s) => s.key === 'frames')?.gate && dlg.version === 2, '对白单模板已内置首帧审阅闸（version 2）')
-        const base = loadTemplate('easy-video')
-        const variant = loadTemplate('easy-video-review')
+        const base = await easyFixtureTemplate('easy-video')
+        const variant = await easyFixtureTemplate('easy-video-review')
         check(JSON.stringify(variant.steps.map((s) => ({ ...s, gate: undefined }))) === JSON.stringify(base.steps), '变体除 gate 外步骤定义逐字同构（inputs/params/batch/when/after 零漂移）')
         check(base.steps.every((s) => !s.gate), '原 easy-video 模板不含任何 gate（现存会话恢复路径零破坏）')
         check(variant.steps.filter((s) => s.gate).map((s) => s.key).join() === 'images,frames', '审阅闸只挂图文画面与动态首帧两步')
@@ -54,7 +56,7 @@ export async function runReviewTemplate(ctx: M42Ctx): Promise<void> {
         const fxA = await makeEasyRun(a, { templateKey: 'easy-video-review' })
         const runA = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, fxA.runId)))[0]!
         const recipeA = recipeOf(runA)!
-        check(runA.templateKey === 'easy-video-review' && recipeA.templateHash === hashJson(loadTemplate('easy-video-review')), '历史审阅变体 run：recipe 模板哈希与所选变体键一致')
+        check(runA.templateKey === 'easy-video-review' && recipeA.templateHash === hashJson(await easyFixtureTemplate('easy-video-review')), '历史审阅变体 run：recipe 模板哈希与冻结夹具的变体一致')
         check(JSON.parse(String(runA.templateSnapshot)).steps.some((s: { key: string; gate?: unknown }) => s.key === 'images' && !!s.gate), 'run 模板快照固化 gate（执行期不读在线模板）')
         check((await errOf(() => assertRecipeSources(runA, recipeA))) === null, '审阅变体 run 的执行期自校验通过（recipe/快照/源资产三重一致）')
         const [projA] = await db.select().from(projects).where(eq(projects.id, a.projectId))
@@ -65,7 +67,7 @@ export async function runReviewTemplate(ctx: M42Ctx): Promise<void> {
         const b = await makeReadySession('dynamic')
         const fxB = await makeEasyRun(b, { templateKey: 'easy-video' })
         const runB = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, fxB.runId)))[0]!
-        check(runB.templateKey === 'easy-video' && recipeOf(runB)!.templateHash === hashJson(loadTemplate('easy-video')), '非审阅模板 run 仍用原模板与原哈希')
+        check(runB.templateKey === 'easy-video' && recipeOf(runB)!.templateHash === hashJson(await easyFixtureTemplate('easy-video')), '非审阅模板 run 仍用原模板形状与原哈希（冻结夹具口径）')
         check(isEasyChainRun({ templateKey: 'easy-video', chainKind: 'easy' }) === true, 'chainKind=easy → 判为批准链（标记优先）')
         check(isEasyChainRun({ templateKey: 'easy-video', chainKind: 'route' }) === false, 'chainKind=route → 即使模板名是 easy-* 也判为非批准链（标记压过模板名）')
         let nullEasy = false
@@ -87,7 +89,7 @@ export async function runReviewTemplate(ctx: M42Ctx): Promise<void> {
         check(retryRunAE?.code === 'easy_retired' && retryRunAE?.status === 410, '历史失败审阅 run 调会话恢复入口 → 410 easy_retired')
         check((await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runA.id)))[0]!.status === 'failed', '退场恢复拒绝不改写 run 状态（不重排队、不起引擎）')
         const rowA = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runA.id)))[0]!
-        const wrongHash = JSON.stringify({ ...recipeA, templateHash: hashJson(loadTemplate('easy-video')) })
+        const wrongHash = JSON.stringify({ ...recipeA, templateHash: hashJson(await easyFixtureTemplate('easy-video')) })
         await db.update(pipelineRuns).set({ input: JSON.stringify({ ...JSON.parse(rowA.input), recipe: wrongHash }) }).where(eq(pipelineRuns.id, runA.id))
         const orphanErr = await errOf(async () => {
           const r = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runA.id)))[0]!
