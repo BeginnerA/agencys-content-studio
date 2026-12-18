@@ -8,7 +8,7 @@ import { BudgetBlockedError } from '../budget'
 import type { StepContext } from '../../pipeline/context'
 import type { StepResult } from '../../pipeline/types'
 import type { ChatMessage } from '../llm'
-import { validateTextOutput } from '../../pipeline/actions/text-output'
+import { normalizeSubtitleOutput, srtName, validateTextOutput } from '../../pipeline/actions/text-output'
 import { isJsonTextFormat, writeTextAsset, absPathOf } from '../storage'
 import { recordAssetTextVersion, safeRecordExecSnapshot } from '../provenance'
 import { resolveUnitPrice } from '../usage'
@@ -234,7 +234,8 @@ export async function executeContinuityText(ctx: StepContext, messages: ChatMess
       usageRecorded = true
     } catch { /* 用量旁路失败 → billing=unknown，绝不宣称已结算。 */ }
 
-    validateTextOutput(result.content, output.format)
+    const outputNorm = normalizeSubtitleOutput(result.content, output.format, output.purpose)
+    validateTextOutput(outputNorm.content, outputNorm.format)
 
     // 发布：输出资产 + 版本 + completed UseDoc + completed 指针同一 documentTransaction。
     const journal = new Set<string>()
@@ -266,9 +267,9 @@ export async function executeContinuityText(ctx: StepContext, messages: ChatMess
           } })
         }) as typeof ex.insert
         const select = ((...args: Parameters<typeof ex.select>) => ex.select(...args)) as typeof ex.select
-        const asset = await writeTextAsset(projectId, { name: output.name, content: result!.content, purpose: output.purpose,
-          format: isJsonTextFormat(output.format) ? output.format : undefined, runId, stepId }, { insert })
-        const version = await recordAssetTextVersion({ asset, content: result!.content, source: 'generate',
+        const asset = await writeTextAsset(projectId, { name: outputNorm.subtitle ? srtName(output.name) : output.name, content: outputNorm.content, purpose: outputNorm.purpose,
+          format: outputNorm.subtitle ? 'srt' : isJsonTextFormat(outputNorm.format) ? outputNorm.format : undefined, runId, stepId }, { insert })
+        const version = await recordAssetTextVersion({ asset, content: outputNorm.content, source: 'generate',
           executor: { select, insert } })
         const outputRef: DocRef = { assetId: asset.id, versionId: version.id, hash: version.sha256! }
         const completed: UseDoc = { ...preparedDoc, state: 'completed', submitted: true,

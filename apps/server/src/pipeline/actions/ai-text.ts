@@ -22,8 +22,9 @@ import type { StepContext } from '../context'
 import { interpolate } from '../refs'
 import { runCancelled } from '../cancel'
 import type { StepResult } from '../types'
-import { validateTextOutput } from './text-output'
+import { normalizeSubtitleOutput, srtName, validateTextOutput } from './text-output'
 import { RunCancelledError } from '../types'
+import { isRetryableProviderError } from '../../services/provider-error'
 
 /** 分镜 JSON 的长输出档：20 镜分镜实测 reasoning 18-19K + 正文 5-6K，兜底档会在 JSON 中途截断 */
 const STORYBOARD_MAX_TOKENS = 64_000
@@ -142,11 +143,13 @@ export async function aiText(ctx: StepContext): Promise<StepResult> {
     provider: res.provider, model: res.model, usage: res.usage })
   // 费用先留痕再判截断：这一步的钱已经花掉了，失败也要留下用量记录
   assertNotTruncated(res, maxTokens, ctx.step.title ?? ctx.step.stepKey)
-  const content = res.content
+  const norm = normalizeSubtitleOutput(res.content, outputFormat, outputPurpose)
+  const content = norm.content
   ctx.log(`LLM 返回 ${content.length} 字符`)
 
   // 输出契约校验（storyboard-json / lines-json / characters-json；返回条目数供日志）
-  const items = validateTextOutput(content, outputFormat)
+  const items = validateTextOutput(content, norm.format)
+  if (norm.format === 'srt') ctx.log(`字幕解析通过：${items} 条 cue`)
   if (outputFormat === 'storyboard-json') ctx.log(`分镜解析通过：${items} 个镜头`)
   if (outputFormat === 'lines-json') {
     ctx.log(`台词解析通过：${items} 句`)
@@ -156,17 +159,18 @@ export async function aiText(ctx: StepContext): Promise<StepResult> {
   if (outputFormat === 'set-json') ctx.log(`场景道具档案解析通过：${items} 项`)
 
   const nameTpl = typeof params['name_tpl'] === 'string' ? params['name_tpl'] : undefined
-  const name = nameTpl ? interpolate(nameTpl, runInput) : defaultName(outputFormat, outputPurpose)
-  const tag = tagOfFormat(outputFormat)
+  const rawName = nameTpl ? interpolate(nameTpl, runInput) : defaultName(outputFormat, outputPurpose)
+  const name = norm.subtitle ? srtName(rawName) : rawName
+  const tag = tagOfFormat(outputFormat, outputPurpose)
   const asset = await writeTextAsset(ctx.run.projectId, {
     name,
     content,
-    purpose: outputPurpose,
-    format: isJsonTextFormat(outputFormat) ? outputFormat : undefined,
+    purpose: norm.purpose,
+    format: norm.subtitle ? 'srt' : isJsonTextFormat(outputFormat) ? outputFormat : undefined,
     stepId: ctx.step.id,
     runId: ctx.run.id,
     prompt: userPrompt.slice(0, 4000),
-    params: { model: ep.model, output_format: outputFormat, chars: content.length },
+    params: { model: ep.model, output_format: norm.format, chars: content.length },
     tags: [tag],
   })
   ctx.log(`已写资产 asset#${asset.id} → ${asset.relPath}`)
@@ -262,11 +266,13 @@ function defaultName(format: string, purpose: string): string {
   if (format === 'graph-json') return 'event-graph.json'
   if (format === 'plan-json') return 'plan.json'
   if (format === 'monetization-json') return 'monetization.json'
+  if (format === 'subtitle-json' || format === 'srt' || purpose === 'subtitle') return 'subtitle.srt'
   return `${purpose}.md`
 }
 
 /** 输出格式 → 资产 tag（单调用与 batch 共用口径） */
-function tagOfFormat(format: string): string {
+function tagOfFormat(format: string, purpose = ''): string {
+  if (format === 'subtitle-json' || format === 'srt' || purpose === 'subtitle') return 'subtitle'
   if (format === 'storyboard-json') return 'storyboard'
   if (format === 'lines-json') return 'lines'
   if (format === 'characters-json') return 'characters'
@@ -517,19 +523,21 @@ async function runOneTextTask(
         usage: res.usage,
       })
       assertNotTruncated(res, maxTokens, ctx.step.title ?? ctx.step.stepKey)
-      validateTextOutput(res.content, outputFormat)
-      logScriptSpec(ctx, res.content, p, outputFormat)
+      const norm = normalizeSubtitleOutput(res.content, outputFormat, outputPurpose)
+      validateTextOutput(norm.content, norm.format)
+      logScriptSpec(ctx, norm.content, p, norm.format)
+      const rawName = parsed.name ?? defaultName(outputFormat, outputPurpose)
       const asset = await writeTextAsset(ctx.run.projectId, {
-        name: parsed.name ?? defaultName(outputFormat, outputPurpose),
-        content: res.content,
-        purpose: outputPurpose,
-        format: isJsonTextFormat(outputFormat) ? outputFormat : undefined,
+        name: norm.subtitle ? srtName(rawName) : rawName,
+        content: norm.content,
+        purpose: norm.purpose,
+        format: norm.subtitle ? 'srt' : isJsonTextFormat(outputFormat) ? outputFormat : undefined,
         stepId: ctx.step.id,
         taskId: task.id,
         runId: ctx.run.id,
         prompt: (task.prompt ?? '').slice(0, 4000),
-        params: { model: res.model, output_format: outputFormat, itemId, chars: res.content.length },
-        tags: [tagOfFormat(outputFormat)],
+        params: { model: res.model, output_format: norm.format, itemId, chars: norm.content.length },
+        tags: [tagOfFormat(outputFormat, outputPurpose)],
       })
       await db
         .update(genTasks)
@@ -538,17 +546,20 @@ async function runOneTextTask(
       task.status = 'succeeded'
       task.resultAssetId = asset.id
       emitStudioEvent({ type: 'task.updated', runId: ctx.run.id, taskId: task.id, status: 'succeeded' })
-      ctx.log(`item ${itemId} 完成 → asset#${asset.id}（${res.content.length} 字符）`)
+      ctx.log(`item ${itemId} 完成 → asset#${asset.id}（${norm.content.length} 字符）`)
       return null
     } catch (err) {
       const msg = (err as Error).message
-      if (attempts >= maxAttempts) {
+      const retryable = isRetryableProviderError(err)
+      if (attempts >= maxAttempts || !retryable) {
         await db
           .update(genTasks)
           .set({ status: 'failed', errorMsg: msg, completedAt: nowMs(), updatedAt: nowMs() })
           .where(eq(genTasks.id, task.id))
         emitStudioEvent({ type: 'task.updated', runId: ctx.run.id, taskId: task.id, status: 'failed', error: msg })
-        ctx.log(`item ${itemId} 失败（已尝试 ${maxAttempts} 次）：${msg}`)
+        ctx.log(
+          `item ${itemId} 失败（${retryable ? `已尝试 ${attempts}/${maxAttempts} 次` : '不可重试或结果未知，不自动重投'}）：${msg}`,
+        )
         return { itemId, error: msg }
       }
       ctx.log(`item ${itemId} 第 ${attempts}/${maxAttempts} 次失败，1.5s 后重试：${msg}`)

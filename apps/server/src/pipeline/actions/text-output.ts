@@ -2,6 +2,56 @@
  * 输出契约校验（从 ai-text.ts 原样抽出，行为零变更；ai-text.ts 仅 re-export 保持既有引用路径）。
  * 连续性调用复用同一校验入口（services/continuity/invocation）。
  */
+import { parseTimedLines, toSrt, assertSrt, type TimingLine } from './subtitle'
+import { parseSubtitleSrt, serializeSubtitleSrt } from '../../services/rework/subtitle-text'
+
+function parseSubtitleTimedInput(content: string): TimingLine[] {
+  const lines = parseTimedLines(content)
+  const noFence = content.replace(/```(?:json)?\s*/gi, '').replace(/```/g, '').trim()
+  const starts = [noFence.indexOf('{'), noFence.indexOf('[')].filter((i) => i >= 0)
+  const start = starts.length > 0 ? Math.min(...starts) : -1
+  if (start < 0) throw new Error('字幕 JSON 不合法：缺少字幕段数组')
+  let obj: unknown
+  try {
+    obj = JSON.parse(noFence.slice(start))
+  } catch (err) {
+    throw new Error(`字幕 JSON 解析失败：${(err as Error).message}（返回开头：${content.slice(0, 120)}）`)
+  }
+  const list = Array.isArray(obj) ? obj : (obj as { lines?: unknown }).lines
+  if (!Array.isArray(list) || list.length === 0) throw new Error('字幕 JSON 不合法：缺 lines 数组')
+  if (lines.length !== list.length) {
+    throw new Error(`字幕 JSON 存在空文本或无效段（有效 ${lines.length} / 输入 ${list.length}）`)
+  }
+  return lines
+}
+
+/** 字幕意图输出规范化为严格 SRT：结构化段转 SRT，转不出有效 cue 直接抛可读错误 */
+export function normalizeSubtitleOutput(
+  content: string,
+  format: string,
+  purpose: string,
+): { content: string; format: string; purpose: string; subtitle: boolean } {
+  if (format !== 'subtitle-json' && format !== 'srt' && purpose !== 'subtitle') {
+    return { content, format, purpose, subtitle: false }
+  }
+  const trimmed = content.replace(/```(?:json)?\s*/gi, '').replace(/```/g, '').trim()
+  let srt = content
+  if (format === 'subtitle-json' || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const lines = parseSubtitleTimedInput(content)
+    srt = toSrt(lines)
+    assertSrt(srt, lines)
+  }
+  const parsed = parseSubtitleSrt(srt)
+  if (!parsed.ok) throw new Error(`字幕内容不是严格可解析 SRT（${parsed.error.message}）`)
+  if (parsed.cues.length === 0) throw new Error('字幕内容没有可烧录的 cue')
+  return { content: serializeSubtitleSrt(parsed.cues), format: 'srt', purpose, subtitle: true }
+}
+
+/** 字幕资产文件名统一以 .srt 结尾 */
+export function srtName(name: string): string {
+  const base = name.trim()
+  return base ? base.replace(/(\.[^./\\]+)?$/, '.srt') : 'subtitle.srt'
+}
 
 /**
  * 输出契约校验（导出供探针直接断言，无需 LLM）：
@@ -11,6 +61,12 @@
  * 返回条目数（非校验格式→ 0）；错误消息口径与既有实现一致。
  */
 export function validateTextOutput(content: string, format: string): number {
+  if (format === 'subtitle-json') return parseSubtitleTimedInput(content).length
+  if (format === 'srt') {
+    const parsed = parseSubtitleSrt(content)
+    if (!parsed.ok) throw new Error(`字幕 SRT 不合法：${parsed.error.message}`)
+    return parsed.cues.length
+  }
   if (format === 'storyboard-json') {
     const obj = JSON.parse(extractJson(content)) as { shots?: unknown }
     if (!Array.isArray(obj.shots) || obj.shots.length === 0) {
