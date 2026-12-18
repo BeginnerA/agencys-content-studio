@@ -188,6 +188,32 @@ async function sectionConsumption(): Promise<void> {
     check(legacy.length === 0, `${provider}/${model} 大写旧写法不再换档（漂移：${legacy.join('|') || '无'}）`)
   }
 
+  // MiniMax H3 族逐型号：官方 model 是封闭 enum，档位表在依赖包内登记，此处按表逐值对账、不另抄型号清单
+  const { MINIMAX_H3_MODEL_IDS } = await import('@agencys/ai-provider-kit')
+  const minimaxTiers = new Map<string, readonly string[]>()
+  for (const id of MINIMAX_H3_MODEL_IDS) {
+    const r = resolveVideoInstanceCapabilities('minimax_video', id, {})
+    check(r.kind === 'endorsed', `${id} 有平台背书档位（实得 ${r.kind}）`)
+    const tiers = r.kind === 'endorsed' ? r.modelCaps.resolutions : []
+    minimaxTiers.set(id, tiers)
+    const drift = tiers.filter((t) => canonicalizeResolution((mapResolution as (p: string, x?: string, m?: string) => string)('minimax_video', t, id)) !== t)
+    check(drift.length === 0, `${id} 线上字面量归一后仍是所选档（漂移：${drift.join('|') || '无'}）`)
+    const legacy = tiers.filter((t) => canonicalizeResolution((mapResolution as (p: string, x?: string, m?: string) => string)('minimax_video', t.toUpperCase(), id)) !== t)
+    check(legacy.length === 0, `${id} 大写旧写法不再换档（漂移：${legacy.join('|') || '无'}）`)
+  }
+  const twoKOf = (id: string) => (mapResolution as (p: string, x?: string, m?: string) => string)('minimax_video', '2K', id)
+  const withTwoK = MINIMAX_H3_MODEL_IDS.filter((id) => minimaxTiers.get(id)?.includes('2k'))
+  const withoutTwoK = MINIMAX_H3_MODEL_IDS.filter((id) => !minimaxTiers.get(id)?.includes('2k'))
+  check(
+    withTwoK.every((id) => twoKOf(id) === '2K'),
+    `有 2k 档的型号照发 2K（漏发：${withTwoK.filter((id) => twoKOf(id) !== '2K').join(' / ') || '无'}）`,
+  )
+  check(withoutTwoK.length > 0 && withoutTwoK.every((id) => twoKOf(id) === '768P'), `无 2k 档的型号收到 2K 意图收敛 768P，不把厂商必拒的档发出去（越界：${withoutTwoK.filter((id) => twoKOf(id) !== '768P').join(' / ') || '无'}）`)
+  const maxCaps = resolveVideoInstanceCapabilities('minimax_video', 'MiniMax-H3-Max', {})
+  check(maxCaps.kind === 'endorsed' && !maxCaps.modelCaps.durations.includes(4) && maxCaps.modelCaps.durations.includes(5), 'Max 时长下界 5s（4 秒不进背书档）')
+  const stray = resolveVideoInstanceCapabilities('minimax_video', 'MiniMax-H3-Pro', {})
+  check(stray.kind === 'unverified', `表外 H3 变体不沿用兄弟型号的档位（实得 ${stray.kind}）`)
+
   const localaiTier = videoTier.reconcileVideoTiers('localai_video', 'probe-local', { duration: 5, resolution: '720p' })
   check(localaiTier.resolution === '720p', 'localai 不改用户给的值（原值透传，改值与否由诊断说明）')
   check(/像素|WxH/.test(localaiTier.diagnostic ?? '') && /档位/.test(localaiTier.diagnostic ?? ''), `localai 收到档位形态时响亮上报「不按档位消费」（诊断：${localaiTier.diagnostic ?? '无'}）`)

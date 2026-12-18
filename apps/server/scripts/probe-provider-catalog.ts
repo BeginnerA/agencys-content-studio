@@ -87,6 +87,14 @@ await runSections({
       )
       check((cat.get('kling_video')?.desc ?? '').includes('endpointFallback'), 'kling_video 说明给出表外型号的显式放行出路')
 
+      // 候选名单与型号真源逐值相等：型号表在依赖包内登记，目录漏一项就是「用户选不到官方在服的型号」
+      const { MINIMAX_H3_MODEL_IDS } = await import('@agencys/ai-provider-kit')
+      const minimaxVideo = cat.get('minimax_video')?.presets ?? []
+      check(
+        JSON.stringify(minimaxVideo) === JSON.stringify([...MINIMAX_H3_MODEL_IDS]),
+        `minimax_video 候选项与 kit 官方型号 enum 逐值同序（目录：${minimaxVideo.join(' / ') || '无'} ｜ kit：${MINIMAX_H3_MODEL_IDS.join(' / ')}）`,
+      )
+
       // 文案纪律负向闸：日期与第三方网关厂商名都不属于目录描述——前者随厂商公告漂移，
       // 后者是「实例 Base URL 取不同值」而非供应商。两类事实一旦抄进描述，外部一变就得回来改文案。
       const rows = [...cat.entries()]

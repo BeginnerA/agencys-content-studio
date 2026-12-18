@@ -127,12 +127,18 @@ async function main(): Promise<void> {
       check(pf.issues.some((i) => i.code === 'first_frame_unsupported'), '实例声明 t2v-only 但方案含首帧 → first_frame_unsupported（绝不静默降级文生）')
     },
 
-    // ================= normalize：逐值等价迁移前适配器实现 =================
+    // ================= normalize：线上字面量归一逐值对账 =================
     normalize: async () => {
       const { clampDuration, mapResolution } = await import('../src/adapters/video-capabilities')
       check(clampDuration('minimax_video', 'MiniMax-H3', 3) === 4 && clampDuration('minimax_video', 'MiniMax-H3', 20) === 15 && clampDuration('minimax_video', 'MiniMax-H3', undefined) === 5, 'minimax 时长夹到 4–15、缺省 5（旧 normalizeDuration 等价）')
       check(clampDuration('volcengine_video', 'doubao-seedance-2', 8) === 8, 'volcengine 时长区间内透传')
-      check(mapResolution('minimax_video', '1080p') === '2K' && mapResolution('minimax_video', '720p') === '768P' && mapResolution('minimax_video', undefined) === '768P', 'minimax 分辨率归一：1080p→2K，其余→768P')
+      // 逐型号背书后 2K 只发给官方登记 2k 档的型号；旧实现按通道统一 1080p→2K，已不再等价
+      check(mapResolution('minimax_video', '1080p', 'MiniMax-H3') === '2K', 'minimax H3 有 2k 档：1080p 意图升 2K')
+      check(
+        mapResolution('minimax_video', '1080p', 'MiniMax-H3-Highspeed') === '768P' && mapResolution('minimax_video', '1080p', 'MiniMax-H3-Max') === '768P',
+        'minimax 无 2k 档的型号收到 1080p 意图落 768P，不把厂商必拒的 2K 发出去',
+      )
+      check(mapResolution('minimax_video', '720p') === '768P' && mapResolution('minimax_video', undefined) === '768P', 'minimax 缺省与 720p 都归一 768P（拿不到型号时不冒 2K）')
       check(mapResolution('volcengine_video', '480p') === '480p' && mapResolution('volcengine_video', '1080p') === '720p', 'volcengine 分辨率归一：仅 480p 保留，其余→720p')
     },
   }
