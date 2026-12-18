@@ -13,9 +13,11 @@ import { resolveLlmEndpoint } from '../llm'
 import { recordLlmUsage } from '../usage'
 import { assertBudgetAllows, BudgetBlockedError } from '../budget'
 import { CreationError } from './contract'
-import { AGENT_LOOP_KIND, AGENT_TOOL_SCHEMAS, agentLoopSpec, executeAgentTool, type AgentToolResult } from './agent-tools'
+import { AGENT_LOOP_KIND } from '../../pipeline/agent-loop-kind'
+import { AGENT_TOOL_SCHEMAS, agentLoopSpec, executeAgentTool, type AgentToolResult } from './agent-tools'
 import { chatWithTools, type ToolChannelEndpoint, type ToolChannelOptions, type ToolChannelResponse, type ToolChannelToolCall } from './agent-tool-channel'
 import { notifyRunSettled } from '../../pipeline/engine'
+import { applyVoiceGenderTruth, executedVoiceGenderOfRun } from '../voice-effective'
 
 /**
  * 默认步数上限按行为反推，不是抬数：给定一份合法方案，模型要从 取料→生文→预检→配音→生图→合成→交付
@@ -43,6 +45,57 @@ function formatModelRequestError(message: unknown): string {
   if (!text) return `${MODEL_REQUEST_ERROR_PREFIX}：未返回错误详情`
   if (text.startsWith(MODEL_REQUEST_ERROR_PREFIX)) return text
   return `${MODEL_REQUEST_ERROR_PREFIX}：${text}`
+}
+
+/** 生成工具族：交付文案里的尝试/重试计数必须按同族执行真值改写，不跨族混算 */
+export type AttemptToolFamily = 'audio' | 'text' | 'image' | 'video'
+export type AttemptCountTruth = Record<AttemptToolFamily, number | null>
+const ATTEMPT_FAMILIES: AttemptToolFamily[] = ['audio', 'text', 'image', 'video']
+const FAMILY_KEYWORDS: Record<AttemptToolFamily, RegExp> = {
+  audio: /配音|音频|语音|旁白|朗读|口播|声线|audio/i,
+  text: /文案|文本|文字|剧本|脚本|text/i,
+  image: /配图|图片|图像|插画|画面|封面|image/i,
+  video: /视频|成片|video/i,
+}
+
+/** 生成类工具执行真值：按工具族分别统计失败调用次数；该族无生成事件返回 null（不猜 0） */
+export function attemptCountTruthOfToolEvents(events: ReadonlyArray<Record<string, unknown>>): AttemptCountTruth {
+  const truth: AttemptCountTruth = { audio: null, text: null, image: null, video: null }
+  for (const e of events) {
+    if (typeof e.tool !== 'string' || !e.tool.startsWith('generate_')) continue
+    const family = e.tool.slice('generate_'.length) as AttemptToolFamily
+    if (!ATTEMPT_FAMILIES.includes(family)) continue
+    if (truth[family] === null) truth[family] = 0
+    if (e.ok !== true) truth[family] = (truth[family] ?? 0) + 1
+  }
+  return truth
+}
+
+/** 句子所指工具族：出现且仅出现一个族的关键词才可归属，否则返回 null 走无数字措辞 */
+function attemptFamilyOfSegment(segment: string): AttemptToolFamily | null {
+  const matched = ATTEMPT_FAMILIES.filter((family) => FAMILY_KEYWORDS[family].test(segment))
+  return matched.length === 1 ? matched[0]! : null
+}
+
+function rewriteAttemptCounters(text: string, truth: number | null): string {
+  const before = /(\d+)(\s*)(次\s*)(尝试|重跑|重试)/g
+  const after = /(尝试|重跑|重试)(\s*)(\d+)(\s*)(次)/g
+  if (truth === null) return text.replace(/(\s*)(\d+)(\s*)(次\s*)(尝试|重跑|重试)/g, '多次$5').replace(after, '$1多次')
+  return text.replace(before, `${truth}$2$3$4`).replace(after, `$1$2${truth}$4$5`)
+}
+
+/** 交付文案尝试/重跑类计数按工具族执行真值改写：归属不明或该族真值未知时改为无数字固定措辞，绝不留模型自述数字 */
+export function applyAttemptCountTruth(summary: string, truths: Partial<AttemptCountTruth> | null): string {
+  if (!summary) return summary
+  return summary
+    .split(/([；;。\n])/)
+    .map((segment) => {
+      if (!/\d+\s*次\s*(尝试|重跑|重试)|(尝试|重跑|重试)\s*\d+\s*次/.test(segment)) return segment
+      const family = attemptFamilyOfSegment(segment)
+      const truth = family && truths ? truths[family] ?? null : null
+      return rewriteAttemptCounters(segment, truth)
+    })
+    .join('')
 }
 
 export interface AgentLoopSummary {
@@ -258,16 +311,30 @@ export async function runAgentToolLoop<TCompat = undefined>(opts: AgentToolLoopO
           }
         }
         steps += 1
-        if (result.ok === true) collectKnownAssetIds(result as Record<string, unknown>, knownAssetIds)
+        const resultObj = result as unknown as Record<string, unknown>
+        if (result.ok === true) collectKnownAssetIds(resultObj, knownAssetIds)
         messages.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(result) })
+        const stepId = typeof resultObj.step_id === 'number' ? resultObj.step_id : null
+        const stepAttribution =
+          stepId !== null
+            ? 'created'
+            : resultObj.step_attribution === 'unknown'
+              ? 'unknown'
+              : result.ok === true || resultObj.step_attribution === 'not_created'
+                ? 'not_created'
+                : 'unknown'
+        const voiceResolution = resultObj.voice_resolution
+        const hasVoiceResolution = !!voiceResolution && typeof voiceResolution === 'object' && !Array.isArray(voiceResolution)
         toolEvents.push({
           round: rounds,
           tool: tc.name,
           call_id: tc.id,
           ok: result.ok === true,
-          ...(result.ok === true ? { asset_ids: assetIdsFromResult(result as Record<string, unknown>) } : { error: (result as { error?: unknown }).error }),
+          ...(result.ok === true ? { asset_ids: assetIdsFromResult(resultObj) } : { error: (result as { error?: unknown }).error }),
           ...(result.ok === true && result.idempotent_replay === true ? { idempotent_replay: true } : {}),
-          step_id: result.ok === true && typeof result.step_id === 'number' ? result.step_id : null,
+          step_id: stepId,
+          step_attribution: stepAttribution,
+          ...(result.ok === false && hasVoiceResolution ? { voice_resolution: voiceResolution } : {}),
         })
       }
       if (termination !== null) break
@@ -473,6 +540,15 @@ export async function executeAgentLoopAssembly(opts: AgentLoopAssemblyOptions): 
     executeTool: async (tc) => await executeAgentTool({ run, template: agentLoopSpec, toolCallId: tc.id }, tc.name, tc.arguments),
   })
   const finalTermination: AgentLoopTermination = core.termination === 'compat' ? 'model_error' : core.termination
+  const delivery = core.delivery
+    ? {
+        ...core.delivery,
+        summary: applyAttemptCountTruth(
+          applyVoiceGenderTruth(core.delivery.summary, await executedVoiceGenderOfRun(run.id)),
+          attemptCountTruthOfToolEvents(core.tool_events),
+        ),
+      }
+    : null
   const summary: AgentLoopSummary = {
     termination: finalTermination,
     goal,
@@ -480,7 +556,7 @@ export async function executeAgentLoopAssembly(opts: AgentLoopAssemblyOptions): 
     steps: core.steps,
     rounds: core.rounds,
     model_calls: core.model_calls,
-    delivery: core.delivery,
+    delivery,
     tool_events: core.tool_events,
     budget_block: core.budget_block,
     error: core.error,

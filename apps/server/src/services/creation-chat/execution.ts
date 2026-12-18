@@ -4,6 +4,7 @@ import { and, eq, isNull } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, creationMessages, creationSessions, genTasks, pipelineRuns, projects } from '../../db/schema'
 import { resolveEndpoint } from '../../adapters/provider'
+import { modelExecutability } from '../../adapters/model-executability'
 import { resolveStrictAsrEndpoint, snapshotStrictAsr } from '../strict-asr'
 import { mapResolution } from '../../adapters/video-capabilities'
 import { engine } from '../../pipeline/engine'
@@ -177,6 +178,18 @@ export async function retryCreation(id: number, raw: unknown): Promise<{ runId: 
     }
     if (recipe.templateHash !== hashJson(loadTemplate(src.templateKey))) {
       throw new CreationError('template_changed', '模板已变化，请复制需求重新规划', 409)
+    }
+    // 已批准（或刚按接受漂移重钉）的实例型号必须当前可执行：脏模型在续跑当场拒绝，不重放失败
+    for (const [service, pin] of Object.entries(eps)) {
+      if (!pin) continue
+      const ex = modelExecutability(service, pin.provider, pin.model)
+      if (!ex.executable) {
+        throw new CreationError(
+          ex.code === 'model_retired' ? 'model_retired' : 'model_unsupported',
+          `已批准实例型号不可执行：${ex.message}`,
+          409,
+        )
+      }
     }
     const tasks = await db.select().from(genTasks).where(eq(genTasks.runId, src.id))
     // 既无外部任务号又无已捕获产物的请求才需人工核验；已有缓存产物的失败任务确定性复用，不重复付费。

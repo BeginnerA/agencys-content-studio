@@ -160,7 +160,7 @@ export const HELP_GROUPS: HelpGroup[] = [
       },
       {
         name: 'visibility',
-        desc: '写 conversation = 轻松创作批准链内部模板：只在对话页方案确认后调度，手动启动 / 排程 / 建项目的选择器里看不到它',
+        desc: '写 conversation = 对话内部模板：仅供创作对话调度（Agent 合成的临时流程即属此类），手动启动 / 排程 / 建项目的选择器里看不到它',
         example: 'conversation',
       },
       {

@@ -16,6 +16,23 @@ export interface ToolSchema {
   }
 }
 
+/** 文本工具允许的输出格式封闭集合；字幕格式由工具层规范化为 SRT 落盘 */
+export const TEXT_OUTPUT_FORMATS = [
+  'markdown',
+  'text',
+  'lines-json',
+  'storyboard-json',
+  'overlay-json',
+  'characters-json',
+  'set-json',
+  'event-json',
+  'graph-json',
+  'plan-json',
+  'monetization-json',
+  'subtitle-json',
+  'srt',
+] as const
+
 const actionKeyField = {
   type: 'string',
   description: '幂等键：同一键重复调用只复放首次成功产物，不二次执行或计费；缺省使用本次工具调用编号',
@@ -89,7 +106,11 @@ export const AGENT_TOOL_SCHEMAS: ToolSchema[] = [
         properties: {
           prompt: { type: 'string', description: '本次生成指令' },
           reference_asset_ids: stringArrayProps('要注入提示词的参考文本资产编号'),
-          output_format: { type: 'string', description: 'markdown|lines-json|storyboard-json 等输出格式，缺省 markdown' },
+          output_format: {
+            type: 'string',
+            enum: [...TEXT_OUTPUT_FORMATS],
+            description: '输出格式，缺省 markdown。subtitle-json 为字幕结构化段（{lines:[{text,start_ms,end_ms}]} 或顶层数组），由工具层规范化为 SRT 落盘；srt 为规范 SRT 文本',
+          },
           output_purpose: { type: 'string', description: '产物用途标签，缺省 text' },
           idempotency_key: actionKeyField,
         },
@@ -145,13 +166,13 @@ export const AGENT_TOOL_SCHEMAS: ToolSchema[] = [
                 id: { type: 'string' },
                 text: { type: 'string' },
                 speaker: { type: 'string' },
-                voice_hint: { type: 'string' },
+                voice_hint: { type: 'string', description: '该句声线意图：可写「男声」「女声」等性别描述（会在全部在册配音实例里按目录性别选型并实际切换实例），或写供应商声线令牌' },
                 emotion_hint: { type: 'string' },
               },
               required: ['text'],
             },
           },
-          voice: { type: 'string', description: '声线标识，缺省沿用项目/实例配置' },
+          voice: { type: 'string', description: '整体声线意图（如「男声」「女声」，会在全部在册配音实例里按目录性别选型并实际切换实例）或供应商声线令牌，缺省沿用项目/实例配置' },
           idempotency_key: actionKeyField,
         },
         required: ['lines'],

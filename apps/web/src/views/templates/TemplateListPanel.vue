@@ -26,8 +26,9 @@ const ORIGIN_FILTERS: {
   { value: 'custom', label: '自定义', title: '用户创建或另存副本的模板' },
   {
     value: 'conversation',
-    label: '轻松创作',
-    title: '轻松创作对话自动使用的内部模板（只读）',
+    label: 'Agent 生成',
+    title:
+      '对话中由 Agent 自动合成的临时流程：不进手动启动与排程的选择列表，随会话删除自动回收',
   },
 ]
 </script>
@@ -98,8 +99,8 @@ const ORIGIN_FILTERS: {
         <span
           v-else-if="m.origin === 'conversation'"
           class="chip builtin"
-          title="轻松创作对话自动使用的内部模板·只读"
-          >轻松创作</span
+          title="对话中由 Agent 自动合成的临时流程·随会话删除自动回收"
+          >Agent 生成</span
         >
         <span class="chip">{{ m.genre }}</span>
         <span class="chip">v{{ m.version }}</span>

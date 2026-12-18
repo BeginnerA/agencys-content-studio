@@ -179,7 +179,7 @@ function seedNotice(seed: ReverseSeed): string {
  * 从反推参考包开新创作：建 deferred 会话（不自动规划）→ 复制并登记参考 →（可选）已有另一份包则拒绝 →
  * 写种子消息 → 返回完整会话快照。同一 requestKey 重试幂等（createSession 与种子检查双保险）。
  */
-export async function applyReversePack(raw: unknown) {
+export async function applyReversePack(raw: unknown, callerId?: string | null) {
   const input = applyPackSchema.parse(raw)
   const [packAsset] = await db.select()
     .from(assets)
@@ -195,7 +195,7 @@ export async function applyReversePack(raw: unknown) {
     if (!(VALID_ROLES[ref.kind] ?? []).includes(ref.role)) throw new CreationError('pack_invalid', '参考包内素材用途与类型不匹配', 422)
   }
 
-  const detail = await createSession({ content: input.content, requestKey: input.requestKey, deferPlanning: true })
+  const detail = await createSession({ content: input.content, requestKey: input.requestKey, deferPlanning: true }, callerId)
   const sessionId = detail.session.id as number
   const prior = await loadReverseSeed(sessionId)
   if (prior) {

@@ -21,12 +21,13 @@ import { buildPlanDraft, planContractReport } from './agent-plan-draft'
 import { resolveImageCaps } from '../image-caps'
 import { resolveTtsVoice } from '../tts'
 import { modelRetirementNotice, modelRetirementRejection, modelRetirementStatus } from '../../adapters/model-retirement'
-import { readTextAsset, rewriteTextAsset, writeTextAsset } from '../storage'
+import { readTextAsset, rewriteTextAsset, sha256Hex, writeTextAsset } from '../storage'
 import { usageSummary } from '../usage'
-import { AGENT_TOOL_SCHEMAS, AGENT_TOOL_NAMES } from './agent-tool-schemas'
+import { AGENT_TOOL_SCHEMAS, AGENT_TOOL_NAMES, TEXT_OUTPUT_FORMATS } from './agent-tool-schemas'
 export { AGENT_TOOL_SCHEMAS, AGENT_TOOL_NAMES } from './agent-tool-schemas'
 
-export const AGENT_LOOP_KIND = 'agent-loop'
+import { AGENT_LOOP_KIND } from '../../pipeline/agent-loop-kind'
+
 
 /** 自主循环运行使用的合成模板快照：没有预置步骤，动作由模型按工具调用动态驱动 */
 export const agentLoopSpec: Template = {
@@ -43,7 +44,20 @@ export interface AgentToolResultError {
   message: string
 }
 
-export type AgentToolResult = ({ ok: true } & Record<string, unknown>) | { ok: false; error: AgentToolResultError }
+export type AgentStepAttribution = 'created' | 'not_created' | 'unknown'
+
+export type AgentToolResult =
+  | ({ ok: true } & Record<string, unknown>)
+  | {
+      ok: false
+      error: AgentToolResultError
+      /** 本次失败调用关联的步骤编号（确实创建/复用步骤时存在） */
+      step_id?: number
+      /** created=已建步；not_created=未进入执行体（参数/前置校验拒绝）；unknown=执行体抛错且无步骤元数据 */
+      step_attribution?: AgentStepAttribution
+      /** 声线意图拒绝等动作携带的判定摘要（按既有 voice_resolution 形状投影） */
+      voice_resolution?: Record<string, unknown>
+    }
 
 export interface AgentRunToolCallContext {
   run: PipelineRun
@@ -64,7 +78,7 @@ function parseJsonObject(raw: string | null | undefined): Record<string, unknown
 }
 
 function fail(code: string, message: string): AgentToolResult {
-  return { ok: false, error: { code, message } }
+  return { ok: false, error: { code, message }, step_attribution: 'not_created' }
 }
 
 function errorText(error: unknown): { code: string; message: string } {
@@ -303,7 +317,15 @@ async function runIdempotentTool(
     const info = errorText(error)
     await db.update(pipelineSteps).set({ status: 'failed', error: info.message, output: null, completedAt: done, updatedAt: done }).where(eq(pipelineSteps.id, step.id))
     if (error instanceof BudgetBlockedError) throw error
-    return { ok: false, error: info }
+    const voiceResolution = (error as { voiceResolution?: unknown })?.voiceResolution
+    const hasVoiceResolution = !!voiceResolution && typeof voiceResolution === 'object' && !Array.isArray(voiceResolution)
+    return {
+      ok: false,
+      error: info,
+      step_id: step.id,
+      step_attribution: 'created',
+      ...(hasVoiceResolution ? { voice_resolution: voiceResolution as Record<string, unknown> } : {}),
+    }
   }
 }
 
@@ -326,7 +348,15 @@ function normalizeShots(value: unknown, promptKey: string): Array<Record<string,
   return shots
 }
 
-function intermediateTextAsset(run: PipelineRun, step: PipelineStep, name: string, purpose: string, content: string): Promise<Asset> {
+async function intermediateTextAsset(run: PipelineRun, step: PipelineStep, name: string, purpose: string, content: string): Promise<Asset> {
+  const sha256 = sha256Hex(new TextEncoder().encode(content))
+  const [existing] = await db
+    .select()
+    .from(assets)
+    .where(and(eq(assets.runId, run.id), eq(assets.purpose, purpose), eq(assets.sha256, sha256), isNull(assets.deletedAt)))
+    .orderBy(asc(assets.id))
+    .limit(1)
+  if (existing) return existing
   return writeTextAsset(run.projectId, {
     name,
     content,
@@ -630,12 +660,16 @@ export async function executeAgentTool(callCtx: AgentToolCallContext, name: stri
       case 'generate_text': {
         const prompt = requirePrompt(args)
         if (!prompt) return fail('bad_arguments', 'prompt 必须为非空字符串')
+        const rawFormat = typeof args.output_format === 'string' ? args.output_format.trim() : ''
+        if (rawFormat && !(TEXT_OUTPUT_FORMATS as readonly string[]).includes(rawFormat)) {
+          return fail('bad_arguments', `output_format 仅支持：${TEXT_OUTPUT_FORMATS.join(' | ')}；收到「${rawFormat}」`)
+        }
         const refs = positiveInts(args.reference_asset_ids)
         return await runIdempotentTool(runCtx, 'generate_text', args, 'ai_text', async () => ({
           inputs: refs.length > 0 ? { refs } : {},
           params: {
             prompt_inline: prompt,
-            ...(typeof args.output_format === 'string' && args.output_format.trim() ? { output_format: args.output_format.trim() } : {}),
+            ...(rawFormat ? { output_format: rawFormat } : {}),
             ...(typeof args.output_purpose === 'string' && args.output_purpose.trim() ? { output_purpose: args.output_purpose.trim() } : {}),
           },
         }))

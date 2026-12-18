@@ -17,7 +17,7 @@ import {
 } from '../db/schema'
 import type { Executor } from './continuity/contract'
 import { isAmbiguousSubmitted } from './creation-chat/recipe'
-import { AGENT_LOOP_KIND } from './creation-chat/agent-tools'
+import { AGENT_LOOP_KIND } from '../pipeline/agent-loop-kind'
 import { checkBudget } from './budget'
 import { AUTO_HEAL_GLOBAL_KEY, readGlobalSwitchEnabled, resolveAutoHealSwitch } from './switch-defaults'
 import {

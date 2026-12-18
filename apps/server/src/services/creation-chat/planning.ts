@@ -35,6 +35,7 @@ import { agentLoopSpec, executeAgentTool } from './agent-tools'
 import { AGENT_LOOP_DEFAULT_MAX_STEPS, createAgentLoopRunRow, executeAgentLoopAssembly, runAgentToolLoop, type AgentLoopSummary } from './agent-loop'
 import { DIRECT_EXECUTION_SYSTEM_MESSAGE, persistAgentDelivery, persistAgentLoopFailure } from './planning-agent-delivery'
 import { buildPlanExecutionGoal } from './plan-to-goal'
+import { CALLER_KEY, readCallerId } from '../run-delete'
 
 
 const log = createLogger('creation-planning')
@@ -79,8 +80,9 @@ export { messageSchema, createSessionSchema } from './contract'
  * 项目以 status='draft' 落库：项目列表 / 统计 / 搜索一律不可见（规划记账与参考素材需归属，
  * 故行必须在），点「开始制作」确认时才填好立项信息并转正——用户不会再看到需要顺手改一的草稿项目。
  */
-export async function createSession(raw: unknown) {
+export async function createSession(raw: unknown, callerId?: string | null) {
   const input = createSessionSchema.parse(raw)
+  const caller = readCallerId(callerId)
   const snapshot = { kind: 'initial_draft' as const, content: input.content, requestKey: input.requestKey, deferPlanning: input.deferPlanning === true, fingerprint: messageFingerprint(input) }
   const id = await creationWrite(() => db.transaction(async (tx) => {
     const [existing] = await tx.select().from(creationSessions).where(eq(creationSessions.requestKey, input.requestKey))
@@ -91,7 +93,7 @@ export async function createSession(raw: unknown) {
       return existing.id
     }
     const now = Date.now()
-    const [project] = await tx.insert(projects).values({ name: input.content.slice(0, 40), brief: input.content, genre: 'other', templateKey: resolveDefaultTemplateKey('other'), status: 'draft', tags: JSON.stringify(['轻松创作']), createdAt: now, updatedAt: now }).returning()
+    const [project] = await tx.insert(projects).values({ name: input.content.slice(0, 40), brief: input.content, genre: 'other', templateKey: resolveDefaultTemplateKey('other'), status: 'draft', tags: JSON.stringify(['轻松创作']), ...(caller ? { settings: JSON.stringify({ [CALLER_KEY]: caller }) } : {}), createdAt: now, updatedAt: now }).returning()
     const [session] = await tx.insert(creationSessions).values({ projectId: project!.id, requestKey: input.requestKey, agentMode: agentModeEnabled() ? 1 : null, createdAt: now, updatedAt: now }).returning()
     await tx.insert(creationMessages).values({ sessionId: session!.id, role: 'system', content: '', payload: JSON.stringify(snapshot), createdAt: now })
     return session!.id

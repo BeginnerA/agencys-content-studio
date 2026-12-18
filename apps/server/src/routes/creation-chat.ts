@@ -19,7 +19,7 @@ import { InvalidRunInputError } from '../services/run-create'
 import { jsonError } from '../services/http-error'
 import { createAgentLoopRun } from '../services/creation-chat/agent-loop'
 import { BudgetBlockedError } from '../services/budget'
-import { CALLER_HEADER, readCallerId } from '../services/run-delete'
+import { CALLER_HEADER, CONFIRM_FOREIGN_QUERY, readCallerId } from '../services/run-delete'
 import { toRunView } from '../services/run-view'
 
 export const creationChatRoutes = new Hono()
@@ -77,8 +77,14 @@ creationChatRoutes.post('/agent-loops', route(async (c) => {
 creationChatRoutes.get(path, route(async (c) => c.json({ items: await listCreationSessions() })))
 // 反推参考包：跨项目列出 / 从包开新创作（deferred，不自动规划、零计费）。声明在 /:id 之前，避免被会话编号路由吞掉。
 creationChatRoutes.get(`${path}/reverse-packs`, route(async (c) => c.json({ items: await listReversePacks() })))
-creationChatRoutes.post(`${path}/from-pack`, route(async (c) => c.json(await applyReversePack(await body(c)), 201)))
-creationChatRoutes.post(path, route(async (c) => c.json(await createSession(await body(c)), 201)))
+creationChatRoutes.post(`${path}/from-pack`, route(async (c) => {
+  const callerId = readCallerId(c.req.header(CALLER_HEADER)) ?? undefined
+  return c.json(await applyReversePack(await body(c), callerId), 201)
+}))
+creationChatRoutes.post(path, route(async (c) => {
+  const callerId = readCallerId(c.req.header(CALLER_HEADER)) ?? undefined
+  return c.json(await createSession(await body(c), callerId), 201)
+}))
 creationChatRoutes.get(`${path}/:id`, route(async (c) => c.json(await creationDetail(id(c)))))
 // 把本会话反推结果保存为可复用参考包（零模型调用、零计费；同内容去重）
 creationChatRoutes.post(`${path}/:id/reverse-pack`, route(async (c) => c.json(await saveReversePack(id(c)), 201)))
@@ -127,4 +133,4 @@ creationChatRoutes.post(`${path}/:id/recompose`, route(async (c) => { await reco
 creationChatRoutes.post(`${path}/:id/rework/plan`, route(async (c) => c.json({ ...(await creationDetail(id(c))), reworkPreview: await planRework(id(c), await body(c)) })))
 creationChatRoutes.post(`${path}/:id/rework`, route(async (c) => { await applyRework(id(c), await body(c)); return c.json(await creationDetail(id(c)), 202) }))
 // 删除会话：未立项时连影子项目一并清除；已立项只删会话记录（项目保留），mode/reason 如实回传。
-creationChatRoutes.delete(`${path}/:id`, route(async (c) => c.json(await deleteCreationSession(id(c)))))
+creationChatRoutes.delete(`${path}/:id`, route(async (c) => c.json(await deleteCreationSession(id(c), { callerHeader: c.req.header(CALLER_HEADER), confirmed: c.req.query(CONFIRM_FOREIGN_QUERY) === '1' }))))

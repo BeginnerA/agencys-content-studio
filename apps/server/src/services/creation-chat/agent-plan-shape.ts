@@ -6,7 +6,7 @@
  * 数值一处都不手抄。校验器改了，这里产出的形状、说明与骨架随之改变，对账针即红。
  */
 import { z } from 'zod'
-import { PLAN_INVARIANTS, creationPlanShapeSchema, creationPlanSchema, planInvariantAudit, type ParsedPlanShape } from './contract'
+import { PLAN_INVARIANTS, PLAN_DURATION_MIN, creationPlanShapeSchema, creationPlanSchema, planInvariantAudit, type ParsedPlanShape } from './contract'
 
 type JsonNode = Record<string, unknown>
 
@@ -178,7 +178,7 @@ function splitDuration(total: number, count: number, min: number, max: number): 
 /** 生成一份真正能通过方案校验器的最小合法骨架：键名/边界/枚举/正则全部读自派生形状 */
 export function minimalPlanSkeleton(): Record<string, unknown> {
   const durationNode = asNode(PLAN_PROPERTIES.duration)
-  const duration = typeof durationNode.default === 'number' ? durationNode.default : num(durationNode.minimum, 30)
+  const duration = typeof durationNode.default === 'number' ? durationNode.default : num(durationNode.minimum, PLAN_DURATION_MIN)
   const shotsNode = asNode(PLAN_PROPERTIES.shots)
   const shotItem = asNode(PLAN_SHOT_ITEM_SCHEMA)
   const shotProps = asNode(shotItem.properties)
