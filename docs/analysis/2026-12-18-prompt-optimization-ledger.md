@@ -146,3 +146,15 @@
 4. **`storyboard-narrative.md` 景别覆盖**：产品确认维持「质量检查项 + 披露、不改镜头、不判不合格」，文件未改。
 5. **行尾归一**：将 `workspace/prompts/match-brief.md`、`match-lines.md`、`match-shots.md` 工作树文件转为 CRLF（仅换行符，字节内容除行尾外逐字一致）；`git ls-files --eol` 三份均为 `w/crlf`。
 6. 复跑结果：`validate:templates` 17 份 / 127 步 · 0 错误 · 0 警告，RC=0；10+1 枚探针（m60,m61,m59,m58,m24,m13,compliance-coverage,m9,asset-origin,m8,m23）`TOTAL 927 断言全绿 / 11 探针 / 跳过 12`，RC=0；机械核对 57+4=61、tracked=61、内置 56、全部探针字面量在文且 `monetize-structure` 保留全部五字面量；`git diff --name-only -- workspace/prompts` 仍为 34 份，未多改其它文件。
+
+---
+
+## 八、真实模型抽样回归与补修（2026-12-18）
+
+真实模型抽样回归覆盖 `title-style`、`monetize-structure`、`inline-note`、`cover-talking`、`char-profile`、`storyboard-ep` 6 项，结果均通过；`storyboard-ep.md` 暴露两处提示词缺陷并做最小补修（只改该文件，探针字面量 `商业结构落镜`、`opening_hook` 与 JSON schema 字段/结构不变）：
+
+1. **现场问题 B（短剧本镜数冲突）**：原规则 1「一场戏 1-3 镜」与规则 5「每集 12-20 镜」在 3 场短剧本下不可兼得，模型按上限优先只出 9 镜。补修：规则 1 改为「默认一场戏 1-3 镜；场次少时以规则 5 每集 12-20 镜为先——可把同场拆成更多单动作镜，不硬压到 1-3 镜」，保留情绪爆发点单独成镜、对白密集按说话人切换切镜，合并同说话人连续句/过渡仅在不影响 12-20 镜目标时适用；规则 5 改为「每集 12-20 镜为集级目标（优先于每场 1-3 镜默认上限：场次少于 4 场时单场可超 3 镜，用单动作镜补足到 12 镜以上）；单镜时长 2-5 秒」。
+2. **现场问题 C（静态禁词对英文无判别力）**：原规则 8 四类禁词仅列中文词面，但 image_prompt 要求英文为主。补修：四类各补英文对照（①运镜词 push in / pull out / pan / tilt / dolly / tracking / orbit / zoom；②时序词 then / next / gradually / slowly；③进行态 is doing / about to → 定格态；④含「或」/ or 的二分描述），并注明中英文同样受禁；schema 的 `image_prompt` 说明澄清「镜头语言仅限静态景别/构图（如 close-up / medium shot / low angle），运镜与动作过程写到 motion_prompt」。
+3. 本轮未改其他规则编号/语义，未新增字段。
+
+复跑结果：`validate:templates` → 17 份 / 127 步 · 0 错误 · 0 警告，RC=0；11 枚探针（m60,m61,m59,m58,m24,m13,compliance-coverage,m9,asset-origin,m8,m23）→ `TOTAL 927 断言全绿 / 11 探针 / 跳过 12`，RC=0；机械核对 57+4=61、tracked=61、`storyboard-ep` 含 `商业结构落镜`/`opening_hook`、`creation-plan` 无 `30–60`、`title-style` 三字面量在文。前两批 34 份提示词已在提交 `4994e85` 入库，当前工作树相对 HEAD 仅 `workspace/prompts/storyboard-ep.md` 1 份改动；合计改动文件集仍为 34 份，未多改其他文件。
