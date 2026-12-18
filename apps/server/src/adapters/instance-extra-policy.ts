@@ -55,5 +55,30 @@ export function markVoiceFieldAsFallback<T extends { key: string; help?: string 
   return fields.map((f) => (f.key === 'voice' ? ({ ...f, help: f.help ? `${f.help}；${VOICE_FALLBACK_NOTE}` : VOICE_FALLBACK_NOTE } as T) : f))
 }
 
+/**
+ * 语音通道的情绪两项同样是通道事实，不是「这次要什么情绪」的决定点：
+ * - emotion_param 是请求体承载情绪的字段名，由端点协议决定；
+ * - emotion_map 是网关默认映射（基调词 → 该网关认的枚举值），项目/集级同名基调词会覆盖它。
+ * 具体情绪由创作时每句台词的 emotion_hint 决定；标签与说明在同一个出口改写，表单据此呈现。
+ */
+const EMOTION_FIELD_NOTES: Record<string, { label: string; note: string }> = {
+  emotion_param: {
+    label: '情绪参数名（协议字段名，可选）',
+    note: '这是端点请求体承载情绪的字段名，属协议事实；每句台词要什么情绪由创作时的情绪提示决定',
+  },
+  emotion_map: {
+    label: '情绪映射（网关默认映射，可选，JSON）',
+    note: '这里是网关默认映射（基调词 → 该网关认的枚举值）；项目设置里的同名基调词会覆盖它',
+  },
+}
+
+export function markEmotionFieldsAsChannelFacts<T extends { key: string; label: string; help?: string }>(fields: T[]): T[] {
+  return fields.map((f) => {
+    const over = EMOTION_FIELD_NOTES[f.key]
+    if (!over) return f
+    return { ...f, label: over.label, help: f.help ? `${f.help}；${over.note}` : over.note } as T
+  })
+}
+
 /** 供界面与探针复用的只读键集（避免第二份名单漂移） */
 export const CREATION_INPUT_EXTRA_KEYS: readonly string[] = Object.keys(CREATION_INPUT_KEYS)

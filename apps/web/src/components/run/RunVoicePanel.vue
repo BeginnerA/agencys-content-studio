@@ -9,6 +9,7 @@ import {
   ghostInstDesc as describeGhostInst,
   isGhostInstanceVoice,
   manualVoiceIssue,
+  voiceSourceLabel as voiceSourceLabelOf,
 } from '../../lib/voice-echo'
 import type { VoiceOverride } from '../../lib/types'
 
@@ -39,18 +40,10 @@ const voice = defineModel<string>('voice', { required: true })
 const ack = defineModel<boolean>('ack', { required: true })
 
 const settingDefault = ref(false)
-const VOICE_SOURCE_LABEL: Record<string, string> = {
-  run: '本集覆盖',
-  template: '模板默认',
-  settings: '项目设置',
-  instance: '全局实例',
-  unset: '未设置',
-}
-/** 手输声线即时改判为「本集覆盖」：服务端预填只反映已保存状态，不随输入变化，来源标签由前端按实际提交口径判 */
-const voiceSourceLabel = computed(() => {
-  if (voice.value.trim()) return VOICE_SOURCE_LABEL.run
-  return VOICE_SOURCE_LABEL[props.info?.source ?? 'unset']
-})
+/** 生效声线的来源标签与措辞走 voice-echo 单一真源（与集级参数热调面板同判据） */
+const voiceSourceLabel = computed(() =>
+  voiceSourceLabelOf(props.info, voice.value),
+)
 /** 全局实例来源时的描述（警示语里指明声音到底来自哪个实例） */
 const voiceInstDesc = computed(() => {
   const v = props.info

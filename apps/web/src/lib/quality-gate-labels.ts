@@ -37,6 +37,7 @@ const CHECKER_LABELS: Record<string, string> = {
   'delivery.timeline_source_bound': '时间轴来源绑定',
   'delivery.subtitle_delivery_bound': '字幕交付绑定',
   'delivery.editor_import_certified': '剪辑软件导入认证',
+  'runtime.voice_retry_exhausted': '配音重试耗尽',
 }
 
 const DIMENSION_LABELS: Record<string, string> = {
@@ -51,6 +52,7 @@ const DIMENSION_LABELS: Record<string, string> = {
   consistency: '角色一致性',
   coherence: '剧情连贯度',
   cost: '费用效率',
+  voice: '配音',
 }
 
 const SEVERITY_LABELS: Record<string, string> = {

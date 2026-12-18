@@ -70,7 +70,9 @@ export const runPure = async (checker: Checker): Promise<void> => {
   const voiceNull = validateRunParams({ audio: { voice: null } })
   check(voiceNull.errors.length === 0 && voiceNull.params.audio?.voice === null, 'audio.voice=null 过白名单且保留 null（热调清除信号的载体）')
   const providerNull = validateRunParams({ audio: { provider: null } })
-  check(providerNull.errors.length === 0 && providerNull.params.audio?.provider === undefined, '非可空字段的 null 视同未设（可空是逐字段显式声明）')
+  check(providerNull.errors.length === 0 && providerNull.params.audio?.provider === null, 'audio.provider=null 保留（声明可空 = 热调清除覆盖的信号载体）')
+  const ackNull = validateRunParams({ audio: { ack_default: null } })
+  check(ackNull.errors.length === 0 && ackNull.params.audio === undefined, '未声明可空的键 null 视同未设（可空仍是逐字段显式声明，不是一刀切）')
   const rr = readRunParams(JSON.stringify({ _params: { audio: { voice: null, ack_default: true }, llm: { temperature: 0.5 } } }))
   check(rr.audio !== undefined && !('voice' in rr.audio) && rr.audio.ack_default === true && rr.llm?.temperature === 0.5, 'readRunParams 剥除 null：清除信号不参与三层合并（不遮蔽项目设置）')
 

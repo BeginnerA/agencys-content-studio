@@ -118,8 +118,15 @@ export function classifyAudioRow(
   return 'unknown'
 }
 
-/** 配音择优：provider 偏好（经宿主别名表归一；空=不限定）下取首个可配音实例 */
-export async function pickDubbingInstance(providerKey?: string | null): Promise<DubbingPick> {
+/** 配音实例全集（能力过滤 + 确定序，下游按声线意图跨实例择优时遍历本列表） */
+export interface DubbingPool {
+  instances: DubbingInstance[]
+  /** 非 null ⇔ 域内有活跃音频行但无一可作配音（无行时为 null，走「未配置实例」原语义） */
+  blocked: AudioBlockedInfo | null
+}
+
+/** 列出 provider 偏好（经宿主别名表归一；空=不限定）下全部可配音实例，保持 is_default 降 → priority 升 → id 升 */
+export async function listDubbingInstances(providerKey?: string | null): Promise<DubbingPool> {
   const pref = providerKey ? normalizeProviderKey(providerKey) : null
   const conds = [eq(apiConfigs.serviceType, 'audio'), eq(apiConfigs.isActive, 1)]
   if (pref) conds.push(eq(apiConfigs.providerKey, pref))
@@ -134,6 +141,7 @@ export async function pickDubbingInstance(providerKey?: string | null): Promise<
     .from(apiConfigs)
     .where(and(...conds))
     .orderBy(desc(apiConfigs.isDefault), asc(apiConfigs.priority), asc(apiConfigs.id))
+  const instances: DubbingInstance[] = []
   const excluded: AudioBlockedInfo['instances'] = []
   for (const r of rows) {
     const model = typeof r.model === 'string' && r.model.trim() ? r.model.trim() : null
@@ -141,11 +149,21 @@ export async function pickDubbingInstance(providerKey?: string | null): Promise<
     const voice = typeof extra.voice === 'string' && extra.voice.trim() ? extra.voice.trim() : null
     const cap = classifyAudioRow(model, voice, declaredCaps(extra))
     if (cap === 'dubbing') {
-      return { inst: { id: r.id, providerKey: r.providerKey, model, voice }, blocked: null }
+      instances.push({ id: r.id, providerKey: r.providerKey, model, voice })
+    } else {
+      excluded.push({ id: r.id, name: r.name, model, reason: cap === 'unknown' ? 'unknown' : 'asr' })
     }
-    excluded.push({ id: r.id, name: r.name, model, reason: cap === 'unknown' ? 'unknown' : 'asr' })
   }
-  return { inst: null, blocked: rows.length > 0 ? { provider: pref, instances: excluded } : null }
+  return {
+    instances,
+    blocked: instances.length === 0 && rows.length > 0 ? { provider: pref, instances: excluded } : null,
+  }
+}
+
+/** 配音择优：provider 偏好（经宿主别名表归一；空=不限定）下取首个可配音实例 */
+export async function pickDubbingInstance(providerKey?: string | null): Promise<DubbingPick> {
+  const { instances, blocked } = await listDubbingInstances(providerKey)
+  return { inst: instances[0] ?? null, blocked }
 }
 
 /** 池空成因文案（闸拒绝与面板说明共用；执行侧抛错同源） */

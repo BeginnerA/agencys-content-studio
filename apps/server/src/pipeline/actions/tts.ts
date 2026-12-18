@@ -3,15 +3,21 @@ import { loadCharacterIndex } from '../../services/character'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sha256Hex } from '../../services/storage'
 import { labelGeneratedFile } from '../../services/compliance-label'
 import { cloneEndpoint, loadCloneIndex, parseCloneRef, validCloneRef } from '../../services/tts-clone'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray, like } from 'drizzle-orm'
 import { db } from '../../db'
-import { genTasks, type GenTask, type VoiceClone } from '../../db/schema'
+import { genTasks, qualityIssues, type GenTask, type VoiceClone } from '../../db/schema'
+import { reevaluateGate } from '../../services/gate-eval'
+import { sanitizeErrorNote } from '../../services/error-note'
 import type { AudioEndpoint } from '../../services/tts'
 import { resolveAudioEndpoint, resolveEmotionPayload, resolveTtsVoice, synthSpeech, parseEmotionMapOverride } from '../../services/tts'
+import { catalogVoiceGender, resolveVoiceIntent, resolveVoiceIntentAcrossInstances, VoiceIntentError, type VoiceGender } from '../../services/voice-effective'
+import { listDubbingInstances, type DubbingInstance } from '../../adapters/audio-select'
+import { AGENT_LOOP_KIND } from '../agent-loop-kind'
 import { readRunParams } from '../../services/run-params'
 import { resolveFfmpeg } from '../../services/ffmpeg'
 import { planVoiceEffects, runVoiceFilter, type VoiceEffects } from './voice-effects'
 import { recordUsage } from '../../services/usage'
+import { isRetryableProviderError } from '../../services/provider-error'
 import { runCancelled } from '../cancel'
 import type { StepContext } from '../context'
 import type { StepResult } from '../types'
@@ -54,6 +60,17 @@ interface LineItem {
   pauseAfterMs?: number
 }
 
+interface VoiceResolutionRecord {
+  line_id: string
+  requested: string | null
+  voice: string
+  source: string
+  catalog_gender: VoiceGender | null
+  fallback: boolean
+  intent_resolved: string | null
+  clone_skipped: string[]
+}
+
 /**
  * tts：对白/口播配音（OpenAI 兼容 /audio/speech）。
  * 输入 lines 两种形态：
@@ -69,7 +86,35 @@ interface LineItem {
  * 后处理：params.atempo 本地变速（保音高，钳 0.5–2，取 1 视为关闭）；lines[].pause_after_ms 句尾补静音（钳 0–2000ms）。
  * 二者都缺省时不跑 ffmpeg，产物与参数逐字节同旧实现；启用时写入资产 params 并计入续跑指纹。
  */
-export async function tts(ctx: StepContext): Promise<StepResult> {
+/** 步骤级收口：把本步已登记但未执行的 pending/processing 任务统一置终态并带原因，不碰 succeeded 与其他步骤/run。 */
+async function settleUnfinishedStepTasks(runId: number, stepId: number, status: 'failed' | 'cancelled', reason: string): Promise<void> {
+  const ts = nowMs()
+  await db
+    .update(genTasks)
+    .set({ status, errorMsg: reason, completedAt: ts, updatedAt: ts })
+    .where(and(eq(genTasks.runId, runId), eq(genTasks.stepId, stepId), inArray(genTasks.status, ['pending', 'processing'])))
+}
+
+/**
+ * tts 外层收口：任何早退（意图拒绝、取消、已列入删除、其它异常）都由这一处补收本步尚未执行的逐句任务，
+ * 不让建行循环的剩余 pending 变成永久孤儿；逐句循环内已落终态的行不受影响。
+ */
+export async function tts(ctx: StepContext): Promise<StepResult & { extra?: Record<string, unknown> }> {
+  try {
+    return await ttsCore(ctx)
+  } catch (err) {
+    const cancelled = err instanceof RunCancelledError
+    const reason = cancelled ? 'run cancelled' : (err as Error).message || 'step aborted'
+    try {
+      await settleUnfinishedStepTasks(ctx.run.id, ctx.step.id, cancelled ? 'cancelled' : 'failed', reason)
+    } catch (settleErr) {
+      ctx.log(`未执行配音任务收口失败：${sanitizeErrorNote((settleErr as Error).message)}`)
+    }
+    throw err
+  }
+}
+
+async function ttsCore(ctx: StepContext): Promise<StepResult & { extra?: Record<string, unknown> }> {
   const params = (ctx.def.params ?? {}) as Record<string, unknown>
   const audCfg = (ctx.settings.audio ?? {}) as Record<string, unknown>
   const provider = typeof audCfg['provider'] === 'string' ? audCfg['provider'] : undefined
@@ -113,6 +158,13 @@ export async function tts(ctx: StepContext): Promise<StepResult> {
   const lines = await collectLines(ctx, lineIds)
   if (lines.length === 0) throw new Error('台词内容为空（lines 数组/资产全文均无文本）')
   const charIndex = await loadCharacterIndex(ctx.run.projectId)
+  // 自主 Agent 音频链启用严格声线意图：非 ASCII 描述经 voice-effective 真源解析到目录令牌或响亮拒绝，
+  // 不允许静默跳过降级；每句决议与回落写日志并经工具返回透传。
+  const strictVoice = ctx.run.templateKey === AGENT_LOOP_KIND
+  // 严格声线意图模式：收集全部在册可配音实例，供逐句按性别意图跨实例选型（命中实例端点按缓存解析）
+  const intentInstances = strictVoice ? (await listDubbingInstances()).instances : undefined
+  const intentEpCache = new Map<number, AudioEndpoint>()
+  const voiceResolutions: VoiceResolutionRecord[] = []
   ctx.log(
     `配音 ${lines.length} 句（逐句声线链 + 情绪解析${speed ? `, speed=${speed}` : ''}，模型取 audio 实例配置${
       cloneIndex.size > 0 ? `；音色库 ${cloneIndex.size} 个克隆音色可引用 clone:{id}` : ''
@@ -191,7 +243,7 @@ export async function tts(ctx: StepContext): Promise<StepResult> {
     if (await runCancelled(ctx.run.id)) {
       await db
         .update(genTasks)
-        .set({ status: 'cancelled', errorMsg: 'run cancelled', updatedAt: nowMs() })
+        .set({ status: 'cancelled', errorMsg: 'run cancelled', completedAt: nowMs(), updatedAt: nowMs() })
         .where(eq(genTasks.id, task.id))
       throw new RunCancelledError()
     }
@@ -209,21 +261,52 @@ export async function tts(ctx: StepContext): Promise<StepResult> {
         cloneIndex,
         providerKey: ep.providerKey,
         model: ep.model,
+        strictVoiceIntent: strictVoice,
+        intentInstances,
       })
       for (const s of hit.cloneSkipped) {
         if (cloneSkipped.has(s)) continue
         cloneSkipped.add(s)
         ctx.log(`克隆音色引用未命中（${s}）→ 跳过该级继续降级`)
       }
-      // 命中克隆：换端点（provider 可不同于默认 audio 实例）+ 模型联动（克隆与合成必须同模型）+ voice 取供应商音色标识
-      const lineEp = hit.clone ? await cloneEndpoint(hit.clone, cloneEpCache) : ep
+      // 命中克隆：换端点（provider 可不同于默认 audio 实例）+ 模型联动（克隆与合成必须同模型）+ voice 取供应商音色标识；
+      // 跨实例声线意图命中：换到提供该声线的在册实例端点（按 configId 钉行解析并缓存）
+      let lineEp = hit.clone ? await cloneEndpoint(hit.clone, cloneEpCache) : ep
+      if (hit.intentInstance) {
+        let cached = intentEpCache.get(hit.intentInstance.id)
+        if (!cached) {
+          cached = await resolveAudioEndpoint(hit.intentInstance.providerKey, { configId: hit.intentInstance.id })
+          intentEpCache.set(hit.intentInstance.id, cached)
+        }
+        lineEp = cached
+      }
       const voice = hit.voice
+      const catalogGender = hit.clone ? null : hit.catalogGender ?? catalogVoiceGender(lineEp.providerKey, lineEp.model, voice)
+      const fallback = (hit.fallback ?? (hit.source === 'instance' || hit.source === 'default')) || (strictVoice && hit.cloneSkipped.length > 0)
+      if (strictVoice) {
+        voiceResolutions.push({
+          line_id: line.id,
+          requested: line.voiceHint ?? null,
+          voice,
+          source: hit.source,
+          catalog_gender: catalogGender,
+          fallback,
+          intent_resolved: hit.requestedIntent ?? null,
+          clone_skipped: [...hit.cloneSkipped],
+        })
+        ctx.log(
+          `声线决议 句 ${line.id}：请求=${line.voiceHint ?? '未指定'} → 执行令牌=${voice}（来源=${hit.source}，目录性别=${catalogGender ?? '未知'}，回落=${fallback ? '是' : '否'}${
+            hit.requestedIntent ? `，意图解析「${hit.requestedIntent}」` : ''
+          }${hit.cloneSkipped.length ? `，跳过克隆=${hit.cloneSkipped.join('、')}` : ''}）`,
+        )
+      }
       const emotionKey = parseEmotionKey(line.emotionHint ?? '')
       // 下发透传完整 emotion_hint（六维细节不再截断）；emotionKey 仅保留作审计基调词
       const emotionPayload = resolveEmotionPayload(line.emotionHint ?? '', lineEp.emotion, projectEmotionMap)
+      const truthParams = JSON.stringify({ lineId: line.id, fingerprint: lineFingerprint(line, speed, lang, fxByLine.get(line.id)), voice })
       await db
         .update(genTasks)
-        .set({ status: 'processing', attempts: task.attempts + 1, errorMsg: null, updatedAt: nowMs() })
+        .set({ status: 'processing', attempts: task.attempts + 1, errorMsg: null, provider: lineEp.providerKey, model: lineEp.model, params: truthParams, updatedAt: nowMs() })
         .where(eq(genTasks.id, task.id))
       task.attempts += 1
       // 抗抖重试：瞬时网络错误（fetch failed 等）退避重试，末次失败原样抛出；每次重试前复查取消
@@ -233,7 +316,7 @@ export async function tts(ctx: StepContext): Promise<StepResult> {
           data = await synthSpeech(line.text, lineEp, { voice, speed, emotion: emotionPayload ?? undefined })
           break
         } catch (err) {
-          if (attempt >= maxAttempts) throw err
+          if (attempt >= maxAttempts || !isRetryableProviderError(err)) throw err
           if (await runCancelled(ctx.run.id)) {
             await db
               .update(genTasks)
@@ -307,7 +390,7 @@ export async function tts(ctx: StepContext): Promise<StepResult> {
       })
       await db
         .update(genTasks)
-        .set({ status: 'succeeded', resultAssetId: asset.id, completedAt: nowMs(), updatedAt: nowMs() })
+        .set({ status: 'succeeded', resultAssetId: asset.id, provider: lineEp.providerKey, model: lineEp.model, params: truthParams, completedAt: nowMs(), updatedAt: nowMs() })
         .where(eq(genTasks.id, task.id))
       task.status = 'succeeded'
       task.resultAssetId = asset.id
@@ -329,17 +412,107 @@ export async function tts(ctx: StepContext): Promise<StepResult> {
       ctx.log(`句 ${idx} (${line.id}) 配音完成 → asset#${asset.id}（${labeledBuf.byteLength} 字节）`)
     } catch (err) {
       if (err instanceof RunCancelledError) throw err
+      const errMsg = (err as Error).message
       await db
         .update(genTasks)
-        .set({ status: 'failed', errorMsg: (err as Error).message, completedAt: nowMs(), updatedAt: nowMs() })
+        .set({ status: 'failed', errorMsg: errMsg, completedAt: nowMs(), updatedAt: nowMs() })
         .where(eq(genTasks.id, task.id))
-      ctx.log(`句 ${line.id} 配音失败（已尝试 ${maxAttempts} 次）：${(err as Error).message}`)
+      if (err instanceof VoiceIntentError) {
+        ctx.log(`句 ${line.id} 声线意图拒绝（${err.code}）：${errMsg}`)
+        if (strictVoice) {
+          ;(err as VoiceIntentError & { voiceResolution?: Record<string, unknown> }).voiceResolution = {
+            lines: voiceResolutions.map((r) => ({
+              line_id: r.line_id,
+              requested: r.requested,
+              voice: r.voice,
+              source: r.source,
+              fallback: r.fallback,
+            })),
+            fallback: voiceResolutions.some((r) => r.fallback),
+            resolved_lines: voiceResolutions.length,
+            total_lines: lines.length,
+            failed_line: { line_id: line.id, requested: line.voiceHint ?? null, rejection_code: err.code },
+          }
+        }
+        throw err
+      }
+      // run 已列入物理删除且执行链未收口：不写质量留痕、不重算门禁，原错误向上交回（与任务登记闸同形）
+      if (ctx.isReleasedForDeletion?.(ctx.run.id)) {
+        ctx.log(`句 ${line.id} 配音失败：Run ${ctx.run.id} 已列入物理删除且执行链尚未收口，跳过质量告警写入`)
+        throw err
+      }
+      const ts = nowMs()
+      const issueKey = `runtime.voice_retry_exhausted:${ctx.step.id}:${line.id}`
+      const evidence = JSON.stringify({
+        lineId: line.id,
+        stepId: ctx.step.id,
+        attempts: maxAttempts,
+        error: sanitizeErrorNote(errMsg),
+      })
+      await db
+        .insert(qualityIssues)
+        .values({
+          runId: ctx.run.id,
+          episodeIdx: 0,
+          stage: 'final',
+          checker: 'runtime.voice_retry_exhausted',
+          dimension: 'voice',
+          severity: 'warning',
+          checkType: 'deterministic',
+          targetType: 'line',
+          targetId: line.id,
+          evidence,
+          suggestion: '检查配音通道、密钥或配额后重跑该步',
+          // 本轮重试耗尽的测量项：runtime.* 不属于任何阶段检查器族，成功分支按本步前缀显式清掉，不作为跨重跑持久结论
+          lifecycle: 'measurement',
+          issueKey,
+          createdAt: ts,
+        })
+        .onConflictDoUpdate({
+          target: [qualityIssues.runId, qualityIssues.issueKey],
+          set: { evidence, createdAt: ts },
+        })
+      try {
+        await reevaluateGate(ctx.run.id, 0, 'final')
+      } catch (gateErr) {
+        ctx.log(`质量门禁重算失败：${sanitizeErrorNote((gateErr as Error).message)}`)
+      }
+      const retryNote = isRetryableProviderError(err) ? `已尝试 ${maxAttempts} 次` : '不可重试或结果未知，不自动重投'
+      ctx.log(`句 ${line.id} 配音失败（${retryNote}）：${errMsg}`)
       throw err
+    }
+  }
+  // 本步成功：清掉本步上一轮遗留的重试耗尽告警（按 run+checker+step 前缀精确删除，不碰别的 run/checker/步骤）
+  const cleared = await db
+    .delete(qualityIssues)
+    .where(and(
+      eq(qualityIssues.runId, ctx.run.id),
+      eq(qualityIssues.checker, 'runtime.voice_retry_exhausted'),
+      like(qualityIssues.issueKey, `runtime.voice_retry_exhausted:${ctx.step.id}:%`),
+    ))
+    .returning({ id: qualityIssues.id })
+  if (cleared.length > 0) {
+    try {
+      await reevaluateGate(ctx.run.id, 0, 'final')
+    } catch (gateErr) {
+      ctx.log(`质量门禁重算失败：${sanitizeErrorNote((gateErr as Error).message)}`)
     }
   }
   if (reused > 0) ctx.log(`续跑复用已配音 ${reused} 句（不重复计费）`)
   ctx.log(`配音完成：${assetIds.length} 句 → ${assetIds.join(', ')}`)
-  return { assetIds }
+  return {
+    assetIds,
+    ...(strictVoice
+      ? {
+          extra: {
+            voice_resolution: {
+              lines: voiceResolutions,
+              fallback: voiceResolutions.some((r) => r.fallback),
+            },
+          },
+        }
+      : {}),
+  }
 }
 
 /** 解析台词：单 JSON 资产（lines 数组形态）或逐资产一句文本 */
@@ -418,11 +591,19 @@ export function resolveVoiceChain(p: {
   /** 末级兜底的端点上下文（生产链路传实例行；缺省=旧签名，末级维持历史 alloy） */
   providerKey?: string
   model?: string
+  /** 严格声线意图模式：非 ASCII 描述经 voice-effective 解析到目录令牌或响亮拒绝，不静默跳过 */
+  strictVoiceIntent?: boolean
+  /** 严格模式下的全部在册配音实例：有值时按性别意图跨实例选声线并返回承载实例 */
+  intentInstances?: DubbingInstance[]
 }): {
   voice: string
   source: VoiceChainSource
   clone: VoiceClone | null
   cloneSkipped: string[]
+  requestedIntent?: string | null
+  catalogGender?: VoiceGender | null
+  fallback?: boolean
+  intentInstance?: DubbingInstance
 } {
   const cloneSkipped: string[] = []
   const levels: Array<[VoiceChainSource, string | undefined]> = [
@@ -436,18 +617,39 @@ export function resolveVoiceChain(p: {
   ]
   for (const [source, raw] of levels) {
     const clone = validCloneRef(raw, p.cloneIndex)
-    if (clone) return { voice: clone.voiceId, source, clone, cloneSkipped }
+    if (clone) return { voice: clone.voiceId, source, clone, cloneSkipped, fallback: source === 'instance' }
     if (parseCloneRef(raw) !== null) {
       cloneSkipped.push(`${source}=${String(raw).trim()}`)
       continue
     }
-    if (isProviderVoice(raw)) return { voice: raw!, source, clone: null, cloneSkipped }
+    if (isProviderVoice(raw)) return { voice: raw!, source, clone: null, cloneSkipped, fallback: source === 'instance' }
+    if (p.strictVoiceIntent && typeof raw === 'string' && raw.trim()) {
+      let resolved: { voice: string; gender: VoiceGender }
+      let intentInstance: DubbingInstance | undefined
+      if (p.intentInstances) {
+        const cross = resolveVoiceIntentAcrossInstances(raw, p.intentInstances)
+        resolved = cross
+        intentInstance = cross.instance
+      } else {
+        resolved = resolveVoiceIntent(raw, p.providerKey ?? 'openai_audio', p.model, p.instanceVoice ?? null)
+      }
+      return {
+        voice: resolved.voice,
+        source,
+        clone: null,
+        cloneSkipped,
+        requestedIntent: raw.trim(),
+        catalogGender: resolved.gender,
+        fallback: source === 'instance',
+        ...(intentInstance ? { intentInstance } : {}),
+      }
+    }
   }
   if (p.providerKey === undefined && p.model === undefined) {
-    return { voice: 'alloy', source: 'default', clone: null, cloneSkipped }
+    return { voice: 'alloy', source: 'default', clone: null, cloneSkipped, fallback: true }
   }
   const fb = resolveTtsVoice(p.providerKey ?? 'openai_audio', p.model, undefined)
-  if (fb.voice) return { voice: fb.voice, source: 'default', clone: null, cloneSkipped }
+  if (fb.voice) return { voice: fb.voice, source: 'default', clone: null, cloneSkipped, fallback: true }
   throw new Error(
     `配音被拒绝：${p.providerKey ?? 'openai_audio'}/${p.model ?? '未知型号'} 不是 OpenAI 音色体系且无已核实的目录默认音色，` +
       `拒绝静默按 alloy 下发。请为实例配置该型号的核实音色，或在台词/角色/启动参数/项目设置任一级显式指定声线。`,

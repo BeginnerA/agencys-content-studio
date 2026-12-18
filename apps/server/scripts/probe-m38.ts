@@ -182,13 +182,22 @@ async function main(): Promise<void> {
     // （voice 是声线七级链的末级兜底、resource_id 是火山私有协议路由、emotion_* 是基调词→供应商枚举的透传映射、
     //  asr_* 是须两键同时命中才参与对白转写的已核实能力声明）
     const schemaAudio = await jreq('GET', '/api/v1/api-configs/extra-schema?provider_key=volcengine_audio&service_type=audio')
-    const audioFields: Array<{ key: string; help?: string }> = schemaAudio.body?.fields ?? []
+    const audioFields: Array<{ key: string; label?: string; help?: string }> = schemaAudio.body?.fields ?? []
     const audioKeys: string[] = audioFields.map((f) => f.key)
     const AUDIO_CHANNEL_KEYS = ['voice', 'resource_id', 'emotion_param', 'emotion_map', 'asr_model', 'asr_protocol']
     check(AUDIO_CHANNEL_KEYS.every((k) => audioKeys.includes(k)), `语音实例表单仍是全量通道键（实得 ${JSON.stringify(audioKeys)}）`)
     // 音色留在实例侧的前提是表单自解释它是末级缺省，否则读者会把它当成配音的决定点
     const voiceHelp = String((audioFields.find((f) => f.key === 'voice') ?? {}).help ?? '')
     check(voiceHelp.includes('缺省声线') && voiceHelp.includes('角色库'), `语音表单写明音色是末级缺省并列出逐级覆盖链（实得 ${voiceHelp.slice(0, 46)}…）`)
+    // 情绪两项同样在表单里标成通道事实：协议字段名 / 网关默认映射，具体情绪由创作时的台词提示决定
+    const emoParam = audioFields.find((f) => f.key === 'emotion_param') ?? { key: '' }
+    const emoMap = audioFields.find((f) => f.key === 'emotion_map') ?? { key: '' }
+    const emoParamLabel = String(emoParam.label ?? '')
+    const emoParamHelp = String(emoParam.help ?? '')
+    check(emoParamLabel.includes('协议字段名') && (emoParamHelp.includes('协议事实') || emoParamHelp.includes('创作时')) && emoParamHelp.includes('留空不透传'), `情绪参数名标成协议字段名并保留原透传说明（实得 ${emoParamLabel}）`)
+    const emoMapLabel = String(emoMap.label ?? '')
+    const emoMapHelp = String(emoMap.help ?? '')
+    check(emoMapLabel.includes('网关默认映射') && emoMapHelp.includes('项目') && emoMapHelp.includes('覆盖') && emoMapHelp.includes('留空透传'), `情绪映射标成网关默认映射并写明项目层可覆盖（实得 ${emoMapLabel}）`)
     const schemaCosy = await jreq('GET', '/api/v1/api-configs/extra-schema?provider_key=openai_audio&service_type=audio&model=FunAudioLLM%2FCosyVoice2-0.5B')
     const cosyHelp = String(((schemaCosy.body?.fields ?? []).find((f: { key: string }) => f.key === 'voice') ?? {}).help ?? '')
     check(cosyHelp.includes('模型:音色') && cosyHelp.includes('缺省声线'), `网关声线目录的填写事实不被优先链说明顶掉（实得 ${cosyHelp.slice(0, 40)}…）`)

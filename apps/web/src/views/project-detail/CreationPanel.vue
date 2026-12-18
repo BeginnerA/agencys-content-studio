@@ -1,10 +1,11 @@
 <script setup lang="ts">
 /**
- * 项目详情「创作」分区：三张卡片各管一个项目级开关，互不影响。
+ * 项目详情「创作」分区：四张卡片各管一项项目级设置，互不影响。
  * - 人物对白严格 ASR 核验：继承全局默认 / 强制严格 / 强制关闭（免 ASR），三态写 settings.dialogue_asr。
  * - 无人值守失败自愈：跟随全局 / 开启 / 关闭 三态；开启后仅在供应商明确未受理时自动重投一次（重投照常计费）。
  * - 规划参考项目记忆：跟随全局 / 开启 / 关闭 三态；关闭后本项目的规划请求不带已记录的项目记忆。
- * 后两枚是「项目显式值 > 全局默认 > 内置默认」两级链：「跟随全局」写显式 null 清除项目内部键
+ * - 配音情绪映射（项目级）：settings.audio.emotion_map 的同名基调词覆盖，留空保存即清除覆盖。
+ * 后两枚开关是「项目显式值 > 全局默认 > 内置默认」两级链：「跟随全局」写显式 null 清除项目内部键
  * （服务端合并规则：键未出现=保留旧值、null=删除键），「关闭」必须写 false——删键会被读成跟随全局而非关闭。
  * 读-合并-写 projects.settings（与品牌 project scope 同构）。
  */
@@ -12,6 +13,11 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { projectApi, settingsApi } from '../../lib/api'
 import { AUTO_HEAL_SETTING_KEY } from '../../lib/auto-heal'
 import { MEMORY_CONTEXT_SETTING_KEY } from '../../lib/memory-context'
+import {
+  applyProjectEmotionMap,
+  parseEmotionMapText,
+  readProjectEmotionMap,
+} from '../../lib/emotion-map'
 import {
   AUTO_HEAL_GLOBAL_KEY,
   AUTO_HEAL_HARD_DEFAULT,
@@ -72,6 +78,12 @@ const memoryEffective = computed(() =>
 const memoryErr = ref('')
 const memoryNotice = ref('')
 
+const emotionMapText = ref('')
+const emotionMapOverride = ref(false)
+const emotionMapSavedCount = ref(0)
+const emotionMapErr = ref('')
+const emotionMapNotice = ref('')
+
 const SWITCH_SOURCE_TEXT: Record<'default' | 'global' | 'project', string> = {
   project: '来源：本项目覆盖',
   global: '来源：全局默认',
@@ -117,6 +129,10 @@ async function load() {
           : 'off'
     autoHealMode.value = switchModeOf(ps[AUTO_HEAL_SETTING_KEY])
     memoryMode.value = switchModeOf(ps[MEMORY_CONTEXT_SETTING_KEY])
+    const em = readProjectEmotionMap(ps)
+    emotionMapOverride.value = em !== null
+    emotionMapSavedCount.value = em ? Object.keys(em).length : 0
+    emotionMapText.value = em ? JSON.stringify(em, null, 2) : ''
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -210,6 +226,25 @@ function saveMemoryContext() {
       : memoryMode.value === 'on'
         ? '已开启：新项目方案规划会带上本项目记忆'
         : '已关闭：本项目规划不再带入项目记忆',
+  )
+}
+
+function saveEmotionMap() {
+  const parsed = parseEmotionMapText(emotionMapText.value)
+  if (!parsed.ok) {
+    emotionMapNotice.value = ''
+    emotionMapErr.value = parsed.error
+    return
+  }
+  void persistSettings(
+    (settings) => {
+      applyProjectEmotionMap(settings, parsed.map)
+    },
+    emotionMapErr,
+    emotionMapNotice,
+    parsed.map === null
+      ? '已清除项目级情绪映射（沿用音频实例默认映射）'
+      : `已保存项目级情绪映射（${Object.keys(parsed.map).length} 条，同名基调词覆盖实例默认映射）`,
   )
 }
 
@@ -440,6 +475,61 @@ watch(activeTab, (t) => {
 
       <div v-if="memoryErr" class="err-text">{{ memoryErr }}</div>
     </div>
+
+    <div class="pc-card panel">
+      <div class="pc-head">
+        <h3>配音情绪映射（项目级）</h3>
+        <span class="muted">
+          每句台词的情绪由创作时的情绪提示决定；这里只维护「基调词 →
+          网关枚举值」的项目级覆盖：同名基调词压过音频实例里的默认映射，未列出的沿用实例值。音频实例未声明「情绪参数名」时情绪不会透传。
+        </span>
+      </div>
+
+      <div v-if="loading" class="muted">加载中…</div>
+      <template v-else>
+        <div class="pc-state">
+          当前覆盖：<strong>{{
+            emotionMapOverride
+              ? `已设 ${emotionMapSavedCount} 条`
+              : '未设置（沿用音频实例默认映射）'
+          }}</strong>
+        </div>
+
+        <textarea
+          v-model="emotionMapText"
+          class="pc-textarea"
+          rows="5"
+          spellcheck="false"
+          placeholder='{"开心":"happy","难过":"sad"}'
+          aria-label="项目级配音情绪映射 JSON"
+          :disabled="busy"
+        ></textarea>
+
+        <div class="pc-actions">
+          <button
+            class="btn primary"
+            type="button"
+            :disabled="busy"
+            @click="saveEmotionMap"
+          >
+            {{ busy ? '保存中…' : '保存' }}
+          </button>
+          <span v-if="emotionMapNotice" class="pc-notice">{{
+            emotionMapNotice
+          }}</span>
+        </div>
+
+        <div class="pc-note muted">
+          填
+          <code>{ "中文基调词": "该网关认的枚举值" }</code>
+          形式的 JSON
+          对象；留空保存即清除项目覆盖。项目层只覆盖同名键，协议字段名（如
+          instructions）仍在音频实例里声明。
+        </div>
+      </template>
+
+      <div v-if="emotionMapErr" class="err-text">{{ emotionMapErr }}</div>
+    </div>
   </section>
 </template>
 
@@ -508,5 +598,25 @@ watch(activeTab, (t) => {
 .pc-note {
   font-size: 11.5px;
   line-height: 1.6;
+}
+
+.pc-textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.pc-note code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
 }
 </style>

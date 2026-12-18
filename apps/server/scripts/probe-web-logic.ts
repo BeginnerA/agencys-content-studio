@@ -34,6 +34,7 @@ import { makeSampleSection } from './web-sample-audit'
 import { makeMemorySection } from './web-memory-audit'
 import { makeAgentLoopSection } from './web-agent-loop-audit'
 import { makeRunParamsSection, type RunParamsServerDeps } from './web-run-params-audit'
+import { makeEmotionSection } from './web-emotion-audit'
 
 const { cleanup: envCleanup } = isolatedEnv('weblogic')
 
@@ -329,7 +330,7 @@ interface ViewportModule {
   useBoardViewport(opts?: unknown): ViewportApi
 }
 
-const TARGETS = ['lib/esc-layer.ts', 'lib/hotkeys.ts', 'lib/quality-gate-labels.ts', 'lib/template-dict.ts', 'lib/board-viewport.ts', 'lib/template-visible.ts', 'lib/template-sample.ts', 'lib/memory-context.ts', 'lib/usage-scope.ts', 'lib/run-params-ui.ts'] as const
+const TARGETS = ['lib/esc-layer.ts', 'lib/hotkeys.ts', 'lib/quality-gate-labels.ts', 'lib/template-dict.ts', 'lib/board-viewport.ts', 'lib/template-visible.ts', 'lib/template-sample.ts', 'lib/memory-context.ts', 'lib/usage-scope.ts', 'lib/run-params-ui.ts', 'lib/emotion-map.ts'] as const
 
 /* ------------------------------------------------------------------ */
 /* 分节实现                                                            */
@@ -692,7 +693,7 @@ void (async () => {
 
   log.info(`前端纯逻辑回归：模块 ${TARGETS.length} 个，全部经 node:vm 加载（假 DOM 与假定时器，不进真时钟）`)
 
-  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'visible', 'sample', 'viewport', 'format', 'memory', 'agent-loop', 'run-params'] as const
+  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'visible', 'sample', 'viewport', 'format', 'memory', 'agent-loop', 'run-params', 'emotion'] as const
   const rp = await import('../src/services/run-params')
   const vc = await import('../src/adapters/video-capabilities')
   // 服务端一侧只递真出口：白名单、校验闸、像素与档位解析都在 run-params / video-capabilities 里，探针不另抄规则
@@ -726,6 +727,8 @@ void (async () => {
       'agent-loop': makeAgentLoopSection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
       // 热调面板的界面措辞与控件选型判据在 web-run-params-audit.ts
       'run-params': makeRunParamsSection(check, (rel, opts) => loadWebModule(rel, opts ?? {}), runParamsDeps),
+      // 项目级情绪映射入口判据在 web-emotion-audit.ts
+      emotion: makeEmotionSection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
     },
     cleanup: envCleanup,
   })

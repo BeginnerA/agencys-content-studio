@@ -12,6 +12,7 @@ export const runHttp = async (checker: Checker): Promise<void> => {
   const { initDb } = await import('../../../src/db')
   const { app } = await import('../../../src/app')
   await initDb()
+  await (await import('../channel-seed')).ensureProbeChannelConfigs({ image: true })
 
   const jreq = makeJreq(app)
   const cancelRun = async (id?: number) => {
@@ -66,9 +67,13 @@ export const runHttp = async (checker: Checker): Promise<void> => {
     extra: { voice: 'zh_male_m191_uranus_bigtts' },
   })
   check(cfgVolc.status === 201, `火山默认音频实例经真实入口建立（${cfgVolc.status}）`)
+  // 模板不再钉供应商（defaults.audio.provider 写死已被禁）；等价语义走项目设置显式指定 provider：
+  // 其它供应商的默认实例仍不得冒充本集生效值
+  const pinSet = await jreq('PATCH', `/api/v1/projects/${pid}`, { settings: { audio: { provider: 'openai_audio' } } })
+  check(pinSet.status === 200, `项目设置钉死 audio.provider=openai_audio（${pinSet.status}）`)
   const pfPin = await jreq('GET', `/api/v1/templates/quick-video/prefill?project_id=${pid}`)
   const vPin = pfPin.body?.overrides?.voice
-  check(vPin?.source === 'unset' && vPin?.voice === null, 'quick-video 钉死 openai_audio → 火山默认实例不呈现为「本集生效」（虚值回归）')
+  check(vPin?.source === 'unset' && vPin?.voice === null, '项目设置钉死 openai_audio → 火山默认实例不呈现为「本集生效」（虚值回归）')
   check(vPin?.needsAck === true, '被钉死回落场景仍走确认闸（不放行）')
   const pinBlocked = await jreq('POST', `/api/v1/projects/${pid}/runs`, { template_key: 'quick-video', input: { idea: '测试选题' } })
   check(pinBlocked.status === 400 && pinBlocked.body?.error?.code === 'voice_required', '仅有其它供应商默认实例 → 启动被闸拦下（男声火山不会静默播出）')

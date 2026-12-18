@@ -47,12 +47,12 @@
  */
 import { and, eq, isNull } from 'drizzle-orm'
 import { listAudioProviderKeys, resolveExtraSchema } from '@agencys/ai-provider-kit'
-import { audioBlockedText, pickDubbingInstance, type AudioBlockedInfo } from '../adapters/audio-select'
+import { audioBlockedText, pickDubbingInstance, type AudioBlockedInfo, type DubbingInstance } from '../adapters/audio-select'
 import { gatewayVoiceCandidates, gatewayVoiceRetirementMessage } from '../adapters/gateway-voice-catalog'
 import { modelRetirementRejection } from '../adapters/model-retirement'
 import { createLogger } from '../logger'
 import { db } from '../db'
-import { projects } from '../db/schema'
+import { assets, projects } from '../db/schema'
 import type { CharacterRow } from '../db/schema'
 import type { Template } from '../pipeline/types'
 import { loadCharacterIndex } from './character'
@@ -242,6 +242,161 @@ export function deriveGenderVoice(
     if (cur) return cur.value
   }
   return hits[0]!.value
+}
+
+/** 声线意图无法落到目录在册令牌时的错误码：由工具层原样回传模型修正参数 */
+export const VOICE_INTENT_UNRESOLVED_CODE = 'voice_intent_unresolved'
+
+export class VoiceIntentError extends Error {
+  readonly code = VOICE_INTENT_UNRESOLVED_CODE
+  constructor(message: string) {
+    super(message)
+    this.name = 'VoiceIntentError'
+  }
+}
+
+const genderLabel = (gender: VoiceGender): string => (gender === 'male' ? '男声' : '女声')
+
+function candidateCatalogText(cands: VoiceCandidate[]): string {
+  if (cands.length === 0) return '无'
+  return cands.map((c) => `${c.value}（${c.gender ? genderLabel(c.gender) : '未标注性别'}）`).join('、')
+}
+
+/**
+ * 把声线描述解析成端点目录在册的供应商令牌。
+ * 只按目录明确标注的性别匹配（parseVoiceGender 与候选 gender 真源），不猜性别、不回落实例声线；
+ * 无性别意图、目录无同性别候选或无可用令牌时抛出可读的 VoiceIntentError。
+ */
+export function resolveVoiceIntent(
+  intent: string,
+  providerKey: string,
+  model?: string,
+  instanceVoice?: string | null,
+): { voice: string; gender: VoiceGender } {
+  const raw = intent.trim()
+  const info = voiceCandidatesInfo(providerKey, model)
+  const gender = parseVoiceGender(raw, raw)
+  const endpoint = `${providerKey}/${model ?? '未知型号'}`
+  if (!gender) {
+    throw new VoiceIntentError(
+      `声线描述「${raw}」无法解析为供应商在册令牌：未包含可核实的性别意图（男声/女声），拒绝静默回落到实例声线。` +
+        `请改用 ${endpoint} 目录候选：${candidateCatalogText(info.candidates)}。`,
+    )
+  }
+  const hits = info.candidates.filter((c) => c.gender === gender && /^[\x20-\x7e]+$/.test(c.value))
+  if (hits.length === 0) {
+    throw new VoiceIntentError(
+      `声线意图「${raw}」要求${genderLabel(gender)}，但配音端点 ${endpoint} 的在册声线目录没有可核实的${genderLabel(gender)}候选` +
+        `（${info.candidates.length === 0 ? '该型号未登记声线枚举' : '现有候选均未标注该性别'}），拒绝静默回落到实例声线。` +
+        `请更换带性别标注的配音型号/实例，或直接指定目录候选：${candidateCatalogText(info.candidates)}。`,
+    )
+  }
+  const voice = deriveGenderVoice(hits, gender, instanceVoice ?? null) ?? hits[0]!.value
+  return { voice, gender }
+}
+
+export interface CrossInstanceVoiceResolution {
+  voice: string
+  gender: VoiceGender
+  /** 实际提供该声线的在册配音实例（调用方须按其 configId 解析端点并下发合成） */
+  instance: DubbingInstance
+}
+
+/**
+ * 跨全部在册配音实例解析声线意图：意图声明性别（男声／女声）时按确定序遍历实例，
+ * 在目录明确标注该性别的候选里选出令牌并返回承载实例；命中退场真源的实例一律跳过不选中。
+ * 全部实例都无可核实候选时抛可读 VoiceIntentError，绝不静默回落到任一实例的现有声线。
+ */
+export function resolveVoiceIntentAcrossInstances(intent: string, instances: DubbingInstance[]): CrossInstanceVoiceResolution {
+  const raw = intent.trim()
+  const gender = parseVoiceGender(raw, raw)
+  if (!gender) {
+    const catalogs = instances.map((inst) => `${inst.providerKey}/${inst.model ?? '未知型号'}：${candidateCatalogText(voiceCandidatesInfo(inst.providerKey, inst.model ?? undefined).candidates)}`)
+    throw new VoiceIntentError(
+      `声线描述「${raw}」无法解析为供应商在册令牌：未包含可核实的性别意图（男声/女声），拒绝静默回落到实例声线。` +
+        `已核查全部在册配音实例候选：${catalogs.join('；') || '无'}。`,
+    )
+  }
+  const retiredOrEmpty: string[] = []
+  for (const inst of instances) {
+    const endpoint = `${inst.providerKey}/${inst.model ?? '未知型号'}`
+    const retired = inst.model ? gatewayVoiceRetirementMessage(inst.model) ?? modelRetirementRejection(inst.model) : null
+    if (retired) {
+      retiredOrEmpty.push(`${endpoint}（已停服务：${retired}）`)
+      continue
+    }
+    const info = voiceCandidatesInfo(inst.providerKey, inst.model ?? undefined)
+    const hits = info.candidates.filter((c) => c.gender === gender && /^[ -~]+$/.test(c.value))
+    if (hits.length === 0) {
+      retiredOrEmpty.push(`${endpoint}（${info.candidates.length === 0 ? '未登记声线枚举' : '现有候选均未标注该性别'}）`)
+      continue
+    }
+    const voice = deriveGenderVoice(hits, gender, inst.voice ?? null) ?? hits[0]!.value
+    return { voice, gender, instance: inst }
+  }
+  throw new VoiceIntentError(
+    `声线意图「${raw}」要求${genderLabel(gender)}，但全部在册配音实例均没有可核实的${genderLabel(gender)}候选` +
+      `（${retiredOrEmpty.join('；') || '无可用实例'}），拒绝静默回落到实例声线。` +
+      `请更换带性别标注的配音型号/实例，或直接指定目录候选。`,
+  )
+}
+
+/** 按实际执行令牌查询目录在册性别：精确命中优先；其次同词干族谱且性别唯一的候选；判不出返回 null（不猜） */
+export function catalogVoiceGender(
+  providerKey: string | null | undefined,
+  model: string | null | undefined,
+  voice: string | null | undefined,
+): VoiceGender | null {
+  const v = (voice ?? '').trim()
+  if (!v || !providerKey) return null
+  const { candidates } = voiceCandidatesInfo(providerKey, model ?? undefined)
+  const exact = candidates.find((c) => c.value === v)
+  if (exact) return exact.gender
+  const fam = voiceFamilyKey(v)
+  if (!fam) return null
+  const family = candidates.filter((c) => c.gender !== null && voiceFamilyKey(c.value) === fam)
+  if (family.length === 0) return null
+  const genders = new Set(family.map((c) => c.gender))
+  return genders.size === 1 ? (family[0]!.gender ?? null) : null
+}
+
+/** 本 run 已实际执行的声线资产在目录中的共同性别；无资产、任一句判不出或性别混合时返回 null */
+export async function executedVoiceGenderOfRun(runId: number): Promise<VoiceGender | null> {
+  const rows = await db
+    .select({ params: assets.params })
+    .from(assets)
+    .where(and(eq(assets.runId, runId), eq(assets.kind, 'audio'), eq(assets.purpose, 'voice'), isNull(assets.deletedAt)))
+  if (rows.length === 0) return null
+  let found: VoiceGender | null = null
+  for (const row of rows) {
+    const params = parseJsonObjectColumn<Record<string, unknown>>(row.params, {})
+    const gender = catalogVoiceGender(
+      typeof params['provider'] === 'string' ? params['provider'] : null,
+      typeof params['model'] === 'string' ? params['model'] : null,
+      typeof params['voice'] === 'string' ? params['voice'] : null,
+    )
+    if (!gender) return null
+    if (found && found !== gender) return null
+    found = gender
+  }
+  return found
+}
+
+/** 交付文案性别宣称按执行真值纠正：判不出性别时移除全部性别词，不保留模型自述 */
+export function applyVoiceGenderTruth(summary: string, truth: VoiceGender | null): string {
+  if (!summary) return summary
+  if (truth === null) {
+    return summary
+      .replace(/中文(?:男声|女声|男性|女性)/g, '中文')
+      .replace(/男声|女声|男性|女性/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/[，,、]\s*(?=[，,、。！？；;]|$)/g, '')
+      .trim()
+  }
+  if (truth === 'male') {
+    return summary.replace(/女声/g, '男声').replace(/女性/g, '男性')
+  }
+  return summary.replace(/男声/g, '女声').replace(/男性/g, '女性')
 }
 
 const ttsSteps = (t: Template) => t.steps.filter((s) => s.action === 'tts')
