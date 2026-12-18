@@ -10,7 +10,7 @@
  *   search        关键词九域 LIKE/转义/数字 id + 语义降级 + 首搜索引/reindex 幂等
  *   revisions     Gate 文本产物版本链（倒序 + current 标记 + 跨 step 隔离）
  *   concurrency   全局闸门（active ≤ max / defer 归一 queued / pump 补位 / 幂等 / 批协同重试）
- *   hot-params    热调（深合并 / 校验 / 状态门 / _params_log 留痕 / 生效路径）
+ *   hot-params    热调（深合并 / 校验 / 状态门 / 清除覆盖回落上层 / _params_log 留痕 / 生效路径）
  *   tags-sql      ?tag= SQL 过滤（分页不错位 + 引号精确匹配）
  *   settings-kv   notify / concurrency 两 key 读写与默认值
  *
@@ -560,6 +560,23 @@ async function main(): Promise<void> {
     const hRow2 = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, hRun)))[0]!
     const logLen = (JSON.parse(hRow2.input) as { _params_log: unknown[] })._params_log.length
     check(h5.status === 200 && (h5.body?.applied ?? []).length === 0 && logLen === 2, '无变化提交：applied 空且不追加留痕（幂等）')
+
+    // 清除覆盖：nullable 字段传 null → 删键 + 留痕 from→null，读侧回落到项目设置 / AI 配置默认实例
+    const h8 = await jreq('PATCH', `/api/v1/runs/${hRun}/params`, { params: { video: { provider: 'minimax_video', model: 'MiniMax-H3-Max' } } })
+    check(h8.status === 200 && (h8.body?.applied ?? []).length === 2, 'PATCH 写入 video 覆盖（provider+model 两项）')
+    const h9 = await jreq('PATCH', `/api/v1/runs/${hRun}/params`, { params: { video: { provider: null, model: null } } })
+    const c9 = (h9.body?.applied ?? []) as Array<{ group: string; key: string; from: unknown; to: unknown }>
+    check(
+      h9.status === 200 && c9.length === 2 && c9.every((x) => x.group === 'video' && x.to === null && typeof x.from === 'string'),
+      'video.provider/model 传 null → 清除覆盖并留痕 from → null',
+    )
+    const hRow3 = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, hRun)))[0]!
+    const p3 = readRunParams(hRow3.input)
+    check(Object.keys(p3.video ?? {}).length === 0, '清除后读侧不再有 video 覆盖（回落上层，不被 null 遮蔽）')
+    check((JSON.parse(hRow3.input) as { _params: Record<string, unknown> })._params.video === undefined, '空组整组删除：库内不留 null 残键')
+    check(p3.image?.size === '1024x1024' && p3.llm?.temperature === 2, '清除 video 不影响 image/llm 的既有覆盖')
+    const h10 = await jreq('PATCH', `/api/v1/runs/${hRun}/params`, { params: { video: { provider: null } } })
+    check(h10.status === 200 && (h10.body?.applied ?? []).length === 0, '重复清除幂等：applied 空且不追加留痕')
 
     // 状态门：终态 409 / 不存在 404
     const hDone = await mkRun('completed', '{}')

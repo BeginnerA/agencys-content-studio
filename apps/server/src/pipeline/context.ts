@@ -8,7 +8,7 @@ import { emitStudioEvent } from '../services/events'
 import { readRunParams } from '../services/run-params'
 import { absPathOf, readTextAsset } from '../services/storage'
 import { actionChainOf } from './chain'
-import { resolveRunSettings, type RunSettings } from './run-settings'
+import { mergeRunSettings, resolveRunSettings, type RunSettings } from './run-settings'
 import type { Template, TemplateStepDef } from './types'
 
 export interface StepContext {
@@ -37,6 +37,8 @@ export interface StepContext {
   pathOf(assetId: number): Promise<string>
   /** 批量取资产行（按 id，保持入参顺序） */
   assetsOf(ids: number[]): Promise<Asset[]>
+  /** run 已列入物理删除且执行链未收口（引擎注入只读谓词；未注入=未释放） */
+  isReleasedForDeletion?(runId: number): boolean
 }
 
 let seqCounter = 0
@@ -102,12 +104,7 @@ export async function createStepContext(opts: {
   const { run, step, template, def, input } = opts
   // 集级参数覆盖（run.input._params，启动时快照）：无键时合并结果与旧行为逐字等价
   const runParams = readRunParams(run.input)
-  const defaults: RunSettings = {
-    llm: { ...((template.defaults?.llm as Record<string, unknown>) ?? {}), ...((opts.projectSettings?.llm as Record<string, unknown>) ?? {}), ...(runParams.llm ?? {}) },
-    image: { ...((template.defaults?.image as Record<string, unknown>) ?? {}), ...((opts.projectSettings?.image as Record<string, unknown>) ?? {}), ...(runParams.image ?? {}) },
-    video: { ...((template.defaults?.video as Record<string, unknown>) ?? {}), ...((opts.projectSettings?.video as Record<string, unknown>) ?? {}), ...(runParams.video ?? {}) },
-    audio: { ...((template.defaults?.audio as Record<string, unknown>) ?? {}), ...((opts.projectSettings?.audio as Record<string, unknown>) ?? {}), ...(runParams.audio ?? {}) },
-  }
+  const defaults: RunSettings = mergeRunSettings(template.defaults as RunSettings | undefined, opts.projectSettings as RunSettings | undefined, runParams)
   const settings = await resolveRunSettings(actionChainOf(run), run, def.action, defaults) ?? defaults
 
   const log = (chunk: string): void => {
@@ -159,6 +156,9 @@ export async function createStepContext(opts: {
         .where(inArray(assets.id, ids))
       const byId = new Map(rows.map((r) => [r.id, r]))
       return ids.map((id) => byId.get(id)!).filter(Boolean)
+    },
+    isReleasedForDeletion(runId: number): boolean {
+      return opts.isReleasedForDeletion?.(runId) ?? false
     },
   }
 }
