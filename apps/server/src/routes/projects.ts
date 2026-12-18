@@ -3,36 +3,15 @@ import { and, count, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { db } from '../db'
-import {
-  assets,
-  batches,
-  canvasEdges,
-  canvasNodes,
-  canvases,
-  characters,
-  contentContinuityRecords,
-  contentVersions,
-  creationMessages,
-  creationSessions,
-  execInputs,
-  execSnapshots,
-  genTasks,
-  memories,
-  pipelineRuns,
-  pipelineSteps,
-  projects,
-  publications,
-  reviewFindings,
-  usageRecords,
-} from '../db/schema'
+import { assets, pipelineRuns, projects, publications } from '../db/schema'
 import { RUN_LOGS_DIR } from '../env'
 import { createLogger } from '../logger'
 import { engine } from '../pipeline/engine'
 import { loadTemplate } from '../pipeline/loader'
 import { ContinuityError } from '../services/continuity/contract'
 import { assertContinuityPurgeAllowed } from '../services/continuity/lifecycle'
-import { clearLayeringRowsForProject, clearQualityRowsForRuns } from '../services/entity-references'
 import { mergeUiOwnedSettings, validateProjectSettings } from '../services/project-settings'
+import { purgeProjectOwnedRows } from '../services/project-purge-scope'
 import { budgetGuard } from '../services/budget'
 import { CALLER_HEADER, CALLER_KEY, deletionOwnershipOk, foreignPurgeMessage, parseCallerStamp, readCallerId } from '../services/run-delete'
 import { resolveNextSteps } from '../services/next-steps'
@@ -275,7 +254,7 @@ projectsRoutes.delete('/projects/:id', h(async (c) => {
   }
 
   // purge 归属护栏（先于一切物理删除）：非自建项目未逐个确认 → 只做与默认路径相同的可恢复归档，
-  // 底层 17 张表数据与磁盘文件零改动，并以 409 报出保留面供诊断
+  // 底层产物表数据与磁盘文件零改动，并以 409 报出保留面供诊断
   const purgeHeader = c.req.header(CALLER_HEADER)
   const purgeStamp = parseCallerStamp(exists[0].settings)
   if (!deletionOwnershipOk(purgeHeader, purgeStamp, c.req.query('confirm_foreign') === '1')) {
@@ -312,59 +291,15 @@ projectsRoutes.delete('/projects/:id', h(async (c) => {
   // 删前调度摘除（与 purgeRunRecords 同一引擎单点方法）：上方活跃拦截只挡非终态行，
   // 「取消→删除」窗口内仍在收敛的执行链不在其列，不摘除会在项目级删除后对已删记录补写刷屏。
   engine.detachForDeletion(runIds)
-  // 创作画布归属画布 id（先清边/节点再清画布）
-  const canvasIds = (
-    await db.select({ id: canvases.id }).from(canvases).where(eq(canvases.projectId, id))
-  ).map((r) => r.id)
-  // 无外键约束：事务内按依赖顺序清理（steps → runs → 其余按 project_id → projects 最后）
+  // 无外键约束：事务内按依赖顺序清理（引用行 → 子表 → 其余按 project_id → projects 最后）
   const purged = await db.transaction(async (tx) => {
-    const cnt = async (rows: Promise<{ id: number }[]>) => (await rows).length
     const active = await tx.select({ id: pipelineRuns.id }).from(pipelineRuns).where(and(eq(pipelineRuns.projectId, id), inArray(pipelineRuns.status, ['queued', 'running', 'waiting_input'])))
     if (active.length) throw new HttpError(409, 'has_active_runs', '项目刚启动了制作，请先取消后再删除')
     // 事务内复核台账：事务外的预检可能已被并发提取/派发穿透，这里的查询才是最终仲裁。
     await purgeGate(tx, id)
-    // 分层登记与一致性结果两张新表的外键无级联：删 characters/assets/runs 前先清掉引用它们的登记行，
-    // 否则项目下任一实体登记过分层图、或任一 run 评过一致性，本次删除就会触发外键约束失败。整批父行同事务消失，无需回跑派生同步。
-    await clearLayeringRowsForProject(tx, id)
-    // 质量域四表对 run 的外键均无级联（与 run 删除入口同属无级联清理面）：删 run 行前按事务内最新归属清干净并计入返回计数，
-    // 否则项目下任一 run 有质量评分/门禁/修复记录即整笔 purge 失败。
-    const qRunIds = (await tx.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.projectId, id))).map((r) => r.id)
-    const quality = await clearQualityRowsForRuns(tx, qRunIds)
-    const sessions = tx.select({ id: creationSessions.id }).from(creationSessions).where(eq(creationSessions.projectId, id))
-    return {
-      creationMessages: await cnt(tx.delete(creationMessages).where(inArray(creationMessages.sessionId, sessions)).returning({ id: creationMessages.id })),
-      creationSessions: await cnt(tx.delete(creationSessions).where(eq(creationSessions.projectId, id)).returning({ id: creationSessions.id })),
-      // 登记必须先于资产/版本/追溯清理：台账行引用 documentAssetId / documentVersionId，先删登记避免清理保护失效。
-      continuityRecords: await cnt(tx.delete(contentContinuityRecords).where(eq(contentContinuityRecords.projectId, id)).returning({ id: contentContinuityRecords.id })),
-      steps: runIds.length
-        ? await cnt(tx.delete(pipelineSteps).where(inArray(pipelineSteps.runId, runIds)).returning({ id: pipelineSteps.id }))
-        : 0,
-      findings: await cnt(tx.delete(reviewFindings).where(eq(reviewFindings.projectId, id)).returning({ id: reviewFindings.id })),
-      runs: await cnt(tx.delete(pipelineRuns).where(eq(pipelineRuns.projectId, id)).returning({ id: pipelineRuns.id })),
-      qualityIssues: quality.issues,
-      qualityScores: quality.scores,
-      qualityGates: quality.gates,
-      repairRuns: quality.repairs,
-      tasks: await cnt(tx.delete(genTasks).where(eq(genTasks.projectId, id)).returning({ id: genTasks.id })),
-      assets: await cnt(tx.delete(assets).where(eq(assets.projectId, id)).returning({ id: assets.id })),
-      batches: await cnt(tx.delete(batches).where(eq(batches.projectId, id)).returning({ id: batches.id })),
-      usage: await cnt(tx.delete(usageRecords).where(eq(usageRecords.projectId, id)).returning({ id: usageRecords.id })),
-      publications: await cnt(tx.delete(publications).where(eq(publications.projectId, id)).returning({ id: publications.id })),
-      memories: await cnt(tx.delete(memories).where(eq(memories.projectId, id)).returning({ id: memories.id })),
-      characters: await cnt(tx.delete(characters).where(eq(characters.projectId, id)).returning({ id: characters.id })),
-      canvasEdges: canvasIds.length
-        ? await cnt(tx.delete(canvasEdges).where(inArray(canvasEdges.canvasId, canvasIds)).returning({ id: canvasEdges.id }))
-        : 0,
-      canvasNodes: canvasIds.length
-        ? await cnt(tx.delete(canvasNodes).where(inArray(canvasNodes.canvasId, canvasIds)).returning({ id: canvasNodes.id }))
-        : 0,
-      canvases: await cnt(tx.delete(canvases).where(eq(canvases.projectId, id)).returning({ id: canvases.id })),
-      // 追溯三表级联删（无外键，按依赖序：exec_inputs → exec_snapshots → content_versions）
-      execInputs: await cnt(tx.delete(execInputs).where(eq(execInputs.projectId, id)).returning({ id: execInputs.id })),
-      execSnapshots: await cnt(tx.delete(execSnapshots).where(eq(execSnapshots.projectId, id)).returning({ id: execSnapshots.id })),
-      contentVersions: await cnt(tx.delete(contentVersions).where(eq(contentVersions.projectId, id)).returning({ id: contentVersions.id })),
-      projects: await cnt(tx.delete(projects).where(eq(projects.id, id)).returning({ id: projects.id })),
-    }
+    // 项目名下产物表的覆盖面、删除顺序与逐表计数都在 services/project-purge-scope.ts 单点声明并执行；
+    // 「删除未立项会话连带清影子项目」走同一函数，两条删除链不再各抄一份表名清单。
+    return purgeProjectOwnedRows(tx, id)
   })
 
   // 磁盘清理在事务提交后执行（素材/产物/导出目录 + run 日志）；残留为孤儿文件，失败仅告警不影响数据一致性

@@ -20,6 +20,7 @@ import { GLOBAL_POOL_ID } from './global-pool'
 import { listEntityRefs } from './entity-references'
 import { sanitizeErrorNote } from './error-note'
 import { scoreConsistencyEval } from './eval-service'
+import { isReleasedForDeletion } from '../pipeline/run-release'
 
 /** 单实体出图抽样上限（对齐既有评分链的被评图总数上限：一次调用至多 24 张） */
 const ASSET_SAMPLE_MAX = 24
@@ -235,6 +236,7 @@ export async function runConsistencyEval(runId: number): Promise<{ runId: number
       evaluatedAt,
     })
     const issueKey = `character.consistency:${row.id}`
+    if (isReleasedForDeletion(run.id)) continue // run 已列入物理删除且执行链未收口：不写结论行
     await db
       .insert(qualityIssues)
       .values({

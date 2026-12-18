@@ -27,6 +27,7 @@ import {
 } from '../db/schema.js'
 import { reevaluateGate } from './gate-eval.js'
 import { familiesWrittenBy, familyOwnsChecker } from './checker-family.js'
+import { isReleasedForDeletion } from '../pipeline/run-release.js'
 
 // ─── 共享类型定义 ────────────────────────────────────────────────────────────
 // 这些类型被适配层与闸门评估服务导入，
@@ -741,7 +742,8 @@ export async function runStage(
   for (const row of replacing) touchedStages.add(row.stage as Stage)
 
   const now = Date.now()
-  for (const issue of allIssues) {
+  const released = isReleasedForDeletion(runId)
+  for (const issue of released ? [] : allIssues) {
     await db.insert(qualityIssues).values({
       runId: issue.runId,
       episodeIdx: issue.episodeIdx,

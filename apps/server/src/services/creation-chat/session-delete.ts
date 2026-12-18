@@ -1,27 +1,17 @@
 import { rmSync } from 'node:fs'
 import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '../../db'
-import {
-  assets,
-  contentContinuityRecords,
-  contentVersions,
-  creationMessages,
-  creationSessions,
-  execInputs,
-  execSnapshots,
-  pipelineRuns,
-  projects,
-  usageRecords,
-} from '../../db/schema'
+import { creationMessages, creationSessions, pipelineRuns, projects } from '../../db/schema'
 import { createLogger } from '../../logger'
 import { projectAbsDir } from '../storage'
 import { deleteTemplate } from '../../pipeline/loader'
 import { ContinuityError } from '../continuity/contract'
 import { assertContinuityPurgeAllowed } from '../continuity/lifecycle'
-import { clearLayeringRowsForProject } from '../entity-references'
+import { purgeProjectOwnedRows } from '../project-purge-scope'
 import { CreationError } from './contract'
 import { agentDecisionSchema } from './agent/decision-schema'
 import { creationWrite, sessionRow } from './store'
+import { CONFIRM_FOREIGN_QUERY, deletionOwnershipOk, parseCallerStamp, readCallerId } from '../run-delete'
 
 const log = createLogger('creation-chat')
 
@@ -43,8 +33,8 @@ function parseJsonSafe(raw: string | null): unknown {
  *
  * 在途保护：planning/starting 控制态、或关联 run 仍在跑时一律拒绝，避免删掉正在进行
  * 制作的唯一控制记录（run 行本身不存 sessionId，删会话不影响制作执行，但会丢掉进度入口）。
- * 连续性台账保护：影子项目删除同事务复查在途提取/派发并拒绝；随影子项目清掉的
- * 登记在同一事务内先于资产/版本/追溯三表清理（与项目彻底删除同序），已立项会话则原样不动台账。
+ * 连续性台账保护：影子项目删除同事务复查在途提取/派发并拒绝，已立项会话则原样不动台账。
+ * 影子项目的产物清理面与项目彻底删除完全同源（purgeProjectOwnedRows），不在这里另列一份表名。
  */
 export interface DeleteCreationResult {
   ok: true
@@ -55,7 +45,14 @@ export interface DeleteCreationResult {
   purged: Record<string, number>
 }
 
-export async function deleteCreationSession(id: number): Promise<DeleteCreationResult> {
+export interface DeleteCreationOptions {
+  /** 删除请求声明的调用方标识；与创建期戳一致或显式确认才允许连带清除影子项目 */
+  callerHeader?: string | null
+  /** 显式逐个确认（?confirm_foreign=1），仅放行本次这一个影子项目 */
+  confirmed?: boolean
+}
+
+export async function deleteCreationSession(id: number, opts: DeleteCreationOptions = {}): Promise<DeleteCreationResult> {
   const s = await sessionRow(id)
   if (s.status === 'planning' || s.status === 'starting')
     throw new CreationError('session_busy', '会话正在规划或启动中，请等它结束（或先取消）后再删除', 409)
@@ -74,7 +71,10 @@ export async function deleteCreationSession(id: number): Promise<DeleteCreationR
       const runs = project
         ? await tx.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.projectId, project.id))
         : []
-      const purgeProject = project?.status === 'draft' && runs.length === 0
+      const draftShadow = project?.status === 'draft' && runs.length === 0
+      const stamp = project ? parseCallerStamp(project.settings) : null
+      const owned = deletionOwnershipOk(opts.callerHeader, stamp, opts.confirmed === true)
+      const purgeProject = draftShadow && owned
       const cnt = async (rows: Promise<{ id: number }[]>): Promise<number> => (await rows).length
 
       if (purgeProject) {
@@ -88,23 +88,9 @@ export async function deleteCreationSession(id: number): Promise<DeleteCreationR
           }
           throw err
         }
-        // 分层登记与一致性结果两张新表外键无级联：随影子项目删除资产前，先清掉挂在其资产/实体/运行上的登记行，
-        // 否则被登记过的影子项目资产删除会触发外键约束失败。整批随项目消失，无需回跑派生同步。
-        await clearLayeringRowsForProject(tx, project!.id)
-        const siblings = tx.select({ id: creationSessions.id }).from(creationSessions).where(eq(creationSessions.projectId, project!.id))
-        const purged = {
-          messages: await cnt(tx.delete(creationMessages).where(inArray(creationMessages.sessionId, siblings)).returning({ id: creationMessages.id })),
-          sessions: await cnt(tx.delete(creationSessions).where(eq(creationSessions.projectId, project!.id)).returning({ id: creationSessions.id })),
-          // 登记先于资产/版本/追溯清：台账行持有 documentAssetId/documentVersionId 引用，先清登记不留悬空归属。
-          continuityRecords: await cnt(tx.delete(contentContinuityRecords).where(eq(contentContinuityRecords.projectId, project!.id)).returning({ id: contentContinuityRecords.id })),
-          // 追溯三表按依赖序清（与项目彻底删除同序）：exec_inputs → exec_snapshots → content_versions。
-          execInputs: await cnt(tx.delete(execInputs).where(eq(execInputs.projectId, project!.id)).returning({ id: execInputs.id })),
-          execSnapshots: await cnt(tx.delete(execSnapshots).where(eq(execSnapshots.projectId, project!.id)).returning({ id: execSnapshots.id })),
-          contentVersions: await cnt(tx.delete(contentVersions).where(eq(contentVersions.projectId, project!.id)).returning({ id: contentVersions.id })),
-          assets: await cnt(tx.delete(assets).where(eq(assets.projectId, project!.id)).returning({ id: assets.id })),
-          usage: await cnt(tx.delete(usageRecords).where(eq(usageRecords.projectId, project!.id)).returning({ id: usageRecords.id })),
-          projects: await cnt(tx.delete(projects).where(eq(projects.id, project!.id)).returning({ id: projects.id })),
-        }
+        // 覆盖面、删除顺序与逐表计数与项目彻底删除共用一份声明：services/project-purge-scope.ts。
+        // 草稿期也能建实体与排产计划，影子项目整批清时不能把这些行留在库里。
+        const purged = await purgeProjectOwnedRows(tx, project!.id)
         return { mode: 'draft_purged' as const, projectId: project!.id, reason: '', purged }
       }
 
@@ -116,7 +102,9 @@ export async function deleteCreationSession(id: number): Promise<DeleteCreationR
         ? '项目记录已不存在，仅清除会话。'
         : runs.length > 0
           ? '项目已立项并产生制作记录，会话记录已删除；项目与其产物请从项目页处理。'
-          : '项目已立项（确认过方案），保留其全部信息与产物；如需删除请前往项目页。'
+          : draftShadow
+            ? `删除归属未确认：影子项目 #${project.id} 的创建归属标记为「${stamp ?? '未标记（创建方未声明标识，或护栏上线前的存量数据）'}」，本次请求声明的调用方标识为「${readCallerId(opts.callerHeader) ?? '未声明'}」，两者不一致或任一缺失时默认不连带删除项目——已仅清除会话记录，项目及其全部信息与产物仍完整保留在库。已确认要一并清除该影子项目时，请在同一请求携带 ?${CONFIRM_FOREIGN_QUERY}=1 重试（仅放行本次这一个项目）。`
+            : '项目已立项（确认过方案），保留其全部信息与产物；如需删除请前往项目页。'
       return { mode: 'session_only' as const, projectId: project?.id ?? null, reason, purged }
     }),
   )

@@ -63,8 +63,11 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 102 = 105 − GET /runs/:id/compose/config − GET /runs/:id/rework/compose-input/capability
  * − POST /runs/:id/rework/compose-input/preview（轻松创作历史读侧无盘探针 probe-easy-readside-nodisk
  * 的历史 run 读面分节以真实请求补上覆盖：合成配置回显、合成输入返修能力探测、返修结构化预览）。
+ * 101 = 102 − POST /projects/:id/schedules（删除级联探针的影子项目分节以真实请求补上覆盖：
+ * 要断言「排产计划随项目整批归零」，就得先让影子项目真的按产品路径建出一条计划，端点顺带走通。
+ * 差集只此一条，HEAD 快照同节跑出的余量清单逐条比对无掉回项）。
  */
-const GAP_BASELINE = 102
+const GAP_BASELINE = 101
 /**
  * 声明面总数基线：covered + gap === total 在扫描面漏项时仍能自洽（两侧同时少计），
  * 故总数另钉一条，路由文件读不到或声明形态变化都会判红。
@@ -429,8 +432,9 @@ const main = async (): Promise<void> => {
     const prov = await req('GET', '/api-providers')
     check(prov.status === 200 && Array.isArray(prov.data?.items) && prov.data.items.length > 0, `GET /api-providers 返回 200 且目录非空（实得 ${prov.status} / ${prov.data?.items?.length}）`)
     check(typeof prov.data?.items?.[0]?.key === 'string' && typeof prov.data?.items?.[0]?.name === 'string', '目录项含 key 与 name 字符串字段')
+    const imageProvider = (prov.data.items as Array<{ key: string; serviceType?: string }>).find((p) => p.serviceType === 'image') ?? prov.data.items[0]
     const cfg = await req('POST', '/api-configs', {
-      provider_key: prov.data.items[0].key as string,
+      provider_key: imageProvider.key as string,
       service_type: 'image',
       name: '探针实例',
       base_url: 'https://probe.invalid/v1',

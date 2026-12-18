@@ -9,12 +9,14 @@
  * 最后验会话影子项目面（未立项会话连带硬删其资产）与「跳过级联的裸删父行会被外键拒」
  * ——故清理夹具一律走端点，不用裸 `DELETE FROM`。
  *
+ * 另有两面锁死项目彻底删除的覆盖面：项目名下的剧集 / 集 / 编排链 / 排产计划 / 返修请求 / 项目级预算告警 / 画布分组与快照必须逐表归零，邻居项目行与「参考图池、未归因账目槽」两个设计内哨兵归属不受牵连；再把 services/project-purge-scope.ts 的归属声明与真实 schema 双向对账（新增挂项目的表未登记即判红），最后全库普查一遍无主行。
+ *
  * 评价侧需要触达评分协议层：本文件自带桩 fetch（形态与评分链节一致），结束即还原。
  */
 import assert from 'node:assert/strict'
 import type { Checker } from '../../probe-lib'
 import { initDatabase, newAppearingSnapshot, newImageAsset, newRunFixture, newTaskFixture } from './bootstrap'
-import { call, count, flatRefIds, recomputeRefIds, test } from './helpers'
+import { call, count, flatRefIds, recomputeRefIds, rowsOf, test } from './helpers'
 import { installStubFetch, replyScore, restoreFetch } from './llm-stub'
 
 async function newProject(name: string): Promise<number> {
@@ -204,6 +206,8 @@ export async function runDeleteCascades(checker: Checker): Promise<void> {
     const shadowAsset = await newImageAsset(shadowProjectId, '影子参考图')
     const shadowReg = await call('POST', `/entities/${shadowEntity}/references`, { assetId: shadowAsset, role: 'base' })
     assert.equal(shadowReg.status, 201, `影子项目内登记应 201，实得 ${shadowReg.status} ${shadowReg.body}`)
+    const shadowSchedule = await call('POST', `/projects/${shadowProjectId}/schedules`, { name: '影子排产', scheduled_at: Date.now() + 3600_000, input_template: [{ topic: '影子题' }] })
+    assert.equal(shadowSchedule.status, 201, `影子项目建排产计划应 201，实得 ${shadowSchedule.status} ${shadowSchedule.body}`)
 
     await t('删除会话（影子项目整批清）→ 分层行随资产消失、不被外键拒', async () => {
       assert.equal(await refRows(shadowEntity), 1, '删除前分层登记行在位')
@@ -218,9 +222,104 @@ export async function runDeleteCascades(checker: Checker): Promise<void> {
         '影子项目实体的分层行同批归零',
       )
       assert.equal(await count('SELECT COUNT(*) AS n FROM projects WHERE id = ?', [shadowProjectId]), 0, '影子项目行消失')
+      assert.equal(await count('SELECT COUNT(*) AS n FROM characters WHERE project_id = ?', [shadowProjectId]), 0, '影子项目的实体行随项目整批消失（清理面与项目彻底删除同源，不留无主实体）')
+      assert.equal(await count('SELECT COUNT(*) AS n FROM schedules WHERE project_id = ?', [shadowProjectId]), 0, '影子项目的排产计划同批归零（漏则到期扫描反复认领无主行并刷日志）')
     })
 
-    // ── 七、外键纪律证明：跳过级联的裸删父行会被拒 ──────────────────────────
+    // ── 七、项目归属覆盖面：剧集 / 编排链 / 排产 / 返修 / 预算告警 / 画布分组快照 ──
+    // 这些表都挂项目但曾不在删除清单上：项目行消失后产物行留在库里，排产扫描会反复认领无主计划并刷日志，
+    // 链列表在不传项目过滤时还能读到已删项目的链。覆盖面声明见 services/project-purge-scope.ts。
+    const cov = await newProject('覆盖面')
+    const nb = await newProject('覆盖面-邻居')
+    const mkSeries = (pid: number, label: string) => call('POST', `/projects/${pid}/series`, { name: `${label}剧`, total_episodes: 2 })
+    const mkSchedule = (pid: number, label: string) =>
+      call('POST', `/projects/${pid}/schedules`, { name: `${label}计划`, scheduled_at: Date.now() + 3600_000, input_template: [{ topic: `${label}题` }] })
+    const mkChainRows = async (pid: number, label: string): Promise<void> => {
+      const { db } = await import('../../../src/db')
+      const { budgetAlerts, reworkRequests, workflows } = await import('../../../src/db/schema')
+      const now = Date.now()
+      const runId = await newRunFixture(pid)
+      await db.insert(workflows).values({ projectId: pid, name: `${label}链`, status: 'paused', autoAdvance: 0, segments: '[]', createdAt: now, updatedAt: now })
+      await db.insert(reworkRequests).values({
+        id: `rework-${label}-${now}`,
+        projectId: pid,
+        runId,
+        stepKey: 'compose',
+        requestKey: `${label}-k`,
+        requestHash: `${label}-h`,
+        state: 'ready',
+        createdAt: now,
+        updatedAt: now,
+      })
+      await db.insert(budgetAlerts).values({ scope: 'project', scopeId: pid, kind: 'monthly', budget: 10, spent: 9, ratio: 0.9, createdAt: now })
+    }
+    const mkCanvasRows = async (pid: number, label: string): Promise<number> => {
+      const canvas = await call('POST', `/projects/${pid}/canvases`, { name: `${label}画布` })
+      const canvasId = canvas.data?.canvas?.id as number
+      assert.ok(canvasId, `建画布应回显 id，实得 ${canvas.status} ${canvas.body}`)
+      const asset = await newImageAsset(pid, `${label}画布节点`)
+      const node = await call('POST', `/canvases/${canvasId}/nodes`, { kind: 'asset', assetId: asset, x: 0, y: 0 })
+      assert.equal(node.status, 201, `画布加节点应 201，实得 ${node.status} ${node.body}`)
+      const grp = await call('POST', `/canvases/${canvasId}/groups`, { title: `${label}分组`, nodeIds: [node.data?.node?.id] })
+      assert.equal(grp.status, 201, `画布建分组应 201，实得 ${grp.status} ${grp.body}`)
+      const snap = await call('POST', `/canvases/${canvasId}/snapshots`, { label: `${label}快照` })
+      assert.equal(snap.status, 201, `画布存快照应 201，实得 ${snap.status} ${snap.body}`)
+      return canvasId
+    }
+    const { db: rawDb } = await import('../../../src/db')
+    const { assets: assetsTbl, budgetAlerts: alertsTbl } = await import('../../../src/db/schema')
+    const { GLOBAL_POOL_ID: GLOBAL } = await import('../../../src/services/global-pool')
+    const [poolAsset] = await rawDb
+      .insert(assetsTbl)
+      .values({ projectId: GLOBAL, kind: 'image', purpose: 'reference_character', name: '参考图池资产', ext: 'png', fileSize: 64, createdAt: Date.now(), updatedAt: Date.now() })
+      .returning({ id: assetsTbl.id })
+    await rawDb.insert(alertsTbl).values({ scope: 'global', scopeId: null, kind: 'total', budget: 100, spent: 90, ratio: 0.9, createdAt: Date.now() })
+    const canvasIds: Record<string, number> = {}
+    await t('覆盖面前置：两项目各建剧 / 排产 / 链与返修与告警 / 画布分组快照，另有池资产与全局告警作哨兵', async () => {
+      for (const [pid, label] of [[cov, '本'], [nb, '邻']] as Array<[number, string]>) {
+        assert.equal((await mkSeries(pid, label)).status, 201, `${label}项目建剧应 201`)
+        assert.equal((await mkSchedule(pid, label)).status, 201, `${label}项目建排产计划应 201`)
+        await mkChainRows(pid, label)
+        canvasIds[label] = await mkCanvasRows(pid, label)
+      }
+      assert.ok(poolAsset?.id, '参考图池资产（哨兵归属 0）建号成功')
+      assert.equal(await count('SELECT COUNT(*) AS n FROM budget_alerts WHERE scope = ?', ['global']), 1, '全局预算告警在库')
+      assert.equal(await count('SELECT COUNT(*) AS n FROM series WHERE project_id = ?', [cov]), 1, '本项目剧集在位')
+      assert.equal(await count('SELECT COUNT(*) AS n FROM episodes WHERE project_id = ?', [cov]), 2, '本项目两集在位')
+      assert.equal(await count('SELECT COUNT(*) AS n FROM canvas_snapshots'), 2, '两项目各一份画布快照')
+    })
+
+    await t('项目彻底删除 → 覆盖面表逐表归零且回显行数与实删一致', async () => {
+      const del = await call('DELETE', `/projects/${cov}?purge=1`)
+      assert.equal(del.status, 200, `彻底删除应 200，实得 ${del.status} ${del.body}`)
+      const purged = del.data?.purged ?? {}
+      assert.equal(purged.series, 1, `回显剧集删除数 1，实得 ${purged.series}`)
+      assert.equal(purged.episodes, 2, `回显集删除数 2，实得 ${purged.episodes}`)
+      assert.equal(purged.workflows, 1, `回显编排链删除数 1，实得 ${purged.workflows}`)
+      assert.equal(purged.schedules, 1, `回显排产计划删除数 1，实得 ${purged.schedules}`)
+      assert.equal(purged.reworkRequests, 1, `回显返修请求删除数 1，实得 ${purged.reworkRequests}`)
+      assert.equal(purged.budgetAlerts, 1, `回显项目级预算告警删除数 1，实得 ${purged.budgetAlerts}`)
+      assert.equal(purged.canvasGroups, 1, `回显画布分组删除数 1，实得 ${purged.canvasGroups}`)
+      assert.equal(purged.canvasSnapshots, 1, `回显画布快照删除数 1，实得 ${purged.canvasSnapshots}`)
+      for (const table of ['series', 'episodes', 'workflows', 'schedules', 'rework_requests', 'canvases', 'assets', 'characters', 'memories', 'creation_sessions']) {
+        assert.equal(await count(`SELECT COUNT(*) AS n FROM ${table} WHERE project_id = ?`, [cov]), 0, `删除后 ${table} 不留本项目行`)
+      }
+      // 这三张表没有 project_id 列，只能按各自归属键复查：预算告警看 scope，分组与快照看画布 id。
+      assert.equal(await count("SELECT COUNT(*) AS n FROM budget_alerts WHERE scope = 'project' AND scope_id = ?", [cov]), 0, '删除后项目级预算告警归零')
+      assert.equal(await count('SELECT COUNT(*) AS n FROM canvas_groups WHERE canvas_id = ?', [canvasIds['本'] ?? 0]), 0, '删除后画布分组不留无主行')
+      assert.equal(await count('SELECT COUNT(*) AS n FROM canvas_snapshots WHERE canvas_id = ?', [canvasIds['本'] ?? 0]), 0, '删除后画布快照不留无主行')
+    })
+
+    await t('邻居项目同类行、全局告警与参考图池资产不受牵连', async () => {
+      assert.equal(await count('SELECT COUNT(*) AS n FROM series WHERE project_id = ?', [nb]), 1, '邻居剧集保留')
+      assert.equal(await count('SELECT COUNT(*) AS n FROM episodes WHERE project_id = ?', [nb]), 2, '邻居两集保留')
+      assert.equal(await count('SELECT COUNT(*) AS n FROM workflows WHERE project_id = ?', [nb]), 1, '邻居编排链保留')
+      assert.equal(await count('SELECT COUNT(*) AS n FROM canvas_groups WHERE canvas_id IN (SELECT id FROM canvases WHERE project_id = ?)', [nb]), 1, '邻居画布分组保留')
+      assert.equal(await count('SELECT COUNT(*) AS n FROM budget_alerts WHERE scope = ?', ['global']), 1, '全局预算告警不随项目消失')
+      assert.equal(await count('SELECT COUNT(*) AS n FROM assets WHERE id = ?', [poolAsset?.id ?? 0]), 1, '参考图池资产（归属 0 是设计内哨兵，不是项目）不随任一项目消失')
+    })
+
+    // ── 八、外键纪律证明：跳过级联的裸删父行会被拒 ──────────────────────────
     await t('裸删带分层登记的实体父行被外键拒（清理必须走端点或服务级联函数）', async () => {
       const d = await layeredAndEvaluated('裸删')
       let rejected = false
@@ -237,6 +336,72 @@ export async function runDeleteCascades(checker: Checker): Promise<void> {
       const clean = await call('DELETE', `/entities/${d.entityId}`)
       assert.equal(clean.status, 200, '改走级联端点删除成功')
       assert.equal(await refRows(d.entityId), 0, '端点先清引用行再删父行')
+    })
+    // ── 九、覆盖面声明与真实 schema 双向对账 ─────────────────────────────────
+    await t('每张表都登记了归属方式，且带 project_id 的表一律登记为项目归属', async () => {
+      const { PURGE_OWNERSHIP } = await import('../../../src/services/project-purge-scope')
+      const tables = (await rowsOf<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"))
+        .map((r) => r.name)
+        .filter((n) => !n.startsWith('__') && /^[a-z0-9_]+$/.test(n))
+      assert.ok(tables.length >= 35, `表枚举应拿到全部业务表，实得 ${tables.length} 张（条件写错时会静默零命中）`)
+      assert.deepEqual(
+        tables.filter((n) => !PURGE_OWNERSHIP[n]),
+        [],
+        '库里出现未登记归属方式的表：请在 services/project-purge-scope.ts 登记它随项目消失的方式，或说明它属平台级',
+      )
+      assert.deepEqual(
+        Object.keys(PURGE_OWNERSHIP).filter((n) => !tables.includes(n)),
+        [],
+        '归属声明里列了库里不存在的表名（改名或删表后声明未同步）',
+      )
+      const mismatched: string[] = []
+      for (const name of tables) {
+        const cols = (await rowsOf<{ name: string }>(`PRAGMA table_info(${name})`)).map((c) => c.name)
+        const owned = cols.includes('project_id')
+        const declared = PURGE_OWNERSHIP[name]
+        const mode = declared?.mode
+        if (owned && mode !== 'project' && mode !== 'project-helper') mismatched.push(`${name} 带 project_id 却标为 ${mode}`)
+        if (!owned && (mode === 'project' || mode === 'project-helper')) mismatched.push(`${name} 标为 ${mode} 却没有 project_id 列`)
+        if (!(declared?.note ?? '').trim()) mismatched.push(`${name} 缺归属说明`)
+      }
+      assert.deepEqual(mismatched, [], `归属声明与 schema 不符：${mismatched.join(' / ')}`)
+    })
+
+    // ── 十、幽灵行普查：本节跑过的删除链不得留下无主行 ───────────────────────
+    await t('全库无主行普查：项目归属列与画布/会话/运行父键都不指向已消失的宿主', async () => {
+      const { NON_PROJECT_OWNER_IDS, PURGE_OWNERSHIP } = await import('../../../src/services/project-purge-scope')
+      const sentinels = [...NON_PROJECT_OWNER_IDS]
+      assert.ok(sentinels.length > 0 && sentinels.every((s) => Number.isInteger(s)), '哨兵归属集非空且为整数（扣除项）')
+      const ghosts: string[] = []
+      for (const [table, entry] of Object.entries(PURGE_OWNERSHIP)) {
+        if (entry.mode !== 'project' && entry.mode !== 'project-helper') continue
+        const n = await count(
+          `SELECT COUNT(*) AS n FROM ${table} WHERE project_id IS NOT NULL AND project_id NOT IN (${sentinels.join(',')}) AND project_id NOT IN (SELECT id FROM projects)`,
+        )
+        if (n) ghosts.push(`${table}.project_id=${n}`)
+      }
+      // 没有项目归属列、只能随宿主行一起消失的子表
+      const childChecks: Array<[string, string, string]> = [
+        ['pipeline_steps', 'run_id', 'pipeline_runs'],
+        ['canvas_nodes', 'canvas_id', 'canvases'],
+        ['canvas_edges', 'canvas_id', 'canvases'],
+        ['canvas_groups', 'canvas_id', 'canvases'],
+        ['canvas_snapshots', 'canvas_id', 'canvases'],
+        ['creation_messages', 'session_id', 'creation_sessions'],
+        ['quality_issues', 'run_id', 'pipeline_runs'],
+        ['quality_scores', 'run_id', 'pipeline_runs'],
+        ['quality_gates', 'run_id', 'pipeline_runs'],
+        ['repair_runs', 'source_run_id', 'pipeline_runs'],
+        ['entity_references', 'entity_id', 'characters'],
+        ['episodes', 'series_id', 'series'],
+      ]
+      for (const [table, col, parent] of childChecks) {
+        const n = await count(`SELECT COUNT(*) AS n FROM ${table} WHERE ${col} IS NOT NULL AND ${col} NOT IN (SELECT id FROM ${parent})`)
+        if (n) ghosts.push(`${table}.${col}->${parent}=${n}`)
+      }
+      const strayAlerts = await count("SELECT COUNT(*) AS n FROM budget_alerts WHERE scope = 'project' AND scope_id NOT IN (SELECT id FROM projects)")
+      if (strayAlerts) ghosts.push(`budget_alerts(scope=project)=${strayAlerts}`)
+      assert.deepEqual(ghosts, [], `删除链留下无主行：${ghosts.join(' / ')}`)
     })
   } finally {
     restoreFetch()

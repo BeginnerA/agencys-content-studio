@@ -331,7 +331,7 @@ async function main(): Promise<void> {
       const one = async <T,>(rows: Promise<T[]>): Promise<T | undefined> => (await rows)[0]
       const mkProj = async (status: 'draft' | 'active', name: string): Promise<number> => {
         const at = Date.now()
-        const [p] = await db.insert(projects).values({ name, genre: 'other', templateKey: 'easy-video', status, brief: name, tags: JSON.stringify(['轻松创作']), createdAt: at, updatedAt: at }).returning()
+        const [p] = await db.insert(projects).values({ name, genre: 'other', templateKey: 'easy-video', status, brief: name, tags: JSON.stringify(['轻松创作']), settings: JSON.stringify({ _caller: 'probe-m40' }), createdAt: at, updatedAt: at }).returning()
         return p!.id
       }
       const mkSession = async (projectId: number, over: Record<string, unknown>): Promise<number> => {
@@ -347,7 +347,7 @@ async function main(): Promise<void> {
         return r!.id
       }
       const del = async (sessionId: number): Promise<{ status: number; body: Record<string, unknown> }> => {
-        const res = await app.request(`/api/v1/creation-sessions/${sessionId}`, { method: 'DELETE' })
+        const res = await app.request(`/api/v1/creation-sessions/${sessionId}`, { method: 'DELETE', headers: { 'X-Caller-Id': 'probe-m40' } })
         return { status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> }
       }
       await initDb()

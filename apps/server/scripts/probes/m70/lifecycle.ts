@@ -394,11 +394,11 @@ async function runLifecycleBody(checker: Checker) {
   })
 
   await t('L15 影子项目删除 draft_purged 且台账同事务清零', async () => {
-    const d = await createSession({ content: 'M70 lifecycle 探针：影子清台账', requestKey: `lc_s15_${randomUUID()}`, deferPlanning: true })
+    const d = await createSession({ content: 'M70 lifecycle 探针：影子清台账', requestKey: `lc_s15_${randomUUID()}`, deferPlanning: true }, 'm70-lifecycle')
     const pid = d.session.projectId
     await db.update(creationSessions).set({ status: 'ready', updatedAt: Date.now() }).where(eq(creationSessions.id, d.session.id))
     await insertLedgerRow(pid, { rowType: 'entry', status: 'confirmed' })
-    const r = await deleteCreationSession(d.session.id)
+    const r = await deleteCreationSession(d.session.id, { callerHeader: 'm70-lifecycle' })
     assert.equal(r.mode, 'draft_purged')
     assert.equal(await countRecords(pid), 0)
     const [p] = await db.select().from(projects).where(eq(projects.id, pid))
@@ -406,11 +406,11 @@ async function runLifecycleBody(checker: Checker) {
   })
 
   await t('L16 影子项目在途台账拒绝删除（409 continuity_in_flight，会话/项目/行原样）', async () => {
-    const d = await createSession({ content: 'M70 lifecycle 探针：影子在途', requestKey: `lc_s16_${randomUUID()}`, deferPlanning: true })
+    const d = await createSession({ content: 'M70 lifecycle 探针：影子在途', requestKey: `lc_s16_${randomUUID()}`, deferPlanning: true }, 'm70-lifecycle')
     const pid = d.session.projectId
     await db.update(creationSessions).set({ status: 'ready', updatedAt: Date.now() }).where(eq(creationSessions.id, d.session.id))
     const rid = await insertLedgerRow(pid, { rowType: 'entry', status: 'extracting' })
-    await assert.rejects(deleteCreationSession(d.session.id), (e: unknown) =>
+    await assert.rejects(deleteCreationSession(d.session.id, { callerHeader: 'm70-lifecycle' }), (e: unknown) =>
       e instanceof CreationError && e.status === 409 && e.code === 'continuity_in_flight')
     const [p] = await db.select().from(projects).where(eq(projects.id, pid))
     assert.ok(p)
