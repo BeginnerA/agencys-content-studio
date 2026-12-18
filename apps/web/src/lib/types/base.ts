@@ -100,6 +100,8 @@ export interface ResumeTaskItem {
   has_task_id: boolean
   has_result_asset: boolean
   resubmittable: boolean
+  /** 中断前已受理：续跑只查询取回产物，不进重投名单（旧服务端缺字段时回退 undefined） */
+  poll_only?: boolean
   error: string | null
 }
 

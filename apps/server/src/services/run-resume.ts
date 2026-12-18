@@ -25,6 +25,7 @@ import { isAmbiguousSubmitted } from './creation-chat/recipe'
 import { activatePausedWorkflow } from './creation-chat/run-link'
 import { notifyRunSettled, recountBatch } from './batch'
 import { engine, refreshGlobalConcurrency } from '../pipeline/engine'
+import { isRestartInterruptedTask } from '../pipeline/step-reconcile'
 import type { CreationRecipe } from './creation-chat/recipe'
 
 import { RESUME_LOG_KEY } from './internal-run-keys'
@@ -43,17 +44,21 @@ export class InPlaceResumeError extends Error {
 /**
  * 界面可勾选重投：供应商侧终态失败、带外部任务号且没有已捕获产物。
  * 有 resultAssetId 的任务是已落库的供应商响应，续跑会确定性复用；把它列成「重投」会清掉缓存并重复付费。
+ * 服务重启中断的任务同样排除：它的受理号还有效，产物多半已在供应商侧就绪，续跑只查询即可取回；
+ * 勾上重投会清掉受理号，把一次免费取回变成一次重新付费。
  */
 export function isResubmittableTask(t: {
   status: string
   attempts: number
   taskId: string | null
   resultAssetId: number | null
+  errorMsg: string | null
 }): boolean {
   return (
     (t.status === 'failed' || t.status === 'cancelled')
     && t.taskId !== null
     && t.resultAssetId === null
+    && !isRestartInterruptedTask(t)
   )
 }
 
@@ -63,8 +68,14 @@ export function isResubmissionEligible(t: {
   attempts: number
   taskId: string | null
   resultAssetId: number | null
+  errorMsg: string | null
 }): boolean {
-  if (t.status === 'failed' || t.status === 'cancelled') return t.resultAssetId === null
+  if (t.status === 'failed' || t.status === 'cancelled') {
+    // 重启中断且受理号仍在的任务不在上面名单里，但旧界面缓存仍可能把它勾进核验名单：
+    // 放过去就会清掉受理号，把一次免费取回变成一次重新付费，所以在闸门处一并拒掉。
+    if (t.taskId !== null && isRestartInterruptedTask(t)) return false
+    return t.resultAssetId === null
+  }
   return isAmbiguousSubmitted(t)
 }
 

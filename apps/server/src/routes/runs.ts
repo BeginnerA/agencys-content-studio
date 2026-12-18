@@ -37,6 +37,7 @@ import {
   startResumedRunInPlace,
 } from '../services/run-resume'
 import { resetStepForRerun, describeChainRerun, resetChainForRerun } from '../services/shot'
+import { isRestartInterruptedTask } from '../pipeline/step-reconcile'
 import { linkEpisode, toRunView } from '../services/run-view'
 import { scoreQuality } from '../services/eval-quality.js'
 import { parseJsonColumnOrText } from '../services/json-column'
@@ -157,6 +158,7 @@ runsRoutes.get('/runs/:id', h(async (c) => {
       has_task_id: t.taskId !== null,
       has_result_asset: t.resultAssetId !== null,
       resubmittable: isResubmittableTask(t),
+      poll_only: t.taskId !== null && t.resultAssetId === null && isRestartInterruptedTask(t),
       error: t.errorMsg,
     }))
   const resumeMode: 'same_run' | 'derived' | null = resumableStatus

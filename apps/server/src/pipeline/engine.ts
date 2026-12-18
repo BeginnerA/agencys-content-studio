@@ -19,6 +19,7 @@ import { getAction } from './actions'
 import { createStepContext } from './context'
 import { isReleasedForDeletion, markReleasedForDeletion, noteChainEnd, noteChainStart } from './run-release'
 import { stepDeps } from './dag'
+import { RESTART_INTERRUPTED_MSG, requeueStaleFailedSteps } from './step-reconcile'
 import { rejectGateStep, type StepOutputDoc } from './gate-reject'
 import { templateForRun } from './loader'
 import { evaluateWhen, interpolate, loadStepOutputs, resolveInputs } from './refs'
@@ -286,7 +287,7 @@ class PipelineEngine {
 
   /**
    * DAG 调度主循环：
-   * 每轮：补齐步骤行 → 依赖跳过传播 → 失败收敛 → 就绪集（≤2 并发）→ 批收敛后重算。
+   * 每轮：补齐步骤行 → 解冻上游已重入队的过期失败行 → 依赖跳过传播 → 失败收敛 → 就绪集（≤2 并发）→ 批收敛后重算。
    * gate 挂起 = run 级暂停：不启动新就绪步，已启动并行步自然收敛。
    */
   private async runChain(runId: number): Promise<void> {
@@ -349,6 +350,7 @@ class PipelineEngine {
           )[0]!
           rowsByKey.set(def.key, inserted)
         }
+        await requeueStaleFailedSteps(runId, template, orderByKey, rowsByKey)
         // ① 依赖跳过传播（确定性规则）：依赖全终态且无任何 succeeded（全部 skipped）→ 自动 skipped
         let propagated = true
         while (propagated) {
@@ -767,7 +769,7 @@ export async function recoverInterruptedState(): Promise<{ requeued: number[] }>
   for (const task of stuckTasks) {
     await db
       .update(genTasks)
-      .set({ status: 'failed', errorMsg: '服务重启导致任务中断，可手动重试', completedAt: t, updatedAt: t })
+      .set({ status: 'failed', errorMsg: RESTART_INTERRUPTED_MSG, completedAt: t, updatedAt: t })
       .where(eq(genTasks.id, task.id))
   }
   const runningRuns = await db.select().from(pipelineRuns).where(eq(pipelineRuns.status, 'running'))
@@ -783,8 +785,6 @@ export async function recoverInterruptedState(): Promise<{ requeued: number[] }>
       .where(eq(pipelineRuns.id, run.id))
   }
   // 批内 queued run 不在此 requeue——由 reconcileBatches 按槽位约束推进（防恢复瞬间绕过批内并发限制）
-  // 步骤级对账：置 failed 的 run 与历史残留（run 早终态、步骤仍 running/waiting_input/pending）
-  // 必须同步收敛，否则画布节点永久显示「执行中」，且该步既不可重跑也不可取消。
   const settledSteps = await settleDanglingSteps()
   const queued = await db
     .select({ id: pipelineRuns.id })

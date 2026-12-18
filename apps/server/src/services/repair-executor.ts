@@ -554,6 +554,7 @@ async function executeTargetedRerun(input: {
             attempts: genTasks.attempts,
             taskId: genTasks.taskId,
             resultAssetId: genTasks.resultAssetId,
+            errorMsg: genTasks.errorMsg,
           })
           .from(genTasks)
           .where(eq(genTasks.runId, input.sourceRunId))

@@ -152,6 +152,11 @@ export async function confirmRunResume(
     notes.push(
       `剩余工作含未计价项：${unpriced.join('；')}。价格依供应商，继续将按实际用量计费。`,
     )
+  const pollOnly = (detail.resumeTasks ?? []).filter((t) => t.poll_only)
+  if (pollOnly.length)
+    notes.push(
+      `${pollOnly.length} 个任务在服务重启前已受理（${pollOnly.map((t) => t.label).join('、')}）：续跑只查询取回已生成的产物，不重新提交、不额外计费。`,
+    )
   const resubmittable = (detail.resumeTasks ?? []).filter(
     (t) => t.resubmittable,
   )

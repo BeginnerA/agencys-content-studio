@@ -381,6 +381,7 @@ async function acquireVideoSource(
   request.duration = tier.duration
   request.resolution = tier.resolution
   // 续跑复用已受理第三方任务：存在 task_id → 只查询不重复提交。
+  const taskWasAccepted = task.taskId !== null
   const gen = task.taskId ? { kind: 'poll' as const, taskId: task.taskId } : await adapter.generate(request)
   let videoUrl: string | null = gen.kind === 'url' ? gen.url : null
   let thirdPartyTaskId: string | null = gen.kind === 'poll' ? gen.taskId : null
@@ -391,7 +392,11 @@ async function acquireVideoSource(
       .update(genTasks)
       .set({ taskId: gen.taskId, updatedAt: nowMs() })
       .where(eq(genTasks.id, task.id))
-    ctx.log(`shot ${shotId} 已提交第三方（task_id=${gen.taskId}），开始轮询`)
+    ctx.log(
+      taskWasAccepted
+        ? `shot ${shotId} 复用已受理任务（task_id=${gen.taskId}），只查询不重新提交`
+        : `shot ${shotId} 已提交第三方（task_id=${gen.taskId}），开始轮询`,
+    )
     videoUrl = await pollVideoTask(ctx, task, adapter, request, gen.taskId, cfg.approved !== undefined)
   }
   const source =
