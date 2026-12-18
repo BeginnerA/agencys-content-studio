@@ -14,6 +14,7 @@ export const runChain = async (checker: Checker): Promise<void> => {
   const { engine, onRunSettled } = await import('../../../src/pipeline/engine')
   const { advanceWorkflow } = await import('../../../src/services/workflow')
   await initDb()
+  await (await import('../channel-seed')).ensureProbeChannelConfigs({ image: true })
   // 复刻生产装配（src/index.ts 启动接线）：run 落定 → 编排链推进钩子。
   // 探针经 app.request + engine 真跑，若不接此钩子编排级联（含声线闸的推进路径）永不触发。
   onRunSettled((runId: number) => {

@@ -3,6 +3,7 @@ import type { M18Ctx } from './ctx'
 
 export async function run(ctx: M18Ctx): Promise<void> {
   const { check, db, mkProject, mkAsset, jreq, pipelineRuns, eq } = ctx
+  await (await import('../channel-seed')).ensureProbeChannelConfigs({ image: true })
   const { buildTemplateDraftYaml, tryRunTemplate, parseNodeSpec } = await import('../../../src/services/creation')
   const { validateTemplateText, saveTemplate, deleteTemplate, KNOWN_ACTIONS, loadTemplate } = await import('../../../src/pipeline/loader')
   const { literal } = await import('../../../src/pipeline/actions/literal')

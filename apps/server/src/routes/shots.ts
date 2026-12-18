@@ -7,7 +7,11 @@
  */
 import { Hono } from 'hono'
 import type { Context } from 'hono'
+import { eq } from 'drizzle-orm'
+import { db } from '../db'
+import { pipelineRuns } from '../db/schema'
 import { engine } from '../pipeline/engine'
+import { formatChainIssues, preflightExistingRun } from '../services/chain-preflight'
 import {
   applyShotSelection,
   applyStoryboardEdits,
@@ -92,6 +96,13 @@ shotsRoutes.post('/runs/:id/shots/regenerate', h(async (c) => {
     hasEdit = true
   }
   const hasPromptEdit = promptEdits.image_prompt !== undefined || promptEdits.motion_prompt !== undefined
+  // 单镜重生成前预检目标步（防止实例型号已不可执行时照常重置入队再重放失败）
+  const regenRunRows = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)).limit(1)
+  const regenRun = regenRunRows[0]
+  if (regenRun) {
+    const issues = await preflightExistingRun(regenRun, { onlyStepKeys: [stepKey] })
+    if (issues.length) throw new HttpError(409, 'chain_preflight_failed', formatChainIssues(issues))
+  }
   if (hasEdit && !hasPromptEdit && editItem.duration !== undefined) {
     await wb(() => applyStoryboardEdits(runId, stepKey, [editItem]))
   }
@@ -169,6 +180,12 @@ shotsRoutes.post('/runs/:id/recompose', h(async (c) => {
   const runId = idParam(c)
   const body = await bodyJson(c)
   const stepKey = requireStepKey(body['step_key'])
+  const recomposeRunRows = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)).limit(1)
+  const recomposeRun = recomposeRunRows[0]
+  if (recomposeRun) {
+    const issues = await preflightExistingRun(recomposeRun, { onlyStepKeys: [stepKey] })
+    if (issues.length) throw new HttpError(409, 'chain_preflight_failed', formatChainIssues(issues))
+  }
   await wb(() => resetStepForRecompose(runId, stepKey))
   engine.startRun(runId)
   return c.json({ ok: true, run_id: runId, note: '已重新入队合成（镜头选择/分镜最新值生效）' })

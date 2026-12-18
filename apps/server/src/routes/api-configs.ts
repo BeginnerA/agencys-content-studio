@@ -13,9 +13,10 @@ import { resolveModelPricing, type PricingServiceType } from '../adapters/pricin
 import { fetchModelList, listMusicAdapterKeys, resolveExtraSchema, testConnection } from '@agencys/ai-provider-kit'
 import { defaultTtsModel, resolveTtsVoice, synthSpeech } from '../services/tts'
 import { gatewayVoiceRetirementMessage, overlayGatewayVoiceSchema } from '../adapters/gateway-voice-catalog'
-import { creationInputExtraIssues, markVoiceFieldAsFallback, pruneCreationInputFields } from '../adapters/instance-extra-policy'
+import { creationInputExtraIssues, markEmotionFieldsAsChannelFacts, markVoiceFieldAsFallback, pruneCreationInputFields } from '../adapters/instance-extra-policy'
 import { withAudioCapsField } from '../adapters/audio-select'
-import { modelRetirementNotice, modelRetirementRejection, modelRetirementStatus } from '../adapters/model-retirement'
+import { modelRetirementNotice, modelRetirementStatus } from '../adapters/model-retirement'
+import { modelExecutability } from '../adapters/model-executability'
 import { videoCapsDeclarationIssues } from '../services/creation-chat/preflight'
 import { HttpError, h, idParam, notFound } from './helpers'
 import { parseJsonColumn } from '../services/json-column'
@@ -100,6 +101,7 @@ function configView(r: ApiConfigRow, cred: VendorCredentialRow | null = null) {
     apiKeyMasked: maskKey(cred ? resolveApiKey(cred.apiKeyRef) : resolveApiKey(r.apiKeyRef)),
     model: r.model,
     retirement: retirementView(r.model),
+    executability: modelExecutability(r.serviceType, r.providerKey, r.model),
     extra: parseJsonColumn(r.extra, {}),
     pricing: parseJsonColumn(r.pricing, {}),
     priority: r.priority,
@@ -168,6 +170,7 @@ apiRoutes.get('/api-providers', h(async (c) => {
         credentialId: cfg.credentialId,
         isDefault: cfg.isDefault === 1,
         isActive: cfg.isActive === 1,
+        executability: modelExecutability(cfg.serviceType, cfg.providerKey, cfg.model),
       })),
     })),
   })
@@ -198,10 +201,11 @@ apiRoutes.post('/api-configs', h(async (c) => {
   if (typeof name !== 'string' || !name.trim()) throw new HttpError(400, 'bad_name', 'name 必填')
   const providerRows = await db.select().from(apiProviders).where(eq(apiProviders.key, providerKey)).limit(1)
   if (!providerRows[0]) throw new HttpError(400, 'bad_provider', `供应商 ${providerKey} 不存在`)
-  // 新建拒绝闸：精确命中官方已下线表的型号不允许建实例（文案带型号名+日期+影响；不自动换「看起来可用」的型号）。
-  // 计划下线批停新购≠停现有服务，窗口内照常放行；标注经 configView 出口呈现给面板。
-  const retiredMsg = modelRetirementRejection(body['model'])
-  if (retiredMsg) throw new HttpError(400, 'model_retired', `已下线型号拒绝新建：${retiredMsg}`)
+  // 新建拒绝闸：未退场但适配器不支持的型号族（如火山视频 1.x）与已下线型号一律在入口响亮拒绝；
+  // 判定统一走 model-executability 单一真源（退场表 + 适配器支持面）。
+  const modelEx = modelExecutability(serviceType as string, providerKey, typeof body['model'] === 'string' ? body['model'] : null)
+  if (modelEx.code === 'model_retired') throw new HttpError(400, 'model_retired', `已下线型号拒绝新建：${modelEx.message}`)
+  if (!modelEx.executable) throw new HttpError(400, 'model_unsupported', `型号不受该供应商适配器支持，拒绝新建：${modelEx.message}`)
   const extraJson = jsonObjectField(body, 'extra')
   assertCreationInputExtraOrThrow(extraJson)
   assertVideoCapsOrThrow(serviceType as string, providerKey, body['model'], extraJson)
@@ -323,6 +327,7 @@ apiRoutes.get('/api-configs/video-caps', h(async (c) => {
 // 可选 model：命中逐模型 profile 时返回模型级候选/默认；不传或未命中回落 provider 级（旧调用行为不变）。
 // audio 通道在出口叠加宿主网关声线目录（adapters/gateway-voice-catalog），kit 的 provider 级 alloy 假默认不得进网关型号表单；
 // 同一出口给「音色」补写它在声线优先链里的位置——实例值是末级缺省，不写明就会被读成配音的决定点；
+// 情绪两项在同一出口改写成通道事实措辞（协议字段名 / 网关默认映射），具体情绪由创作时的台词提示决定；
 // 并补上音频能力声明 audio_caps（声明档写面，推断不出用途的型号靠它入选配音池）。
 // 出口再按层级过滤：kit 目录登记的是「端点真实能力」，其中参考素材 / 原声 / 水印属创作输入，
 // 摆进模型实例表单就是引导用户给每条生成请求埋一份静默改内容的参数（写侧同一判据硬拒）。
@@ -333,7 +338,7 @@ apiRoutes.get('/api-configs/extra-schema', h(async (c) => {
   if (!providerKey || !serviceType) throw new HttpError(400, 'bad_provider', 'provider_key 与 service_type 必填')
   let fields = resolveExtraSchema(providerKey, serviceType, model || undefined)
   if (serviceType === 'audio') {
-    fields = withAudioCapsField(markVoiceFieldAsFallback(overlayGatewayVoiceSchema(fields, model || undefined)))
+    fields = withAudioCapsField(markEmotionFieldsAsChannelFacts(markVoiceFieldAsFallback(overlayGatewayVoiceSchema(fields, model || undefined))))
   }
   fields = pruneCreationInputFields(fields)
   return c.json({ providerKey, serviceType, fields })
@@ -375,11 +380,12 @@ apiRoutes.put('/api-configs/:id', h(async (c) => {
   if (body['base_url'] !== undefined) patch['baseUrl'] = body['base_url'] ? String(body['base_url']) : null
   if (body['model'] !== undefined) {
     const newModel = body['model'] ? String(body['model']) : null
-    // 改选拒绝闸：把型号改成精确命中的已下线项才拦；与原值相同的重写（保存其它字段顺带回传）
-    // 不锁编辑——存量行必须保持可读可改，退场标注在返回视图里如实呈现。
+    // 改选拒绝闸：把型号改成已下线或适配器不支持族才拦；与原值相同的重写（保存其它字段顺带回传）
+    // 不锁编辑——存量行必须保持可读可改，不可执行标注在返回视图里如实呈现。
     if (newModel && newModel !== cfg.model) {
-      const msg = modelRetirementRejection(newModel)
-      if (msg) throw new HttpError(400, 'model_retired', `改选已下线型号被拒绝：${msg}`)
+      const ex = modelExecutability(cfg.serviceType, cfg.providerKey, newModel)
+      if (ex.code === 'model_retired') throw new HttpError(400, 'model_retired', `改选已下线型号被拒绝：${ex.message}`)
+      if (!ex.executable) throw new HttpError(400, 'model_unsupported', `改选型号不受该供应商适配器支持，已拒绝：${ex.message}`)
     }
     patch['model'] = newModel
   }
@@ -433,10 +439,10 @@ apiRoutes.post('/api-configs/:id/test', h(async (c) => {
   const testApiKey = await resolveConfigApiKey(cfg)
   const testBaseUrl = await resolveConfigBaseUrl(cfg)
   const extra = parseJsonColumn(cfg.extra, {}) as Record<string, unknown>
-  // 全域已下线型号（官方清单精确命中）：连通测试出网前先拒，不给停服型号发探测请求。
-  // audio 的网关形态另由下方网关目录判定兜住（两判定共用 model-retirement 单源，措辞一致）。
-  const globallyRetired = modelRetirementRejection(cfg.model)
-  if (globallyRetired) throw new HttpError(400, 'model_retired', `连通测试被拒绝：${globallyRetired}`)
+  // 不可执行型号（已退场或适配器不支持该型号族）：连通测试出网前先拒，不给必然被拒的型号发探测请求。
+  const execTest = modelExecutability(cfg.serviceType, cfg.providerKey, cfg.model)
+  if (execTest.code === 'model_retired') throw new HttpError(400, 'model_retired', `连通测试被拒绝：${execTest.message}`)
+  if (!execTest.executable) throw new HttpError(400, 'model_unsupported', `连通测试被拒绝：${execTest.message}`)
 
   if (cfg.serviceType === 'audio') {
     const voice = typeof extra['voice'] === 'string' && extra['voice'] ? extra['voice'] : undefined

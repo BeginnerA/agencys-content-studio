@@ -41,6 +41,7 @@ import { isRestartInterruptedTask } from '../pipeline/step-reconcile'
 import { linkEpisode, toRunView } from '../services/run-view'
 import { scoreQuality } from '../services/eval-quality.js'
 import { parseJsonColumnOrText } from '../services/json-column'
+import { formatChainIssues, pendingStepKeysOf, preflightExistingRun } from '../services/chain-preflight'
 
 export const runsRoutes = new Hono()
 
@@ -258,6 +259,7 @@ runsRoutes.post('/runs/:id/gate', h(async (c) => {
     }
   }
   if (decision === 'approve') {
+    await assertRunPreflight(run, { onlyStepKeys: await pendingStepKeysOf(runId) })
     await engine.approveGate(runId, stepKey, { note, textOverride })
   } else if (decision === 'reject') {
     await engine.rejectGate(runId, stepKey, { note, ...(shotIds ? { shotIds } : {}) })
@@ -375,6 +377,9 @@ runsRoutes.post('/runs/:id/resume', h(async (c) => {
   if (!['failed', 'cancelled'].includes(src.status)) {
     throw new HttpError(400, 'bad_status', `仅 failed/cancelled 可续跑（当前 ${src.status}）；如需重跑请直接新建 run`)
   }
+  // 续跑前复检：只校验待执行（未成功/未跳过）的步骤——配置在失败期间被改坏（如实例型号不可执行）
+  // 时当场拒绝并给行动指引，而不是重放同一失败 8 次。
+  await assertRunPreflight(src, { onlyStepKeys: await pendingStepKeysOf(runId) })
   const verifiedFailedTaskIds = parseVerifiedFailedTaskIds(rawBody)
   // 受理状态不明的付费请求对任何 run 都必须先核验（不再只限对话调度来源）。
   const ambiguous = await findAmbiguousTaskIds(runId)
@@ -535,6 +540,9 @@ runsRoutes.post('/runs/:id/steps/:stepKey/rerun', h(async (c) => {
     }
   }
   const resetTasks = body['reset_tasks'] === true
+  const rerunRun = await findRun(runId)
+  if (!rerunRun) return notFound(c, `run ${runId}`)
+  await assertRunPreflight(rerunRun, { onlyStepKeys: [stepKey] })
   const result = await wb(() => resetStepForRerun(runId, stepKey, { resetTasks }))
   engine.startRun(runId)
   const note = !result.hasTasks
@@ -578,6 +586,10 @@ runsRoutes.post('/runs/:id/steps/:stepKey/rerun-cascade', h(async (c) => {
     }
   }
   const resetTasks = body['reset_tasks'] === true
+  const cascadeRun = await findRun(runId)
+  if (!cascadeRun) return notFound(c, `run ${runId}`)
+  const cascadeView = await wb(() => describeChainRerun(runId, stepKey, { resetTasks }))
+  await assertRunPreflight(cascadeRun, { onlyStepKeys: cascadeView.chain.map((c) => c.stepKey) })
   const result = await wb(() => resetChainForRerun(runId, stepKey, { resetTasks }))
   engine.startRun(runId)
   return c.json({
@@ -665,6 +677,8 @@ runsRoutes.patch('/runs/:id/params', h(async (c) => {
   plog.push({ at: Date.now(), changes, source: 'user' })
   input['_params'] = merged
   input['_params_log'] = plog
+  // 热调预演预检：改 provider/model/档位等先看新设置是否还能落到可执行实例，不通过则不落库
+  await assertRunPreflight(run, { onlyStepKeys: await pendingStepKeysOf(runId), inputOverride: input })
   // 条件写：仅当仍处可热调状态才落库（闭合前置检查与写入之间的终态竞态窗口）
   const upd = await db
     .update(pipelineRuns)
@@ -752,6 +766,15 @@ runsRoutes.post('/system/recover', h(async (c) => {
 async function findRun(id: number) {
   const rows = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, id)).limit(1)
   return rows[0] ?? null
+}
+
+/** 既有 run 的链路预检闸：待执行步骤落不到可执行实例时 409 并给出结构化 issue 文案 */
+async function assertRunPreflight(
+  run: PipelineRun,
+  opts?: { onlyStepKeys?: string[]; inputOverride?: Record<string, unknown> },
+): Promise<void> {
+  const issues = await preflightExistingRun(run, opts)
+  if (issues.length > 0) throw new HttpError(409, 'chain_preflight_failed', formatChainIssues(issues))
 }
 
 /** 读取文件尾部行（最多 tail 行；大文件仅读尾部 512KB，截断处丢弃残行） */

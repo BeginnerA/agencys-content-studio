@@ -49,6 +49,7 @@ async function main(): Promise<void> {
   const { decideCreationGate } = await import('../src/services/creation-chat/gate')
 
   await initDb()
+  await (await import('./probes/channel-seed')).ensureProbeChannelConfigs({ image: true })
   const catalog = buildTemplateCatalog()
   const byKey = (k: string) => catalog.find((t) => t.key === k)!
   const QUICK = 'quick-video' // 必填 idea（text）

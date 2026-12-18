@@ -83,6 +83,7 @@ async function buildRunScene(name: string, runStatus: string) {
 await runSections({ log, title: 'M49', checker, cleanup, sections: SECTIONS, registry: async () => {
   const { initDb } = await import('../src/db')
   await initDb()
+  await (await import('./probes/channel-seed')).ensureProbeChannelConfigs({ image: true, video: true })
   await seedTemplate()
   await holdSlots()
   check(true, '初始化隔离库 + 模板复制 + 占槽完成（零真实执行）')

@@ -55,6 +55,7 @@ async function buildDatabase(): Promise<void> {
   const { initDb, sqlite } = await import('../../../src/db')
   closeDatabase = () => sqlite.close()
   await initDb()
+  await (await import('../channel-seed')).ensureProbeChannelConfigs({ image: true, video: true })
 
   const runtimeEnv = await import('../../../src/env')
   if (runtimeEnv.DATA_DIR !== join(env.tmp, 'data') || runtimeEnv.WORKSPACE_DIR !== join(env.tmp, 'workspace')) {

@@ -396,6 +396,25 @@ export interface TemplateValidation {
 }
 
 /**
+ * 模板 defaults 不得钉供应商：模板只表达画幅/时长/档位等通道需求，具体供应商实例由「AI 配置」的
+ * 默认实例（或项目 settings / run 参数覆盖）决定。钉死 provider 会让「换默认实例」对模板失效，
+ * 并把模板与某家供应商的型号生命周期绑死。历史 run 快照不受本校验影响（只校验模板文本层）。
+ */
+function defaultsProviderPinErrors(defaults: unknown): string[] {
+  if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) return []
+  const errors: string[] = []
+  for (const group of ['video', 'image', 'audio', 'llm'] as const) {
+    const block = (defaults as Record<string, unknown>)[group]
+    if (!block || typeof block !== 'object' || Array.isArray(block)) continue
+    const provider = (block as Record<string, unknown>)['provider']
+    if (typeof provider === 'string' && provider.trim()) {
+      errors.push(`defaults.${group}.provider 不允许写死在模板中（收到「${provider.trim()}」）：供应商实例由「AI 配置」默认实例决定；确需指定请在项目设置或 run 参数覆盖`)
+    }
+  }
+  return errors
+}
+
+/**
  * 纯文本校验（不落盘）：YAML 语法/结构/引用错误 → errors；
  * prompt_tpl 文件缺失 → warnings（运行时才致命，编辑期放行）。
  */
@@ -427,6 +446,7 @@ export function validateTemplateText(text: string, expectKey?: string): Template
     // 判定复用服务层的字段白名单，只把报错前缀换成 `defaults`。落在文本校验而不是 loadTemplate，
     // 是为了让保存 / 发布 / Agent 合成 / CI 四条写路径都被拦住，而历史文件仍能加载执行（不误伤存量 run）。
     errors.push(...validateSettingsBlock(rawObj['defaults'], 'defaults'))
+    errors.push(...defaultsProviderPinErrors(rawObj['defaults']))
     for (const miss of missingPromptsOf(tpl)) warnings.push(`params.prompt_tpl 引用的提示词文件不存在: ${miss}`)
     for (const nk of tpl.next ?? []) {
       if (!templateFileOf(nk)) warnings.push(`next 引用的模板不存在: ${nk}`)

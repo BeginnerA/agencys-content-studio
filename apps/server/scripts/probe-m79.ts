@@ -66,6 +66,7 @@ function findGenTaskInsertSites(files: Array<{ path: string; text: string }>): A
 await runSections({ log, title: 'M79', checker, cleanup, sections: SECTIONS, registry: async () => {
   const { initDb } = await import('../src/db')
   await initDb()
+  await (await import('./probes/channel-seed')).ensureProbeChannelConfigs({ image: true })
   check(true, '初始化隔离库完成（零真实执行）')
 }, runners: {
   // ============ run 删除护栏：打戳 / 自建免确认 / 非自建拒绝零级联 / 确认后放行 ============

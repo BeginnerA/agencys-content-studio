@@ -61,7 +61,19 @@ const {
               </span>
             </div>
           </td>
-          <td class="mono" style="font-size: 12px">{{ cfg.model || '—' }}</td>
+          <td style="font-size: 12px">
+            <div class="mono">{{ cfg.model || '—' }}</div>
+            <div
+              v-if="cfg.executability && !cfg.executability.executable"
+              class="tmsg bad"
+              :title="cfg.executability.message"
+            >
+              ✗ 不可执行；创建运行会被预检拒绝
+            </div>
+            <div v-else-if="cfg.executability?.notice" class="tmsg">
+              {{ cfg.executability.notice }}
+            </div>
+          </td>
           <td>
             <span
               class="badge"

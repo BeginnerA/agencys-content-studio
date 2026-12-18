@@ -73,6 +73,7 @@ async function main(): Promise<void> {
   const http = async (): Promise<void> => {
     const { initDb, db } = await import('../src/db')
     await initDb()
+    await (await import('./probes/channel-seed')).ensureProbeChannelConfigs({ image: true })
     const { app } = await import('../src/app')
     const { apiConfigs, voiceClones } = await import('../src/db/schema')
     const { eq } = await import('drizzle-orm')

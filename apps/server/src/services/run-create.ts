@@ -19,6 +19,7 @@ import { isRetiredEasyTemplate } from './creation-chat/retired-easy-templates'
 import { RunParamsError, normalizeRunParamsOrThrow, type RunParams } from './run-params'
 import { CALLER_KEY, readCallerId } from './run-delete'
 import { assertLaunchVoice, applyGateVoiceInjection, templateHasTts } from './voice-effective'
+import { formatChainIssues, preflightChain } from './chain-preflight'
 import { ContinuityError, type Approval, type ContextDoc, type Executor } from './continuity/contract'
 import { assertRawContinuityIntent, claimContext, findBoundRun, verifyClaimTarget } from './continuity/run-binding'
 import { effectiveInput } from './continuity/targets'
@@ -27,7 +28,7 @@ import { documentTransaction } from './continuity/store'
 
 /** 输入/模板非法（路由层转 400；与 HttpError 解耦，services 不依赖路由层） */
 export class InvalidRunInputError extends Error {
-  constructor(readonly code: 'bad_input' | 'bad_template' | 'bad_params' | 'voice_required', message: string) {
+  constructor(readonly code: 'bad_input' | 'bad_template' | 'bad_params' | 'voice_required' | 'chain_preflight_failed', message: string) {
     super(message)
     this.name = 'InvalidRunInputError'
   }
@@ -126,6 +127,13 @@ export async function createRunRow(p: CreateRunParams, executor: Executor = db):
     const verdict = await assertLaunchVoice(p.projectId, template, norm)
     if (verdict.injectVoice) applyGateVoiceInjection(norm, verdict.injectVoice)
     if (verdict.error) throw new InvalidRunInputError('voice_required', verdict.error)
+  }
+  // 链路预检（公共咽喉）：每类将执行通道都要落到当前可执行的实例上（型号受适配器支持、未退场、
+  // 首帧能力不缺失、ffmpeg 可用）。配置脏了（如实例型号与适配器支持面冲突）在建 run 当场拒绝并给行动指引，
+  // 不再等到最贵的步骤才炸；续跑/重跑/闸门放行在各自入口复用 preflightExistingRun。
+  const preflightIssues = await preflightChain({ template, input: norm, projectId: p.projectId, chainKind })
+  if (preflightIssues.length > 0) {
+    throw new InvalidRunInputError('chain_preflight_failed', formatChainIssues(preflightIssues))
   }
   if (enabled) {
     const flow = (ex: Executor): Promise<PipelineRun> => createContinuityRun(ex, p, template, norm, approval!)

@@ -64,5 +64,6 @@ async function initializeDatabase() {
   const { initDb, sqlite } = await import('../../../src/db')
   closeDatabase = () => sqlite.close()
   await initDb()
+  await (await import('../channel-seed')).ensureProbeChannelConfigs({ image: true, video: true })
   return { initDb, sqlite }
 }

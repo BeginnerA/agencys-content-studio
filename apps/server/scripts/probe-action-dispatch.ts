@@ -92,6 +92,7 @@ async function main(): Promise<void> {
     const { eq } = await import('drizzle-orm')
     const { createRunRow } = await import('../src/services/run-create')
     await initDb()
+    await (await import('./probes/channel-seed')).ensureProbeChannelConfigs({ image: true })
     const now = Date.now()
     // 声线闸门凭证：本探针经 createRunRow 建 quick-video run 验链身份冻结，与声线取值无关 →
     // 项目携音频默认声线走显式档放行（其余夹具为直插 run 行，不经建 run 闸，无需凭证）

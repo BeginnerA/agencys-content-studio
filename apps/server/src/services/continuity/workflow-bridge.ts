@@ -49,6 +49,7 @@ async function workflowTransition(projectId: number, workflowId: number, ex: Exe
   const segment = parseSegments(wf.segments)[nextSeq] ?? null
   let template: Template | null = null
   if (segment) {
+    // 段模板缺失或损坏：该段按不可解析处理，由调用方以不支持拒绝，不静默回退其它模板。
     try { template = loadTemplate(segment.templateKey) } catch { template = null }
   }
   let rawInputs: Record<string, unknown> | null = null

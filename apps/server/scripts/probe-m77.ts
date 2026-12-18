@@ -32,6 +32,7 @@ const check = checker.check
 const { app } = await import('../src/app')
 const { initDb } = await import('../src/db')
 await initDb()
+await (await import('./probes/channel-seed')).ensureProbeChannelConfigs({ image: true, video: true })
 
 type JRes = { status: number; body: any }
 async function jreq(method: string, path: string, body?: unknown): Promise<JRes> {

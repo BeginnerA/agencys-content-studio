@@ -9,6 +9,7 @@ export const runBatch = async (checker: Checker): Promise<void> => {
   const { initDb } = await import('../../../src/db')
   const { app } = await import('../../../src/app')
   await initDb()
+  await (await import('../channel-seed')).ensureProbeChannelConfigs({ image: true })
 
   const jreq = makeJreq(app)
 

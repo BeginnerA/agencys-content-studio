@@ -156,6 +156,7 @@ export async function materializeTarget(projectId: number, request: TargetReques
   if (request.kind === 'manual') {
     const unit = await resolveUnit(projectId, request.episodeId, ex)
     let template: Template
+    // 手动目标引用的模板缺失或损坏时按目标不存在处理，不静默回退当前模板库的其它条目。
     try { template = loadTemplate(request.templateKey) } catch { return missing() }
     const step = targetStep(template)
     requireTargetInputs(template)

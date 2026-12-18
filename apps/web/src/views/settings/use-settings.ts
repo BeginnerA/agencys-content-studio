@@ -181,6 +181,7 @@ export function useSettingsPage() {
           pricing: cfg.pricing,
           isDefault: cfg.isDefault,
           isActive: cfg.isActive,
+          executability: cfg.executability,
         }))
       }
     } catch (e) {

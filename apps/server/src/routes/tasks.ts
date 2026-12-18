@@ -4,6 +4,7 @@ import { db } from '../db'
 import { assets, genTasks, pipelineRuns, pipelineSteps } from '../db/schema'
 import { engine } from '../pipeline/engine'
 import { isAmbiguousSubmitted, isCreationTemplate } from '../services/creation-chat/recipe'
+import { formatChainIssues, preflightExistingRun } from '../services/chain-preflight'
 import { HttpError, h, idParam, notFound } from './helpers'
 
 export const tasksRoutes = new Hono()
@@ -78,10 +79,14 @@ tasksRoutes.post('/tasks/:id/retry', h(async (c) => {
   if (run.status === 'waiting_input') throw new HttpError(400, 'bad_status', '所属 run 正等待闸门，先处理闸门')
   if (run.status === 'running') throw new HttpError(400, 'bad_status', '所属 run 正在执行，无法重试')
 
-  const now = Date.now()
-  await db.update(genTasks).set({ status: 'pending', attempts: 0, errorMsg: null, updatedAt: now }).where(eq(genTasks.id, t.id))
   const stepRows = await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, t.stepId)).limit(1)
   const step = stepRows[0]
+  if (step) {
+    const issues = await preflightExistingRun(run, { onlyStepKeys: [step.stepKey] })
+    if (issues.length) throw new HttpError(409, 'chain_preflight_failed', formatChainIssues(issues))
+  }
+  const now = Date.now()
+  await db.update(genTasks).set({ status: 'pending', attempts: 0, errorMsg: null, updatedAt: now }).where(eq(genTasks.id, t.id))
   if (step && step.status !== 'succeeded') {
     await db.update(pipelineSteps).set({ status: 'pending', error: null, updatedAt: now }).where(eq(pipelineSteps.id, step.id))
   }

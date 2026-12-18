@@ -1,3 +1,11 @@
+/** 型号可执行性视图（服务端 model-executability 单一真源输出） */
+export interface ModelExecutabilityView {
+  executable: boolean
+  code?: 'model_retired' | 'model_unsupported'
+  message?: string
+  notice?: string
+}
+
 export interface ProviderConfigLite {
   id: number
   name: string
@@ -14,6 +22,8 @@ export interface ProviderConfigLite {
   extra?: Record<string, unknown> | null
   /** 实例级定价 JSON */
   pricing?: Record<string, number> | null
+  /** 型号可执行性（不可执行时配置列表如实标注） */
+  executability?: ModelExecutabilityView | null
 }
 
 /** 分辨率的真实消费形态：档位 / 只认 WxH 像素串 / 请求体压根不读 */
@@ -86,6 +96,7 @@ export interface ApiConfig {
   apiKeyRef: string | null
   apiKeyMasked: string | null
   model: string | null
+  executability?: ModelExecutabilityView | null
   extra: Record<string, unknown>
   pricing: Record<string, number>
   priority: number

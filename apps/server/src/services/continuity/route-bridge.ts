@@ -73,6 +73,7 @@ async function unitOf(projectId: number, norm: Record<string, unknown>, ex: Exec
 }
 
 function loadTargetTemplate(templateKey: string): Template {
+  // 模板缺失或损坏时统一按不支持处理并抛出 400，不静默回退到其它模板。
   try { return loadTemplate(templateKey) } catch { return unsupported() }
 }
 
