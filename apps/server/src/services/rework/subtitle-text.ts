@@ -41,7 +41,7 @@ export interface ReworkError {
 
 export type ParseResult = { ok: true; cues: RawCue[] } | { ok: false; error: ReworkError }
 
-const TIME_LINE_RE = /^(\d{1,3}):([05]\d):([05]\d)[,.](\d{3})\s*-->\s*(\d{1,3}):([05]\d):([05]\d)[,.](\d{3})$/
+const TIME_LINE_RE = /^(\d{1,3}):([0-5]\d):([0-5]\d)[,.](\d{3})\s*-->\s*(\d{1,3}):([0-5]\d):([0-5]\d)[,.](\d{3})$/
 // 控制字符：允许 \n（正常换行）与 \r 已在换行归一时消除；\t 与其他 C0/C1、DEL 拒绝
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/
 const ASS_TAG_RE = /[{}\\]/

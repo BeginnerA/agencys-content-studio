@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs'
-import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sha256Hex } from './storage'
+import { absPathOf, ensureProjectDirs, mimeOfExt, registerAsset, relPathOf, sha256Hex } from './storage'
+import { probeMediaSize } from './ffmpeg'
 import { labelGeneratedFile } from './compliance-label'
 import { recordAssetMediaVersion } from './provenance'
 import { createLogger } from '../logger'
@@ -53,17 +54,16 @@ export async function saveGeneratedMedia(opts: {
   ensureProjectDirs(opts.projectId)
   let data: Uint8Array
   let ext: string
-  let mime: string
   if (opts.source.kind === 'url') {
     data = await fetchBuffer(opts.source.url)
-    mime = opts.source.url.split('?')[0]!.match(/\.(png|jpe?g|webp|gif|mp4|webm)$/i)?.[0] ?? ''
-    ext = (mime.toLowerCase() || 'png').replace('.', '')
+    const cap = opts.source.url.split('?')[0]!.match(/\.(png|jpe?g|webp|gif|mp4|webm)$/i)?.[1]
+    ext = (cap ?? (opts.kind === 'video' ? 'mp4' : 'png')).toLowerCase()
   } else {
     data = Buffer.from(opts.source.data, 'base64')
-    mime = opts.source.mime
     ext = MIME_TO_EXT[opts.source.mime] ?? (opts.source.mime.startsWith('video/') ? 'mp4' : 'png')
   }
   if (ext === '') ext = opts.kind === 'video' ? 'mp4' : 'png'
+  const mime = mimeOfExt(`.${ext}`)
   const fileName = `${Date.now()}-gen-${ext}.${ext}`
   const relPath = relPathOf(opts.projectId, opts.purpose, fileName)
   writeFileSync(absPathOf(relPath), data)
@@ -71,6 +71,10 @@ export async function saveGeneratedMedia(opts: {
   const abs = absPathOf(relPath)
   const label = await labelGeneratedFile(abs, ext)
   const labeledBuf = readFileSync(abs)
+  // 宽高从落盘文件实测补齐；历史已登记且宽高为 NULL 的行不回填，读侧按未知尺寸处理
+  const measured = (opts.kind === 'image' || opts.kind === 'video') && (opts.width === undefined || opts.height === undefined) ? probeMediaSize(abs) : null
+  const width = opts.width ?? measured?.width
+  const height = opts.height ?? measured?.height
   // ok 且拿到 produceId 才写 aigc 留痕；其余（打标失败/载体不支持）→ tags 标记 compliance_failed
   const aigc = label.ok && label.produceId ? { produceId: label.produceId, produceAt: Date.now() } : null
   const asset = await registerAsset(opts.projectId, {
@@ -84,8 +88,8 @@ export async function saveGeneratedMedia(opts: {
     mime,
     ext,
     fileSize: labeledBuf.byteLength,
-    width: opts.width,
-    height: opts.height,
+    width,
+    height,
     duration: opts.duration,
     sha256: sha256Hex(labeledBuf),
     prompt: opts.prompt,

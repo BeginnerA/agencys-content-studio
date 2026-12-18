@@ -10,26 +10,26 @@ export type SubtitleCueT = { id: string; startMs: number; endMs: number; text: s
 
 export type CheckFn = (ok: boolean, label: string) => void
 
-/** 三句夹具：句间留 1s 间隔便于平移断言；端点相接合法性另测；成片 9000ms */
+/** 三句夹具：句间留 1s 间隔便于平移断言；落在 45s 后（覆盖分/秒非 0 字段）；成片 54000ms */
 export function fixture(): { cues: SubtitleCueT[]; durationMs: number } {
   const srt = [
     '1',
-    '00:00:00,000 --> 00:00:02,000',
+    '00:00:45,000 --> 00:00:47,000',
     '第一句',
     '',
     '2',
-    '00:00:03,000 --> 00:00:05,000',
+    '00:00:48,000 --> 00:00:50,000',
     '第二句',
     '续行',
     '',
     '3',
-    '00:00:06,000 --> 00:00:08,000',
+    '00:00:51,000 --> 00:00:53,000',
     '第三句',
     '',
   ].join('\r\n')
   const parsed = api.parseSubtitleSrt(srt)
   if (!parsed.ok) throw new Error(`夹具解析失败: ${parsed.error.message}`)
-  return { cues: api.attachCueIds(parsed.cues, api.subtitleBaseTag('fixture-source-hash')), durationMs: 9000 }
+  return { cues: api.attachCueIds(parsed.cues, api.subtitleBaseTag('fixture-source-hash')), durationMs: 54000 }
 }
 
 export interface EffSnap {
@@ -44,6 +44,7 @@ export interface EffSnap {
 export interface ApiShape {
   parseSubtitleSrt: (srt: string) => { ok: true; cues: Array<{ startMs: number; endMs: number; text: string }> } | { ok: false; error: { code: string; message: string } }
   serializeSubtitleSrt: (cues: Array<{ startMs: number; endMs: number; text: string }>) => string
+  msToClock: (ms: number) => string
   subtitleBaseTag: (sha: string) => string
   makeCueId: (tag: string, ordinal: number) => string
   attachCueIds: (raw: Array<{ startMs: number; endMs: number; text: string }>, tag: string) => SubtitleCueT[]
@@ -96,9 +97,10 @@ export async function createFixtureTools(projectId = 92) {
       subtitle: { assetId: src.id, relPath: src.relPath, ...snap },
     }) as Record<string, unknown>
     if (opts.stripTimeline) delete tl.subtitle
+    if (opts.burn === false) tl.subtitle = null
     if (opts.corruptSnap) (tl.subtitle as Record<string, unknown>).cues = [{ id: 1, startMs: 1.5 }]
     const finalRows = await db.insert(assets).values({
-      projectId, kind: 'video', purpose: 'final_video', name: 'final.mp4', relPath: `${projectId}/video/final.mp4`, mime: 'video/mp4', ext: 'mp4', sha256: 'final-sha-1', fileSize: 1000, duration: 9, params: JSON.stringify(opts.stripTimeline && !opts.corruptSnap ? { noTimeline: true } : { timeline: tl }), tags: '[]', runId, createdAt: now, updatedAt: now,
+      projectId, kind: 'video', purpose: 'final_video', name: 'final.mp4', relPath: `${projectId}/video/final.mp4`, mime: 'video/mp4', ext: 'mp4', sha256: 'final-sha-1', fileSize: 1000, duration: durationMs / 1000, params: JSON.stringify(opts.stripTimeline && !opts.corruptSnap ? { noTimeline: true } : { timeline: tl }), tags: '[]', runId, createdAt: now, updatedAt: now,
     }).returning()
     const fin = finalRows[0]!
     await db.insert(pipelineSteps).values({ runId, seq: 1, stepKey: 'captions', actionKey: 'dialogue_subtitle', status: 'succeeded', output: JSON.stringify({ asset_ids: [src.id] }), attempts: 1, createdAt: now, updatedAt: now })
@@ -124,6 +126,36 @@ export async function runComposeSection(check: CheckFn): Promise<void> {
   const manualSha = api.sha256Text(manualText)
   const manual = { text: manualText, versionId: 5, sha256: manualSha, requestId: 'req-c1' }
   let thr = ''
+
+  /* ── 宣称与快照分离：关烧录 best-effort 同形快照，失败不阻断也不宣称 ── */
+  const guard = await import('../src/pipeline/actions/ffmpeg-merge/compose-guard')
+  const srcDir = path.dirname(absPathOf('93/texts/src.srt'))
+  fs.mkdirSync(srcDir, { recursive: true })
+  const offPlain = await guard.resolveSubtitleClaim({
+    srtRelPath: '93/texts/src.srt', srtAbs: null, shiftedText: null, sourceAssetId: 1, timingSource: 'unknown', origin: 'source', versionId: null,
+    readSource: async () => sourceText,
+  })
+  check(offPlain.burned === false && offPlain.snapExt.sha256 === srcSha && offPlain.snapExt.cues?.length === 3, '关烧录：不宣称烧录但保留与源字幕同形的有效字幕快照')
+  const offManual = await guard.resolveSubtitleClaim({
+    srtRelPath: '93/texts/src.srt', srtAbs: null, shiftedText: manualText, sourceAssetId: 1, timingSource: 'measured', origin: 'manual', versionId: 5,
+    readSource: async () => sourceText,
+  })
+  const offEffRel = offManual.snapExt.effectiveRelPath ?? ''
+  check(
+    offManual.burned === false && offManual.snapExt.sha256 === manualSha && offManual.snapExt.origin === 'manual' && offManual.snapExt.versionId === 5 &&
+      offEffRel.length > 0 && fs.existsSync(absPathOf(offEffRel)) && fs.readFileSync(absPathOf(offEffRel), 'utf8') === manualText,
+    '关烧录人工版：尽力落有效字幕副本，快照字段与人工快速路径同形且不宣称烧录',
+  )
+  const offBad = await guard.resolveSubtitleClaim({
+    srtRelPath: '93/texts/src.srt', srtAbs: null, shiftedText: null, sourceAssetId: 1, timingSource: 'unknown', origin: 'source', versionId: null,
+    readSource: async () => { throw new Error('源字幕缺失') },
+  })
+  check(offBad.burned === false && Object.keys(offBad.snapExt).length === 0, '关烧录读源异常：吞掉异常不阻断合成且不留伪造快照')
+  const noSrt = await guard.resolveSubtitleClaim({
+    srtRelPath: null, srtAbs: null, shiftedText: null, sourceAssetId: null, timingSource: 'unknown', origin: 'source', versionId: null,
+    readSource: async () => sourceText,
+  })
+  check(noSrt.burned === false && Object.keys(noSrt.snapExt).length === 0, '无源字幕：无宣称无快照')
 
   /* ── loadManualDisplay 四态 ── */
   const boom = async (): Promise<string> => { throw new Error('不应读版本') }
@@ -163,7 +195,7 @@ export async function runComposeSection(check: CheckFn): Promise<void> {
   check(pPlain.srtAbs === absPathOf('93/texts/src.srt') && pPlain.tempSrtAbs === null && pPlain.shiftedText === null, '无人工且无平移：零 diff（源文件原样烧录）')
 
   /* ── tryNoBurnManualRecompose：基准依赖比对 + 逐字节复制（假 ctx，真隔离库） ── */
-  const traceFields = { fps: 25, resolution: '720x1280', images: 2, motion_clips: 0, voices: 3, subtitle: 1, subtitle_style: 'default', duration: 9, inputs: { images: null, motion_clips: null, shots_source: null }, skipped_shots: [] as number[], align: { aligned: false, reason: 'no_voices', lines: 0, shots: 0, total_dur: null, mode: null, partial: false, warn_lines: 0 }, transition: { enabled: false, type: null, dur_sec: null }, bgm: null, watermark: null, intro: null, outro: null, sfx: null }
+  const traceFields = { fps: 25, resolution: '720x1280', images: 2, motion_clips: 0, voices: 3, subtitle: 0, subtitle_style: 'default', duration: 54, inputs: { images: null, motion_clips: null, shots_source: null }, skipped_shots: [] as number[], align: { aligned: false, reason: 'no_voices', lines: 0, shots: 0, total_dur: null, mode: null, partial: false, warn_lines: 0 }, transition: { enabled: false, type: null, dur_sec: null }, bgm: null, watermark: null, intro: null, outro: null, sfx: null }
   const xfadeOff = { enabled: false, type: 'fade', durSec: 0, videoLens: [] as number[], offsets: [] as number[], totalDur: 0 }
   let provHits = 0
   let ffHits = 0
@@ -177,7 +209,7 @@ export async function runComposeSection(check: CheckFn): Promise<void> {
   })
   const fpArgs = (o: { runId: number; composeId: number; output: string | null; srcId: number }, over: Record<string, unknown> = {}, logs: string[] = []) => {
     seq += 1
-    const cur = { fps: 25, resolution: '720x1280', width: 720, height: 1280, totalAll: 9, imageCount: 2, motionCount: 0, voiceCount: 3, style: 'default', srtRelPath: '93/texts/src.srt', subtitleAssetId: o.srcId, inputs: { images: null, motion_clips: null, shots_source: null }, skipped: [], alignPlan: null, alignReason: 'no_voices', xfade: xfadeOff, bgm: null, watermark: null, intro: null, outro: null, sfxCount: 0, sfxVolume: 1 }
+    const cur = { fps: 25, resolution: '720x1280', width: 720, height: 1280, totalAll: 54, imageCount: 2, motionCount: 0, voiceCount: 3, style: 'default', srtRelPath: '93/texts/src.srt', subtitleAssetId: o.srcId, inputs: { images: null, motion_clips: null, shots_source: null }, skipped: [], alignPlan: null, alignReason: 'no_voices', xfade: xfadeOff, bgm: null, watermark: null, intro: null, outro: null, sfxCount: 0, sfxVolume: 1 }
     return {
       ctx: mkCtx(o, logs), manual, eligible: true,
       outName: `ep93-fast-${seq}.mp4`, outRel: `93/video/ep93-fast-${seq}.mp4`, outAbs: absPathOf(`93/video/ep93-fast-${seq}.mp4`),
@@ -230,7 +262,7 @@ export async function runComposeSection(check: CheckFn): Promise<void> {
   check(p6.manual_subtitle_version === 5 && p6.no_burn_fastpath === true, 'params 携人工修订版本指针 + 快速路径标记')
   const sub6 = p6.timeline as { subtitle: Record<string, unknown> & { cues: Array<{ text: string; startMs: number }>; sourceRef: Record<string, string> } }
   check(sub6.subtitle.origin === 'manual' && sub6.subtitle.versionId === 5 && sub6.subtitle.sha256 === manualSha && sub6.subtitle.sourceRef.sha256 === srcSha && sub6.subtitle.sourceRef.timingSource === 'measured', '快照 origin=manual 携版本（源 hash/来源等级不升级，人工修订不得洗白计时）')
-  check(sub6.subtitle.cues[0]?.text === '新第一句' && sub6.subtitle.cues[2]?.startMs === 6000 && String(sub6.subtitle.effectiveRelPath).includes('display-'), '有效 cues 取人工内容、其余 cue 不动，有效文件内容寻址')
+  check(sub6.subtitle.cues[0]?.text === '新第一句' && sub6.subtitle.cues[2]?.startMs === 51000 && String(sub6.subtitle.effectiveRelPath).includes('display-'), '有效 cues 取人工内容、其余 cue 不动，有效文件内容寻址')
   const dispAbs = absPathOf(String(sub6.subtitle.effectiveRelPath))
   check(fs.existsSync(dispAbs) && fs.readFileSync(dispAbs, 'utf8') === manualText, '源旁落不可变明文 SRT（可下载/可审计）')
   check(Buffer.compare(fs.readFileSync(baseAbsG), baseBytes) === 0, '基准文件未被覆写（源不改）')
@@ -241,14 +273,29 @@ export async function runComposeSection(check: CheckFn): Promise<void> {
   check(provHits === 1 && ffHits === 1 && ids6!.length === 2, '溯源快照回调恰执行一次；ffmpeg 仅封面抽帧一次')
   const cover6 = (await db.select().from(assets).where(eq(assets.id, ids6![1]!)).limit(1))[0]!
   check(cover6.purpose === 'thumbnail' && JSON.parse(cover6.params ?? '{}').sourceVideo === n6.id, '封面从复制件重抽帧并指向新成片')
-  // 派生画幅一致时同样逐字节复制
+  // 同交付身份重复请求：幂等复用既有成片，零复制零登记
+  const lg6b: string[] = []
+  const args6b = fpArgs(gRef, { wantCover: true }, lg6b)
+  const ids6b = await md.tryNoBurnManualRecompose(args6b as never)
+  check(ids6b?.length === 1 && ids6b[0] === n6.id && !fs.existsSync(args6b.outAbs) && lg6b.some((m) => m.includes('幂等复用')), '同交付身份重复请求：幂等复用既有资产（零复制零登记）')
+  // 同字节但交付身份不同（关封面）：不得复用带封面的既有资产，应按新身份登记
+  const lg6c: string[] = []
+  const args6c = fpArgs(gRef, { wantCover: false }, lg6c)
+  const ids6c = await md.tryNoBurnManualRecompose(args6c as never)
+  check(ids6c?.length === 1 && ids6c[0] !== n6.id && fs.existsSync(args6c.outAbs), '同字节不同封面身份：不复用带封面的既有成片，按新身份登记')
+  const lg6d: string[] = []
+  const args6d = fpArgs(gRef, { wantCover: false }, lg6d)
+  const ids6d = await md.tryNoBurnManualRecompose(args6d as never)
+  check(ids6d?.length === 1 && ids6d[0] === ids6c![0] && !fs.existsSync(args6d.outAbs) && lg6d.some((m) => m.includes('幂等复用')), '关封面身份重复请求：复用无封面资产')
+  // 派生画幅一致时同样逐字节复制（换人工版本号 → 交付身份不同，不复用上一版）
   const dBytes = Buffer.from('DERIVED-9x16-\u00ff')
   const dRel = '93/video/d9x16-base.mp4'
   fs.writeFileSync(absPathOf(dRel), dBytes)
-  const dRow = (await db.insert(assets).values({ projectId: 93, kind: 'video', purpose: 'final_video_derived', name: 'd9x16.mp4', relPath: dRel, mime: 'video/mp4', ext: 'mp4', params: JSON.stringify({ native: true, aspect: '9:16', strategy: 'native', source: 'multi_render', fps: 25, resolution: '720x1280', duration: 9 }), tags: '[]', runId: runG, createdAt: now, updatedAt: now }).returning())[0]!
+  const dRow = (await db.insert(assets).values({ projectId: 93, kind: 'video', purpose: 'final_video_derived', name: 'd9x16.mp4', relPath: dRel, mime: 'video/mp4', ext: 'mp4', params: JSON.stringify({ native: true, aspect: '9:16', strategy: 'native', source: 'multi_render', fps: 25, resolution: '720x1280', duration: 54 }), tags: '[]', runId: runG, createdAt: now, updatedAt: now }).returning())[0]!
   const outD = JSON.stringify({ asset_ids: [fixG.finalId, dRow.id] })
   const dNewAbs = absPathOf('93/video/d9x16-new.mp4')
-  const idsD = await md.tryNoBurnManualRecompose(fpArgs({ ...gRef, output: outD }, { derived: [{ aspect: '9:16', width: 720, height: 1280, outAbs: dNewAbs }] }, []) as never)
+  const manualV6 = { ...manual, versionId: 6 }
+  const idsD = await md.tryNoBurnManualRecompose(fpArgs({ ...gRef, output: outD }, { manual: manualV6, derived: [{ aspect: '9:16', width: 720, height: 1280, outAbs: dNewAbs }] }, []) as never)
   check(Array.isArray(idsD) && idsD.length === 2 && Buffer.compare(fs.readFileSync(dNewAbs), dBytes) === 0, '派生画幅逐项一致：同样逐字节复制新不可变文件')
   // 对白/严格基准保守拒走
   await db.update(assets).set({ params: JSON.stringify({ ...traceFields, dialogue_clips: [{ shotId: 's1' }] }) }).where(eq(assets.id, fixG.finalId))
@@ -443,7 +490,7 @@ export async function runProjectionSection(check: CheckFn): Promise<void> {
   const dl1 = await http(p1.body.versions[0]!.download_url.replace('/api/v1', ''))
   const dlText = await dl1.text()
   check(dl1.status === 200 && (dl1.headers.get('content-disposition') ?? '').includes('attachment'), '版本下载：附件语义固定具体 versionId')
-  check(dlText.includes('投影新第一句') && dlText.includes(api.serializeSubtitleSrt([{ startMs: 0, endMs: 2000, text: '投影新第一句' }])), '下载内容即该版次完整 SRT（与预览结果一致）')
+  check(dlText.includes('投影新第一句') && dlText.includes(api.serializeSubtitleSrt([{ startMs: 45000, endMs: 47000, text: '投影新第一句' }])), '下载内容即该版次完整 SRT（与预览结果一致）')
 
   /* ── 模拟重合成完成 → 投影回到已交付；再二编验证历史不可变 ── */
   await db.update(pipelineRuns).set({ status: 'completed' }).where(eq(pipelineRuns.id, runId))
@@ -498,21 +545,21 @@ export async function runExchangeSection(check: CheckFn): Promise<void> {
     text: c.text,
   }))
   const mkTl = (subtitle: Record<string, unknown> | null): Record<string, unknown> => ({
-    v: 1, fps: 25, width: 1080, height: 1920, totalSec: 11, introSec: 2, outroSec: 0,
+    v: 1, fps: 25, width: 1080, height: 1920, totalSec: 56, introSec: 2, outroSec: 0,
     segments: [{ shotId: 's1', assetId: 600, relPath: '9/seg1.mp4', kind: 'video', durSec: 9, startSec: 0, lineIds: ['L1'], silenceSec: 0 }],
     lines, sfx: [], bgm: null, transition: null, watermark: false, subtitle,
   })
-  /* 人工修订快照：首句改文本+平移到 5-7s（final 绝对轴），尾两句锚定源基准不变 */
+  /* 人工修订快照：首句改文本（仍落 45-47s final 绝对轴），尾两句锚定源基准不变 */
   const manualSub = {
     assetId: 700, relPath: '9/source.srt', versionId: 42, sha256: 'ab12', coordinate: 'final', origin: 'manual',
-    cues: [{ id: src.cues[0]!.id, startMs: 5000, endMs: 7000, text: '魔改首句' }, ...src.cues.slice(1)],
+    cues: [{ id: src.cues[0]!.id, startMs: 45000, endMs: 47000, text: '魔改首句' }, ...src.cues.slice(1)],
   }
   const ctx = makeCtx('exchange-probe')
 
   /* ── 共享 cue 读取 ── */
   const read = readSubtitleCues(mkTl(manualSub) as never)
   check(read.source === 'subtitle' && read.origin === 'manual', '字幕读取：有有效快照 cues 时取快照（origin 透传）')
-  check(read.cues[0]!.startSec === 5 && read.cues[0]!.durSec === 2 && read.cues[0]!.text === '魔改首句', 'cue 毫秒→秒换算正确（final 绝对轴不叠加 intro）')
+  check(read.cues[0]!.startSec === 45 && read.cues[0]!.durSec === 2 && read.cues[0]!.text === '魔改首句', 'cue 毫秒→秒换算正确（final 绝对轴不叠加 intro）')
   const badRead = readSubtitleCues(mkTl({ assetId: 700, relPath: '9/source.srt', cues: [{ nope: 1 }] }) as never)
   check(badRead.source === 'lines-fallback', '快照 cues 均畸形：降级 lines 兜底并如实标注来源')
   const emptyRead = readSubtitleCues({ ...mkTl(null), lines: [] } as never)
@@ -521,9 +568,9 @@ export async function runExchangeSection(check: CheckFn): Promise<void> {
   /* ── FCPXML：字幕 title 轨取 cues，对白 spine 仍取 lines ── */
   const xml = toFcpxml(mkTl(manualSub) as never, ctx)
   check(xml.includes('<text-style ref="ts1">魔改首句</text-style>'), 'FCPXML 字幕轨呈现人工修订文本（不被 lines 覆盖）')
-  check(xml.includes('offset="125/25s"') && !xml.includes('第一句'), 'FCPXML 修订 cue 落在绝对轴 5s（无双重叠 intro）；旧对白文本不再泄漏进字幕轨')
+  check(xml.includes('offset="1125/25s"') && !xml.includes('第一句'), 'FCPXML 修订 cue 落在绝对轴 45s（无双重叠 intro）；旧对白文本不再泄漏进字幕轨')
   check((xml.match(/<title /g) ?? []).length === 3, 'FCPXML 字幕条数与有效 cues 对齐')
-  check(xml.includes('name="L1"') && xml.includes('offset="50/25s"'), 'FCPXML 对白 spine 仍只读 lines（intro 2s 位移保持，未被字幕轨改动）')
+  check(xml.includes('name="L1"') && xml.includes('offset="1175/25s"'), 'FCPXML 对白 spine 仍只读 lines（intro 2s 位移保持，未被字幕轨改动）')
   const xmlFb = toFcpxml(mkTl({ assetId: 700, relPath: '9/source.srt' }) as never, ctx)
   check(xmlFb.includes('<text-style ref="ts1">第一句</text-style>') && (xmlFb.match(/<title /g) ?? []).length === 3, '旧快照无 cues：FCPXML 按兜底旧规则构造（行为向后兼容）')
 
@@ -535,7 +582,7 @@ export async function runExchangeSection(check: CheckFn): Promise<void> {
   check(mdClips.length === 3 && doc.metadata['subtitle_source'] === 'subtitle' && doc.metadata['subtitle_origin'] === 'manual', 'OTIO Markdown 轨取有效快照 cues（来源/origin 入 metadata）')
   const mdEdited = mdClips.find((cl) => (cl['metadata'] as Record<string, unknown>)?.['text'] === '魔改首句')
   const editedStart = ((mdEdited?.['source_range'] as Record<string, Record<string, number>>)['start_time']!)['value']
-  check(editedStart === 125, 'OTIO 修订 cue 起点 125 帧=5s@25fps（绝对轴不叠加 intro）')
+  check(editedStart === 1125, 'OTIO 修订 cue 起点 1125 帧=45s@25fps（绝对轴不叠加 intro）')
   check(clipsOf('Dialogue Audio').length === 3, 'OTIO Dialogue Audio 轨仍只读 lines（字幕接线不影响对白音轨）')
 
   /* ── EDL：明确不承载字幕轨（降级面由包内 notes/README 声明） ── */
@@ -676,7 +723,7 @@ export async function runParseSection(check: CheckFn): Promise<void> {
     const unpRun = await mkRun('completed')
     await mkFixture(unpRun)
     await seedLlm('{}')
-    llmMode = 'ok'; llmReply = JSON.stringify({ changes: [{ cue_index: 2, start_ms: 3000, end_ms: 4500 }], unclear: null }); llmCalls = 0
+    llmMode = 'ok'; llmReply = JSON.stringify({ changes: [{ cue_index: 2, start_ms: 48000, end_ms: 49500 }], unclear: null }); llmCalls = 0
     const ru = await parse(unpRun, { requestKey: 'p-unp', instruction: '第二句时间改到 3 到 4.5 秒' })
     check(ru.outcome === 'unpriced' && ru.estimate.priced === false && ru.estimate.unpriced.length === 2 && llmCalls === 0, '未配置解析单价：先返回待确认、零模型调用、按未知列出不冒充 0 元')
     const ru2 = await parse(unpRun, { requestKey: 'p-unp', instruction: '第二句时间改到 3 到 4.5 秒', acceptUnpriced: true })
@@ -718,7 +765,7 @@ export async function runParseSection(check: CheckFn): Promise<void> {
     llmMode = 'ok'; llmReply = JSON.stringify({ changes: [{ cue_indexes: [3], shift_ms: 200 }], unclear: null })
     const res = await app.request(`/api/v1/runs/${httpRun}/rework/parse`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request_key: 'p-http', instruction: '第三句整体延后 200 毫秒' }) })
     const body = await res.json() as { outcome: string; request_id: string; preview: { finalCues: Array<{ startMs: number; endMs: number }> } }
-    check(res.status === 200 && body.outcome === 'ready' && body.preview.finalCues[2]!.startMs === 6200 && body.preview.finalCues[2]!.endMs === 8200, 'POST /rework/parse：平移指令经 HTTP 入口产出正确预览（只动目标 cue）')
+    check(res.status === 200 && body.outcome === 'ready' && body.preview.finalCues[2]!.startMs === 51200 && body.preview.finalCues[2]!.endMs === 53200, 'POST /rework/parse：平移指令经 HTTP 入口产出正确预览（只动目标 cue）')
     check((await app.request(`/api/v1/runs/${httpRun}/rework/parse`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ instruction: '缺幂等键' }) })).status === 400, '缺 request_key → 400')
     check((await app.request('/api/v1/runs/999999/rework/parse', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request_key: 'x', instruction: '不存在' }) })).status === 404, '未知 run → 404')
   } finally {

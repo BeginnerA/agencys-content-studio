@@ -61,11 +61,39 @@ async function main(): Promise<void> {
     /* ── 解析与序列化 ── */
     check(cues.length === 3, '夹具解析出 3 条 cue')
     check(c2.text === '第二句\n续行', '多行文本保留正常换行')
-    check(c3.startMs === 6000 && c2.endMs === 5000, 'CRLF 夹具毫秒换算准确')
+    check(c3.startMs === 51000 && c2.endMs === 50000, 'CRLF 夹具毫秒换算准确（含非 0 分钟字段）')
     const loose = api.parseSubtitleSrt('1\n00:00:01.500 --> 0:00:03,250\n甲\n')
     check(loose.ok && loose.cues[0]!.startMs === 1500 && loose.cues[0]!.endMs === 3250, '兼容 . 分隔毫秒与单位小时')
     const round = api.parseSubtitleSrt(api.serializeSubtitleSrt(cues))
     check(round.ok && JSON.stringify(round.cues) === JSON.stringify(cues.map(({ startMs, endMs, text }) => ({ startMs, endMs, text }))), '序列化→解析往返逐字段一致')
+    const roundTrip = (ms: number): boolean => {
+      const clock = api.msToClock(ms)
+      const r = api.parseSubtitleSrt(`1\n${clock} --> ${api.msToClock(ms + 500)}\n甲\n`)
+      return r.ok && r.cues[0]!.startMs === ms && r.cues[0]!.endMs === ms + 500
+    }
+    check(roundTrip(45100) && roundTrip(600000) && roundTrip(3600000), 'msToClock→parseSubtitleSrt 自往返：45s/10min/1h')
+    let minFieldsOk = 0
+    for (let m = 0; m <= 59; m += 1) {
+      const mm = String(m).padStart(2, '0')
+      const r = api.parseSubtitleSrt(`1\n00:${mm}:00,000 --> 00:${mm}:00,500\n甲\n`)
+      if (r.ok && r.cues[0]!.startMs === m * 60000) minFieldsOk += 1
+    }
+    check(minFieldsOk === 60, '分钟字段 0–59 全枚举可解析')
+    let secFieldsOk = 0
+    for (let s = 0; s <= 59; s += 1) {
+      const ss = String(s).padStart(2, '0')
+      const r = api.parseSubtitleSrt(`1\n00:00:${ss},000 --> 00:00:${ss},999\n甲\n`)
+      if (r.ok && r.cues[0]!.startMs === s * 1000) secFieldsOk += 1
+    }
+    check(secFieldsOk === 60, '秒字段 0–59 全枚举可解析')
+    const srtSpan = '1\n00:00:45,000 --> 00:00:47,000\n甲\n\n2\n00:10:00,000 --> 00:10:02,500\n乙\n'
+    const spanParsed = api.parseSubtitleSrt(srtSpan)
+    if (spanParsed.ok) {
+      const spanRt = api.parseSubtitleSrt(api.serializeSubtitleSrt(spanParsed.cues))
+      check(spanParsed.cues[0]!.startMs === 45000 && spanParsed.cues[1]!.startMs === 600000 && spanRt.ok && JSON.stringify(spanRt.cues) === JSON.stringify(spanParsed.cues), '45s/10min 样本序列化往返一致')
+    } else {
+      check(false, '45s/10min 样本可解析')
+    }
 
     const bad = (srt: string, code: string, msg: string): void => {
       const r = api.parseSubtitleSrt(srt)
@@ -96,7 +124,7 @@ async function main(): Promise<void> {
     /* ── 变更请求 schema ── */
     const okReq = api.parseSubtitleChanges([
       { kind: 'subtitle-text', cueId: c1.id, text: '新第一句' },
-      { kind: 'subtitle-time', cueId: c2.id, startMs: 2700, endMs: 5000 },
+      { kind: 'subtitle-time', cueId: c2.id, startMs: 48000, endMs: 50000 },
       { kind: 'subtitle-shift', cueIds: [c3.id], deltaMs: 200 },
     ])
     check(okReq.ok, '三类合法变更通过 schema')
@@ -120,28 +148,28 @@ async function main(): Promise<void> {
     check(textRes.ok && textRes.finalCues.length === 3 && JSON.stringify(textRes.finalCues[0]) === JSON.stringify(c1) && JSON.stringify(textRes.finalCues[2]) === JSON.stringify(c3), '文字修改只改变目标 cue，其他 cue 与数量顺序不动')
 
     const singleShift = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-shift', cueIds: [c2.id], deltaMs: 200 } as never], durationMs })
-    check(singleShift.ok && singleShift.finalCues[1]!.startMs === 3200 && singleShift.finalCues[1]!.endMs === 5200, '单 cue 后移 200ms 精确命中')
+    check(singleShift.ok && singleShift.finalCues[1]!.startMs === 48200 && singleShift.finalCues[1]!.endMs === 50200, '单 cue 后移 200ms 精确命中')
     check(!!singleShift.ok && JSON.stringify(singleShift.finalCues[0]) === JSON.stringify(c1) && JSON.stringify(singleShift.finalCues[2]) === JSON.stringify(c3), '200ms 平移不挤动其他字幕')
 
     const multiShift = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-shift', cueIds: [c1.id, c2.id], deltaMs: 200 } as never], durationMs })
-    check(multiShift.ok && multiShift.finalCues[0]!.startMs === 200 && multiShift.finalCues[0]!.endMs === 2200 && multiShift.finalCues[1]!.startMs === 3200 && multiShift.finalCues[1]!.endMs === 5200, '多 cue 同移 200ms 全部精确')
+    check(multiShift.ok && multiShift.finalCues[0]!.startMs === 45200 && multiShift.finalCues[0]!.endMs === 47200 && multiShift.finalCues[1]!.startMs === 48200 && multiShift.finalCues[1]!.endMs === 50200, '多 cue 同移 200ms 全部精确')
     check(multiShift.ok && multiShift.diffs.length === 4, '多 cue 平移 diff 覆盖 start/end 两字段×两 cue')
     check(!!multiShift.ok && multiShift.diffs.every((d) => Number(d.after) - Number(d.before) === 200), '每条 diff 位移量恰为 200ms')
 
-    const negShift = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-shift', cueIds: [c1.id], deltaMs: -200 } as never], durationMs })
+    const negShift = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-shift', cueIds: [c1.id], deltaMs: -45001 } as never], durationMs })
     check(!negShift.ok && errCode(negShift) === 'out_of_range', '负平移越出 0 起点整体拒绝')
     const overShift = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-shift', cueIds: [c3.id], deltaMs: 1001 } as never], durationMs })
     check(!overShift.ok && errCode(overShift) === 'out_of_range', '平移终点超成片时长整体拒绝（不静默裁切）')
     const bigShift = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-shift', cueIds: [c1.id], deltaMs: api.MAX_SHIFT_DELTA_MS + 1000 } as never], durationMs })
     check(!bigShift.ok, '超 ±10 分钟平移幅度拒绝')
 
-    const overlapApply = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-time', cueId: c1.id, startMs: 0, endMs: 3500 } as never], durationMs })
+    const overlapApply = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-time', cueId: c1.id, startMs: 45000, endMs: 49500 } as never], durationMs })
     check(!overlapApply.ok && errCode(overlapApply) === 'overlapping_cues', '改时与下一条重叠整体拒绝')
-    const adjacent = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-time', cueId: c1.id, startMs: 0, endMs: 3000 } as never], durationMs })
-    check(adjacent.ok && adjacent.finalCues[0]!.endMs === 3000, '相邻 end=下一条 start 合法')
-    const atDuration = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-time', cueId: c3.id, startMs: 5000, endMs: durationMs } as never], durationMs })
+    const adjacent = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-time', cueId: c1.id, startMs: 45000, endMs: 48000 } as never], durationMs })
+    check(adjacent.ok && adjacent.finalCues[0]!.endMs === 48000, '相邻 end=下一条 start 合法')
+    const atDuration = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-time', cueId: c3.id, startMs: 51000, endMs: durationMs } as never], durationMs })
     check(atDuration.ok, '终点恰等于成片实测时长合法（<= 界）')
-    const inverted = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-time', cueId: c3.id, startMs: 8000, endMs: 8000 } as never], durationMs })
+    const inverted = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-time', cueId: c3.id, startMs: 53000, endMs: 53000 } as never], durationMs })
     check(!inverted.ok && errCode(inverted) === 'invalid_time', 'start==end 拒绝')
 
     const unknown = api.applySubtitleChanges({ cues: clone(cues), changes: [{ kind: 'subtitle-text', cueId: 'srt:deadbeef:c9', text: '甲' } as never], durationMs })
@@ -164,7 +192,7 @@ async function main(): Promise<void> {
 
     /* ── 规范化（previewHash 稳定性） ── */
     const chA = { kind: 'subtitle-text', cueId: c2.id, text: '甲' }
-    const chB = { kind: 'subtitle-time', cueId: c1.id, startMs: 0, endMs: 1000 }
+    const chB = { kind: 'subtitle-time', cueId: c1.id, startMs: 45000, endMs: 46000 }
     const chS = { kind: 'subtitle-shift', cueIds: [c3.id, c2.id], deltaMs: 100 }
     const n1 = api.normalizeSubtitleChanges([chS, chA, chB] as never[], cues)
     const n2 = api.normalizeSubtitleChanges([chB, chA, chS] as never[], cues)
@@ -175,7 +203,7 @@ async function main(): Promise<void> {
     /* ── 全列表校验入口 ── */
     check(api.validateCueList(cues, durationMs) === null, '夹具通过全列表校验')
     check(api.validateCueList([{ ...c1, startMs: 12.5 } as SubtitleCueT, c2, c3], durationMs)?.code === 'invalid_time', '列表校验拒绝小数毫秒')
-    check(api.validateCueList(cues, 6999)?.code === 'out_of_range', '时长基准变化立即暴露越界')
+    check(api.validateCueList(cues, 52999)?.code === 'out_of_range', '时长基准变化立即暴露越界')
   }
 
   const runSnapshot = async (): Promise<void> => {
@@ -189,7 +217,7 @@ async function main(): Promise<void> {
     check(!!snap && snap.sha256 === srcSha, '无平移时快照 sha256 即源文本 hash')
     check(!!snap && snap.versionId === null && snap.coordinate === 'final' && snap.origin === 'source', '无人工修订：versionId 空 / coordinate final / origin source')
     check(!!snap && snap.cues.length === 3 && snap.cues.every((c, i) => c.id === api.makeCueId(tag, i + 1)), 'cue 标识锚定源基准 tag（与契约层同构）')
-    check(!!snap && snap.cues[1]!.text === '第二句\n续行' && snap.cues[1]!.startMs === 3000, '多行中文与毫秒时间在快照中原样保留')
+    check(!!snap && snap.cues[1]!.text === '第二句\n续行' && snap.cues[1]!.startMs === 48000, '多行中文与毫秒时间在快照中原样保留')
     check(!!snap && snap.sourceRef.assetId === 42 && snap.sourceRef.sha256 === srcSha && snap.sourceRef.timingSource === 'unknown', 'sourceRef 固定源资产/内容 hash/来源标记')
     check(!!snap && api.validateCueList(snap.cues, durationMs) === null, '快照 cue 过全列表校验（与成片时长界内）')
 
@@ -199,16 +227,16 @@ async function main(): Promise<void> {
     const snapShift = api.buildEffectiveSubtitleSnapshot({ sourceText, shiftedText: shifted, sourceAssetId: 42, timingSource: 'measured' })
     check(!!snapShift && shifted !== null && snapShift.sha256 === api.sha256Text(shifted) && snapShift.sha256 !== srcSha, '平移后 sha256 指向有效文本而非源')
     check(!!snapShift && snapShift.cues.every((c, i) => c.id === api.makeCueId(tag, i + 1)), '平移不改 cue 基准（标识稳定）')
-    check(!!snapShift && snapShift.cues[0]!.startMs === 1500 && snapShift.cues[2]!.endMs === 9500, 'final 轴时间已含片头平移')
+    check(!!snapShift && snapShift.cues[0]!.startMs === 46500 && snapShift.cues[2]!.endMs === 54500, 'final 轴时间已含片头平移')
     check(!!snapShift && snapShift.cues[1]!.text === '第二句\n续行', '平移不伤一句多 cue 文本')
     check(!!snapShift && snapShift.sourceRef.sha256 === srcSha, 'sourceRef 仍指源 hash（平移/人工不得升级来源）')
-    // 含片头成片实长 = 内容 9s + 片头 1.5s，平移后末 cue 9500ms 界内
-    check(!!snapShift && api.validateCueList(snapShift.cues, 10500) === null, '平移后快照过含片头成片时长校验')
+    // 含片头成片实长 = 内容 54s + 片头 1.5s，平移后末 cue 54500ms 界内
+    check(!!snapShift && api.validateCueList(snapShift.cues, 55500) === null, '平移后快照过含片头成片时长校验')
 
     /* ── 逐句非均匀平移（命中句精确、未命中 cue 不动） ── */
     const alignShifted = api.shiftSrtText(sourceText, [0.2, 1, 0])
     const snapAlign = api.buildEffectiveSubtitleSnapshot({ sourceText, shiftedText: alignShifted, sourceAssetId: 42, timingSource: 'estimated' })
-    check(!!alignShifted && !!snapAlign && snapAlign.cues[0]!.startMs === 200 && snapAlign.cues[1]!.startMs === 4000 && snapAlign.cues[2]!.startMs === 6000, '逐句非均匀平移精确命中（Δ=0 cue 不动）')
+    check(!!alignShifted && !!snapAlign && snapAlign.cues[0]!.startMs === 45200 && snapAlign.cues[1]!.startMs === 49000 && snapAlign.cues[2]!.startMs === 51000, '逐句非均匀平移精确命中（Δ=0 cue 不动）')
 
     /* ── 关闭烧录：纯函数输出与烧录开关无关（开关只切断滤镜，快照仍可下载） ── */
     const snapNoBurn = api.buildEffectiveSubtitleSnapshot({ sourceText, shiftedText: shifted, sourceAssetId: 42, timingSource: 'measured' })
@@ -241,7 +269,7 @@ async function main(): Promise<void> {
     check(api.planEffectiveSubtitle({ sourceText: '不是字幕', shiftedText: null, sourceRelPath: 'a.srt', sourceAssetId: 1, timingSource: 'unknown' }) === null, '不可解析时规划返回 null（调用方省略字段）')
 
     /* ── timeline 快照透传：v 不变，增量可选，旧形态兼容 ── */
-    const tlBase = { fps: 25, width: 720, height: 1280, totalSec: 9, introSec: 0, outroSec: 0, segments: [], rows: [], alignPlan: null, voices: [], sfx: [], bgm: null, transition: null, watermark: false }
+    const tlBase = { fps: 25, width: 720, height: 1280, totalSec: 54, introSec: 0, outroSec: 0, segments: [], rows: [], alignPlan: null, voices: [], sfx: [], bgm: null, transition: null, watermark: false }
     const tlNew = api.buildEditTimeline({ ...tlBase, subtitle: { assetId: 42, relPath: '42/texts/src.srt', ...(snap as Omit<EffSnap, 'cues'>), cues: snap!.cues } })
     check(tlNew.v === 1 && Array.isArray(tlNew.subtitle?.cues) && (tlNew.subtitle?.cues as unknown[]).length === 3, 'timeline v=1 不变，subtitle 增量字段透传')
     check(tlNew.subtitle?.relPath === '42/texts/src.srt' && tlNew.subtitle?.origin === 'source', 'assetId/relPath 旧语义保留，新增字段共存')
@@ -372,6 +400,10 @@ async function main(): Promise<void> {
     const corruptRun = await mkRun('completed')
     await mkFixture(corruptRun, { corruptSnap: true })
     check((await baselineMod.assessSubtitleCapability(corruptRun, 'compose')).capability.code === 'corrupt_snapshot', '快照字段损坏明确拒绝（不回退台词生成字幕）')
+    const noBurnRun = await mkRun('completed')
+    await mkFixture(noBurnRun, { burn: false })
+    const asNoBurn = await baselineMod.assessSubtitleCapability(noBurnRun, 'compose')
+    check(asNoBurn.capability.code === 'no_subtitle' && !asNoBurn.capability.supported, '关烧录成片（无字幕快照）：返修入口回 no_subtitle 不误报损坏')
     const badRun = await mkRun('completed')
     await mkFixture(badRun)
     await db.insert(pipelineSteps).values({ runId: badRun, seq: 3, stepKey: 'pub', actionKey: 'publication_ingest', status: 'failed', output: '{}', attempts: 1, createdAt: now, updatedAt: now })

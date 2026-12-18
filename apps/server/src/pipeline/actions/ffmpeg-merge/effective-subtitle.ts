@@ -3,9 +3,9 @@
  *
  * 合成期实际生效的字幕（未平移=源文本；逐句对齐/片头平移后=shiftSrtText 结果；
  * 严格路径=源文本原样，不静默修正历史时码）解析为带稳定标识的 cue 列表并计算
- * hash，映射为 timeline.subtitle 的可选增量字段。零 IO——不可变文件的落盘由
- * 调用方（ffmpeg-merge index）负责；解析失败返回 null，调用方省略增量字段，
- * 绝不影响合成本身。
+ * hash，映射为 timeline.subtitle 的可选增量字段。零 IO；不可变文件的落盘由
+ * 调用方负责。本文件只做计算并返回 null，是否拒绝合成由 compose-guard 在真正
+ * 烧录路径上单点判定，这里不宣称调用方会放行或拦断。
  *
  * 口径：cues 坐标恒为成片绝对轴（coordinate='final'，已含片头/平移位移）；
  * cue 标识锚定「源字幕」内容基准 tag——平移与派生不换基准，重建源后才换。
@@ -45,7 +45,8 @@ export function sha256Text(text: string): string {
 }
 
 /**
- * 有效字幕 → 快照增量字段；null = 有效文本不可严格解析（调用方记日志跳过，不影响合成）。
+ * 有效字幕 → 快照增量字段；null = 有效文本不可严格解析（本函数不抛错，拦断与否由
+ * compose-guard 在烧录路径单点判定）。
  * shiftedText 传入与源不同文本时 cues 时间已含平移位移（final 轴），标识仍锚定源基准 tag。
  */
 export function buildEffectiveSubtitleSnapshot(args: {
@@ -75,7 +76,8 @@ export function buildEffectiveSubtitleSnapshot(args: {
 
 /**
  * 字幕平移唯一入口（逐句对齐 + 片头统移合并为一次重写；与迁移前 index.ts 逐行为等价）：
- * shiftedText=null = 有效字幕与源一致（Δ 全 0 / cue 数不符 / 读失败回退），各分支只记日志不中断合成。
+ * shiftedText=null = 有效字幕与源一致（Δ 全 0 / cue 数不符 / 读失败回退），各分支只记日志；
+ * 平移本身的失败不直接决定合成是否继续，最终以 compose-guard 对实际烧录字幕的严格校验为准。
  */
 export async function planSubtitleShifts(args: {
   alignPlan: AlignPlan | null

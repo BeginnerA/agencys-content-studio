@@ -2,7 +2,7 @@ import { existsSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { requireComposePixelSize } from '../../../adapters/video-capabilities'
 import { probeMediaDuration, resolveFfmpeg } from '../../../services/ffmpeg'
-import { absPathOf, ensureProjectDirs, registerAsset, relPathOf } from '../../../services/storage'
+import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sha256File } from '../../../services/storage'
 import { loadSfxAssets, readComposeConfig, readMultiAspect } from '../../../services/compose-config'
 import { readVersionContent } from '../../../services/provenance'
 import { resolveBrandConfig } from '../../../services/brand-config'
@@ -16,8 +16,8 @@ import { resolveMergeOutputSize } from './output-size'
 import { computeShotSegments, loadPerShotDurations, shotIdOfAsset, lineIdOfVoiceAsset, buildClipDurByShotId } from './segments'
 import { loadShotAlignShots, planBestEffortTimeline, planAudioDrivenShotDurations } from './align'
 import { buildTransitionPlan } from './transition'
-import { buildEditTimeline, type EditTimelineSubtitle } from './timeline-snapshot'
-import { planEffectiveSubtitle } from './effective-subtitle'
+import { buildEditTimeline } from './timeline-snapshot'
+import { finalVideoIdentity, findReusableFinalVideo, resolveSubtitleClaim } from './compose-guard'
 import { computeFingerprintForComposeRecheck } from '../../../services/rework/baseline'
 import { loadManualDisplay, planDisplaySubtitle, tryNoBurnManualRecompose } from './manual-display'
 import { planSfxStarts } from './sfx'
@@ -505,9 +505,26 @@ export async function runFfmpegMerge(
     introShift, readSource: () => ctx.readText(subtitleIds[0]!),
     outDir: dirname(outAbs), runId: ctx.run.id, manual, log: (msg) => ctx.log(msg),
   })
-  const srtAbs = dplan.srtAbs
+  const claim = await resolveSubtitleClaim({
+    srtRelPath,
+    srtAbs: dplan.srtAbs,
+    shiftedText: dplan.shiftedText,
+    sourceAssetId: subtitleIds[0] ?? null,
+    // 对白路线时间源：估算/实测已验；其余（含严格旁白）不冒充可信来源
+    timingSource: dialogueClips && approved ? (approved.estimatedDialogue ? 'estimated' : 'measured') : 'unknown',
+    origin: manual ? 'manual' : 'source',
+    versionId: manual?.versionId ?? null,
+    readSource: () => ctx.readText(subtitleIds[0]!),
+  }).catch((err) => {
+    if (dplan.tempSrtAbs) {
+      try { unlinkSync(dplan.tempSrtAbs) } catch { /* 临时字幕清理失败不掩盖原错误 */ }
+    }
+    throw err
+  })
+  const subtitleBurned = claim.burned
+  const srtAbs = subtitleBurned ? dplan.srtAbs : null
   const tempSrtAbs = dplan.tempSrtAbs
-  const srtShiftedText = dplan.shiftedText
+  const subtitleSnapExt = claim.snapExt
 
   // SRT → ASS 转换：内置 ffmpeg 的 libass 不支持 CJK 换行 + force_style 吃 SRT 时按默认小
   // PlayResY 二次放大字号 → 长句横向冲出画面。改为生成显式 PlayResX/Y=输出尺寸的 ASS 喂 subtitles
@@ -608,7 +625,7 @@ export async function runFfmpegMerge(
   if (fastIds) return { assetIds: fastIds }
 
   ctx.log(
-    `ffmpeg 开始合成（${segments.length} 段${hasAudio ? ' + 音频轨' : ''}${srtAbs ? ' + 字幕' : ''}${bgmPath ? ' + BGM' : ''}${xfadePlan.enabled ? ' + 转场' : ''}${watermarkArg ? ' + 水印' : ''}${introArg ? ' + 片头' : ''}${outroArg ? ' + 片尾' : ''}${sfxList.length > 0 ? ` + 音效×${sfxList.length}` : ''}）…`,
+    `ffmpeg 开始合成（${segments.length} 段${hasAudio ? ' + 音频轨' : ''}${subtitleBurned ? ' + 字幕' : ''}${bgmPath ? ' + BGM' : ''}${xfadePlan.enabled ? ' + 转场' : ''}${watermarkArg ? ' + 水印' : ''}${introArg ? ' + 片头' : ''}${outroArg ? ' + 片尾' : ''}${sfxList.length > 0 ? ` + 音效×${sfxList.length}` : ''}）…`,
   )
   try {
     await runFfmpeg(ctx, ffmpeg, args, cwd)
@@ -625,39 +642,24 @@ export async function runFfmpegMerge(
   approved?.assertOutput(outAbs)
   if (dialogueClips && approved) approved.inspectOutput(outAbs)
   const size = statSync(outAbs).size
-
-  // 有效字幕快照：记录实际生效文本/cue 与不可变文件（平移时源旁 display-<sha16>
-  // 内容寻址落盘，幂等复用）；解析失败/读取异常仅记日志省略增量字段，绝不影响合成
-  let subtitleSnapExt: Partial<EditTimelineSubtitle> = {}
-  if (srtRelPath) {
-    try {
-      const plan = planEffectiveSubtitle({
-        sourceText: await ctx.readText(subtitleIds[0]!),
-        shiftedText: srtShiftedText,
-        sourceRelPath: srtRelPath,
-        sourceAssetId: subtitleIds[0] ?? null,
-        // 对白路线时间源：估算/实测已验；其余（含严格旁白）不冒充可信来源
-        timingSource: dialogueClips && approved ? (approved.estimatedDialogue ? 'estimated' : 'measured') : 'unknown',
-        origin: manual ? 'manual' : 'source',
-        versionId: manual?.versionId ?? null,
-      })
-      if (plan) {
-        if (plan.effectiveTextToWrite) {
-          const effAbs = absPathOf(plan.ext.effectiveRelPath)
-          if (!existsSync(effAbs)) writeFileSync(effAbs, plan.effectiveTextToWrite, 'utf8')
-        }
-        subtitleSnapExt = plan.ext
-      } else {
-        ctx.log('有效字幕快照跳过（SRT 不可严格解析；不影响合成）')
-      }
-    } catch (err) {
-      ctx.log(`有效字幕快照失败（不影响合成）：${(err as Error).message}`)
+  const outSha256 = await sha256File(outAbs)
+  // 重复合成幂等复用：同 run 同字节且同交付身份 → 清理本次新生成的主/派生文件并返回既有成片
+  const reuseIdentity = finalVideoIdentity({
+    subtitle: subtitleBurned ? 1 : 0, subtitleSha: srtRelPath ? (subtitleSnapExt.sha256 ?? null) : null,
+    subtitleVersionId: srtRelPath ? (manual?.versionId ?? null) : null, strict, cover: wantCover, coverAt, derivedAspects: derived.map((d) => d.aspect),
+  })
+  const reusable = await findReusableFinalVideo(ctx.run.id, outSha256, reuseIdentity)
+  if (reusable) {
+    for (const p of [outAbs, ...derived.map((d) => d.outAbs)]) {
+      try { if (existsSync(p)) unlinkSync(p) } catch { /* 清理失败不掩盖复用结果 */ }
     }
+    ctx.log(`成片与 asset#${reusable.id} 同字节且同交付身份，幂等复用既有资产（本次合成产物已清理）`)
+    return { assetIds: [reusable.id] }
   }
 
   const tags = ['final']
   if (hasAudio) tags.push('with_audio')
-  if (srtAbs) tags.push('with_subtitle')
+  if (subtitleBurned) tags.push('with_subtitle')
   const videoAsset = await registerAsset(ctx.run.projectId, {
     runId: ctx.run.id,
     name: outName,
@@ -670,6 +672,7 @@ export async function runFfmpegMerge(
     width,
     height,
     duration: Math.round(totalAll),
+    sha256: outSha256,
     params: {
       ...(strict ? { strict_delivery: true, delivery_checked: true } : {}),
       ...(dialogueClips ? { performance: 'dialogue', dialogue_review_required: true, ...(approved?.estimatedDialogue ? { dialogue_subtitles_estimated: true } : {}), dialogue_clips: dialogueClips } : {}),
@@ -678,8 +681,8 @@ export async function runFfmpegMerge(
       images: segments.filter((s, i) => !s.card && (montageOn ? segKindOrig[i] : s.kind) === 'image').length,
       motion_clips: segments.filter((s, i) => (montageOn ? segKindOrig[i] : s.kind) === 'video').length,
       voices: voicePaths.length,
-      subtitle: srtRelPath ? 1 : 0,
-      subtitle_style: style,
+      subtitle: subtitleBurned ? 1 : 0,
+      subtitle_style: style, cover: wantCover, cover_at: wantCover ? round3(coverAt) : null, derived_aspects: derived.map((d) => d.aspect),
       duration: Math.round(totalAll * 1000) / 1000,
       // 输入快照（stale 检测数据源：与 output.asset_ids 同口径）+ 容错溯源（旧键全部保留不动；混剪态记真实资产列）
       inputs: {
@@ -713,14 +716,14 @@ export async function runFfmpegMerge(
         segments, rows, alignPlan, voices: voiceMetas, sfx: sfxSnap,
         bgm: bgmPath && bgmAsset?.relPath ? { assetId: bgmAsset.id, relPath: bgmAsset.relPath, volume: bgmVolume, fadeSec: bgmFade } : null,
         transition: xfadePlan.enabled ? { type: xfadePlan.type, durSec: xfadePlan.durSec } : null,
-        subtitle: srtRelPath ? { assetId: subtitleIds[0] ?? null, relPath: srtRelPath, ...subtitleSnapExt } : null,
+        subtitle: srtRelPath && subtitleSnapExt.sha256 ? { assetId: subtitleIds[0] ?? null, relPath: srtRelPath, ...subtitleSnapExt } : null,
         watermark: !!watermarkArg,
       }),
     },
     tags,
     stepId: ctx.step.id,
   })
-  ctx.log(`成片落盘 asset#${videoAsset.id} → ${outRel}（${Math.round(size / 1024 / 1024)} MB${hasAudio ? '，含音轨' : ''}${srtAbs ? '，含字幕' : ''}${introArg || outroArg ? '，含片头尾' : ''}）`)
+  ctx.log(`成片落盘 asset#${videoAsset.id} → ${outRel}（${Math.round(size / 1024 / 1024)} MB${hasAudio ? '，含音轨' : ''}${subtitleBurned ? '，含字幕' : ''}${introArg || outroArg ? '，含片头尾' : ''}）`)
 
   const assetIds = [videoAsset.id]
   if (wantCover) {
@@ -778,7 +781,6 @@ export async function runFfmpegMerge(
 }
 
 // runFfmpeg → ./exec.ts；recordMergeProvenance → ./merge-provenance.ts（行为保真拆分，index ≤800）
-
 
 export { defaultSubtitleStyle, toAssColor, buildSubtitleStyle } from './subtitle-style'
 export { estimateMaxCharsPerLine, wrapSingleLine, wrapSrtText } from './subtitle-wrap'

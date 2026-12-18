@@ -79,18 +79,22 @@ function blockedResult(c: SubtitleCapability): SubtitleAssessment {
   return { capability: c, baseline: null }
 }
 
-/** timeline.subtitle 快照增量结构守卫（落库形态；缺增量=旧产物，损坏=拒绝不回退） */
+/** timeline.subtitle 快照增量结构守卫（落库形态；无快照=关烧录/无字幕成片，旧形态=legacy，损坏=拒绝不回退） */
 interface StoredSubtitleSnap {
   ok: boolean
   legacy?: boolean
   corrupt?: boolean
+  none?: boolean
   cues?: SubtitleCue[]
   sourceRef?: SubtitleBaseline['sourceRef']
   relPath?: string
 }
 function readStoredSubtitleSnap(sub: unknown): StoredSubtitleSnap {
-  if (!sub || typeof sub !== 'object' || Array.isArray(sub)) return { ok: false, corrupt: true }
+  // 无快照（null/undefined/空对象）不是损坏：关烧录或无字幕成片如实走 no_subtitle
+  if (sub === null || sub === undefined) return { ok: false, none: true }
+  if (typeof sub !== 'object' || Array.isArray(sub)) return { ok: false, corrupt: true }
   const s = sub as Record<string, unknown>
+  if (Object.keys(s).length === 0) return { ok: false, none: true }
   if (typeof s.relPath !== 'string') return { ok: false, corrupt: true }
   if (!s.sha256 && !s.cues) return { ok: false, legacy: true } // 旧产物仅 assetId/relPath：无有效字幕快照
   if (typeof s.sha256 !== 'string' || s.coordinate !== 'final' || s.origin !== 'source' && s.origin !== 'manual' || !Array.isArray(s.cues)) {

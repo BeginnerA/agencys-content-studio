@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { and, eq, isNull } from 'drizzle-orm'
 import { db } from '../db'
@@ -24,6 +24,33 @@ export function sanitizeName(name: string): string {
 
 export function sha256Hex(data: Uint8Array): string {
   return createHash('sha256').update(data).digest('hex')
+}
+
+/** 流式文件哈希（不整文件入内存，不占住事件循环） */
+export function sha256File(absPath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256')
+    const stream = createReadStream(absPath)
+    stream.on('error', reject)
+    stream.on('data', (chunk) => hash.update(chunk))
+    stream.on('end', () => resolve(hash.digest('hex')))
+  })
+}
+
+/** 登记时允许自动回填 sha256 的 kind 白名单（link 无本地文件；archive 可能超大，留 null） */
+const SHA256_AUTOFILL_KINDS: ReadonlySet<Asset['kind']> = new Set(['video', 'audio', 'image', 'text'])
+/** 自动回填体积上限：超限留 null，交给既有补算入口，不阻塞登记 */
+const SHA256_AUTOFILL_MAX_BYTES = 512 * 1024 * 1024
+
+async function autoBackfillSha256(kind: Asset['kind'], relPath: string): Promise<string | null> {
+  if (!SHA256_AUTOFILL_KINDS.has(kind)) return null
+  const abs = absPathOf(relPath)
+  try {
+    if (statSync(abs).size > SHA256_AUTOFILL_MAX_BYTES) return null
+    return await sha256File(abs)
+  } catch {
+    return null
+  }
 }
 
 /** 项目资产根目录（子目录见 purposeSubDir） */
@@ -130,17 +157,26 @@ export async function importFiles(
     }
     const ext = extname(storeName)
     const hash = sha256Hex(data)
+    const kind = kindByExt(ext)
+    const purpose = opts.purpose ?? 'source'
+    // 去重契约：仅复用「同项目、同 purpose、同字节、且不属于任何 run（stepId 同归属面）」的独立导入行；
+    // 不以项目级 sha 命中其他 run/步骤的生成资产，避免连带继承其归属、用途与删除语义
     const existed = await db
       .select()
       .from(assets)
-      .where(and(eq(assets.projectId, projectId), eq(assets.sha256, hash), isNull(assets.deletedAt)))
+      .where(and(
+        eq(assets.projectId, projectId),
+        eq(assets.sha256, hash),
+        isNull(assets.deletedAt),
+        eq(assets.purpose, purpose),
+        isNull(assets.runId),
+        opts.stepId == null ? isNull(assets.stepId) : eq(assets.stepId, opts.stepId),
+      ))
       .limit(1)
     if (existed.length > 0) {
       created.push(existed[0]!)
       continue
     }
-    const kind = kindByExt(ext)
-    const purpose = opts.purpose ?? 'source'
     const fileName = `${Date.now()}-${sanitizeName(storeName)}`
     const relPath = relPathOf(projectId, purpose, fileName)
     writeFileSync(absPathOf(relPath), data)
@@ -242,6 +278,7 @@ export async function registerAsset(
   },
 ): Promise<Asset> {
   const now = Date.now()
+  const sha256 = data.sha256 ?? await autoBackfillSha256(data.kind, data.relPath)
   const row = await db
     .insert(assets)
     .values({
@@ -258,7 +295,7 @@ export async function registerAsset(
       width: data.width ?? null,
       height: data.height ?? null,
       duration: data.duration ?? null,
-      sha256: data.sha256 ?? null,
+      sha256,
       relPath: data.relPath,
       prompt: data.prompt ?? null,
       params: data.params ? JSON.stringify(data.params) : null,
@@ -309,7 +346,7 @@ export function mimeOfExt(ext: string): string {
     '.log': 'text/plain',
     '.ini': 'text/plain',
     '.toml': 'text/plain',
-    '.srt': 'text/plain',
+    '.srt': 'application/x-subrip',
     '.vtt': 'text/vtt',
     '.csv': 'text/csv',
     '.yaml': 'text/yaml',
@@ -327,7 +364,7 @@ export function mimeOfExt(ext: string): string {
  */
 export function withUtf8Charset(mime: string): string {
   if (/charset=/i.test(mime)) return mime
-  if (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml') {
+  if (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml' || mime === 'application/x-subrip') {
     return `${mime}; charset=utf-8`
   }
   return mime

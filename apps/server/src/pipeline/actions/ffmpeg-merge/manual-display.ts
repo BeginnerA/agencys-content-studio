@@ -8,6 +8,8 @@
  *   指针保留不删（用户可预览恢复源字幕或重新编辑）。
  * - 无烧录快速路径：硬字幕关闭且「本次仅改显示字幕」→ 逐字节复制固定基准成片与派生画幅
  *   （封面从复制件重新抽帧），禁止视频/音频编码；其余任一依赖不一致 → 返回 null 走正常重合成。
+ *   与正常编码路径共用同一交付身份查重：同 run 同字节且同显示字幕版本 → 直接复用既有资产，
+ *   不复制不登记；显示字幕不属于硬字幕宣称（params.subtitle 恒 0、tags 不推 with_subtitle）。
  * 零供应商调用、零 gen_tasks 触碰；IO 全部经参数注入（探针可零 ffmpeg 验证）。
  */
 import { copyFileSync, existsSync, statSync, writeFileSync } from 'node:fs'
@@ -20,7 +22,9 @@ import {
   sha256Text,
   type SubtitleTimingSource,
 } from './effective-subtitle'
-import { absPathOf, registerAsset, relPathOf } from '../../../services/storage'
+import { absPathOf, registerAsset, relPathOf, sha256File } from '../../../services/storage'
+import { finalVideoIdentity, findReusableFinalVideo } from './compose-guard'
+import { round3 } from './util'
 import type { StepContext } from '../../context'
 import type { AlignPlan } from './align'
 import type { TransitionPlan } from './transition'
@@ -236,7 +240,8 @@ export async function tryNoBurnManualRecompose(args: {
     images: cur.imageCount,
     motion_clips: cur.motionCount,
     voices: cur.voiceCount,
-    subtitle: cur.srtRelPath ? 1 : 0,
+    // 快速路径恒关闭硬字幕烧录，故溯源键 subtitle 恒为 0，与下方登记 params 同口径
+    subtitle: 0,
     subtitle_style: cur.style,
     duration: Math.round(cur.totalAll * 1000) / 1000,
     inputs: { images: cur.inputs.images, motion_clips: cur.inputs.motion_clips, shots_source: cur.inputs.shots_source },
@@ -288,20 +293,37 @@ export async function tryNoBurnManualRecompose(args: {
     ctx.log('无烧录快速路径不适用（人工修订字幕不可严格解析）')
     return null
   }
+  // 与正常编码路径共用同一交付身份查重（基准字节 + 显示字幕快照/版本，硬字幕宣称恒 0）
+  const baseAbs = absPathOf(base.relPath)
+  const baseSha = base.sha256 && /^[0-9a-f]{64}$/i.test(base.sha256) ? base.sha256 : await sha256File(baseAbs)
+  const reusable = await findReusableFinalVideo(
+    ctx.run.id,
+    baseSha,
+    finalVideoIdentity({ subtitle: 0, subtitleSha: plan.ext.sha256, subtitleVersionId: manual.versionId, strict: false, cover: args.wantCover, coverAt: round3(args.coverAt), derivedAspects: args.derived.map((d) => d.aspect) }),
+  )
+  if (reusable) {
+    ctx.log(`无烧录快速路径：本次显示字幕修订与 asset#${reusable.id} 同字节且同交付身份，幂等复用既有资产（未复制未登记）`)
+    return [reusable.id]
+  }
   if (plan.effectiveTextToWrite) {
     const effAbs = absPathOf(plan.ext.effectiveRelPath)
     if (!existsSync(effAbs)) writeFileSync(effAbs, plan.effectiveTextToWrite, 'utf8')
   }
   // 逐字节复制（禁止任何编解码）：主成片 → 派生画幅 → 封面从复制件重新抽帧
-  copyFileSync(absPathOf(base.relPath), args.outAbs)
+  copyFileSync(baseAbs, args.outAbs)
   const newParams: Record<string, unknown> = {
     ...oldParams,
+    // 硬字幕烧录宣称恒 0（覆盖基准可能残留的旧值）；timeline.subtitle 仅记显示字幕快照，不宣称烧录
+    subtitle: 0,
     timeline: {
       ...((oldParams.timeline ?? {}) as Record<string, unknown>),
       subtitle: { assetId: cur.subtitleAssetId, relPath: cur.srtRelPath, ...plan.ext },
     },
     manual_subtitle_version: manual.versionId,
     no_burn_fastpath: true,
+    cover: args.wantCover,
+    cover_at: args.wantCover ? round3(args.coverAt) : null,
+    derived_aspects: args.derived.map((d) => d.aspect),
   }
   const size = statSync(args.outAbs).size
   const tags = ['final']
@@ -318,6 +340,7 @@ export async function tryNoBurnManualRecompose(args: {
     width: cur.width,
     height: cur.height,
     duration: Math.round(cur.totalAll),
+    sha256: baseSha,
     params: newParams,
     tags,
     stepId: ctx.step.id,

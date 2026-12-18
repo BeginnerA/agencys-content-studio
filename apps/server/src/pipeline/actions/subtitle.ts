@@ -387,9 +387,10 @@ async function collectSource(ctx: StepContext): Promise<{ text: string; lines: A
 }
 
 /** 解析 LLM 产物：剥 markdown 围栏 → JSON lines → 字段校验（id/text/start_ms/end_ms） */
-function parseTimedLines(raw: string): TimingLine[] {
+export function parseTimedLines(raw: string): TimingLine[] {
   const noFence = raw.replace(/```(?:json)?\s*/gi, '').replace(/```/g, '').trim()
-  const start = noFence.indexOf('{')
+  const starts = [noFence.indexOf('{'), noFence.indexOf('[')].filter((i) => i >= 0)
+  const start = starts.length > 0 ? Math.min(...starts) : -1
   if (start < 0) throw new Error(`字幕定时 LLM 返回无 JSON：${raw.slice(0, 120)}`)
   let obj: unknown
   try {
@@ -422,7 +423,7 @@ function parseTimedLines(raw: string): TimingLine[] {
 }
 
 /** TimingLine[] → SRT 文本（HH:MM:SS,mmm 格式由本函数保证合法） */
-function toSrt(lines: TimingLine[]): string {
+export function toSrt(lines: TimingLine[]): string {
   return lines
     .map((l, i) => `${i + 1}\n${msToClock(l.start_ms)} --> ${msToClock(l.end_ms)}\n${l.text}\n`)
     .join('\n')
@@ -439,7 +440,7 @@ function msToClock(ms: number): string {
 }
 
 /** 解析自检：段数 > 0 且时间戳单调不减（校验） */
-function assertSrt(srt: string, timed: TimingLine[]): void {
+export function assertSrt(srt: string, timed: TimingLine[]): void {
   if (timed.length === 0) throw new Error('SRT 为空（无字幕段）')
   const blocks = srt.trim().split(/\r?\n\r?\n/)
   if (blocks.length !== timed.length) throw new Error(`SRT 段数异常（${blocks.length}/${timed.length}）`)

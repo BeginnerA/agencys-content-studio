@@ -5,7 +5,7 @@
  * - 合规打标：开启态发布包内音视频/图像为打标副本（非破坏性，工作区原件不动）+ AI生成内容说明.txt
  */
 import { createReadStream, createWriteStream, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -17,7 +17,7 @@ import { createLogger } from '../logger'
 import { resolveBrandConfig } from './brand-config'
 import { aigcMetadata, insertJpegApp1, insertPngText, remuxMediaMetaToFile } from './compliance-label'
 import { resolveFfmpeg } from './ffmpeg'
-import { absPathOf, ensureProjectDirs, registerAsset, sanitizeName } from './storage'
+import { absPathOf, ensureProjectDirs, registerAsset, sanitizeName, sha256File } from './storage'
 import { complianceDrawtextFilter } from '../pipeline/actions/ffmpeg-merge/compliance'
 import { resolveCjkFont } from '../pipeline/actions/ffmpeg-merge/title-card'
 import { parseJsonColumnOrText } from './json-column'
@@ -260,17 +260,6 @@ export async function buildRunExport(p: { runId: number; name?: string; assetIds
     fileSize,
     sha256,
     params: { name: pkgName, runId: run.id, fileCount: entries.length },
-  })
-}
-
-/** 流式计算交付包文件 sha256（不将整个 zip 读入内存；大产物包友好） */
-function sha256File(absPath: string): Promise<string> {
-  return new Promise((res, rej) => {
-    const hash = createHash('sha256')
-    const rs = createReadStream(absPath)
-    rs.on('error', rej)
-    rs.on('data', (chunk) => hash.update(chunk))
-    rs.on('end', () => res(hash.digest('hex')))
   })
 }
 
