@@ -2,9 +2,11 @@ import { eq } from 'drizzle-orm'
 import { db } from '../../../db'
 import { genTasks } from '../../../db/schema'
 import type { Canvas, GenTask } from '../../../db/schema'
-import type { VideoAdapter, VideoGenRequest } from '../../../adapters/types'
+import type { GeneratedVideo, VideoAdapter, VideoGenRequest } from '../../../adapters/types'
+import { ProviderHttpError, type VideoTaskQueryResult } from '@agencys/ai-provider-kit'
 import { emitStudioEvent } from '../../events'
 import { createLogger } from '../../../logger'
+import { isRetryableProviderError } from '../../provider-error'
 
 const log = createLogger('creation-gen')
 
@@ -21,25 +23,52 @@ export function emitCanvasChanged(canvas: Canvas, nodeId?: number): void {
   emitStudioEvent({ type: 'canvas.changed', canvasId: canvas.id, projectId: canvas.projectId, nodeId })
 }
 
-/** 视频轮询：每轮检查取消；超时 10min / failed → 抛错 */
+export type CanvasVideoSource =
+  | { kind: 'url'; url: string }
+  | { kind: 'base64'; data: string; mime: string }
+
+/** 视频轮询：每轮检查取消；支持 fetchResult（鉴权下载通道）；非可重试 ProviderHttpError 立即抛出 */
 export async function pollCanvasVideoTask(
   taskId: number,
   adapter: VideoAdapter,
   request: VideoGenRequest,
   thirdPartyId: string,
-): Promise<string | null> {
+): Promise<CanvasVideoSource | null> {
   const deadline = Date.now() + POLL_TIMEOUT_MS
+  const endpoint = { baseUrl: request.baseUrl, apiKey: request.apiKey }
   for (;;) {
     if (await taskCancelled(taskId)) throw new CanvasTaskCancelled()
-    let res: { status: 'pending' | 'processing' | 'completed' | 'failed'; url?: string; error?: string }
-    try {
-      res = await adapter.query(thirdPartyId, { baseUrl: request.baseUrl, apiKey: request.apiKey })
-    } catch (err) {
-      log.warn(`轮询查询异常（继续等待）: ${(err as Error).message}`)
-      res = { status: 'processing' }
+    if (adapter.fetchResult) {
+      let fetched: GeneratedVideo | null = null
+      try {
+        fetched = await adapter.fetchResult(thirdPartyId, endpoint)
+      } catch (err) {
+        if (err instanceof ProviderHttpError && !isRetryableProviderError(err)) throw err
+        log.warn(`轮询查询异常（继续等待）: ${(err as Error).message}`)
+      }
+      if (fetched) {
+        if (fetched.kind === 'url') return { kind: 'url', url: fetched.url }
+        if (fetched.kind === 'base64') return { kind: 'base64', data: fetched.data, mime: fetched.mime }
+      }
+    } else {
+      let res: VideoTaskQueryResult | null = null
+      try {
+        res = await adapter.query(thirdPartyId, endpoint)
+      } catch (err) {
+        if (err instanceof ProviderHttpError && !isRetryableProviderError(err)) throw err
+        log.warn(`轮询查询异常（继续等待）: ${(err as Error).message}`)
+      }
+      if (res) {
+        if (res.status === 'completed') return res.url ? { kind: 'url', url: res.url } : null
+        if (res.status === 'failed') {
+          const detail = [
+            res.errorKind ? `errorKind=${res.errorKind}` : '',
+            res.providerCode ? `providerCode=${res.providerCode}` : '',
+          ].filter(Boolean).join('，')
+          throw new Error(`${res.error ?? '第三方任务失败'}${detail ? `（${detail}）` : ''}`)
+        }
+      }
     }
-    if (res.status === 'completed') return res.url ?? null
-    if (res.status === 'failed') throw new Error(res.error ?? '第三方任务失败')
     if (Date.now() > deadline) throw new Error(`视频任务轮询超时（>10 分钟，task_id=${thirdPartyId}）`)
     await sleep(POLL_INTERVAL_MS)
   }

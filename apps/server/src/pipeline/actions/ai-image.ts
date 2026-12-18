@@ -14,7 +14,7 @@ import { assetInput, entityInput, safeRecordExecSnapshot, type ExecInputSpec } f
 import type { StepContext } from '../context'
 import { RunCancelledError, StepError, type StepResult } from '../types'
 import { runCancelled } from '../cancel'
-import { mediaFailure } from '../../services/provider-error'
+import { mediaFailure, isRetryableProviderError } from '../../services/provider-error'
 import { pinOf } from '../../services/endpoint-pin'
 import { buildIdentityRefMap, pickExistingRefs } from './reference-reuse'
 import { collectRefAssetIds, collectRefSelection, mergeRefIds, MAX_REFS_PER_SHOT, type SelectedRef } from '../../services/ref-selection'
@@ -355,12 +355,14 @@ export async function runAiImage(
           .set({
             prompt: promptText,
             params: paramsJson,
+            taskId: null,
             ...(requeue ? { status: 'pending', attempts: 0, errorMsg: null } : {}),
             updatedAt: nowMs(),
           })
           .where(eq(genTasks.id, existingTask.id))
         existingTask.prompt = promptText
         existingTask.params = paramsJson
+        existingTask.taskId = null
         if (requeue) {
           existingTask.status = 'pending'
           existingTask.attempts = 0
@@ -495,7 +497,18 @@ async function runOneTask(
         referenceImages: refs,
         pin: pinOf(ctx.settings.image),
       })
-      const img = await adapter.generate(request)
+      if (task.taskId) {
+        ctx.log(`shot ${shotId} 复用已受理图像任务（task_id=${task.taskId}），只查询不重新提交`)
+      }
+      const img = task.taskId
+        ? await adapter.generate({ ...request, resumeTaskId: task.taskId })
+        : await adapter.generate({
+            ...request,
+            onAccepted: async (id) => {
+              task.taskId = id
+              await db.update(genTasks).set({ taskId: id, updatedAt: nowMs() }).where(eq(genTasks.id, task.id))
+            },
+          })
       const asset = await saveGeneratedMedia({
         projectId: ctx.run.projectId,
         stepId: ctx.step.id,
@@ -552,13 +565,16 @@ async function runOneTask(
       return null
     } catch (err) {
       const msg = mediaFailure(err, cfg.approved !== undefined)
-      if (attempts >= maxAttempts) {
+      const retryable = isRetryableProviderError(err)
+      if (attempts >= maxAttempts || !retryable) {
         await db
           .update(genTasks)
           .set({ status: 'failed', errorMsg: msg, completedAt: nowMs(), updatedAt: nowMs() })
           .where(eq(genTasks.id, task.id))
         emitStudioEvent({ type: 'task.updated', runId: ctx.run.id, taskId: task.id, status: 'failed', error: msg })
-        ctx.log(`shot ${shotId} 出图失败（已尝试 ${maxAttempts} 次）：${msg}`)
+        ctx.log(
+          `shot ${shotId} 出图失败（${retryable ? `已尝试 ${attempts}/${maxAttempts} 次` : '不可重试或结果未知，不自动重投'}）：${msg}`,
+        )
         // 任务行保留 pinned 错误快照；批准参考图读取失败另向分派调用方原样暴露策略消息。
         const refReadFailure = cfg.approved?.refReadFailureMessage
           && err instanceof Error

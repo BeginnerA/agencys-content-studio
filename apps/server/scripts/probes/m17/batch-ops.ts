@@ -328,6 +328,8 @@ export async function run(ctx: M17Ctx): Promise<void> {
     check(skip0.get(GEmpty)?.[0] === 'prompt 为空', 'canvases/run skip：未就绪 problems 拆表（prompt 为空）')
     check(skip0.get(GBusy)?.[0]?.includes('节点已有进行中的任务') === true, 'canvases/run skip：忙碌节点（已有 pending 任务）')
     check(skip0.size === 2, 'canvases/run skip：2 条（未就绪/忙碌）')
+    const tReadyBusy = await mkTask(PID, { canvasNodeId: GReady, status: 'pending' })
+    const tAudioBusy = await mkTask(PID, { canvasNodeId: GAudio, status: 'pending' })
     const run1 = await jreq('POST', `/api/v1/canvases/${CB4}/run`, { nodeIds: [GReady, GEmpty, GAudio, NTextR, GBusy] })
     check(run1.status === 200 && run1.body?.started?.length === 0 && run1.body?.skipped?.length === 5, 'canvases/run：显式 ids → 全部 skip（含进行中 busy）')
     const skip1 = new Map<number, string[]>(run1.body.skipped.map((s: any) => [s.nodeId, s.problems]))
@@ -355,5 +357,7 @@ export async function run(ctx: M17Ctx): Promise<void> {
     }
     check(st === 'succeeded' || st === 'failed', `canvases/run：入队任务收敛到终态（${st}）`)
     await db.delete(genTasks).where(eq(genTasks.id, tBusy))
+    await db.delete(genTasks).where(eq(genTasks.id, tReadyBusy))
+    await db.delete(genTasks).where(eq(genTasks.id, tAudioBusy))
   }
 }

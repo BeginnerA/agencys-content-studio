@@ -95,14 +95,24 @@ export async function executeOnce(
     // prompt 端口覆盖（text 节点内容优先于 spec.prompt；与图片/视频径一致）
     if (plan.promptText != null) editParams.prompt = plan.promptText
     const prompt = styleSnippet ? appendStyleSnippet(editParams.prompt ?? '', styleSnippet) : editParams.prompt
-    const img = await adapter.edit({
+    const editReq = {
       ...editParams,
       prompt,
       model: spec.model, // 缺省 → 适配器内置编辑模型（端点默认生成模型不适用于编辑）
       baseUrl: endpoint.baseUrl,
       apiKey: endpoint.apiKey,
       extra: endpoint.extra,
-    })
+    }
+    if (task.taskId) log.info(`canvas task ${taskId} 复用已受理图像编辑任务（task_id=${task.taskId}），只查询不重新提交`)
+    const img = task.taskId
+      ? await adapter.edit({ ...editReq, resumeTaskId: task.taskId })
+      : await adapter.edit({
+          ...editReq,
+          onAccepted: async (id) => {
+            task.taskId = id
+            await db.update(genTasks).set({ taskId: id, updatedAt: nowMs() }).where(eq(genTasks.id, taskId))
+          },
+        })
     providerKey = adapter.provider
     usedModel = spec.model ?? null
     source = img.kind === 'url' ? { kind: 'url', url: img.url } : { kind: 'base64', data: img.data, mime: img.mime }
@@ -141,7 +151,16 @@ export async function executeOnce(
       size: spec.size,
       referenceImages: refUris.length > 0 ? refUris : undefined,
     })
-    const img = await adapter.generate(request)
+    if (task.taskId) log.info(`canvas task ${taskId} 复用已受理图像任务（task_id=${task.taskId}），只查询不重新提交`)
+    const img = task.taskId
+      ? await adapter.generate({ ...request, resumeTaskId: task.taskId })
+      : await adapter.generate({
+          ...request,
+          onAccepted: async (id) => {
+            task.taskId = id
+            await db.update(genTasks).set({ taskId: id, updatedAt: nowMs() }).where(eq(genTasks.id, taskId))
+          },
+        })
     providerKey = adapter.provider
     usedModel = request.model ?? null
     source = img.kind === 'url' ? { kind: 'url', url: img.url } : { kind: 'base64', data: img.data, mime: img.mime }
@@ -198,22 +217,26 @@ export async function executeOnce(
     if (tier.diagnostic) log.warn(`canvas task ${taskId} ${tier.diagnostic}`)
     request.duration = tier.duration
     request.resolution = tier.resolution
-    const gen = await adapter.generate(request)
-    let videoUrl: string | null = gen.kind === 'url' ? gen.url : null
+    const gen = task.taskId
+      ? { kind: 'poll' as const, taskId: task.taskId }
+      : await adapter.generate(request)
     if (gen.kind === 'poll') {
       thirdPartyTaskId = gen.taskId
-      await db.update(genTasks).set({ taskId: gen.taskId, updatedAt: nowMs() }).where(eq(genTasks.id, taskId))
-      log.info(`canvas task ${taskId} 已提交第三方（task_id=${gen.taskId}），开始轮询`)
-      videoUrl = await pollCanvasVideoTask(taskId, adapter, request, gen.taskId)
+      if (task.taskId) {
+        log.info(`canvas task ${taskId} 复用已受理视频任务（task_id=${gen.taskId}），只查询不重新提交`)
+      } else {
+        task.taskId = gen.taskId
+        await db.update(genTasks).set({ taskId: gen.taskId, updatedAt: nowMs() }).where(eq(genTasks.id, taskId))
+        log.info(`canvas task ${taskId} 已提交第三方（task_id=${gen.taskId}），开始轮询`)
+      }
+      source = await pollCanvasVideoTask(taskId, adapter, request, gen.taskId)
+    } else if (gen.kind === 'url') {
+      source = { kind: 'url', url: gen.url }
+    } else {
+      source = { kind: 'base64', data: gen.data, mime: gen.mime }
     }
     providerKey = adapter.provider
     usedModel = request.model ?? null
-    source =
-      gen.kind === 'base64'
-        ? { kind: 'base64', data: gen.data, mime: gen.mime }
-        : videoUrl
-          ? { kind: 'url', url: videoUrl }
-          : null
     if (!source) throw new Error('第三方返回成功但缺少视频产物（url/base64）')
   }
 

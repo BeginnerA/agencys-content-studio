@@ -73,7 +73,26 @@ export async function run(ctx: M17Ctx): Promise<void> {
     const rv2Ids: number[] = rv2.body.taskIds
     const rows0 = await db.select({ id: genTasks.id }).from(genTasks).where(eq(genTasks.canvasNodeId, GV))
     check(rows0.length === 2 && rv2Ids.every((tid) => rows0.some((t) => t.id === tid)), 'nodes/run：库中恰好 2 条任务行（canvasNodeId 归属）')
+    const busyBlocker = (
+      await db
+        .insert(genTasks)
+        .values({
+          projectId: PID,
+          runId: null,
+          stepId: null,
+          canvasNodeId: GV,
+          kind: 'image',
+          prompt: 'busy-blocker',
+          params: '{}',
+          status: 'processing',
+          attempts: 1,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+        .returning({ id: genTasks.id })
+    )[0]!.id
     check((await jreq('POST', `/api/v1/nodes/${GV}/run`)).status === 400, 'nodes/run：无 body 再跑 → 400 busy（宽容读体 + 进行中检测）')
+    await db.delete(genTasks).where(eq(genTasks.id, busyBlocker))
     check((await jreq('POST', `/api/v1/nodes/${GV}/run`, { variants: 5 })).status === 400, 'nodes/run：variants=5 → 400')
     check((await jreq('POST', `/api/v1/nodes/${GV}/run`, { variants: 0 })).status === 400, 'nodes/run：variants=0 → 400')
     check((await jreq('POST', `/api/v1/nodes/${GV}/run`, { variants: 1.5 })).status === 400, 'nodes/run：variants=1.5 → 400')
@@ -82,7 +101,7 @@ export async function run(ctx: M17Ctx): Promise<void> {
     const settled0 = await settleTasks(rv2Ids)
     check([...settled0.values()].every((st) => st === 'failed'), `nodes/run：variants 任务收敛（未配置 → failed；实际 ${[...settled0.values()].join('/')}）`)
     const failedRows = await db.select({ errorMsg: genTasks.errorMsg, attempts: genTasks.attempts }).from(genTasks).where(inArray(genTasks.id, rv2Ids))
-    check(failedRows.every((t) => (t.errorMsg ?? '').length > 0 && t.attempts >= 2), 'nodes/run：失败附 errorMsg + attempts=2（重试耗尽）')
+    check(failedRows.every((t) => (t.errorMsg ?? '').length > 0 && t.attempts === 1), 'nodes/run：失败附 errorMsg + attempts=1（非可重试失败不自动重投）')
 
     // ---- 终态后重跑（busy 解除）→ 新批次；取消清理 ----
     const rv2b = await jreq('POST', `/api/v1/nodes/${GV}/run`, { variants: 2 })

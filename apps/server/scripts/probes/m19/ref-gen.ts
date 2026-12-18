@@ -173,7 +173,7 @@ export async function run(ctx: M19Ctx): Promise<void> {
     const settled = await settleTasks(idList)
     check([...settled.values()].every((s) => s === 'failed'), `未配置 image 端点 → 4 任务均收敛 failed（实际 ${[...settled.values()].join('/')}）`)
     const afterRows = await db.select().from(genTasks).where(inArray(genTasks.id, idList))
-    check(afterRows.every((r) => (r.errorMsg ?? '').includes('未配置') && r.attempts >= 2), '失败附端点配置引导文案 + attempts≥2（自动重试 1 次耗尽）')
+    check(afterRows.every((r) => (r.errorMsg ?? '').includes('未配置') && r.attempts === 1), '失败附端点配置引导文案 + attempts=1（非可重试失败不自动重投）')
     check(afterRows.every((r) => r.resultAssetId === null), '失败不落资产（result_asset_id 恒 null）')
     check(((await db.select().from(characters).where(eq(characters.id, cA)))[0])!.refAssetIds === '[]', '失败不挂接参考图（实体 ref_asset_ids 不变）')
     check(
@@ -189,7 +189,15 @@ export async function run(ctx: M19Ctx): Promise<void> {
     // ---- 任务列表（认领域 + 排除 + 置顶 + 截断） ----
     const mkRow = async (
       status: string,
-      over: { entityId?: number; runId?: number | null; stepId?: number | null; canvasNodeId?: number | null; source?: string } = {},
+      over: {
+        entityId?: number
+        runId?: number | null
+        stepId?: number | null
+        canvasNodeId?: number | null
+        source?: string
+        taskId?: string | null
+        attempts?: number
+      } = {},
     ): Promise<number> =>
       (
         await db
@@ -201,6 +209,8 @@ export async function run(ctx: M19Ctx): Promise<void> {
             canvasNodeId: over.canvasNodeId ?? null,
             kind: 'image',
             params: JSON.stringify({ entity_id: over.entityId ?? cA, variant_index: 0, source: over.source ?? refgen.REFGEN_SOURCE }),
+            taskId: over.taskId ?? null,
+            attempts: over.attempts ?? 0,
             status,
             createdAt: T0,
             updatedAt: T0,
@@ -240,12 +250,43 @@ export async function run(ctx: M19Ctx): Promise<void> {
     check(nfCancel instanceof WorkbenchError && nfCancel.code === 'not_found' && nfCancel.status === 404, '未知任务 → not_found(404)')
     off()
 
-    // ---- 启动恢复（本域在途 → 失败；他域不动） ----
-    const tRec1 = await mkRow('pending')
-    const tRec2 = await mkRow('processing')
+    // ---- 启动恢复（pending 重入队 / processing+taskId 续跑 / processing 无受理号 failed 待人工核对；他域不动） ----
+    const tRecPending = await mkRow('pending')
+    const tRecAccepted = await mkRow('processing', { taskId: 'probe-ref-accepted', attempts: 2 })
+    const tRecInFlight = await mkRow('processing')
     const rec = await recoverEntityRefTasks()
-    const recRows = await db.select().from(genTasks).where(inArray(genTasks.id, [tRec1, tRec2]))
-    check(rec.failed >= 2 && recRows.length === 2 && recRows.every((r) => r.status === 'failed' && r.errorMsg === '服务重启中断'), 'recover → 本域在途置 failed「服务重启中断」')
+    check(
+      rec.requeued >= 1 && rec.resumed >= 1 && rec.failed >= 1,
+      `recover 返回 {failed,resumed,requeued}（${JSON.stringify(rec)}）`,
+    )
+    const inFlightAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRecInFlight)))[0]!
+    check(
+      inFlightAfter.status === 'failed' &&
+        inFlightAfter.errorMsg === '服务重启中断：提交在途无受理号，结果未知，待人工核对（未自动重投）' &&
+        inFlightAfter.completedAt != null,
+      'recover：processing 无受理号 → failed 待人工核对（未自动重投）',
+    )
+    // 等待重新入队任务执行收敛（无 image 端点 → 非可重试失败），验证确实被续跑而非被标重启失败
+    const recDeadline = Date.now() + 20_000
+    let pendingAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRecPending)))[0]!
+    let acceptedAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRecAccepted)))[0]!
+    while (Date.now() < recDeadline) {
+      if (pendingAfter.status === 'failed' && acceptedAfter.status === 'failed') break
+      await sleep(150)
+      pendingAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRecPending)))[0]!
+      acceptedAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRecAccepted)))[0]!
+    }
+    check(
+      pendingAfter.status === 'failed' && pendingAfter.attempts === 1 && !String(pendingAfter.errorMsg).includes('服务重启中断'),
+      `recover：pending 重新入队并继续执行（attempts=${pendingAfter.attempts}）`,
+    )
+    check(
+      acceptedAfter.status === 'failed' &&
+        acceptedAfter.attempts === 3 &&
+        acceptedAfter.taskId === 'probe-ref-accepted' &&
+        !String(acceptedAfter.errorMsg).includes('服务重启中断'),
+      `recover：processing+taskId 置回 pending 续跑（保留 taskId/attempts；attempts=${acceptedAfter.attempts}）`,
+    )
     const untouched = await db.select().from(genTasks).where(inArray(genTasks.id, [tCanvas, tRun, tForeign]))
     check(untouched.length === 3 && untouched.every((r) => r.status === 'pending'), 'recover 不误伤画布/run/非本域任务（职责边界）')
     check((await recoverEntityRefTasks()).failed === 0, '二次 recover 幂等（无残留在途本域任务）')
@@ -275,13 +316,18 @@ export async function run(ctx: M19Ctx): Promise<void> {
     let imgDelayMs = 0
     globalThis.fetch = (async (input: unknown, init?: RequestInit): Promise<Response> => {
       const url = String(input)
-      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null
-      if (url.includes('/images/generations')) {
+      let body: Record<string, unknown> | null = null
+      try {
+        body = init?.body && typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : null
+      } catch {
+        body = null
+      }
+      if (url.includes('/images/generations') || url.includes('/images/edits')) {
         imgReqs.push({ url, body })
         if (imgDelayMs > 0) await sleep(imgDelayMs)
         if (throwNext) {
           throwNext = false
-          return new Response('upstream boom', { status: 500 })
+          return new Response('rate limit', { status: 429 })
         }
         return new Response(JSON.stringify({ data: [{ b64_json: PNG1X1 }] }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
@@ -300,9 +346,9 @@ export async function run(ctx: M19Ctx): Promise<void> {
       const issued2 = await startEntityRefGen(pidImg, [cImg], 2)
       const ids2 = issued2.tasks.map((x) => x.id)
       const st2 = await settleTasks(ids2)
-      check([...st2.values()].every((s) => s === 'succeeded'), `成功径：首个 5xx 自动重试 → 2 任务均 succeeded（实际 ${[...st2.values()].join('/')}）`)
+      check([...st2.values()].every((s) => s === 'succeeded'), `成功径：首个 429（可重试）自动重试 → 2 任务均 succeeded（实际 ${[...st2.values()].join('/')}）`)
       const rows2 = await db.select().from(genTasks).where(inArray(genTasks.id, ids2))
-      check(rows2.some((r) => r.attempts === 2) && rows2.some((r) => r.attempts === 1), '重试留痕：一条 attempts=2（5xx 后重试成功）、一条 attempts=1')
+      check(rows2.some((r) => r.attempts === 2) && rows2.some((r) => r.attempts === 1), '重试留痕：一条 attempts=2（429 后重试成功）、一条 attempts=1')
       check(rows2.every((r) => r.resultAssetId !== null), '成功回写 result_asset_id（变体画廊/溯源头）')
       check(imgReqs.every((r) => r.url === 'http://probe-img.local/v1/images/generations') && imgReqs.length >= 3, '请求落 stub 端点（零真实外发）')
       const body0 = imgReqs[0]?.body ?? {}

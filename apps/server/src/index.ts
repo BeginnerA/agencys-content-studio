@@ -121,11 +121,21 @@ async function main(): Promise<void> {
   // 批内 queued run 统一经批调度（recover 已过滤 batchId；此处按槽位约束推进）
   await reconcileBatches()
 
-  // 画布任务崩溃恢复：pending/processing 的 canvas 任务 → failed('服务重启中断')
-  await recoverCanvasTasks()
+  // 画布任务崩溃恢复：pending/持受理号续跑 → 重新入队续跑；无受理号在途 → failed 待人工核对
+  const canvasRecovery = await recoverCanvasTasks()
+  if (canvasRecovery.failed + canvasRecovery.resumed + canvasRecovery.requeued > 0) {
+    log.info(
+      `recover: canvas tasks resumed=${canvasRecovery.resumed} requeued=${canvasRecovery.requeued} failed=${canvasRecovery.failed}`,
+    )
+  }
 
-  // 素材批量生成任务崩溃恢复：本域 pending/processing → failed（不自动重排队，用户可在素材页重新发起）
-  await recoverEntityRefTasks()
+  // 素材批量生成任务崩溃恢复：pending/持受理号续跑 → 重新入队；无受理号在途 → failed 待人工核对
+  const refRecovery = await recoverEntityRefTasks()
+  if (refRecovery.failed + refRecovery.resumed + refRecovery.requeued > 0) {
+    log.info(
+      `recover: entity ref-gen resumed=${refRecovery.resumed} requeued=${refRecovery.requeued} failed=${refRecovery.failed}`,
+    )
+  }
 
   // 启动排产调度器（60s 轮询 + 幂等触发）
   startScheduler()

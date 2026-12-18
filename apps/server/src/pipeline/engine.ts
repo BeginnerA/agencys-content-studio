@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, ne } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, ne } from 'drizzle-orm'
 import { db } from '../db'
 import {
   assets,
@@ -765,11 +765,14 @@ export async function recoverInterruptedState(): Promise<{ requeued: number[] }>
   const stuckTasks = await db
     .select()
     .from(genTasks)
-    .where(inArray(genTasks.status, ['pending', 'processing']))
+    .where(and(isNotNull(genTasks.runId), inArray(genTasks.status, ['pending', 'processing'])))
   for (const task of stuckTasks) {
+    const errorMsg = task.taskId
+      ? RESTART_INTERRUPTED_MSG
+      : `${RESTART_INTERRUPTED_MSG}（提交在途无受理号，结果未知，待人工核对，未自动重投）`
     await db
       .update(genTasks)
-      .set({ status: 'failed', errorMsg: RESTART_INTERRUPTED_MSG, completedAt: t, updatedAt: t })
+      .set({ status: 'failed', errorMsg, completedAt: t, updatedAt: t })
       .where(eq(genTasks.id, task.id))
   }
   const runningRuns = await db.select().from(pipelineRuns).where(eq(pipelineRuns.status, 'running'))

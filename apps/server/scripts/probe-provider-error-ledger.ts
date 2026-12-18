@@ -40,8 +40,9 @@ const UNCLASSIFIED_BASELINE = [
   'services/entity-refgen.ts',
 ].join(' ')
 
-/** 原始错误文本进 errorMsg 字段的两种写法 */
-const RAW_WRITE_RE = /errorMsg[^\n]*\(err as Error\)\.message|const msg = \(err as Error\)\.message/
+/** 原始错误文本直写链路：任意变量名承接 err.message / errorMsg 内联 / errorMsg: 该变量 */
+const RAW_INLINE_RE = /errorMsg[^\n]*\(\s*err\s+as\s+Error\s*\)\.message/
+const RAW_BIND_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*\(\s*err\s+as\s+Error\s*\)\.message/
 /** 自行拼 HTTP 状态码文案的同族实现点（定义模块除外） */
 const HTTP_TEMPLATE_RE = /`[^`]*HTTP \$\{/
 
@@ -62,6 +63,25 @@ function matchingLines(abs: string, re: RegExp): string[] {
       const t = l.trim()
       return !t.startsWith('//') && !t.startsWith('*') && re.test(l)
     })
+}
+
+/** 标识符命名不敏感的原始错误直写判定 */
+function rawErrorWriteHits(source: string): boolean {
+  const lines = source.split(/\r?\n/).filter((l) => {
+    const t = l.trim()
+    return !t.startsWith('//') && !t.startsWith('*')
+  })
+  if (lines.some((l) => RAW_INLINE_RE.test(l))) return true
+  const bound = new Set<string>()
+  for (const line of lines) {
+    const m = line.match(RAW_BIND_RE)
+    if (m) bound.add(m[1]!)
+  }
+  for (const name of bound) {
+    if (lines.some((l) => new RegExp(`errorMsg[^\\n]*\\b${name}\\b`).test(l))) return true
+  }
+  // 沿用既有口径：仅赋值行也计入（error 字段/后续转抛同样未挂归类器）
+  return bound.size > 0
 }
 
 const main = async (): Promise<void> => {
@@ -118,13 +138,21 @@ const main = async (): Promise<void> => {
 
     const unclassified = files
       .filter((f) => !/mediaFailure\(/.test(readFileSync(f.abs, 'utf8')))
-      .filter((f) => matchingLines(f.abs, RAW_WRITE_RE).length > 0)
+      .filter((f) => rawErrorWriteHits(readFileSync(f.abs, 'utf8')))
       .map((f) => f.rel)
       .sort()
     check(
       unclassified.join(' ') === UNCLASSIFIED_BASELINE,
       `未归类余量清单逐字钉死（实得 ${unclassified.length} 处：${unclassified.join(' ') || '无'}）`,
     )
+    const ttsSource = readFileSync(join(SRC_DIR, 'pipeline/actions/tts.ts'), 'utf8')
+    check(rawErrorWriteHits(ttsSource), '真实 tts.ts（errMsg 命名）命中原始错误直写台账')
+    check(rawErrorWriteHits(ttsSource.replace(/\berrMsg\b/g, 'msgX')), '行为判据：变量名改为 msgX 仍命中（谓词不脆于改名）')
+    check(
+      rawErrorWriteHits('const msgX = (err as Error).message\nawait db.update(t).set({ status: "failed", errorMsg: msgX })'),
+      '行为判据：任意变量名 = (err as Error).message 与 errorMsg: 该变量 链路命中',
+    )
+    check(!rawErrorWriteHits('// errorMsg: (err as Error).message\nconst plain = "x"'), '行为判据：注释行同形串不误计')
 
     const secondImpl = files
       .filter((f) => f.rel !== DEFINITION_FILE)

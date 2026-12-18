@@ -3,6 +3,7 @@ import { db } from '../../../db'
 import { canvasEdges, canvasNodes, genTasks } from '../../../db/schema'
 import type { Canvas, CanvasNode, GenTask } from '../../../db/schema'
 import { createLogger } from '../../../logger'
+import { isRetryableProviderError } from '../../provider-error'
 import { resolveProjectStyleSnippets } from '../../style-preset'
 import { loadInputPlan } from '../inputs'
 import { canvasOfNode, findNode } from '../nodes'
@@ -164,9 +165,12 @@ async function runCanvasTask(taskId: number): Promise<void> {
       } catch (err) {
         if (err instanceof CanvasTaskCancelled) return
         const msg = (err as Error).message
-        if (attempts >= MAX_ATTEMPTS) {
+        const retryable = isRetryableProviderError(err)
+        if (attempts >= MAX_ATTEMPTS || !retryable) {
           await failTask(taskId, msg, canvas, node.id)
-          log.warn(`canvas task ${taskId} failed: ${msg}`)
+          log.warn(
+            `canvas task ${taskId} failed（${retryable ? `已尝试 ${attempts}/${MAX_ATTEMPTS} 次` : '不可重试或结果未知，不自动重投'}）：${msg}`,
+          )
           return
         }
         log.warn(`canvas task ${taskId} attempt ${attempts}/${MAX_ATTEMPTS} failed（1.5s 后重试）：${msg}`)
@@ -186,15 +190,52 @@ async function failTask(taskId: number, msg: string, canvas: Canvas | null, node
   if (canvas) emitCanvasChanged(canvas, nodeId)
 }
 
-/** 启动恢复：画布任务（canvasNodeId 非空）pending/processing → failed「服务重启中断」（不自动重排队） */
-export async function recoverCanvasTasks(): Promise<{ failed: number }> {
+const RESTART_IN_FLIGHT_MSG = '服务重启中断：提交在途无受理号，结果未知，待人工核对（未自动重投）'
+
+/**
+ * 启动恢复：仅处理画布任务（canvasNodeId 非空）：
+ * - pending → 保持 pending 重新入队；
+ * - processing 且持受理号且 kind∈image/video → 置回 pending 续跑（保留 taskId / attempts）；
+ * - 其余 processing → failed「提交在途无受理号，结果未知，待人工核对」。
+ */
+export async function recoverCanvasTasks(): Promise<{ failed: number; resumed: number; requeued: number }> {
   const now = nowMs()
   const rows = await db
-    .update(genTasks)
-    .set({ status: 'failed', errorMsg: '服务重启中断', completedAt: now, updatedAt: now })
+    .select({ id: genTasks.id, status: genTasks.status, kind: genTasks.kind, taskId: genTasks.taskId })
+    .from(genTasks)
     .where(and(isNotNull(genTasks.canvasNodeId), inArray(genTasks.status, ['pending', 'processing'])))
-    .returning({ id: genTasks.id })
-  return { failed: rows.length }
+  let failed = 0
+  let resumed = 0
+  let requeued = 0
+  const toRequeue: number[] = []
+  for (const row of rows) {
+    if (row.status === 'pending') {
+      requeued += 1
+      toRequeue.push(row.id)
+      continue
+    }
+    if (row.taskId && (row.kind === 'image' || row.kind === 'video')) {
+      await db
+        .update(genTasks)
+        .set({ status: 'pending', errorMsg: null, updatedAt: now })
+        .where(eq(genTasks.id, row.id))
+      resumed += 1
+      toRequeue.push(row.id)
+      continue
+    }
+    await db
+      .update(genTasks)
+      .set({ status: 'failed', errorMsg: RESTART_IN_FLIGHT_MSG, completedAt: now, updatedAt: now })
+      .where(eq(genTasks.id, row.id))
+    failed += 1
+  }
+  for (const id of toRequeue) {
+    void runCanvasTask(id).catch((err) => log.error(`canvas task ${id} crashed: ${(err as Error).message}`))
+  }
+  if (failed > 0 || resumed > 0 || requeued > 0) {
+    log.warn(`启动恢复画布任务：resumed=${resumed}, requeued=${requeued}, failed=${failed}`)
+  }
+  return { failed, resumed, requeued }
 }
 
 /**

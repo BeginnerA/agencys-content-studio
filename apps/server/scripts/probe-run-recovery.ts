@@ -83,7 +83,7 @@ async function main(): Promise<void> {
   const sDone2 = await mkStep(rDone, 0, 'succeeded')
   const sSkipped = await mkStep(rDone, 1, 'skipped')
 
-  // ---- 场景 4b：run 链生成任务在启动恢复中全量收口（pending/processing → failed，succeeded 不动）----
+  // ---- 场景 4b：启动恢复仅收口 run 链生成任务；画布/素材域任务留给各自恢复器 ----
   await db.insert(genTasks).values([
     { projectId: pid, runId: rRestart, stepId: sCut, kind: 'audio', params: '{}', status: 'pending', attempts: 0, createdAt: now, updatedAt: now },
     { projectId: pid, runId: rRestart, stepId: sCut, kind: 'audio', params: '{}', status: 'processing', attempts: 1, createdAt: now, updatedAt: now },
@@ -107,12 +107,22 @@ async function main(): Promise<void> {
   check((await runRow(rGate)).status === 'waiting_input', '合法态：waiting_input run 不被误改')
   check((await stepRow(sDone2)).status === 'succeeded' && (await stepRow(sSkipped)).status === 'skipped', '合法态：completed run 的终态步骤不被误改')
   check(!requeued.includes(rRestart), 'requeue 仅含 queued run（不含被收敛的 failed）')
-  const taskStuck = ((await sqlite.execute(`SELECT COUNT(*) AS c FROM gen_tasks WHERE status IN ('pending','processing')`)).rows[0]) as unknown as { c: number }
-  check(Number(taskStuck.c) === 0, `启动恢复：全库无残留 pending/processing 生成任务（残留 ${taskStuck.c}）`)
+  const taskStuck = ((await sqlite.execute(`SELECT COUNT(*) AS c FROM gen_tasks WHERE run_id IS NOT NULL AND status IN ('pending','processing')`)).rows[0]) as unknown as { c: number }
+  check(Number(taskStuck.c) === 0, `启动恢复：pipeline run 无残留 pending/processing 生成任务（残留 ${taskStuck.c}）`)
+  const canvasPending = await db
+    .select()
+    .from(genTasks)
+    .where(and(eq(genTasks.projectId, pid), eq(genTasks.canvasNodeId, 7)))
+  check(
+    canvasPending.length === 1 && canvasPending[0]!.status === 'pending',
+    `启动恢复：画布/素材域任务不被引擎收口（画布任务保持 ${canvasPending[0]?.status ?? '缺失'}）`,
+  )
   const failedTasks = await db.select().from(genTasks).where(and(eq(genTasks.projectId, pid), eq(genTasks.status, 'failed')))
   check(
-    failedTasks.length === 3 && failedTasks.every((t) => String(t.errorMsg).includes('服务重启导致任务中断') && t.completedAt != null),
-    `启动恢复：run 链与画布 pending/processing 任务统一收口 failed 并带原因（${failedTasks.length} 枚）`,
+    failedTasks.length === 2 &&
+      failedTasks.every((t) => String(t.errorMsg).includes('服务重启导致任务中断') && t.completedAt != null) &&
+      failedTasks.every((t) => String(t.errorMsg).includes('提交在途无受理号，结果未知，待人工核对，未自动重投')),
+    `启动恢复：run 链 pending/processing 任务收口 failed，无受理号带「结果未知/待人工核对」后缀（${failedTasks.length} 枚）`,
   )
   const keptTask = await db.select().from(genTasks).where(and(eq(genTasks.projectId, pid), eq(genTasks.status, 'succeeded')))
   check(keptTask.length === 1 && keptTask[0]!.runId === rLegacy, '启动恢复：succeeded 生成任务不被误改')
@@ -166,6 +176,10 @@ async function main(): Promise<void> {
   check(
     isRestartInterruptedTask(acceptedAfter) && String(acceptedAfter.errorMsg).includes('服务重启导致任务中断'),
     `恢复写侧与判定读侧同源：中断标记可被识别（实际 errorMsg=${String(acceptedAfter.errorMsg).slice(0, 24)}）`,
+  )
+  check(
+    acceptedAfter.errorMsg === RESTART_INTERRUPTED_MSG,
+    `持受理号的中断任务保留既有中断文案（无「提交在途无受理号」后缀；实际 ${String(acceptedAfter.errorMsg).slice(0, 40)}）`,
   )
   check(!isResubmittableTask(acceptedAfter), '重投名单：重启中断且受理号仍在的任务不进名单')
   check(

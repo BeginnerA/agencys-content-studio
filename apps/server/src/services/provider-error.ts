@@ -4,6 +4,16 @@
  * 余额类硬失败直接指向充值；未钉配置的失败原样透出。
  * 脱敏剥离 URL 查询串、Bearer 令牌与 key/token 赋值，避免凭证经失败文案落库或回显。
  */
+import { ProviderHttpError } from '@agencys/ai-provider-kit'
+
+/** 仅当协议层结构化错误明确标记可重试（原样重发同一调用安全）才允许自动重投 */
+export function isRetryableProviderError(err: unknown): boolean {
+  return err instanceof ProviderHttpError && err.retryable === true
+}
+
+export function isProviderHttpError(err: unknown): err is ProviderHttpError {
+  return err instanceof ProviderHttpError
+}
 
 /**
  * 账户余额类硬失败：钱不到位时重试与「核验供应商任务状态」都没有意义，必须先充值。

@@ -9,14 +9,16 @@
  * 协议形态与契约纯函数（build/parse 系列）在 kit，探针 live 节经 globalThis.fetch 桩做契约测试（不真付费），本文件不直接触碰 HTTP。
  */
 import { writeFileSync, readFileSync } from 'node:fs'
+import { and, desc, eq } from 'drizzle-orm'
 import { resolveEndpoint } from '../adapters/provider'
 import { modelRetirementNotice, modelRetirementRejection } from '../adapters/model-retirement'
 import { getMusicAdapter } from '@agencys/ai-provider-kit'
+import { db } from '../db'
 import { absPathOf, registerAsset, relPathOf, sha256Hex } from './storage'
 import { labelGeneratedFile } from './compliance-label'
 import { probeMediaDuration } from './ffmpeg'
 import { recordUsage } from './usage'
-import type { Asset } from '../db/schema'
+import { genTasks, type Asset } from '../db/schema'
 import type { StepContext } from '../pipeline/context'
 import type { EndpointSnapshot } from './creation-chat/recipe'
 
@@ -50,12 +52,98 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?:
   }
   const scheduledMsg = modelRetirementNotice(model)
   if (scheduledMsg) ctx.log(`AI 生乐退场提示：${scheduledMsg}`)
+
+  // 真 pipeline 上下文（带 createTask 且 run/step id 有效）才持久化受理号以便重启续跑；探针假上下文走旧行为
+  const canPersist =
+    typeof ctx.createTask === 'function' &&
+    Number.isInteger(ctx.run?.id) &&
+    ctx.run.id > 0 &&
+    Number.isInteger(ctx.step?.id) &&
+    ctx.step.id > 0
+  const promptHash = sha256Hex(Buffer.from(prompt, 'utf8'))
+  const taskParams = JSON.stringify({ source: 'music_gen', prompt, promptHash })
+  let taskRowId: number | null = null
+  let resumeTaskId: string | undefined
+  if (canPersist) {
+    try {
+      const rows = await db
+        .select()
+        .from(genTasks)
+        .where(and(eq(genTasks.runId, ctx.run.id), eq(genTasks.stepId, ctx.step.id), eq(genTasks.kind, 'music')))
+        .orderBy(desc(genTasks.id))
+        .limit(20)
+      const mine = rows.find((r) => {
+        try {
+          return (JSON.parse(r.params) as { source?: unknown }).source === 'music_gen'
+        } catch {
+          return false
+        }
+      })
+      if (!mine) {
+        const row = await ctx.createTask({
+          kind: 'music',
+          provider: ep.providerKey,
+          model: model || null,
+          prompt,
+          params: taskParams,
+        })
+        taskRowId = row.id
+        await db.update(genTasks).set({ status: 'processing', updatedAt: Date.now() }).where(eq(genTasks.id, row.id))
+      } else {
+        taskRowId = mine.id
+        let samePrompt = false
+        try {
+          const last = JSON.parse(mine.params) as { promptHash?: unknown; prompt?: unknown }
+          samePrompt = last.promptHash === promptHash || (typeof last.prompt === 'string' && last.prompt === prompt)
+        } catch {
+          samePrompt = false
+        }
+        if (!samePrompt) {
+          resumeTaskId = undefined
+          await db
+            .update(genTasks)
+            .set({ taskId: null, prompt, params: taskParams, status: 'pending', errorMsg: null, updatedAt: Date.now() })
+            .where(eq(genTasks.id, mine.id))
+        } else if (mine.taskId) {
+          resumeTaskId = mine.taskId
+        }
+        await db
+          .update(genTasks)
+          .set({
+            status: 'processing',
+            provider: ep.providerKey,
+            model: model || null,
+            prompt,
+            params: taskParams,
+            errorMsg: null,
+            updatedAt: Date.now(),
+          })
+          .where(eq(genTasks.id, mine.id))
+      }
+    } catch (err) {
+      ctx.log(`AI 生乐任务台账读写失败（继续生成不影响结果）：${(err as Error).message}`)
+      taskRowId = null
+      resumeTaskId = undefined
+    }
+  }
+
   ctx.log(`AI 生成 BGM：${ep.providerKey}/${model || '默认'}（prompt ${prompt.length} 字，纯音乐）…`)
+  if (resumeTaskId) ctx.log(`AI 生乐复用已受理任务（task_id=${resumeTaskId}），只查询不重新提交`)
   try {
     const adapter = getMusicAdapter(ep.providerKey)
+    const baseOpts = { prompt, instrumental: true, timeoutMs: MUSIC_GEN_TIMEOUT_MS }
     const music = await adapter.generate(
       { providerKey: ep.providerKey, baseUrl: ep.baseUrl, apiKey: ep.apiKey, model, extra: ep.extra },
-      { prompt, instrumental: true, timeoutMs: MUSIC_GEN_TIMEOUT_MS },
+      resumeTaskId
+        ? { ...baseOpts, resumeTaskId }
+        : taskRowId != null
+          ? {
+              ...baseOpts,
+              onAccepted: async (id: string) => {
+                await db.update(genTasks).set({ taskId: id, updatedAt: Date.now() }).where(eq(genTasks.id, taskRowId))
+              },
+            }
+          : baseOpts,
     )
     const name = `bgm-ai-${Date.now()}.mp3`
     const rel = relPathOf(ctx.run.projectId, 'audio', name)
@@ -94,8 +182,27 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?:
       ...(pin ? { unitPrice: pin.unitPrice } : {}),
       meta: { source: 'music_gen', bgm_asset: asset.id },
     })
+    if (taskRowId != null) {
+      const now = Date.now()
+      await db
+        .update(genTasks)
+        .set({ status: 'succeeded', resultAssetId: asset.id, errorMsg: null, completedAt: now, updatedAt: now })
+        .where(eq(genTasks.id, taskRowId))
+    }
     return asset
   } catch (err) {
+    if (taskRowId != null) {
+      const now = Date.now()
+      await db
+        .update(genTasks)
+        .set({
+          status: 'failed',
+          errorMsg: ((err as Error).message || 'AI 生乐失败').slice(0, 500),
+          completedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(genTasks.id, taskRowId))
+    }
     ctx.log(`AI 生乐失败（降级库内）：${(err as Error).message}`)
     return null
   }

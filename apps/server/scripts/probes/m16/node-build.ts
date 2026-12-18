@@ -186,8 +186,27 @@ export async function run(ctx: M16Ctx): Promise<void> {
     '任务行：canvasNodeId 归属 + run/step 恒 null',
   )
   check(String(trow.params).includes('referenceAssetIds'), '任务行 params 含输入快照')
+  const busyBlocker = (
+    await db
+      .insert(genTasks)
+      .values({
+        projectId: PID,
+        runId: null,
+        stepId: null,
+        canvasNodeId: NX,
+        kind: 'image',
+        prompt: 'busy-blocker',
+        params: '{}',
+        status: 'processing',
+        attempts: 1,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+      .returning({ id: genTasks.id })
+  )[0]!.id
   const busy = await jreq('POST', `/api/v1/nodes/${NX}/run`)
   check(busy.status === 400, '执行通道：busy 期间重复 run → 400')
+  await db.delete(genTasks).where(eq(genTasks.id, busyBlocker))
   let st = ''
   let errMsg: string | null = null
   const deadline = Date.now() + 25_000
@@ -198,7 +217,7 @@ export async function run(ctx: M16Ctx): Promise<void> {
     if (st === 'failed' || st === 'cancelled' || st === 'succeeded') break
     await sleep(400)
   }
-  check(st === 'failed' && !!errMsg, `执行通道：无端点配置 → 自动重试后 failed（errorMsg 透传：${String(errMsg).slice(0, 60)}）`)
+  check(st === 'failed' && !!errMsg, `执行通道：无端点配置 → 非可重试失败直接 failed（errorMsg 透传：${String(errMsg).slice(0, 60)}）`)
   const docAfter = await jreq('GET', `/api/v1/canvases/${CX}`)
   const dn = docNode(docAfter.body, NX)
   check(dn?.status === 'failed' && dn?.canRun === true && dn?.canCancel === false, '失败后复位：failed → 可重跑')
@@ -208,13 +227,72 @@ export async function run(ctx: M16Ctx): Promise<void> {
   const cancel = await jreq('POST', `/api/v1/tasks/${tid}/cancel`)
   check(cancel.status === 400, 'POST /tasks/:id/cancel 对终态画布任务 → 400（复用既有端点）')
 
-  // recoverCanvasTasks：pending 画布任务 → failed「服务重启中断」
-  const tRec = await mkTask(PID, { canvasNodeId: NX, status: 'pending' })
-  const rec = await recoverCanvasTasks()
-  const tRecAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRec)))[0]!
-  check(rec.failed >= 1 && tRecAfter.status === 'failed' && tRecAfter.errorMsg === '服务重启中断', 'recoverCanvasTasks → failed「服务重启中断」')
-  // 既有 run 任务不受 recover 影响
+  // recoverCanvasTasks：pending 重新入队 / processing+taskId(image/video) 续跑 / processing 无受理号 failed 待人工核对
+  const nowRec = Date.now()
+  const mkRecRow = async (opts: { status: string; kind?: string; taskId?: string | null; attempts?: number }): Promise<number> =>
+    (
+      await db
+        .insert(genTasks)
+        .values({
+          projectId: PID,
+          runId: null,
+          stepId: null,
+          canvasNodeId: NX,
+          kind: opts.kind ?? 'image',
+          prompt: 'recover-probe',
+          params: '{}',
+          status: opts.status,
+          taskId: opts.taskId ?? null,
+          attempts: opts.attempts ?? 0,
+          createdAt: nowRec,
+          updatedAt: nowRec,
+        })
+        .returning({ id: genTasks.id })
+    )[0]!.id
+  const tRecPending = await mkRecRow({ status: 'pending' })
+  const tRecAccepted = await mkRecRow({ status: 'processing', taskId: 'probe-canvas-accepted', attempts: 2 })
+  const tRecInFlight = await mkRecRow({ status: 'processing', attempts: 1 })
+  const tRecAudio = await mkRecRow({ status: 'processing', kind: 'audio', taskId: 'probe-canvas-audio', attempts: 1 })
   const tRun = await mkTask(PID, { runId: 424242, stepId: 1, status: 'pending' })
+  const rec = await recoverCanvasTasks()
+  check(
+    rec.failed >= 2 && rec.resumed >= 1 && rec.requeued >= 1,
+    `recoverCanvasTasks 返回 {failed,resumed,requeued}（${JSON.stringify(rec)}）`,
+  )
+  const inFlightAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRecInFlight)))[0]!
+  check(
+    inFlightAfter.status === 'failed' &&
+      inFlightAfter.errorMsg === '服务重启中断：提交在途无受理号，结果未知，待人工核对（未自动重投）' &&
+      inFlightAfter.completedAt != null,
+    'recoverCanvasTasks：processing 无受理号 → failed 待人工核对（未自动重投）',
+  )
+  const audioAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRecAudio)))[0]!
+  check(
+    audioAfter.status === 'failed' && audioAfter.errorMsg === '服务重启中断：提交在途无受理号，结果未知，待人工核对（未自动重投）',
+    'recoverCanvasTasks：processing 非 image/video（即使有 taskId）→ failed 待人工核对',
+  )
+  // 等待重新入队的任务执行收敛（无端点配置 → 非可重试失败），验证它们确实被续跑而非被标重启失败
+  const recDeadline = Date.now() + 20_000
+  let pendingAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRecPending)))[0]!
+  let acceptedAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRecAccepted)))[0]!
+  while (Date.now() < recDeadline) {
+    if (pendingAfter.status === 'failed' && acceptedAfter.status === 'failed') break
+    await sleep(150)
+    pendingAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRecPending)))[0]!
+    acceptedAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRecAccepted)))[0]!
+  }
+  check(
+    pendingAfter.status === 'failed' && pendingAfter.attempts === 1 && !String(pendingAfter.errorMsg).includes('服务重启中断'),
+    `recoverCanvasTasks：pending 保持待执行并重新入队（被续跑执行；attempts=${pendingAfter.attempts}）`,
+  )
+  check(
+    acceptedAfter.status === 'failed' &&
+      acceptedAfter.attempts === 3 &&
+      acceptedAfter.taskId === 'probe-canvas-accepted' &&
+      !String(acceptedAfter.errorMsg).includes('服务重启中断'),
+    `recoverCanvasTasks：processing+taskId 置回 pending 续跑（保留 taskId/attempts 并重新入队；attempts=${acceptedAfter.attempts}）`,
+  )
+  // 既有 run 任务不受 recover 影响
   await recoverCanvasTasks()
   const tRunAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRun)))[0]!
   check(tRunAfter.status === 'pending', 'recover 仅命中画布任务（run 任务不动）')

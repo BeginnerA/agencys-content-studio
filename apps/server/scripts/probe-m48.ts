@@ -124,8 +124,9 @@ await runSections({ log, title: 'M48', checker, cleanup, sections: SECTIONS, reg
     const tasks = await db.select().from(genTasks).where(and(eq(genTasks.runId, run.id), eq(genTasks.stepId, step.id)))
     const succeeded = tasks.filter((t) => t.status === 'succeeded').length
     const cancelled = tasks.filter((t) => t.status === 'cancelled').length
-    check(succeeded === 1 && cancelled === 1 && tasks.length === 3,
-      `F02 取消：任务终态 1 succeeded + 1 cancelled + 1 pending（实际 ${succeeded}/${cancelled}/${tasks.length}）`)
+    const pendingLeft = tasks.filter((t) => t.status === 'pending' || t.status === 'processing').length
+    check(succeeded === 1 && cancelled === 2 && pendingLeft === 0 && tasks.length === 3,
+      `F02 取消：任务终态 1 succeeded + 2 cancelled + 0 pending（实际 ${succeeded}/${cancelled}/${pendingLeft}/${tasks.length}）`)
   },
 
   // ============ ：续跑复用不重复计费 ============

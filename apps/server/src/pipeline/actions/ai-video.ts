@@ -2,8 +2,9 @@ import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, genTasks, type CharacterRow, type GenTask } from '../../db/schema'
 import { buildVideoRequest, getVideoAdapter } from '../../adapters/video'
-import { resolveEndpoint } from '../../adapters/provider'
-import type { VideoAdapter, VideoGenRequest } from '../../adapters/types'
+import { resolveEndpoint, type EndpointPin } from '../../adapters/provider'
+import type { GeneratedVideo, VideoAdapter, VideoGenRequest } from '../../adapters/types'
+import { ProviderHttpError, type VideoTaskQueryResult } from '@agencys/ai-provider-kit'
 import { assetToDataUri } from '../../services/asset-ref'
 import { loadEntityIndex } from '../../services/character'
 import { probeMediaDuration } from '../../services/ffmpeg'
@@ -19,7 +20,7 @@ import type { StepContext } from '../context'
 import type { StepResult } from '../types'
 import { RunCancelledError } from '../types'
 import { runCancelled } from '../cancel'
-import { mediaFailure } from '../../services/provider-error'
+import { mediaFailure, isRetryableProviderError } from '../../services/provider-error'
 import { pinOf } from '../../services/endpoint-pin'
 import { reconcileVideoTiers, tierAdjustmentNote } from '../../services/video-tier'
 import type { VideoParamAdjustment } from '../../adapters/video-capabilities'
@@ -96,6 +97,20 @@ export async function runAiVideo(
   const resolution = typeof vidCfg['resolution'] === 'string' ? vidCfg['resolution'] : undefined
   const aspectRatio = typeof vidCfg['aspect_ratio'] === 'string' ? vidCfg['aspect_ratio'] : undefined
   const episode = ctx.run.input ? safeGet(ctx.run.input, 'episode_number') : undefined
+  // 实发端点按需解析一次（有任务要建/要跑时才解析）：任务台账记真实 provider/model（不再落 null），
+  // 并把实例钉固定给后续请求；全镜已有成功产物时不需要端点，不让无配置挡住幂等复入。
+  let endpointResolved = false
+  let effectiveProvider = provider
+  let effectiveModel = model
+  let resolvedPin: EndpointPin | undefined
+  const ensureEndpoint = async (): Promise<void> => {
+    if (endpointResolved) return
+    const resolved = await resolveEndpoint('video', provider, pinOf(ctx.settings.video))
+    effectiveProvider = provider ?? resolved.providerKey
+    effectiveModel = model ?? resolved.model
+    resolvedPin = { configId: resolved.configId, configHash: resolved.configHash }
+    endpointResolved = true
+  }
 
   ctx.log(
     `批量生成视频：${shots.length} 镜头 × ${provider ?? '默认供应商'}（并发 ${concurrency}，失败重试 ${maxRetry} 次，prompt 字段 ${promptField}）`,
@@ -189,7 +204,8 @@ export async function runAiVideo(
     })
     const existingTask = taskByShotId.get(shot.id)
     if (!existingTask) {
-      const row = await ctx.createTask({ kind: 'video', provider, model, prompt: promptText, params: paramsJson })
+      await ensureEndpoint()
+      const row = await ctx.createTask({ kind: 'video', provider: effectiveProvider, model: effectiveModel, prompt: promptText, params: paramsJson })
       taskByShotId.set(shot.id, row)
     } else if (existingTask.status !== 'succeeded' && existingTask.status !== 'cancelled') {
       // 未成功任务同步最新 prompt/参数：用户修正分镜（如内容审核改词）或调整
@@ -233,10 +249,11 @@ export async function runAiVideo(
   const doneCount = shots.length - queue.length
   if (doneCount > 0) ctx.log(`跳过已有成功产物的 ${doneCount} 个镜头`)
   if (queue.length === 0) ctx.log('全部镜头已有成功产物，无新生成')
+  if (queue.length > 0) await ensureEndpoint()
 
   const failures: Array<{ shotId: string; error: string }> = []
   await runPool(queue, concurrency, async (task) => {
-    const fail = await runOneTask(ctx, task, { provider, model, maxRetry, frameCap, uriCache, refCap, approved })
+    const fail = await runOneTask(ctx, task, { provider: effectiveProvider, model: effectiveModel, pin: resolvedPin, maxRetry, frameCap, uriCache, refCap, approved })
     if (fail) failures.push(fail)
   })
 
@@ -301,8 +318,12 @@ type VideoTaskParams = {
   setRefAssetIds?: unknown
 }
 
+export type VideoSourcePayload =
+  | { kind: 'url'; url: string }
+  | { kind: 'base64'; data: string; mime: string }
+
 interface VideoSourceResult {
-  source: { kind: 'url'; url: string } | { kind: 'base64'; data: string; mime: string }
+  source: VideoSourcePayload
   provider: string
   model: string | null
   thirdPartyTaskId: string | null
@@ -323,6 +344,8 @@ async function acquireVideoSource(
   cfg: {
     provider?: string
     model?: string
+    /** 本步起跑时解析出的实例钉（configId+configHash）：入队到执行之间配置变化时不漂移 */
+    pin?: EndpointPin
     frameCap: 'none' | 'base64' | 'as-reference'
     refCap: 'none' | 'base64'
     uriCache: Map<number, string>
@@ -365,7 +388,7 @@ async function acquireVideoSource(
     resolution: parsed.resolution ?? undefined,
     aspectRatio: parsed.aspectRatio ?? undefined,
     firstFrameUrl: ffUri,
-    pin: pinOf(ctx.settings.video),
+    pin: cfg.pin ?? pinOf(ctx.settings.video),
     ...(native ? { extra: { ...native, referenceImageUrls: [], referenceVideoUrls: [], referenceAudioUrls: [] } }
       : setRefUris.length > 0 ? { extra: { referenceImageUrls: setRefUris } } : {}),
   })
@@ -383,9 +406,10 @@ async function acquireVideoSource(
   // 续跑复用已受理第三方任务：存在 task_id → 只查询不重复提交。
   const taskWasAccepted = task.taskId !== null
   const gen = task.taskId ? { kind: 'poll' as const, taskId: task.taskId } : await adapter.generate(request)
-  let videoUrl: string | null = gen.kind === 'url' ? gen.url : null
-  let thirdPartyTaskId: string | null = gen.kind === 'poll' ? gen.taskId : null
+  let source: VideoSourcePayload | null = null
+  let thirdPartyTaskId: string | null = null
   if (gen.kind === 'poll') {
+    thirdPartyTaskId = gen.taskId
     // 先同步内存再落库：即使后续查询/下载失败，本轮重试也必须复用该受理结果。
     task.taskId = gen.taskId
     await db
@@ -397,14 +421,12 @@ async function acquireVideoSource(
         ? `shot ${shotId} 复用已受理任务（task_id=${gen.taskId}），只查询不重新提交`
         : `shot ${shotId} 已提交第三方（task_id=${gen.taskId}），开始轮询`,
     )
-    videoUrl = await pollVideoTask(ctx, task, adapter, request, gen.taskId, cfg.approved !== undefined)
+    source = await pollVideoTask(ctx, task, adapter, request, gen.taskId, cfg.approved !== undefined)
+  } else if (gen.kind === 'url') {
+    source = { kind: 'url', url: gen.url }
+  } else {
+    source = { kind: 'base64', data: gen.data, mime: gen.mime }
   }
-  const source =
-    gen.kind === 'base64'
-      ? ({ kind: 'base64', data: gen.data, mime: gen.mime } as const)
-      : videoUrl
-        ? ({ kind: 'url', url: videoUrl } as const)
-        : null
   if (!source) throw new Error('第三方返回成功但缺少视频产物（url/base64）')
   return {
     source,
@@ -424,6 +446,7 @@ async function runOneTask(
   cfg: {
     provider?: string
     model?: string
+    pin?: EndpointPin
     maxRetry: number
     frameCap: 'none' | 'base64' | 'as-reference'
     refCap: 'none' | 'base64'
@@ -522,13 +545,16 @@ async function runOneTask(
         localValidationError = cfg.approved.firstFrameReadFailureMessage
       }
       const msg = localValidationError ?? mediaFailure(err, cfg.approved !== undefined)
-      if (attempts >= maxAttempts) {
+      const retryable = localValidationError === null && isRetryableProviderError(err)
+      if (attempts >= maxAttempts || !retryable) {
         await db
           .update(genTasks)
           .set({ status: 'failed', errorMsg: msg, completedAt: nowMs(), updatedAt: nowMs() })
           .where(eq(genTasks.id, task.id))
         emitStudioEvent({ type: 'task.updated', runId: ctx.run.id, taskId: task.id, status: 'failed', error: msg })
-        ctx.log(`shot ${shotId} 视频生成失败（已尝试 ${maxAttempts} 次）：${msg}`)
+        ctx.log(
+          `shot ${shotId} 视频生成失败（${retryable ? `已尝试 ${attempts}/${maxAttempts} 次` : '不可重试或结果未知，不自动重投'}）：${msg}`,
+        )
         return { shotId, error: msg }
       }
       ctx.log(`shot ${shotId} 第 ${attempts}/${maxAttempts} 次失败，1.5s 后重试：${msg}`)
@@ -537,7 +563,7 @@ async function runOneTask(
   }
 }
 
-/** 轮询第三方任务至完成；run cancelled / 超时 10min / failed → 抛错 */
+/** 轮询第三方任务至完成；支持 fetchResult（鉴权下载通道），非可重试 ProviderHttpError 立即抛出 */
 async function pollVideoTask(
   ctx: StepContext,
   task: GenTask,
@@ -545,8 +571,9 @@ async function pollVideoTask(
   request: VideoGenRequest,
   taskId: string,
   pinned: boolean,
-): Promise<string | null> {
+): Promise<VideoSourcePayload | null> {
   const deadline = Date.now() + POLL_TIMEOUT_MS
+  const endpoint = { baseUrl: request.baseUrl, apiKey: request.apiKey }
   for (;;) {
     if (await runCancelled(ctx.run.id)) {
       await db
@@ -555,16 +582,37 @@ async function pollVideoTask(
         .where(eq(genTasks.id, task.id))
       throw new RunCancelledError()
     }
-    let res: { status: 'pending' | 'processing' | 'completed' | 'failed'; url?: string; error?: string }
-    try {
-      res = await adapter.query(taskId, { baseUrl: request.baseUrl, apiKey: request.apiKey })
-    } catch (err) {
-      // 单次查询网络抖动：记日志继续轮询，累计超时兜底
-      ctx.log(`shot 轮询查询异常（继续等待）: ${mediaFailure(err, pinned)}`)
-      res = { status: 'processing' }
+    if (adapter.fetchResult) {
+      let fetched: GeneratedVideo | null = null
+      try {
+        fetched = await adapter.fetchResult(taskId, endpoint)
+      } catch (err) {
+        if (err instanceof ProviderHttpError && !isRetryableProviderError(err)) throw err
+        ctx.log(`shot 轮询查询异常（继续等待）: ${mediaFailure(err, pinned)}`)
+      }
+      if (fetched) {
+        if (fetched.kind === 'url') return { kind: 'url', url: fetched.url }
+        if (fetched.kind === 'base64') return { kind: 'base64', data: fetched.data, mime: fetched.mime }
+      }
+    } else {
+      let res: VideoTaskQueryResult | null = null
+      try {
+        res = await adapter.query(taskId, endpoint)
+      } catch (err) {
+        if (err instanceof ProviderHttpError && !isRetryableProviderError(err)) throw err
+        ctx.log(`shot 轮询查询异常（继续等待）: ${mediaFailure(err, pinned)}`)
+      }
+      if (res) {
+        if (res.status === 'completed') return res.url ? { kind: 'url', url: res.url } : null
+        if (res.status === 'failed') {
+          const detail = [
+            res.errorKind ? `errorKind=${res.errorKind}` : '',
+            res.providerCode ? `providerCode=${res.providerCode}` : '',
+          ].filter(Boolean).join('，')
+          throw new Error(`${res.error ?? '第三方任务失败'}${detail ? `（${detail}）` : ''}`)
+        }
+      }
     }
-    if (res.status === 'completed') return res.url ?? null
-    if (res.status === 'failed') throw new Error(res.error ?? '第三方任务失败')
     if (Date.now() > deadline) throw new Error(`视频任务轮询超时（>10 分钟，task_id=${taskId}）`)
     await sleep(POLL_INTERVAL_MS)
   }

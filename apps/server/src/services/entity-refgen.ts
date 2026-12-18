@@ -14,6 +14,7 @@ import { scheduleImageCheck } from './image-check'
 import { saveGeneratedMedia } from './net'
 import { combineStyleSnippets, resolveProjectStyleSnippets } from './style-preset'
 import { recordUsage } from './usage'
+import { isRetryableProviderError } from './provider-error'
 
 /**
  * 素材页批量生成参考图（⑥）：
@@ -329,9 +330,12 @@ export async function runEntityRefTask(taskId: number): Promise<void> {
           log.warn(`ref-gen task ${taskId} 被预算熔断拦截：${msg}`)
           return
         }
-        if (attempts >= MAX_ATTEMPTS) {
+        const retryable = isRetryableProviderError(err)
+        if (attempts >= MAX_ATTEMPTS || !retryable) {
           await failTask(task, parsed.entity_id, msg)
-          log.warn(`ref-gen task ${taskId} failed: ${msg}`)
+          log.warn(
+            `ref-gen task ${taskId} failed（${retryable ? `已尝试 ${attempts}/${MAX_ATTEMPTS} 次` : '不可重试或结果未知，不自动重投'}）：${msg}`,
+          )
           return
         }
         log.warn(`ref-gen task ${taskId} attempt ${attempts}/${MAX_ATTEMPTS} failed（${RETRY_DELAY_MS}ms 后重试）：${msg}`)
@@ -389,7 +393,16 @@ async function executeOnce(
     size: cfg.size,
     referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
   })
-  const img = await used.generate(request)
+  if (task.taskId) log.info(`ref-gen task ${taskId} 复用已受理任务（task_id=${task.taskId}），只查询不重新提交`)
+  const img = task.taskId
+    ? await used.generate({ ...request, resumeTaskId: task.taskId })
+    : await used.generate({
+        ...request,
+        onAccepted: async (id) => {
+          task.taskId = id
+          await db.update(genTasks).set({ taskId: id, updatedAt: nowMs() }).where(eq(genTasks.id, taskId))
+        },
+      })
   if (await taskCancelled(taskId)) throw new RefGenCancelled()
   const source = img.kind === 'url' ? { kind: 'url' as const, url: img.url } : { kind: 'base64' as const, data: img.data, mime: img.mime }
   // 全局实体产物落全局素材池（而非宿主项目）；项目实体照旧落本项目
@@ -461,11 +474,18 @@ async function failTask(task: GenTask, entityId: number, msg: string): Promise<v
   emitRefGen(task.projectId, task.id, entityId, 'failed', msg)
 }
 
-/** 启动恢复：本域 pending/processing 任务 → failed「服务重启中断」（不自动重排队，镜像 recoverCanvasTasks） */
-export async function recoverEntityRefTasks(): Promise<{ failed: number }> {
+const REFGEN_RESTART_IN_FLIGHT_MSG = '服务重启中断：提交在途无受理号，结果未知，待人工核对（未自动重投）'
+
+/**
+ * 启动恢复：本域（run/step/canvas 均空的 entity_ref_gen 行）：
+ * - pending → 保持 pending 重新入队；
+ * - processing 且持受理号 → 置回 pending 续跑（保留 taskId / attempts）；
+ * - 其余 processing → failed「提交在途无受理号，结果未知，待人工核对」。
+ */
+export async function recoverEntityRefTasks(): Promise<{ failed: number; resumed: number; requeued: number }> {
   const now = nowMs()
   const rows = await db
-    .select({ id: genTasks.id, params: genTasks.params })
+    .select({ id: genTasks.id, status: genTasks.status, taskId: genTasks.taskId, params: genTasks.params })
     .from(genTasks)
     .where(
       and(
@@ -477,15 +497,38 @@ export async function recoverEntityRefTasks(): Promise<{ failed: number }> {
     )
     .limit(500)
   const targets = rows.filter((r) => parseRefGenParams(r.params) !== null)
+  let failed = 0
+  let resumed = 0
+  let requeued = 0
+  const toRequeue: number[] = []
   for (const r of targets) {
+    if (r.status === 'pending') {
+      requeued += 1
+      toRequeue.push(r.id)
+      continue
+    }
+    if (r.taskId) {
+      await db
+        .update(genTasks)
+        .set({ status: 'pending', errorMsg: null, updatedAt: now })
+        .where(eq(genTasks.id, r.id))
+      resumed += 1
+      toRequeue.push(r.id)
+      continue
+    }
     await db
       .update(genTasks)
-      .set({ status: 'failed', errorMsg: '服务重启中断', completedAt: now, updatedAt: now })
+      .set({ status: 'failed', errorMsg: REFGEN_RESTART_IN_FLIGHT_MSG, completedAt: now, updatedAt: now })
       .where(eq(genTasks.id, r.id))
+    failed += 1
   }
-  const failed = targets.length
-  if (failed > 0) log.warn(`启动恢复：${failed} 个批量生成任务置为失败（服务重启中断）`)
-  return { failed }
+  for (const id of toRequeue) {
+    void runEntityRefTask(id).catch((err) => log.error(`ref-gen task ${id} crashed: ${(err as Error).message}`))
+  }
+  if (failed > 0 || resumed > 0 || requeued > 0) {
+    log.warn(`启动恢复批量生成任务：resumed=${resumed}, requeued=${requeued}, failed=${failed}`)
+  }
+  return { failed, resumed, requeued }
 }
 
 /** 项目 settings.image 配置链（provider/model/size；缺失/损坏 → 未定义 + 默认尺寸） */

@@ -39,7 +39,7 @@ export async function creationImage(ctx: StepContext): Promise<StepResult> {
       throw new Error('已批准图像任务参数发生变化，请重新规划')
     },
     assertCanSubmit(task) {
-      if (task.attempts > 0 && task.status !== 'succeeded') {
+      if (task.attempts > 0 && !task.taskId && task.status !== 'succeeded') {
         throw new Error('此前媒体提交状态需核验，不能自动重发')
       }
     },

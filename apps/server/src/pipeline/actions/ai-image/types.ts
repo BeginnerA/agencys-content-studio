@@ -28,7 +28,7 @@ export interface AiImageApprovedPolicy {
   approvedRefIds(shotId: string): number[]
   promptForShot(shotId: string, fallback: string): string
   rejectParamDrift(): void
-  assertCanSubmit(task: Pick<GenTask, 'attempts' | 'status'>): void
+  assertCanSubmit(task: Pick<GenTask, 'attempts' | 'taskId' | 'status'>): void
 }
 
 export interface AiImagePolicy {
