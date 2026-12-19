@@ -393,7 +393,7 @@ export async function handleAutoHealSettled(runId: number, deps: AutoHealDeps = 
         }
 
         // 与新建/批次/人工续跑同一预算硬闸：批次与任务重投都会真花钱，不能只在入口拦一次。
-        const budgetHit = await checkBudget({ projectId: run.projectId })
+        const budgetHit = await checkBudget({ projectId: run.projectId }, tx)
         if (budgetHit) {
           await writeInput(
             tx,

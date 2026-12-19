@@ -17,8 +17,15 @@ export function ensureDirs(): void {
   }
 }
 
+// 连接池与忙等真源：libsql 客户端默认是 20 条物理连接的池，而 PRAGMA busy_timeout 按连接生效——一条
+// `sqlite.execute('PRAGMA …')` 只命中它借到的那一条，池里其余连接的忙等仍是驱动默认的 0，写锁在手时会瞬间抛
+// SQLITE_BUSY（而非等待）。所以忙等真源放在构造参数 timeout（实测落到池里每条连接的 busy_timeout），不用启动期
+// PRAGMA 单点设。曾评估把池收成 concurrency=1：确能消除「事务与其它语句跨不同连接、提交时互踩 SQL statements
+// in progress」而报 503，但代价是同修订并发写不再有机会真正并行、乐观并发的 409 冲突判定被架空，且事务外的裸读
+// 也会因唯一连接被占而响亮抛错。取默认池 + 构造 timeout：只消除「瞬失 + 读错被静默吞掉」这两个触发条件，不动并发度。
 export const sqlite = createClient({
   url: `file:${join(DATA_DIR, 'studio.db')}`,
+  timeout: 5000,
 })
 
 export const db = drizzle(sqlite, { schema })
@@ -37,7 +44,8 @@ async function doInitDb(): Promise<void> {
   ensureDirs()
   await sqlite.execute('PRAGMA journal_mode = WAL')
   await sqlite.execute('PRAGMA foreign_keys = ON')
-  await sqlite.execute('PRAGMA busy_timeout = 5000')
+  // WAL 是文件级特性、foreign_keys 是 per-connection，两条都在启动期这条唯一初始化路径上下发。忙等不在此设
+  // PRAGMA busy_timeout——那按连接生效、单条 execute 只命中借到的一条连接；改由构造参数 timeout 覆盖池里每条连接。
   await migrate(db, { migrationsFolder: MIGRATIONS_DIR })
   // 阿里千问/万相行收敛为百炼统一行：须在 seedProviders 前执行（旧行删除 → 新行补种）
   await migrateAliyunBailianRows()

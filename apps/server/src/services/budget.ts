@@ -40,12 +40,12 @@ export interface BudgetGuard {
 
 const DAY = 86_400_000
 
-/** 读取预算配置（缺失/损坏 → 空配置 = 不限制） */
-export async function loadBudget(): Promise<BudgetConfig> {
+/** 读取预算配置。JSON 缺失/损坏 → 空配置 = 不限制；但 DB 读取本身失败不再被吞成空配置——钱闸的降级语义必须是「没配预算」，不能是「读不到」。可选 ex 供事务内复用同一连接（缺省走模块 db）。 */
+export async function loadBudget(ex: Pick<typeof db, 'select'> = db): Promise<BudgetConfig> {
+  const rows = await ex.select({ value: settings.value }).from(settings).where(eq(settings.key, 'budgets')).limit(1)
+  const raw = rows[0]?.value
+  if (!raw) return {}
   try {
-    const rows = await db.select({ value: settings.value }).from(settings).where(eq(settings.key, 'budgets')).limit(1)
-    const raw = rows[0]?.value
-    if (!raw) return {}
     const parsed = JSON.parse(raw)
     return typeof parsed === 'object' && parsed !== null ? (parsed as BudgetConfig) : {}
   } catch {
@@ -64,8 +64,8 @@ export async function saveBudget(cfg: BudgetConfig): Promise<void> {
   }
 }
 
-/** 查询指定范围已花费成本 */
-async function getSpent(q: { projectId?: number; monthly: boolean }): Promise<number> {
+/** 查询指定范围已花费成本。可选 ex 供事务内复用同一连接（缺省走模块 db）。 */
+async function getSpent(q: { projectId?: number; monthly: boolean }, ex: Pick<typeof db, 'select'> = db): Promise<number> {
   const conds = []
   if (q.projectId !== undefined) conds.push(eq(usageRecords.projectId, q.projectId))
   if (q.monthly) {
@@ -74,7 +74,7 @@ async function getSpent(q: { projectId?: number; monthly: boolean }): Promise<nu
     d.setHours(0, 0, 0, 0)
     conds.push(gte(usageRecords.createdAt, d.getTime()))
   }
-  const rows = await db
+  const rows = await ex
     .select({ v: sum(usageRecords.cost) })
     .from(usageRecords)
     .where(conds.length ? and(...conds) : undefined)
@@ -145,12 +145,13 @@ export async function budgetGuard(projectId: number): Promise<BudgetGuard> {
 /**
  * 预算预检（run 创建前调用）
  * - 返回 null = 通过；返回 { code, message } = 拦截
+ * - ex 透传给内部读预算：在已打开的事务体内调用时必须传该事务的 executor，否则单连接下会取到第二条连接而抛 TRANSACTION_ACTIVE。
  */
-export async function checkBudget(q: { projectId: number; estimatedCost?: number }): Promise<{
+export async function checkBudget(q: { projectId: number; estimatedCost?: number }, ex: Pick<typeof db, 'select'> = db): Promise<{
   code: string
   message: string
 } | null> {
-  const cfg = await loadBudget()
+  const cfg = await loadBudget(ex)
   const est = Math.max(0, q.estimatedCost ?? 0)
   // 项目档正整数前提由 projectTier 单点把关：预算配置是用户可手改的 JSON，写进 "-1"/"0" 这类哨兵键
   // 不得被无主出网判定误命中——脏键静默不参与，而不是反向放行全局档。
@@ -163,7 +164,7 @@ export async function checkBudget(q: { projectId: number; estimatedCost?: number
     for (const kind of ['monthly', 'total'] as const) {
       const limit = scope.budget?.[kind]
       if (limit === undefined) continue
-      const spent = await getSpent({ projectId: scope.projectId, monthly: kind === 'monthly' })
+      const spent = await getSpent({ projectId: scope.projectId, monthly: kind === 'monthly' }, ex)
       // 预检独立于告警阈值；低用量的大任务同样可能超预算。
       // 放行边界（与 run 入口同源，勿单点改动）：estimatedCost 省略按 0 计（只判既有花费）；
       // spent 恰好等于 limit 仍放行，spent+est 严格大于 limit 才拦。
