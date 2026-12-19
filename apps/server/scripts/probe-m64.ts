@@ -288,10 +288,11 @@ async function main(): Promise<void> {
       check(buildMontageRouteNudge('把这些照片拼成视频', []).length === 0, '混剪措辞但无可用图片 id → 不注入（无米下锅）')
       // 2b) 视频反推路由指令：反推措辞 + 本轮已有视频解析 → 一条要求直接调用工具制作、不再输出 plan、禁止 route video-reverse 的 system 指令；
       // 轻松创作批准链已下线：反推结果直接交付成片，专业独立交付包只作升级建议。
-      const revNudge = buildVideoReversePlanNudge('帮我反推这个视频', 1)
-      check(revNudge.length === 1 && revNudge[0]!.role === 'system' && (revNudge[0]!.content as string).includes('不再输出 plan') && (revNudge[0]!.content as string).includes('直接调用工具制作') && (revNudge[0]!.content as string).includes('video-reverse'), '反推措辞 + 有视频解析 → 注入直接执行指令（不再输出 plan）并点名禁用 video-reverse 路由')
+      const revNudge = buildVideoReversePlanNudge('帮我反推这个视频并做成同款视频', 1)
+      check(revNudge.length === 1 && revNudge[0]!.role === 'system' && (revNudge[0]!.content as string).includes('不再输出 plan') && (revNudge[0]!.content as string).includes('直接调用工具制作') && (revNudge[0]!.content as string).includes('video-reverse'), '明确成片意图 + 有视频解析 → 注入直接执行指令（不再输出 plan）并点名禁用 video-reverse 路由')
       check(!(revNudge[0]!.content as string).includes('输出 kind="route"'), '反推指令不诱导 route 形（与模版路由指令相反）')
-      check(buildVideoReversePlanNudge('帮我反推这个视频', 0).length === 0, '无视频解析产物 → 不注入（无时间轴可依据）')
+      check(buildVideoReversePlanNudge('帮我反推这个视频并做成同款视频', 0).length === 0, '无视频解析产物 → 不注入（无时间轴可依据）')
+      check(buildVideoReversePlanNudge('帮我反推这个视频', 1).length === 0, '只反推未明确要成片 → 不注入投产指令（拿不准按只反推处理）')
       check(buildVideoReversePlanNudge('做一条科普短视频', 1).length === 0, '非反推措辞 → 不注入（不干扰其它意图）')
       // 3) 通用兜底判定真值表：invalid_plan（含截断）→ 接管；非 invalid_plan / 非 CreationError → 不接管
       check(shouldDeliverParseFallback(new CreationError('invalid_plan', 'x', 422)) === true, '兜底判定：invalid_plan → 接管')

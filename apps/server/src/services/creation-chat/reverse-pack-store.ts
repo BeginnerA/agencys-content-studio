@@ -43,7 +43,7 @@ function attachmentsOf(rows: Array<{ role: string; payload: string | null }>): A
   return out
 }
 
-/** 最新一条携反推产物的 assistant 消息（纯图片反推交付形；方案缺失时保存参考包的唯一来源） */
+/** 最新一条携反推产物的 assistant 消息（纯反推交付形；方案缺失时保存参考包的唯一来源） */
 function latestMessageImageAnalysis(rows: Array<{ role: string; payload: string | null }>): CreationPlan['imageAnalysis'] | undefined {
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]!
@@ -51,6 +51,17 @@ function latestMessageImageAnalysis(rows: Array<{ role: string; payload: string 
     const p = jsonOf(row.payload)
     const entries = p?.['imageAnalysis']
     if (Array.isArray(entries) && entries.length) return entries as NonNullable<CreationPlan['imageAnalysis']>
+  }
+  return undefined
+}
+
+function latestMessageRefsAnalysis(rows: Array<{ role: string; payload: string | null }>): CreationPlan['refsAnalysis'] | undefined {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!
+    if (row.role !== 'assistant') continue
+    const p = jsonOf(row.payload)
+    const entries = p?.['refsAnalysis']
+    if (Array.isArray(entries) && entries.length) return entries as NonNullable<CreationPlan['refsAnalysis']>
   }
   return undefined
 }
@@ -73,11 +84,12 @@ export async function saveReversePack(sessionId: number): Promise<SavedReversePa
   const plan = planOf(session.plan)
   const attachments = attachmentsOf(rows)
   const imageAnalysis = plan?.imageAnalysis?.length ? plan.imageAnalysis : latestMessageImageAnalysis(rows)
+  const messageRefsAnalysis = latestMessageRefsAnalysis(rows)
   const refsSource = plan?.refs?.length
     ? plan.refs.map((r) => ({ assetId: r.assetId, kind: r.kind, role: r.role }))
     : attachments.map((a) => ({ assetId: a.ref.assetId, kind: a.ref.kind, role: a.ref.role }))
   const shipRefs: ReversePackRef[] = refsSource.map((r) => ({ ...r }))
-  if (!plan && !imageAnalysis?.length) throw new CreationError('no_reverse_result', '当前会话还没有可保存的反推结果（先反推图片或视频再试）', 422)
+  if (!plan && !imageAnalysis?.length && !messageRefsAnalysis?.length) throw new CreationError('no_reverse_result', '当前会话还没有可保存的反推结果（先反推图片或视频再试）', 422)
 
   // 资产名只作展示（缺失/已删不阻断保存）
   const names = shipRefs.length
@@ -86,7 +98,7 @@ export async function saveReversePack(sessionId: number): Promise<SavedReversePa
   const nameById = new Map(names.map((n) => [n.id, n.name]))
   const refs = shipRefs.map((r) => ({ ...r, ...(nameById.get(r.assetId) ? { name: nameById.get(r.assetId) } : {}) }))
   const shots = plan ? planShotsToDraft(plan) : []
-  const refsAnalysis = plan?.refsAnalysis ?? []
+  const refsAnalysis = plan?.refsAnalysis ?? messageRefsAnalysis ?? []
   const pack = buildReversePack({
     sessionId, projectId: session.projectId, planTitle: plan?.title,
     refs, imageAnalysis: imageAnalysis ?? [], refsAnalysis, shots,

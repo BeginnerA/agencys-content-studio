@@ -87,6 +87,7 @@ export function purposeSubDir(purpose?: string | null): string {
     case 'regex':
     case 'video_analysis': // 视频时间轴 json + 人读 md 报告
     case 'image_analysis': // 图片反推 json + 人读 md 报告（image-reverse 链，同源形态）
+    case 'prompt_pack': // 只反推提示词包的确定性文本交付
     case 'audit_report': // 改编一致性回查报告
       return 'texts'
     case 'export':

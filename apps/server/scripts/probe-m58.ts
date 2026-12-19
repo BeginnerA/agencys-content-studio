@@ -203,11 +203,12 @@ async function main(): Promise<void> {
       check(brief.includes('参考图.jpg') && brief.includes('正向提示词：') && brief.includes('负向提示词：'), '简报逐图列出正向/负向提示词（有则列）')
       check(!brief.includes('undefined') && !brief.includes('（）'), '简报只列实际存在者——缺失字段不留空壳占位（不编造）')
       // route-hint 图片反推信号（须同步此前同源约束：措辞真源一致）
-      const imgHint = deriveRouteHint({ userText: '帮我反推这张图的提示词', plan: null, hasVideoContentRef: false, hasImageRef: true, hasVision: true })
-      check(imgHint?.target === 'image-reverse' && imgHint.label.length > 0, '图片参考+vision+反推措辞 → 路由建议 image-reverse（模板真源回填 label）')
-      const noVision = deriveRouteHint({ userText: '帮我反推这张图的提示词', plan: null, hasVideoContentRef: false, hasImageRef: true, hasVision: false })
-      check(noVision === null, '无 vision → 图片反推建议不产出（沿用 M31 不降级，不打扰）')
-      const noImg = deriveRouteHint({ userText: '帮我反推这张图的提示词', plan: null, hasVideoContentRef: false, hasVision: true })
+      const imgHint = deriveRouteHint({ userText: '帮我反推并做成同款视频', plan: null, hasVideoContentRef: false, hasImageRef: true, hasVision: true })
+      check(imgHint?.target === 'image-reverse' && imgHint.label.length > 0, '图片参考+vision+明确成片意图 → 路由建议 image-reverse（模板真源回填 label）')
+      check(deriveRouteHint({ userText: '帮我反推这张图的提示词', plan: null, hasVideoContentRef: false, hasImageRef: true, hasVision: true }) === null, '只要提示词（未要做成片）→ 不发 image-reverse 升级提醒（对话内直接交付）')
+      const noVision = deriveRouteHint({ userText: '帮我反推并做成同款视频', plan: null, hasVideoContentRef: false, hasImageRef: true, hasVision: false })
+      check(noVision === null, '无 vision → 图片反推建议不产出（沿用既有不降级，不打扰）')
+      const noImg = deriveRouteHint({ userText: '帮我反推并做成同款视频', plan: null, hasVideoContentRef: false, hasVision: true })
       check(noImg === null, '无图片参考（hasImageRef 缺省当 false）→ 不产图片反推建议；既有调用零改动兼容')
     },
   }

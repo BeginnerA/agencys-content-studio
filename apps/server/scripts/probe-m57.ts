@@ -58,7 +58,7 @@ async function main(): Promise<void> {
       const reversedPlan = creationPlanSchema.parse({ ...makePlan(), shots: makePlan().shots.map((s) => ({ ...s, source: 'reverse' })) })
       check(deriveRouteHint({ ...base, plan: reversedPlan, userText: '帮我反推这个视频的分镜，做同款视频', hasVideoContentRef: true, hasVision: true }) === null, '方案分镜已按参考视频反推（shots 标 reverse）→ 不再建议视频反推')
       const imageReversedPlan = creationPlanSchema.parse({ ...makePlan(), imageAnalysis: [{ assetId: 11, name: '参考图.jpg', imagePrompt: 'a young escort', palette: [] }] })
-      check(deriveRouteHint({ ...base, plan: imageReversedPlan, userText: '帮我反推这张图的提示词', hasImageRef: true, hasVision: true }) === null, '图片反推产物已随方案交付 → 不再建议图片反推（同律）')
+      check(deriveRouteHint({ ...base, plan: imageReversedPlan, userText: '帮我反推并做成同款视频', hasImageRef: true, hasVision: true }) === null, '图片反推产物已随方案交付 → 不再建议图片反推（同律）')
       check(deriveRouteHint({ ...base, userText: '这条要 120 秒' })?.target === 'video-plan', '超总时长上限单条（120 秒）→ video-plan')
       check(deriveRouteHint({ ...base, userText: '做一个 3 分钟的长片' })?.target === 'video-plan', '超总时长上限单条（3 分钟）→ video-plan')
       // 放宽后再验：旧上限 90s 已入轻创作能力区，不得再误路由（防 route-hint 阈值与契约上限漂移）

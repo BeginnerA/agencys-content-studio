@@ -54,6 +54,84 @@ export function wantsReverseIntent(text: string): boolean {
   return includes(text, ...REVERSE_INTENT_WORDS)
 }
 
+/** 反推意图三档：无反推参考/措辞 → none；只要提示词、文案、分镜等文本交付 → prompt_only；明确要做同款成片 → recreate。 */
+export type ReverseIntentClass = 'none' | 'prompt_only' | 'recreate'
+export interface ReverseIntentRefs {
+  hasImageRef?: boolean
+  hasVideoContentRef?: boolean
+}
+
+// 行为判据而非整句枚举：参考存在 × 反推/文本交付措辞 × 成片动作 × 否定/撤回式组合判别；拿不准一律落不花钱那侧，绝不默默出片。
+const PROMPT_DELIVERABLE_RE =
+  /(提示词|prompt|描述词|关键词|文案|分镜|脚本|storyboard|画面描述|台词|字幕稿|字幕|srt|口播稿|标题|简介|话题标签|推文)/i
+// 泛化的「文字/文本」只在显式索要文本的句式中算文本交付；裸提及不算（避免把「旧文字直达」「生成文本后交付」误拦成纯文本）。
+const TEXT_ONLY_MENTION_RE = /(给我|只要|只需|仅要|只给|留给我|只写|只出)[^。！？]{0,6}(文字|文本)|(文字|文本)(就行|即可|就好)/i
+const PROMPT_ONLY_RE =
+  /(只要|只需要|仅要|仅需|只出|只给|只做|只交付|只保留|只生成|只写|仅写|仅输出|只输出)[^。！？\n]{0,12}(提示词|文案|分镜|脚本|文本|文字|prompt|字幕稿|字幕|srt|口播稿|标题|简介|话题标签|推文)/i
+const NEGATED_VIDEO_RE =
+  /(?:不要|不用|别|先别|先不要|不需要|无需|不必|不生成|不做成|不制作|不出片|拒绝)(?![^。！？!?，,\n]{0,8}(?:字幕|配音|配乐|背景音乐|封面|水印|台词|文案))[^。！？!?，,\n]{0,10}(?:做成|生成|制作|拍成|出|来|做)?[^。！？!?，,\n]{0,8}(?:视频|成片|短片|影片|片子|mp4)|(?:不要|不用|别|先别|先不要|不需要|无需|不必|不|拒绝|暂不|暂时别|暂时不要) *出片/i
+const DEFERRED_ACTION_RE =
+  /(先别|先不要|先不|暂时别|暂时不要|暂不|暂缓|别真的|不要真的|别急着|先缓一缓|先等等|等等再)[^。！？\n]{0,12}(做成|生成|制作|拍成|出片|出图|合成|输出|开始|动手|调用|真的|马上|立刻|做|跑|走|发)/i
+const PREVIEW_TEXT_RE =
+  /(先给我看|给我看|先让我看|先看|先给|先出|先写|先给我|先要)[^。！？\n]{0,8}(提示词|文案|分镜|脚本|文字|文本|字幕|口播稿|标题|简介|话题标签|推文|prompt)/i
+const VIDEO_CREATE_RE =
+  /(做成|做出|做个|做一条|做一段|做一支|做条|做段|做支|做|生成|制作|拍成|拍一条|拍条|剪成|剪辑成|合成|拼成|变成|复刻|输出|出片|来一条|来一段|来条|照着做|仿照)[^。！？\n]{0,16}(视频|成片|短片|影片|片子|mp4)/i
+const SAME_STYLE_VIDEO_RE = /(做成|做出|做个|做|来|生成|制作|复刻|拍成|拍|照着做)[^。！？\n]{0,6}同款(?!.{0,4}(提示词|文案|分镜|脚本|prompt|图|图片|照片))/i
+const NEGATED_OUT_RE = /(?:不要|不用|别|先别|先不要|不需要|无需|不必|不出|不|拒绝|暂不|暂时别|暂时不要) *出片/i
+
+/** 成片动作唯一判定：既有 VIDEO_CREATE_RE/SAME_STYLE 真源 + 独立「出片」动作（否定形态不算）。 */
+function hasVideoCreateAction(raw: string): boolean {
+  const stripped = raw.replace(NEGATED_VIDEO_RE, ' ').replace(DEFERRED_ACTION_RE, ' ')
+  return VIDEO_CREATE_RE.test(stripped) || SAME_STYLE_VIDEO_RE.test(stripped) || (raw.includes('出片') && !NEGATED_OUT_RE.test(raw))
+}
+
+/** 反推意图单点分类器：只按行为组合判定（参考类型 + 交付物 + 动作 + 否定/撤回），不在别处另建词表。 */
+export function classifyReverseIntent(text: string, refs: ReverseIntentRefs = {}): ReverseIntentClass {
+  const raw = typeof text === 'string' ? text.trim() : ''
+  const hasReference = refs.hasImageRef === true || refs.hasVideoContentRef === true
+  const hasReverseWord = wantsReverseIntent(raw)
+  const hasPromptAsk = PROMPT_DELIVERABLE_RE.test(raw)
+  const hasVideoCreate = hasVideoCreateAction(raw)
+  const montage = hasReference && wantsPhotoMontage(raw, refs.hasImageRef === true)
+  const reverseMention = hasReverseWord || (hasReference && hasPromptAsk && !hasVideoCreate && !montage && !MONTAGE_NEGATION_RE.test(raw) && !DEFERRED_ACTION_RE.test(raw))
+  if (!hasReference || !reverseMention) return 'none'
+  if (
+    PROMPT_ONLY_RE.test(raw) ||
+    NEGATED_VIDEO_RE.test(raw) ||
+    DEFERRED_ACTION_RE.test(raw) ||
+    PREVIEW_TEXT_RE.test(raw)
+  ) {
+    return 'prompt_only'
+  }
+  if (hasVideoCreate) return 'recreate'
+  return 'prompt_only'
+}
+
+/**
+ * 纯文本/否定出片诉求判定（与反推分类器同域、独立于参考是否存在）：
+ * - 有文本交付诉求且没有明确的成片动作 → 走免费文本交付（不调媒体、不进工具循环）；
+ * - 明确否定或暂缓生成视频/相册成片 → 不给生产出口（无文本诉求时按「明确不出片」处理）；
+ * - 合法拼片成片（wantsPhotoMontage 已自身排除否定/文本交付）→ none，继续走拼片路由。
+ */
+export type TextOnlyIntent = 'none' | 'text_only' | 'declined_media'
+export function classifyTextOnlyIntent(text: string, refs: ReverseIntentRefs = {}): TextOnlyIntent {
+  const raw = typeof text === 'string' ? text.trim() : ''
+  if (!raw) return 'none'
+  const hasTextAsk = PROMPT_DELIVERABLE_RE.test(raw) || TEXT_ONLY_MENTION_RE.test(raw)
+  const hasVideoCreate = hasVideoCreateAction(raw)
+  const negatedVideo = NEGATED_VIDEO_RE.test(raw)
+  const heldOrDeferred =
+    DEFERRED_ACTION_RE.test(raw) ||
+    PREVIEW_TEXT_RE.test(raw) ||
+    MONTAGE_NEGATION_RE.test(raw) ||
+    MONTAGE_NEGATED_WORD_RE.test(raw)
+  if (wantsPhotoMontage(raw, refs.hasImageRef === true)) return 'none'
+  if (heldOrDeferred) return hasTextAsk ? 'text_only' : 'declined_media'
+  if (negatedVideo && !hasVideoCreate) return hasTextAsk ? 'text_only' : 'declined_media'
+  if (hasTextAsk && !hasVideoCreate) return 'text_only'
+  return 'none'
+}
+
 /** 本方案是否已从参考视频反推产出（shots 由服务端权威标 source:'reverse'）——反推已完成，不再建议「先去反推」。 */
 function reversedFromVideo(plan: CreationPlan | null): boolean {
   return !!plan?.shots.some((s) => s.source === 'reverse')
@@ -84,7 +162,26 @@ function wantsNovelAdapt(text: string): boolean {
 const MONTAGE_INTENT_WORDS = ['混剪', '电子相册', '纪念相册', '音乐相册', '相册视频', '相册短片', '照片拼', '拼照片', '照片配乐', '照片配音乐'] as const
 /** 弱词句式 + 双前置（须已采纳图片参考 + 文本含图/照片/素材：防「把这段文案做成视频」误报）。动词表含「剪成/剪辑成/混剪成」（用户常以「把这些图剪辑成一个视频」表达拼片诉求，旧表漏判）。 */
 const MONTAGE_WEAK_RE = /(合成|拼成|做成|变成|剪成|剪辑成|混剪成|合到|拼到).{0,4}(视频|短片|成片)/
+const MONTAGE_NEGATION_RE =
+  /(别|不要|不用|先别|先不要|暂时别|暂时不要|暂不|先不|不需要|无需|不必|不想|不打算|拒绝)(?![^。！？!?，,\n]{0,8}(?:字幕|配音|配乐|背景音乐|封面|水印|台词|文案))[^。！？!?，,\n]{0,12}(做成|做|合成|拼成|变成|剪成|剪辑成|混剪成|合到|拼到|出片|生成|制作|拍成)[^。！？!?，,\n]{0,10}(视频|短片|成片|相册|混剪|拼片|片子|mp4)/i
+const MONTAGE_NEGATED_WORD_RE =
+  /(别|不要|不用|先别|先不要|暂时别|暂时不要|不需要|无需|不想|拒绝)[^。！？\n]{0,8}(混剪|电子相册|纪念相册|音乐相册|相册视频|相册短片|照片拼|拼照片|照片配乐|照片配音乐)/i
+const MONTAGE_TEXT_ONLY_RE =
+  /(只要|只需要|仅要|仅需|只写|只出|只给|只做|只交付|只保留|只生成|仅输出|只输出)[^。！？\n]{0,6}(文案|文字|文本|口播稿|字幕|分镜|脚本|提示词|prompt|标题|简介|话题标签|推文)/i
+const MONTAGE_TEXT_ONLY_TAIL_RE = /(给我|留给我)[^。！？\n]{0,4}(文字|文本|文案)|(文字|文本|文案)(就行|即可|就好)/i
+
+/** 拼片意图单点判定：先排除否定/暂缓/只要文本，再匹配强词或「图片参考 + 图类词 + 合成句式」。 */
 export function wantsPhotoMontage(text: string, hasImageRef: boolean): boolean {
+  if (
+    MONTAGE_NEGATION_RE.test(text) ||
+    MONTAGE_NEGATED_WORD_RE.test(text) ||
+    MONTAGE_TEXT_ONLY_RE.test(text) ||
+    MONTAGE_TEXT_ONLY_TAIL_RE.test(text) ||
+    DEFERRED_ACTION_RE.test(text) ||
+    PREVIEW_TEXT_RE.test(text)
+  ) {
+    return false
+  }
   if (includes(text, ...MONTAGE_INTENT_WORDS)) return true
   return hasImageRef && includes(text, '图', '照片', '素材') && MONTAGE_WEAK_RE.test(text)
 }
@@ -107,14 +204,15 @@ function detect(input: RouteSignalInput): { target: string; reason: string } | n
   if (includes(t, '对手戏', '定妆', '形象一致', '角色一致', '逐句配音', '背景音乐', 'BGM', '多角色短剧')) {
     return { target: 'mengbao-episode', reason: '多角色短剧质感（定妆照、逐句配音、背景音乐）是专业链能力，升级专业单集成片即可点亮' }
   }
-  // 4 视频反推：已采纳内容解析参考 + vision 可用 + 想要同款 → 反推分镜（→ video-reverse）
-  // 本次方案已按参考视频反推（shots 标 reverse）时不再建议：反推已在本次交付中完成，再建议等于否定刚给出的方案。
-  if (input.hasVideoContentRef && input.hasVision && wantsReverseIntent(t) && !reversedFromVideo(input.plan)) {
+  // 4 视频反推：已采纳内容解析参考 + vision 可用 + 明确要做同款成片 → 反推分镜（→ video-reverse）
+  // 只反推提示词/文案/分镜（prompt_only）由对话内直接交付，不发反推升级提醒；本次方案已按参考视频反推时同样不重复建议。
+  const reverseIntentClass = classifyReverseIntent(t, { hasImageRef: input.hasImageRef === true, hasVideoContentRef: input.hasVideoContentRef })
+  if (input.hasVideoContentRef && input.hasVision && reverseIntentClass === 'recreate' && !reversedFromVideo(input.plan)) {
     return { target: 'video-reverse', reason: '你上传了参考视频并想要同款成片，先反推分镜与脚本再产出，比单条轻成片更贴近原作' }
   }
-  // 5 图片反推：已采纳图片参考 + vision 可用 + 反推措辞 → 专业图片反推链（含文案包；对话内已可反推提示词，此处为完整包路线建议）
-  if (input.hasImageRef && input.hasVision && wantsReverseIntent(t) && !reversedFromImage(input.plan)) {
-    return { target: 'image-reverse', reason: '你上传了参考图并想反推，专业图片反推链可逐图产出可投产提示词与发布文案包，比对话内反推更完整' }
+  // 5 图片反推：已采纳图片参考 + vision 可用 + 明确要做同款成片 → 专业图片反推链（prompt_only 由对话内直接交付，不产路线建议）
+  if (input.hasImageRef && input.hasVision && reverseIntentClass === 'recreate' && !reversedFromImage(input.plan)) {
+    return { target: 'image-reverse', reason: '你上传了参考图并想做成同款成片，专业图片反推链可逐图产出可投产提示词与发布文案包，比单条轻成片更完整' }
   }
   // 6 现成素材拼片：强混剪词或「图片参考 + 图类词 + 合成句式」弱词 → 专业混剪链（以原素材为画面，不重新生成）；先于超时长——「3 分钟相册」不得误路由 video-plan
   if (wantsPhotoMontage(t, input.hasImageRef === true)) {
