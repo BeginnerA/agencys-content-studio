@@ -7,7 +7,8 @@
  *   4) recoverCanvasTasks：pending 重新入队 / processing+taskId 自动续跑且零第二次 POST /
  *      processing 无受理号置 failed 待人工核对；
  *   5) recoverEntityRefTasks 同类语义，且续跑同样不重复提交；
- *   6) 音乐生成：真 pipeline 上下文持久化受理号并支持 resumeTaskId 续跑，假上下文保持旧行为。
+ *   6) 音乐生成：真 pipeline 上下文持久化受理号并支持 resumeTaskId 续跑，假上下文保持旧行为；
+ *   7) 真实适配器面对不再被取回协议承认的受理号形态：本地判定终态失败、零外发、判为不可自动重投。
  *
  * 运行（apps/server 目录）：
  *   node --import tsx scripts/probe-kit-resilience.ts
@@ -604,6 +605,69 @@ async function main(): Promise<void> {
       const assetFake = await generateMusicAsset(mkCtx(false), '假上下文音乐')
       const rowsAfterFake = await musicRows()
       check(assetFake !== null && rowsAfterFake.length === rowsBeforeFake && sent.filter((r) => r.method === 'POST').length === 1, `假上下文音乐生成走旧行为（不新建任务行；行数=${rowsAfterFake.length}）`)
+    }
+
+    // ================= 7) 陈旧受理号形态：供应商换取回协议后立即失败、零外发、不可重投 =================
+    {
+      const { pollCanvasVideoTask } = await import('../src/services/creation/gen/video')
+      const { makeEndpointFingerprint } = await import('../src/services/endpoint-fingerprint')
+      const omniAdapter = getVideoAdapter('google_video')
+      const resumeEndpoint = { baseUrl: 'http://probe-omni.local', apiKey: 'probe-key-omni' }
+      // 长轮询操作名：该形态已不再被本通道取回协议承认，续跑时必须识别出来而不是照着新端点发请求
+      const staleHandle = 'models/veo-3.1-generate-preview/operations/probe-op-1'
+      const staleRow = (
+        await db
+          .insert(genTasks)
+          .values({
+            projectId: pid,
+            runId: null,
+            stepId: null,
+            canvasNodeId: null,
+            kind: 'video',
+            provider: 'google_video',
+            model: 'gemini-omni-1.2-flash',
+            prompt: '陈旧受理号续取',
+            params: '{}',
+            taskId: staleHandle,
+            status: 'processing',
+            attempts: 1,
+            createdAt: T0,
+            updatedAt: T0,
+          })
+          .returning()
+      )[0]!
+      handler = async () => json({ state: 'PROCESSING' })
+
+      // 正向对照：带前缀与裸 id 两种现役写法都要归一到 files 通道，否则「拒绝旧形态」会连有效续跑一起拒掉
+      sent = []
+      const prefixed = await omniAdapter.query('files/probe-file-1', resumeEndpoint)
+      const bare = await omniAdapter.query('probe-file-2', resumeEndpoint)
+      const hitPaths = sent.map((r) => r.url.split('/v1beta')[1] ?? r.url)
+      check(prefixed.status === 'processing' && bare.status === 'processing' && sent.length === 2 && hitPaths.every((p) => p.startsWith('/files/')), `有效受理号两种写法都归一到 files 取回通道（请求路径：${hitPaths.join(' + ')}）`)
+
+      // 陈旧形态在本地判定即终态失败，一笔请求都不发：发往新端点只会拿到厂商 4xx，且响应文案可能被判成可重试而空转
+      sent = []
+      const stale = await omniAdapter.query(staleHandle, resumeEndpoint)
+      check(stale.status === 'failed' && stale.errorKind === 'invalid_request' && String(stale.error).includes('无法识别') && sent.length === 0, `陈旧受理号判失败且零外发（实得 ${stale.status}/${stale.errorKind}/请求数=${sent.length}）`)
+
+      sent = []
+      const staleStarted = Date.now()
+      let staleCaught: unknown = null
+      try {
+        await pollCanvasVideoTask(staleRow.id, omniAdapter, { prompt: '陈旧受理号续取', ...resumeEndpoint }, staleHandle)
+      } catch (err) {
+        staleCaught = err
+      }
+      const staleElapsed = Date.now() - staleStarted
+      check(staleCaught !== null && staleElapsed < 1_000 && sent.length === 0, `陈旧受理号在宿主轮询层首跳即抛且全程零外发（耗时 ${staleElapsed}ms/请求数=${sent.length}）`)
+      // 不可重投是关键一环：判成可重试就会自动重新提交，对已受理的旧单再付一次费
+      check(staleCaught instanceof ProviderHttpError && isRetryableProviderError(staleCaught) === false, `陈旧受理号的失败结构化判为不可自动重投（kind=${staleCaught instanceof ProviderHttpError ? staleCaught.kind : '非 ProviderHttpError'}）`)
+
+      // 端点指纹只承载通道与型号事实：把依赖版本掺进来会让每次升级都清掉仍然有效的外部受理号，等于用重投付费换假保险
+      const fpKeys = Object.keys(makeEndpointFingerprint({ configId: 7, configHash: 'probe-hash', providerKey: 'google_video', model: 'gemini-omni-1.2-flash' }))
+        .sort()
+        .join(',')
+      check(fpKeys === 'configHash,configId,model,providerKey', `端点指纹字段面钉死为通道与型号事实（实得 ${fpKeys}）`)
     }
   } finally {
     globalThis.fetch = realFetch
