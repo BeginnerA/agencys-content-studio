@@ -8,7 +8,7 @@ import { apiProviders, voiceClones, type VoiceClone } from '../db/schema'
 import { createLogger } from '../logger'
 import { probeMediaDuration } from './ffmpeg'
 import { WorkbenchError } from './shot'
-import { resolveAudioEndpoint, synthSpeech, type AudioEndpoint } from './tts'
+import { resolveAudioEndpoint, resolveEmotionDecl, synthSpeech, type AudioEndpoint } from './tts'
 import { modelRetirementRejection } from '../adapters/model-retirement'
 
 /**
@@ -404,16 +404,19 @@ export async function deleteVoiceClone(id: number): Promise<{ ok: true; name: st
 
 /**
  * 按克隆行解析合成端点：providerKey 换端点、model 覆盖为克隆绑定模型（克隆与合成必须同模型）。
- * cache 由调用方按步骤持有（同 provider 多句复用，避免逐句查库）。
+ * 情绪声明按克隆模型重新判定：基端点的情绪是按基自己的型号判族算出的，克隆型号跨族时继承即错位。
+ * cache 由调用方按步骤持有（同 provider 多句复用，避免逐句查库）；键含型号，各型号条目互不共用。
  */
 export async function cloneEndpoint(clone: VoiceClone, cache?: Map<string, AudioEndpoint>): Promise<AudioEndpoint> {
-  const base = await resolveAudioEndpoint(clone.providerKey)
   const key = `${clone.providerKey}#${clone.model}`
-  if (cache) {
-    const hit = cache.get(key)
-    if (hit) return { ...hit, model: clone.model }
+  const hit = cache?.get(key)
+  if (hit) return hit
+  const base = await resolveAudioEndpoint(clone.providerKey)
+  const ep: AudioEndpoint = {
+    ...base,
+    model: clone.model,
+    emotion: resolveEmotionDecl(base.providerKey, clone.model, base.extra),
   }
-  const ep: AudioEndpoint = { ...base, model: clone.model }
   cache?.set(key, ep)
   return ep
 }
