@@ -14,7 +14,7 @@ export type {
 export interface CreationLine {
   id: string
   text: string
-  /** 情绪提示（audio 实例声明 emotion_param 时透传）；旧方案无此键 */
+  /** 情绪提示（按 audio 端点的情绪声明透传：实例显式声明优先，未声明按该型号协议固定字段兜底）；旧方案无此键 */
   emotion_hint?: string
   /** 对白发言角色 id（仅人物对白；旁白方案缺省） */
   speaker?: string

@@ -81,7 +81,7 @@ interface VoiceResolutionRecord {
  * 抗抖重试（params.retry，默认 1 → 共 2 次尝试）：短剧长链（数十句）单句瞬时网络抖动不应拖垮整步，
  * 单句失败 1.5s 退避后再试（与 ai_image 同模式）；末次仍失败即抛（measured 字幕要求句数严格一致，快速失败便于修正后 resume）。
  * 声线八级链（+ voice_map）：line.voice_hint → 角色库 voice → voice_map[lang] → params.voice → _params.audio.voice → settings.audio.voice → 实例 extra.voice → 端点型号目录默认（无核实默认即拒绝合成，不回落 alloy；见 resolveVoiceChain 注释）；
- * 情绪：emotion_hint → 实例声明 emotion_param 时透传（基调词命中映射 → 枚举值；settings.audio.emotion_map 同名基调词覆盖实例 emotion_map；否则透传完整 emotion_hint 含六维细节）。
+ * 情绪：emotion_hint → 按端点的情绪声明透传（实例 extra 显式声明优先，未声明按该型号协议固定字段兜底；基调词命中映射 → 枚举值；settings.audio.emotion_map 同名基调词覆盖实例 emotion_map；否则透传完整 emotion_hint 含六维细节）。
  * 任一级写 `clone:{id}` → 命中平台音色库：换 provider 端点 + 克隆绑定模型合成（溯源 voiceSource='clone'）。
  * 后处理：params.atempo 本地变速（保音高，钳 0.5–2，取 1 视为关闭）；lines[].pause_after_ms 句尾补静音（钳 0–2000ms）。
  * 二者都缺省时不跑 ffmpeg，产物与参数逐字节同旧实现；启用时写入资产 params 并计入续跑指纹。

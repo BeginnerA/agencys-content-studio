@@ -101,7 +101,7 @@ const creationPlanObject = z.object({
   mode: z.enum(['dynamic', 'slideshow']).default('dynamic'),
   style: text(300),
   script: text(6000),
-  // emotion_hint 可选：`基调词——六维细节`，供 audio 实例声明 emotion_param 时透传（缺省 → 不带情绪，旧方案不受影响）
+  // emotion_hint 可选：`基调词——六维细节`，按 audio 端点的情绪声明透传（实例 extra 显式声明优先，未声明按该型号协议固定字段兜底；缺省 → 不带情绪，旧方案不受影响）
   lines: z.array(z.object({ id, text: text(300), emotion_hint: z.string().trim().min(1).max(200).optional(), speaker: id.optional() }).strict()).min(1).max(PLAN_LINES_MAX),
   shots: z.array(z.object({
     id,

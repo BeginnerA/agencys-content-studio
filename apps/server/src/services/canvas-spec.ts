@@ -66,7 +66,7 @@ export interface NodeSpec {
   voice?: string
   /** 语速（仅 audio，0.25-4） */
   speed?: number
-  /** 情绪透传（仅 audio）：完整 emotion hint（`基调词——六维细节`）；仅当 audio 实例 extra 声明 emotion_param 时下发 */
+  /** 情绪透传（仅 audio）：完整 emotion hint（`基调词——六维细节`）；按端点的情绪声明下发（实例 extra 显式声明优先，未声明按该型号协议固定字段兜底） */
   emotion?: string
   provider?: string
   model?: string

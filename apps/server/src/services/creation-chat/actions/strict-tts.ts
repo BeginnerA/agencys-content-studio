@@ -39,7 +39,7 @@ export async function strictTts(ctx: StepContext): Promise<StepResult> {
     await db.update(genTasks).set({ status: 'processing', attempts: 1, updatedAt: Date.now() }).where(eq(genTasks.id, task!.id))
     emitStudioEvent({ type: 'task.updated', runId: ctx.run.id, taskId: task!.id, status: 'processing' })
     try {
-      // 情绪透传（同 tts.ts 模式）：仅当 audio 实例 extra 声明 emotion_param 才生效；透传完整 emotion_hint
+      // 情绪透传：按端点的情绪声明下发（实例 extra 显式声明优先，未声明走该型号的协议固定字段兜底）；透传完整 emotion_hint
       const emotionPayload = resolveEmotionPayload(line.emotion_hint ?? '', endpoint.emotion, projectEmotionMap)
       const data = await synthSpeech(line.text, endpoint, { voice: recipe.voice, emotion: emotionPayload ?? undefined })
       ensureProjectDirs(ctx.run.projectId)
