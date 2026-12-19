@@ -9,7 +9,7 @@ import {
 } from '../adapters/gateway-voice-catalog'
 import { db } from '../db'
 import { apiProviders, projects } from '../db/schema'
-import { synthAliyunQwenSpeech, synthGeminiSpeech, synthMiniMaxSpeech, synthVolcengineSpeech, resolveTtsVoice as kitResolveTtsVoice, type ResolvedEndpoint } from '@agencys/ai-provider-kit'
+import { synthAliyunQwenSpeech, synthGeminiSpeech, synthMiniMaxSpeech, synthVolcengineSpeech, resolveTtsVoice as kitResolveTtsVoice, parseEmotionDecl, defaultEmotionDecl, type ResolvedEndpoint } from '@agencys/ai-provider-kit'
 
 /**
  * 音色解析（宿主覆写 kit 同名函数，网关目录真源见 adapters/gateway-voice-catalog）：
@@ -65,7 +65,7 @@ export interface AudioEndpoint {
   model: string
   /** 实例级默认音色（config.extra.voice；如 SiliconFlow 需 "模型:音色" 格式） */
   voice?: string
-  /** 实例级情绪透传声明（config.extra.emotion_param / emotion_map） */
+  /** 情绪透传声明：实例 extra.emotion_param 优先，未声明时取 kit 的协议固定字段兜底（见 resolveEmotionDecl） */
   emotion?: { param: string; map?: Record<string, string> }
   /** 实例原始扩展参数（api_configs.extra 解析产物；私有协议供应商自取，如火山 TTS 的 resource_id） */
   extra: Record<string, unknown>
@@ -105,13 +105,14 @@ export async function resolveAudioEndpoint(providerKey?: string, pin?: EndpointP
 }
 
 async function toAudioEndpoint(endpoint: ResolvedEndpoint): Promise<AudioEndpoint> {
+  const model = endpoint.model ?? (await defaultTtsModel(endpoint.providerKey))
   return {
     providerKey: endpoint.providerKey,
     baseUrl: endpoint.baseUrl,
     apiKey: endpoint.apiKey,
-    model: endpoint.model ?? (await defaultTtsModel(endpoint.providerKey)),
+    model,
     voice: typeof endpoint.extra['voice'] === 'string' && endpoint.extra['voice'] ? endpoint.extra['voice'] : undefined,
-    emotion: parseEmotionDecl(endpoint.extra),
+    emotion: resolveEmotionDecl(endpoint.providerKey, model, endpoint.extra),
     extra: endpoint.extra,
   }
 }
@@ -126,18 +127,27 @@ function stringMapOf(raw: unknown): Record<string, string> | undefined {
   return Object.keys(map).length > 0 ? map : undefined
 }
 
-/** 实例 extra 的情绪声明：emotion_param 为请求体参数名；emotion_map 为 基调词 → 网关枚举值 映射（可选） */
-function parseEmotionDecl(extra: Record<string, unknown>): { param: string; map?: Record<string, string> } | undefined {
-  const param = extra['emotion_param']
-  if (typeof param !== 'string' || !param) return undefined
-  const map = stringMapOf(extra['emotion_map'])
-  return map ? { param, map } : { param }
+/**
+ * 情绪声明的单点解析（宿主唯一决定点，端点解析时定型）：
+ * 1. 实例显式 `extra.emotion_param` → 以实例值优先（连同实例 `emotion_map` 底表）；
+ * 2. 实例未声明 → 复用 kit 导出的协议固定情绪字段兜底：qwen-audio 族固定 `instruction`、Gemini TTS
+ *    固定 `speech_metadata.style`——界面 help 承诺的「均可留空」必须在执行链成立，留空即走这里；
+ * 3. kit 兜底也无声明的通道（openai_audio / volcengine / minimax / 未知族）返回 undefined →
+ *    resolveEmotionPayload 判空后不透传，绝不向供应商发未知字段。
+ * 型号名单只活在 kit `defaultEmotionDecl` 一处：宿主不另抄一份型号判断，也不在各合成调用点散落加防护层。
+ */
+export function resolveEmotionDecl(
+  providerKey: string,
+  model: string | undefined,
+  extra: Record<string, unknown>,
+): { param: string; map?: Record<string, string> } | undefined {
+  return parseEmotionDecl(extra) ?? defaultEmotionDecl(providerKey, model)
 }
 
 /**
  * 项目/集级情绪映射覆盖（settings.audio.emotion_map，同键同形态）：基调词→网关枚举值的映射
  * 随创作口径走——不同项目/模板的台词可能用不同基调词，同一网关下各配各的。
- * 未声明（缺失/空对象/非对象）→ undefined；`emotion_param` 是协议字段名，仍只由实例声明。
+ * 未声明（缺失/空对象/非对象）→ undefined；`emotion_param` 字段名不由项目层决定，见 resolveEmotionDecl。
  */
 export function parseEmotionMapOverride(raw: unknown): Record<string, string> | undefined {
   return stringMapOf(raw)
@@ -159,7 +169,8 @@ export async function projectAudioSettings(projectId: number): Promise<Record<st
 }
 
 /**
- * 情绪透传载荷：实例 extra 声明 emotion_param 才透传（未声明 → null，兼容任意网关）。
+ * 情绪透传载荷：`emotion` 声明由 resolveEmotionDecl 给出（实例 emotion_param 或 kit 协议固定兜底）；
+ * 声明为空（无实例值且 kit 也无兜底）→ null，调用方据此不下发情绪字段（兼容任意网关，不发未知字段）。
  * 入参为**完整 emotion_hint**（形如 `基调词——六维细节`）：
  * - 「——」前的基调词命中映射 → 下发映射后的网关枚举值（供只认枚举值的网关）；
  * - 映射 = 实例 emotion_map 打底 + 项目/集级覆盖同名键（overrideMap 未给键沿用实例值）；
@@ -183,7 +194,7 @@ export interface SynthSpeechOptions {
   voice?: string
   speed?: number
   timeoutMs?: number
-  /** 情绪透传：resolveEmotionPayload 产物；实例未声明时不下发（兼容任意网关） */
+  /** 情绪透传：resolveEmotionPayload 产物；无情绪声明（无实例值且无 kit 协议兜底）时为 undefined，不下发 */
   emotion?: { param: string; value: string }
 }
 
