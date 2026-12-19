@@ -5,7 +5,7 @@
  */
 import type { CharacterRow } from '../db/schema'
 import { lookupEntity } from './entity-name'
-import { matchStateEntry } from './state-match'
+import { pickStateHit } from './state-match'
 
 export type RefRole = 'base' | 'state' | 'view'
 export const REF_ROLES: readonly RefRole[] = ['base', 'state', 'view']
@@ -43,6 +43,10 @@ export interface RefShot {
   ref_asset_ids?: number[]
   /** 场次号：states「第N场」定位词命中依据；缺失 → 场次档不命中 */
   scene?: number
+  /** 时间线/分支标签（如 现实线 / 梦境线）：states「第N集+分支词」双条件档依据 */
+  branch?: string
+  /** 画面主体动作描述（中文）：参与 states 分支/状态词文本匹配 */
+  action?: string
   image_prompt?: string
 }
 
@@ -85,7 +89,7 @@ function lookupCharacter(index: Map<string, CharacterRow>, name: string): Charac
 export function selectEntityRefs(
   row: { id: number; states: string; refAssetIds: string },
   refRows: EntityRefRow[],
-  ctx: { scene?: number; episode?: number; text?: string },
+  ctx: { scene?: number; episode?: number; text?: string; branch?: string },
   limit: number,
 ): { selected: SelectedRef[]; fallbacks: string[]; dropped: SelectedRef[] } {
   const enabled = refRows.filter((r) => r.enabled === 1 && r.entityId === row.id)
@@ -114,12 +118,9 @@ export function selectEntityRefs(
     }
     return { selected, fallbacks, dropped }
   }
-  // 状态命中：与文本锚定同款语义——多条命中取数组最后一条（数组序即时间序，后覆盖前）
-  let hitEntry: string | null = null
-  for (const entry of parseStrArr(row.states)) {
-    const m = matchStateEntry(entry, ctx)
-    if (m.hit && m.phrase) hitEntry = entry
-  }
+  // 状态命中：与文本锚定共用同一择优器（集数+分支词双条件档优先；同档多条取数组最后一条）
+  const hit = pickStateHit(parseStrArr(row.states), ctx)
+  const hitEntry = hit?.entry ?? null
   if (hitEntry) {
     const stateRefs = enabled.filter((r) => r.role === 'state' && r.stateKey === hitEntry)
     if (stateRefs.length > 0) for (const r of stateRefs) take(r, `状态命中「${hitEntry}」`)
@@ -204,9 +205,15 @@ export function collectRefSelection(
   for (const raw of shot.ref_asset_ids ?? []) {
     if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) accept(raw)
   }
-  // 角色状态命中上下文：与状态锚定注入同款取值（镜号 + 场景名 + 画面提示词）
+  // 角色状态命中上下文：与状态锚定注入同款取值（镜号 + 场景名 + 动作 + 画面提示词 + 分支标签）
   const scene = typeof shot.scene === 'number' && Number.isFinite(shot.scene) ? shot.scene : undefined
-  const stateMatchCtx = { scene, episode: stateCtx?.episode, text: [shot.id, shot.location ?? '', shot.image_prompt ?? ''].join(' ') }
+  const branch = typeof shot.branch === 'string' && shot.branch.trim() ? shot.branch.trim() : undefined
+  const stateMatchCtx = {
+    scene,
+    episode: stateCtx?.episode,
+    branch,
+    text: [shot.id, shot.location ?? '', shot.action ?? '', shot.image_prompt ?? ''].join(' '),
+  }
 
   // 1) 角色（语义：跨角色共享 4 名额、按出场顺序截断；总量剩余空间同样约束本段）
   let charUsed = 0

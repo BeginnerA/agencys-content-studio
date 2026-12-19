@@ -14,6 +14,10 @@ export interface ShotSpec {
   category?: string
   /** 场次号（storyboard-ep v7 的 scene）：states「第N场」定位词命中依据；缺失 → 场次档不命中 */
   scene?: number
+  /** 时间线/分支标签（如 现实线 / 梦境线）：states「第N集+分支词」双条件档的权威命中依据；缺失时回退镜头文本 */
+  branch?: string
+  /** 画面主体动作描述（中文，来自分镜 action）：参与 states 分支/状态词文本匹配 */
+  action?: string
   /** 画布直通参考图资产 id（前插注入，保序去重；与实体锚定参考共存） */
   ref_asset_ids?: number[]
 }

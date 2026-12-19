@@ -1,6 +1,6 @@
 import type { CharacterRow } from '../../../db/schema'
 import { lookupEntity } from '../../../services/entity-name'
-import { matchStateEntry } from '../../../services/state-match'
+import { pickStateHit } from '../../../services/state-match'
 import type { ShotSpec } from './types'
 
 /** 实体索引查询：精确优先，未命中按「限定名 ↔ 裸名」归一兜底（见 services/entity-name） */
@@ -44,7 +44,7 @@ export function injectCharacterAnchors(
 
 /**
  * 角色状态锚定注入（纯函数，供探针直接 import 断言）：
- * 逐镜按 shot.characters 命中角色库 → 取该行 states 中命中条目（**多条命中取数组最后一条**：数组序即时间序，后覆盖前）
+ * 逐镜按 shot.characters 命中角色库 → 取该行 states 中命中条目（集数+分支词双条件档命中优先，同档多条取数组最后一条）
  * → 追加「状态锚定（{角色名}·{节点}）：{状态短语}」到 image_prompt；details = 逐条注入明细（供日志）。
  * 无 characters / 实体无 states / 无命中 / 短语为空 → 该镜原样返回；全零注入 → 返回入参数组引用（零 diff）。
  */
@@ -61,19 +61,16 @@ export function injectStateAnchors(
       : []
     if (names.length === 0) return shot
     const scene = typeof shot.scene === 'number' && Number.isFinite(shot.scene) ? shot.scene : undefined
-    const text = [shot.id, shot.location ?? '', shot.image_prompt].join(' ')
+    const branch = typeof shot.branch === 'string' && shot.branch.trim() ? shot.branch.trim() : undefined
+    const text = [shot.id, shot.location ?? '', shot.action ?? '', shot.image_prompt].join(' ')
     const bits: string[] = []
     for (const raw of names) {
       const row = lookupCharacter(index, raw.trim())
       if (!row) continue // 未命中角色由角色锚定段报告，此处静默
-      let best: { node: string; phrase: string } | null = null
-      for (const entry of parseStrArr(row.states)) {
-        const m = matchStateEntry(entry, { scene, episode, text })
-        if (m.hit && m.phrase) best = { node: m.node, phrase: m.phrase } // 后覆盖前
-      }
-      if (!best) continue
-      bits.push(`状态锚定（${row.name}·${best.node}）：${best.phrase}`)
-      details.push(`${shot.id} ${row.name}「${best.node}」→ ${best.phrase}`)
+      const hit = pickStateHit(parseStrArr(row.states), { scene, episode, branch, text })
+      if (!hit) continue
+      bits.push(`状态锚定（${row.name}·${hit.node}）：${hit.phrase}`)
+      details.push(`${shot.id} ${row.name}「${hit.node}」→ ${hit.phrase}`)
     }
     if (bits.length === 0) return shot
     injected += 1

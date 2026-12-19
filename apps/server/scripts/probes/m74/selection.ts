@@ -224,6 +224,48 @@ export async function runSelection(checker: Checker) {
     assert.deepEqual(miss.selected.map((x) => x.assetId), [401], '集数不匹配时状态行不入选')
   })
 
+  await t('集内双分支状态：branch 上下文各命中各自分层参考（不再靠后分支吞掉前条）', async () => {
+    const entries = ['第2集现实线：现实装', '第2集梦境线：梦境装']
+    const row = host({ states: entries, refAssetIds: [101] })
+    const refs = [
+      ref({ role: 'state', stateKey: entries[0], assetId: 302 }),
+      ref({ role: 'state', stateKey: entries[1], assetId: 303 }),
+      ref({ role: 'base', assetId: 401 }),
+    ]
+    const real = selectEntityRefs(row, refs, { episode: 2, branch: '现实线', text: 's1 婴儿房' }, 4)
+    assert.deepEqual(real.selected.map((x) => x.assetId), [302, 401], `现实线命中第2集现实线状态与参考，实得 ${JSON.stringify(real.selected.map((x) => x.assetId))}`)
+    const dream = selectEntityRefs(row, refs, { episode: 2, branch: '梦境线', text: 's1 云海' }, 4)
+    assert.deepEqual(dream.selected.map((x) => x.assetId), [303, 401], `梦境线命中第2集梦境线状态与参考，实得 ${JSON.stringify(dream.selected.map((x) => x.assetId))}`)
+    const idx = new Map<string, CharacterRow>([['分线', indexRow({ id: 7, name: '分线', states: entries, refAssetIds: [101] })]])
+    // collectRefSelection 透传 shot.branch 到选择层（分线镜头各自取到对应状态参考）
+    const picked = collectRefSelection(
+      { id: 's1', characters: ['分线'], branch: '现实线', image_prompt: 'x' } as RefShot,
+      { characters: idx, scenes: new Map(), props: new Map() },
+      new Map([[7, refs]]),
+      { episode: 2 },
+    )
+    assert.deepEqual(picked.ids, [302, 401], `shot.branch 透传到选择层取现实线参考，实得 ${JSON.stringify(picked.ids)}`)
+  })
+
+  await t('镜头声明的 branch 独占：画面文字提到另一分支不得串档取参考', async () => {
+    const entries = ['第2集现实线：现实装', '第2集梦境线：梦念头盔']
+    const refs = [
+      ref({ role: 'state', stateKey: entries[0], assetId: 302 }),
+      ref({ role: 'state', stateKey: entries[1], assetId: 303 }),
+      ref({ role: 'base', assetId: 401 }),
+    ]
+    const idx = new Map<string, CharacterRow>([['分线', indexRow({ id: 7, name: '分线', states: entries, refAssetIds: [101] })]])
+    // 梦境线镜头的画面提示词里出现了「现实线」字样：branch 是权威标注，文本证据不得把它拉回现实线参考
+    const sel = collectRefSelection(
+      { id: 's1', characters: ['分线'], branch: '梦境线', image_prompt: '云海 闪回现实线片段' } as RefShot,
+      { characters: idx, scenes: new Map(), props: new Map() },
+      new Map([[7, refs]]),
+      { episode: 2 },
+    )
+    assert.deepEqual(sel.ids, [303, 401], `只取梦境线状态参考，实得 ${JSON.stringify(sel.ids)}`)
+    assert.ok(!sel.ids.includes(302), '现实线参考不得因画面文字提及而入列')
+  })
+
   await t('形态七：分层行存在但本镜零可取（既无状态命中又无基准视角行）→ 回退基准，登记过的参考绝不静默归零', async () => {
     const r = selectEntityRefs(host({ refAssetIds: [101, 102] }), [ref({ assetId: 909, role: 'state', stateKey: '不存在的状态' })], {}, 4)
     assert.ok(r.selected.length > 0, '有分层行但取不到时仍要有参考')

@@ -14,7 +14,7 @@
  *   sfx             SFX 绑定/混音链 + purpose 登记
  *   aspect          resolveAspectSize/派生/多路 + purpose 登记
  *   ref-gen         提示词组装/执行器 + gen_tasks 无 run 任务模型
- *   states          三级匹配/注入格式/ai-image 集成 + states 列 JSON 往返
+ *   states          四级匹配/分支词汇差集对账/注入格式/ai-image 集成 + states 列 JSON 往返
  *   voice-clone     音色库服务/派发 + voice_clones 表模型
  *
  * 退出码：0 = 全部断言通过；1 = 有 FAIL。
