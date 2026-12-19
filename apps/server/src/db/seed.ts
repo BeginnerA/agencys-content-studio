@@ -145,8 +145,10 @@ export async function seedProviders(): Promise<void> {
       continue
     }
     const patch: Record<string, unknown> = {}
-    if (p.defaultUrl && (p.overwriteDefaultUrl || !exist.defaultUrl)) patch['defaultUrl'] = p.defaultUrl
-    if (p.presetModels && (p.overwritePresetModels || !exist.presetModels)) patch['presetModels'] = p.presetModels
+    // overwrite 分支按实际列值判等：值相同不入 patch，避免每次启动/探针 initDb 无条件 UPDATE 刷 updated_at；
+    // presetModels 是 JSON 文本列，直接与种子同一序列化字符串比较，不另做 JSON 归一/比较器。
+    if (p.defaultUrl && (p.overwriteDefaultUrl ? exist.defaultUrl !== p.defaultUrl : !exist.defaultUrl)) patch['defaultUrl'] = p.defaultUrl
+    if (p.presetModels && (p.overwritePresetModels ? exist.presetModels !== p.presetModels : !exist.presetModels)) patch['presetModels'] = p.presetModels
     if (exist.description !== p.description) patch['description'] = p.description
     if (exist.name !== p.name) patch['name'] = p.name
     if (p.vendor && exist.vendor !== p.vendor) patch['vendor'] = p.vendor
