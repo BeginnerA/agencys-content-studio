@@ -116,6 +116,40 @@ async function main(): Promise<void> {
       }
       check(guardError.includes('Cherry') && guardError.includes('CosyVoice') && calls.length === 0, 'qwen-audio 配跨族音色：本地拒绝且不发请求（不产生付费调用）')
 
+      // 语速：qwen-audio 协议区间 [0.5,2]，越界须在发请求前显式拒绝并给出合法区间（零付费）；界内落 input.rate；非 qwen-audio 族不受此闸牵连
+      reply = () => jsonResponse({ output: { audio: { data: b64('fake-mp3') } } })
+
+      calls = []
+      let rateHighErr = ''
+      try {
+        await synthAliyunQwenSpeech('你好', qwenAudioEp, { voice: 'longanhuan_v3.6', speed: 3.5 })
+      } catch (error) {
+        rateHighErr = error instanceof Error ? error.message : String(error)
+      }
+      check(calls.length === 0 && rateHighErr.includes('语速') && rateHighErr.includes('超出') && rateHighErr.includes('0.5') && rateHighErr.includes('2'), 'qwen-audio 语速 3.5（画布允许域内、协议域外）：发请求前拒绝、零出网、文案带合法区间')
+
+      calls = []
+      let rateLowErr = ''
+      try {
+        await synthAliyunQwenSpeech('你好', qwenAudioEp, { voice: 'longanhuan_v3.6', speed: 0.3 })
+      } catch (error) {
+        rateLowErr = error instanceof Error ? error.message : String(error)
+      }
+      check(calls.length === 0 && rateLowErr.includes('语速') && rateLowErr.includes('0.3'), 'qwen-audio 语速 0.3（差集下段）：同样发请求前拒绝、零出网')
+
+      calls = []
+      await synthAliyunQwenSpeech('你好', qwenAudioEp, { voice: 'longanhuan_v3.6', speed: 1.5 })
+      check(calls.length === 1 && calls[0]?.body?.input?.rate === 1.5, 'qwen-audio 语速界内 1.5：正常落 input.rate 并发一次请求（区间未被误收紧）')
+
+      calls = []
+      let famErr: string | null = null
+      try {
+        await synthAliyunQwenSpeech('你好', { ...qwenAudioEp, model: 'qwen3-tts-flash' }, { voice: 'Cherry', speed: 3.5 })
+      } catch (error) {
+        famErr = error instanceof Error ? error.message : String(error)
+      }
+      check(calls.length === 1 && !famErr && calls[0]?.body?.input?.rate === undefined, 'qwen3-tts 收到越界语速：不受 qwen-audio 区间闸牵连（族隔离，仍走多模态协议、不写 rate）')
+
       reply = () => new Response(JSON.stringify({ code: 'InvalidParameter', message: 'voice not supported', request_id: 'req-123' }), { status: 400 })
       calls = []
       let httpError = ''
