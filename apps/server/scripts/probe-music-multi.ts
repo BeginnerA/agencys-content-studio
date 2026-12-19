@@ -134,10 +134,10 @@ await runSections({
       check(kit.parseMurekaQueryResponse({ status: 'succeeded', choices: [{ url: '' }] }).state === 'failed', 'Mureka succeeded 但缺 url → 失败')
       check(kit.murekaMusicError(401, '{"code":10005,"msg":"bad key"}').includes('API Key 无效'), 'Mureka 401/10005 归一：密钥无效语义')
       check(kit.murekaMusicError(400, '{"code":40001,"msg":"insufficient"}').includes('余额不足'), 'Mureka 40001 归一：余额不足链路已通')
-      check(kit.murekaRootUrl('') === 'https://platform.mureka.cn' && kit.murekaRootUrl('https://mm.example.com/api/v2/open/aigc/mureka/') === 'https://mm.example.com/api/v2/open/aigc/mureka', 'Mureka rootUrl：缺省官方域 + 网关前缀保留仅剥尾斜杠')
+      check(kit.murekaRootUrl('') === 'https://api.mureka.cn' && kit.murekaRootUrl('https://mm.example.com/api/v2/open/aigc/mureka/') === 'https://mm.example.com/api/v2/open/aigc/mureka', 'Mureka rootUrl：缺省官方 API 域 + 网关前缀保留仅剥尾斜杠')
 
       // —— 音潮（open.yinchaoyongxian.com /api/v1/song/instrumental 异步任务） ——
-      check(kit.buildYinChaoMusicBody('', { prompt: '紧张悬疑弦乐' }).model === 'v4.0', '音潮默认体：model 缺省 v4.0')
+      check(kit.buildYinChaoMusicBody('', { prompt: '紧张悬疑弦乐' }).model === 'v4.5', '音潮默认体：model 缺省 v4.5')
       const yb = kit.buildYinChaoMusicBody('v4.0', { prompt: 'warm piano', audioSetting: { n: 2 } })
       check(yb.model === 'v4.0' && yb.prompt === 'warm piano' && yb.n === 2, '音潮 体：model + prompt + n(≤2)')
       check(kit.buildYinChaoMusicBody('x', { prompt: 'p', audioSetting: { n: 3 } }).n === undefined, '音潮 越界 n(>2) 不下发')
@@ -285,7 +285,7 @@ await runSections({
         }) as typeof fetch
         const ycEp = { providerKey: 'yinchao_music', baseUrl: 'https://open.yinchaoyongxian.com', apiKey: 'yc-probe', model: '', extra: {} }
         const yc = await kit.generateYinChaoMusic(ycEp, { prompt: '温暖钢琴 BGM', timeoutMs: 60_000 })
-        check(yc.audio.length === mp3Bytes.length && yc.durationMs === null && yc.model === 'v4.0', '音潮 全链路：提交→轮询→下载字节 + durationMs=null 交宿主 ffprobe + 默认 v4.0')
+        check(yc.audio.length === mp3Bytes.length && yc.durationMs === null && yc.model === 'v4.5', '音潮 全链路：提交→轮询→下载字节 + durationMs=null 交宿主 ffprobe + 默认 v4.5')
         check(ycSeen[0]?.url === 'https://open.yinchaoyongxian.com/api/v1/song/instrumental' && ycSeen[0]?.auth === 'Bearer yc-probe' && ycSeen.some((c) => c.method === 'GET' && c.url.includes('/api/v1/task/query?task_id=task-555')), '音潮 端点契约：POST song/instrumental + GET task/query?task_id= + Bearer')
 
         // —— 派发一致性：宿主 music-gen 走注册表 ——

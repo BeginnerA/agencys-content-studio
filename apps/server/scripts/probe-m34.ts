@@ -166,10 +166,10 @@ async function main(): Promise<void> {
       check(!!mm && JSON.stringify(mm.selectableResolutions) === JSON.stringify(['768p', '2k']), 'selectableResolutions = 背书档位（不再回落手抄白名单）')
       check(!!mm && mm.defaultResolution === '768p', '默认档落在候选内 → 给出推荐（预填选得到的值）')
 
-      // volcengine：背书档位仅 480p/720p → 候选收敛，1080p 不再出现在下拉
+      // volcengine：候选 = 该家背书档位（Seedance 2.0 现背书 480p/720p/1080p/4k），随依赖包档位表走而非手抄白名单
       await setVideoSettings(pid, { provider: 'volcengine_video', model: 'Seedance-2.0' })
       const vc = (await svc(pid, T_TB)).overrides.video
-      check(!!vc && JSON.stringify(vc.selectableResolutions) === JSON.stringify(['480p', '720p']), 'volcengine selectableResolutions = 该家背书档位')
+      check(!!vc && JSON.stringify(vc.selectableResolutions) === JSON.stringify(['480p', '720p', '1080p', '4k']), 'volcengine selectableResolutions = 该家背书档位')
       check(!!vc && vc.defaultResolution === '720p', 'volcengine defaultResolution ∈ 可选域 → 给出推荐')
 
       // 未登记模型 → null（不背书，前端回退手填）

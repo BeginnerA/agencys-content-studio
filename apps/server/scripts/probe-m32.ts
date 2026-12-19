@@ -80,7 +80,7 @@ async function main(): Promise<void> {
       const mini = resolveVideoCaps('minimax_video', 'MiniMax-H3')
       check(!!mini && mini.modes.join() === 'i2v,t2v' && mini.durations[0] === 4 && mini.durations[mini.durations.length - 1] === 15 && mini.resolutions.join() === '768p,2k' && mini.defaultResolution === '768p', 'minimax 背书档位：i2v+t2v / 4–15 秒 / 768p·2k（档位以 canonical 小写形态登记，线上字面量由下发归一负责）')
       const volc = resolveVideoCaps('volcengine_video', 'doubao-seedance-2-0-mini')
-      check(!!volc && volc.resolutions.join() === '480p,720p' && volc.defaultResolution === '720p' && volc.durations[0] === 4 && volc.durations[volc.durations.length - 1] === 15, 'volcengine 背书档位：480p·720p / 4–15 秒')
+      check(!!volc && volc.resolutions.join() === '480p,720p,1080p,4k' && volc.defaultResolution === '720p' && volc.durations[0] === 4 && volc.durations[volc.durations.length - 1] === 15, 'volcengine 背书档位：480p·720p·1080p·4k / 4–15 秒（Seedance 2.0 系；2.5 系上界 30）')
       const aliyun = resolveVideoCaps('aliyun_bailian_video', 'wan3.0-video-prime')
       check(!!aliyun && aliyun.durations[0] === 2 && aliyun.resolutions.includes('1080p'), 'aliyun 背书档位：2–30 秒 / 含 1080p')
       check(resolveVideoCaps('pollinations_video', 'minimax/minimax-h3-max-turbo') === null && resolveVideoCaps('pollinations_video', 'google/veo-3.1-fast') === null, 'pollinations 背书档位已随网关款摘除 → 不背书（fail-closed 须显式声明）')
@@ -139,7 +139,7 @@ async function main(): Promise<void> {
         'minimax 无 2k 档的型号收到 1080p 意图落 768P，不把厂商必拒的 2K 发出去',
       )
       check(mapResolution('minimax_video', '720p') === '768P' && mapResolution('minimax_video', undefined) === '768P', 'minimax 缺省与 720p 都归一 768P（拿不到型号时不冒 2K）')
-      check(mapResolution('volcengine_video', '480p') === '480p' && mapResolution('volcengine_video', '1080p') === '720p', 'volcengine 分辨率归一：仅 480p 保留，其余→720p')
+      check(mapResolution('volcengine_video', '480p') === '480p' && mapResolution('volcengine_video', '1080p') === '1080p' && mapResolution('volcengine_video', '2k') === '720p', 'volcengine 分辨率归一：背书档 480p/720p/1080p/4k 原样透传，表外（2k）→720p')
     },
   }
 

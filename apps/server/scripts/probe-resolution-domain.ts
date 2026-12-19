@@ -273,7 +273,7 @@ async function sectionPrefill(): Promise<void> {
   await seedVideo('volcengine_video', 'doubao-seedance-2-0')
   // 预填的档位候选只由「模板是否含视频步骤」与后端实例背书决定，样本取在册短剧模板（genre 与本项目一致）
   const volc = (await resolveRunPrefill(pid, 'mengbao-episode')).overrides.video
-  check(volc?.consumption === 'tier' && JSON.stringify(volc?.selectableResolutions) === JSON.stringify(['480p', '720p']), `火山候选 = 背书档位（实得 ${volc?.selectableResolutions.join('|') ?? 'null'}）`)
+  check(volc?.consumption === 'tier' && JSON.stringify(volc?.selectableResolutions) === JSON.stringify(['480p', '720p', '1080p', '4k']), `火山候选 = 背书档位（实得 ${volc?.selectableResolutions.join('|') ?? 'null'}）`)
   check(volc?.defaultResolution === '720p', `火山推荐默认落在候选内（实得 ${JSON.stringify(volc?.defaultResolution)}）`)
 
   await seedVideo('minimax_video', 'MiniMax-H3')

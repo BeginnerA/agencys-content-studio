@@ -348,7 +348,7 @@ async function probeVideoTierReconcileRecordsSentTier(): Promise<void> {
     createdAt: now,
     updatedAt: now,
   })
-  // 请求档 20 秒 + 1080p：火山背书档时长上界 15、分辨率仅 480p/720p
+  // 请求档 20 秒 + 2k：火山背书档时长上界 15、分辨率背书档 480p/720p/1080p/4k（2k 越界须被收敛）
   const shotsAsset = await writeTextAsset(project!.id, {
     name: 'shots.json',
     content: JSON.stringify([{ id: 's1', image_prompt: '推镜', duration: 20 }]),
@@ -376,7 +376,7 @@ async function probeVideoTierReconcileRecordsSentTier(): Promise<void> {
     template: { key: 'm65-tier-reconcile', version: 1, name: 'M65', genre: 'test', inputs: [], steps: [] },
     def: { key: 'motion', action: 'ai_video', title: '视频', inputs: {}, batch: { field: 'shots', maxConcurrent: 1, retry: 1 } },
     input: {},
-    settings: { video: { provider: 'volcengine_video', model: 'doubao-seedance-2-0-260128', resolution: '1080p' } },
+    settings: { video: { provider: 'volcengine_video', model: 'doubao-seedance-2-0-260128', resolution: '2k' } },
     log: (msg: string) => logs.push(msg),
     assetIdsOf: (key: string) => (key === 'shots' ? [shotsAsset.id] : []),
     readText: async () => JSON.stringify([{ id: 's1', image_prompt: '推镜', duration: 20 }]),
@@ -406,7 +406,7 @@ async function probeVideoTierReconcileRecordsSentTier(): Promise<void> {
   check(
     (assetParams.tierAdjustments ?? []).length === 2 &&
       (assetParams.tierAdjustments ?? []).some((a) => a.field === 'duration' && a.requested === 20 && a.applied === 15) &&
-      (assetParams.tierAdjustments ?? []).some((a) => a.field === 'resolution' && a.requested === '1080p' && a.applied === '720p'),
+      (assetParams.tierAdjustments ?? []).some((a) => a.field === 'resolution' && a.requested === '2k' && a.applied === '720p'),
     `资产溯源带逐字段归一台账（实际 ${JSON.stringify(assetParams.tierAdjustments ?? null)}）`,
   )
   // 用户声明的分镜意图不被改写：对账只改「记什么」，不改「要什么」
@@ -416,7 +416,7 @@ async function probeVideoTierReconcileRecordsSentTier(): Promise<void> {
     '步骤日志留时长归一痕（请求档 → 实发档）',
   )
   check(
-    logs.some((l) => l.includes('1080p → 720p')),
+    logs.some((l) => l.includes('2k → 720p')),
     '步骤日志留分辨率归一痕（请求档 → 实发档）',
   )
   delete process.env.ACS_PROBE_M65_VIDEO_KEY

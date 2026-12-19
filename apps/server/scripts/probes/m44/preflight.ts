@@ -33,7 +33,7 @@ export async function probeDialoguePreflight({ check }: Checker, plan: CreationP
     check(pf.estimate.voiceChars === 0 && (pf.estimate as { asrSeconds?: number }).asrSeconds === 32 && pf.estimate.videoSeconds === 32, '对白费用按视频秒数和 ASR 秒数预估，不计 TTS 字符')
     check(pf.estimate.unpriced.some((s) => s.includes('ASR')) && pf.execution?.asr?.unitPrice === null, '未计价 ASR 不读取宿主 TTS 单价，需显式接受')
     check(pf.execution?.templateHash === hashJson({ purpose: 'creation-plan', plan }), '对白预检冻结方案哈希，不读已退场 easy 模板')
-    check(JSON.stringify(pf.resolutionOptions) === JSON.stringify({ choices: ['480p', '720p'], default: '720p' }) && pf.estimate.imageCount === 4, '保留 M43 视频真源画质选项和 i2v 首帧估价，不虚构 1080p')
+    check(JSON.stringify(pf.resolutionOptions) === JSON.stringify({ choices: ['480p', '720p', '1080p', '4k'], default: '720p' }) && pf.estimate.imageCount === 4, '画质选项随视频真源背书档带出（Seedance 2.0 系现背书四档）+ i2v 首帧估价，不虚构背书外的档')
     await db.update(apiConfigs).set({ pricing: JSON.stringify({ char: 99, second: 99, asr: { model: 'whisper-1', second: 0.02 } }) }).where(eq(apiConfigs.id, audio.id))
     pf = await preflightPlan(project!.id, plan)
     check(pf.ready && pf.estimate.knownCost === 4.64 && pf.estimate.unpriced.length === 0, '视频、图片、ASR 分价准确累计')
