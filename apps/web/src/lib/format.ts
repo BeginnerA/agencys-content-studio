@@ -21,6 +21,25 @@ export function fmtSize(bytes: number | null | undefined): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
+/** 降级交付的人话标签（单一格式化真源；非降级返回 null 不渲染；给出阻塞/无可用产物原因维度）。 */
+export function stepHealthLabel(
+  health?: {
+    degraded?: boolean
+    failed_step_count?: number
+    blocking_failed_step_count?: number
+    has_usable_artifact?: boolean
+  } | null,
+): string | null {
+  if (!health?.degraded) return null
+  const reasons: string[] = []
+  const blocking = health.blocking_failed_step_count ?? 0
+  if (blocking > 0) reasons.push(`阻塞 ${blocking} 步`)
+  if (health.has_usable_artifact === false) reasons.push('无可用产物')
+  const failed = health.failed_step_count ?? 0
+  const head = failed > 0 ? `${failed} 步未成功` : '交付'
+  return `${head}${reasons.length ? `·${reasons.join('·')}` : ''}·已降级`
+}
+
 export function fmtDur(sec: number | null | undefined): string {
   if (!sec) return '—'
   const m = Math.floor(sec / 60)

@@ -117,11 +117,11 @@ function commit(id: number, detail: CreationDetail): void {
   if (RUNNING_STATUSES.has(detail.progress?.status ?? ''))
     state.selectionDirty = false
   first.observe(detail)
+  polling.syncRooms()
   syncConfirmKey()
   syncDecisionKey()
   syncProjectDraft()
 }
-
 async function fetchDetail(id: number): Promise<void> {
   const token = viewEpoch
   const prior = state.detail

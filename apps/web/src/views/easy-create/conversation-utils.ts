@@ -37,7 +37,11 @@ export function pickReverseSourceId(
   if (!sideCards?.some((c) => c.key === 'reverseAnalysis')) return null
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
-    if (m?.role === 'assistant' && m.payload?.imageAnalysis?.length) return m.id
+    if (
+      m?.role === 'assistant' &&
+      (m.payload?.imageAnalysis?.length || m.payload?.refsAnalysis?.length)
+    )
+      return m.id
   }
   return null
 }

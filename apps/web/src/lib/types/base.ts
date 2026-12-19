@@ -39,6 +39,17 @@ export interface ProjectDetail extends Project {
   settings: Record<string, unknown>
 }
 
+export interface AgentStepHealth {
+  failed_step_count: number
+  failed_step_keys: string[]
+  blocking_failed_step_count: number
+  blocking_failed_step_keys: string[]
+  retry_recovered_step_count: number
+  retry_recovered_step_keys: string[]
+  degraded: boolean
+  has_usable_artifact: boolean
+}
+
 export interface Run {
   id: number
   projectId: number
@@ -51,7 +62,11 @@ export interface Run {
   status: RunStatus
   currentStepKey: string | null
   input: Record<string, unknown>
-  summary: { stepCount?: number; durationMs?: number } | null
+  summary: {
+    stepCount?: number
+    durationMs?: number
+    step_health?: AgentStepHealth
+  } | null
   error: string | null
   startedAt: number | null
   completedAt: number | null

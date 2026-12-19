@@ -51,14 +51,17 @@ const done = computed(
       (s) => s.status === 'succeeded' || s.status === 'skipped',
     ).length,
 )
-const failed = computed(
-  () => steps.value.filter((s) => s.status === 'failed').length,
-)
+const actionableFailed = computed(() => {
+  const health = run.value?.summary?.step_health
+  return health
+    ? health.blocking_failed_step_count
+    : steps.value.filter((s) => s.status === 'failed').length
+})
 const waiting = computed(
   () => steps.value.filter((s) => s.status === 'waiting_input').length,
 )
 /** 需处理 = 失败 + 待审阅（可选：无成片时把「未产出」也算进去反而失焦） */
-const needs = computed(() => failed.value + waiting.value)
+const needs = computed(() => actionableFailed.value + waiting.value)
 const shipCount = computed(
   () => exportsList.value.length + publications.value.length,
 )
@@ -80,7 +83,12 @@ interface TabDef {
 
 const tabs = computed<TabDef[]>(() => [
   { key: 'steps', label: '步骤', n: total.value },
-  { key: 'qc', label: '质量', n: failed.value, alert: failed.value > 0 },
+  {
+    key: 'qc',
+    label: '质量',
+    n: actionableFailed.value,
+    alert: actionableFailed.value > 0,
+  },
   { key: 'ship', label: '交付', n: shipCount.value },
   { key: 'cost', label: '成本·日志' },
   { key: 'params', label: '参数' },

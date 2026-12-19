@@ -9,7 +9,7 @@ import {
   editExTitle,
   probeEditExchangeFormats,
 } from '../../lib/edit-exchange'
-import { fmtDur } from '../../lib/format'
+import { fmtDur, stepHealthLabel } from '../../lib/format'
 import type {
   EditExchangeFormat,
   EditExchangeFormatsResult,
@@ -20,6 +20,9 @@ const props = defineProps<{ s: ReturnType<typeof useEasyCreate> }>()
 const router = useRouter()
 
 const result = computed(() => props.s.state.detail?.result ?? null)
+const degradedLabel = computed(() =>
+  stepHealthLabel(props.s.state.detail?.progress?.stepHealth),
+)
 const plan = computed(() => props.s.state.detail?.session.plan ?? null)
 const runStarted = computed(() => !!props.s.state.detail?.session.runId)
 // 毕业通道：仅对剧情/对白（短剧）方案开放——旁白口播不属于“升级短剧”诉求
@@ -95,7 +98,13 @@ async function exportEditEx(format: EditExchangeFormat) {
 <template>
   <div v-if="result" class="card panel ok-card" aria-label="成片结果">
     <header class="rh">
-      <h2><Icon name="check" :size="16" /> 制作完成</h2>
+      <h2>
+        <Icon name="check" :size="16" />
+        制作完成
+      </h2>
+      <span v-if="degradedLabel" class="badge partial_failed">{{
+        degradedLabel
+      }}</span>
       <span v-if="result.duration" class="chip">{{
         fmtDur(result.duration)
       }}</span>

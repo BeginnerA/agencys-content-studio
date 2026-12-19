@@ -4,6 +4,7 @@ import type { Component } from 'vue'
 import { useRoute } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
 import { creationStatusLabel, creationStatusTone } from '../../lib/types'
+import { stepHealthLabel } from '../../lib/format'
 import ConversationPanel from './ConversationPanel.vue'
 import CreationPlanCard from './CreationPlanCard.vue'
 import CreationProgress from './CreationProgress.vue'
@@ -48,6 +49,9 @@ const projectIsDraft = computed(() => session.value?.project?.isDraft === true)
 // 状态徽标（与列表页共用 creationStatusLabel/Tone）：有可执行方案但不可确认时显「待完善配置」；started 控制态按 run 真实状态派生（progress 已带 run 状态）
 const hasExecutable = computed(() => session.value?.hasExecutable === true)
 const confirmable = computed(() => session.value?.confirmable === true)
+const degradedLabel = computed(() =>
+  stepHealthLabel(detail.value?.progress?.stepHealth),
+)
 const statusLabel = computed(() =>
   session.value
     ? creationStatusLabel(
@@ -88,6 +92,9 @@ onUnmounted(() => s.leave())
       <div class="wt">
         <span v-if="session" class="badge" :class="statusBadge">{{
           statusLabel
+        }}</span>
+        <span v-if="degradedLabel" class="badge partial_failed">{{
+          degradedLabel
         }}</span>
         <span class="wname">{{ session?.plan?.title || '创作会话' }}</span>
       </div>

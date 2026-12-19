@@ -12,6 +12,20 @@ import type { useEasyCreate } from './use-creation-chat'
 
 type Shot = ArtifactsData['shots'][number]
 
+export type ArtifactEmptyState = 'none' | 'no-shots' | 'filter' | null
+
+/** 成果墙空态分流纯函数：区分「还没产出」与「筛选无命中」，禁止用筛选文案冒充空成果。 */
+export function artifactEmptyState(
+  shotCount: number,
+  docCount: number,
+  shownShotCount: number,
+): ArtifactEmptyState {
+  if (shotCount === 0 && docCount === 0) return 'none'
+  if (shotCount === 0) return 'no-shots'
+  if (shownShotCount === 0) return 'filter'
+  return null
+}
+
 /**
  * 成果墙逻辑：候选版本 board 缓存与展开态 / 本地重新合成入口（字幕开关） / 统计与筛选 /
  * 预览拉取与坏图记录。从 CreationArtifacts.vue 拆出（行为零变更），
@@ -232,6 +246,14 @@ export function useCreationArtifacts(s: ReturnType<typeof useEasyCreate>) {
     return shots
   })
 
+  const emptyState = computed(() =>
+    artifactEmptyState(
+      artifacts.value?.shots.length ?? 0,
+      artifacts.value?.documents.length ?? 0,
+      shownShots.value.length,
+    ),
+  )
+
   /** 缩略图占位文案（不可用原因分级，供 alt 与占位块共用） */
   function placeholderText(shot: Shot): string {
     const image = selected(shot.image)
@@ -269,6 +291,7 @@ export function useCreationArtifacts(s: ReturnType<typeof useEasyCreate>) {
     filter,
     stats,
     shownShots,
+    emptyState,
     imageStep,
     hasFilm,
     filmRunId,

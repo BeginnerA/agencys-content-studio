@@ -1,6 +1,6 @@
 // ===== 对话式「一句话成片」领域类型（与 routes/creation-chat.ts + services/creation-chat 响应对齐） =====
 
-import type { ResumeConfigDrift } from './base'
+import type { AgentStepHealth, ResumeConfigDrift } from './base'
 import type { BudgetGuard, RunDiagnosis } from './creation-diagnosis'
 import type { Approval } from './continuity'
 import type { AgentDecisionView, SideCardView } from './creation-chat-view'
@@ -354,6 +354,10 @@ export interface CreationChatMessagePayload {
   routeHint?: CreationRouteHintView | null
   /** 图片反推产物（服务端多模态反推写入，plan/clarify 皆随消息透出；对话流可复制交付物） */
   imageAnalysis?: CreationImageAnalysisEntry[]
+  /** 参考视频反推产物（服务端解析写入；只反推交付的 clarify 消息随 payload 透出） */
+  refsAnalysis?: CreationRefsAnalysisEntry[]
+  /** 只反推提示词包文本资产编号（本轮仅反推、未生成视频时存在） */
+  promptPackAssetId?: number
   runId?: number
   verifiedFailedTaskIds?: number[]
   fingerprint?: string
@@ -515,6 +519,7 @@ export interface CreationProgress {
   uncertainTasks: CreationUncertainTask[]
   completedShots: number
   steps: CreationProgressStep[]
+  stepHealth?: AgentStepHealth | null
   stages: Array<{
     key: string
     title: string

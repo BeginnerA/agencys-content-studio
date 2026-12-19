@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
-import { runStatus, stepStatus } from '../../lib/format'
+import { runStatus, stepHealthLabel, stepStatus } from '../../lib/format'
 import { configDriftText } from '../../lib/confirm'
 import { setIdeaPrefill } from './idea-prefill'
 import type { DiagnosisSuggestion } from '../../lib/types'
@@ -60,6 +60,7 @@ const canRetry = computed(
 )
 // 运行态/步骤态文案（后端 status 为宽字符串，经映射兜底，未知态原样显示）
 // waiting_input 在轻松创作里说「等待审阅」（专业工作台沿用 format.ts 的「待审阅」）；徽章复用全局 .waiting_input 色类
+const degradedLabel = computed(() => stepHealthLabel(prog.value?.stepHealth))
 const runMeta = computed(() =>
   prog.value?.status === 'waiting_input'
     ? { text: '等待审阅', cls: 'waiting_input' }
@@ -166,10 +167,15 @@ function onSuggestion(sg: DiagnosisSuggestion): void {
     <header class="ph">
       <h2><Icon name="film" :size="16" /> 制作进度</h2>
       <span class="badge" :class="runMeta.cls">{{ runMeta.text }}</span>
+      <span v-if="degradedLabel" class="badge partial_failed">{{
+        degradedLabel
+      }}</span>
     </header>
 
     <p class="ec-progress-summary" aria-live="polite">
-      已完成 {{ done }}/{{ total }} 个适用阶段
+      已完成 {{ done }}/{{ total }} 个适用阶段<template v-if="degradedLabel">
+        · {{ degradedLabel }}</template
+      >
     </p>
     <p v-if="waiting" class="ec-progress-summary">
       制作已在审阅闸暂停，请在上方审阅面板确认是否继续。

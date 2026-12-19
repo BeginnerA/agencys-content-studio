@@ -27,6 +27,7 @@ const {
   filter,
   stats,
   shownShots,
+  emptyState,
   imageStep,
   hasFilm,
   filmRunId,
@@ -158,14 +159,15 @@ const {
       >
     </div>
 
-    <p
-      v-if="!artifacts?.shots.length && !artifacts?.documents.length"
-      class="ec-art-empty muted"
-    >
+    <p v-if="emptyState === 'none'" class="ec-art-empty muted">
       <Icon name="photo" :size="22" />
       暂无可核实的成果。素材生成后会自动显示在这里，恢复制作时会继续复用可用成果。
     </p>
-    <p v-else-if="!shownShots.length" class="ec-art-empty muted">
+    <p v-else-if="emptyState === 'no-shots'" class="ec-art-empty muted">
+      <Icon name="photo" :size="22" />
+      尚未产出镜头画面；已生成的文档会保留在成果清单中，镜头画面产出后会自动显示在这里。
+    </p>
+    <p v-else-if="emptyState === 'filter'" class="ec-art-empty muted">
       没有命中该筛选的镜头。
     </p>
     <p v-if="error" role="alert" class="err-text">{{ error }}</p>

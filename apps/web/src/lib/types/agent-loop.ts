@@ -1,4 +1,4 @@
-import type { Run } from './base'
+import type { AgentStepHealth, Run } from './base'
 
 // ===== 自主 Agent 循环（一句目标描述即由模型在循环内自行选工具并交付终态产物） =====
 export interface AgentLoopStartBody {
@@ -19,6 +19,7 @@ export interface AgentLoopSummary {
   tool_events: Array<Record<string, unknown>>
   budget_block: { code: string; message: string; where: string } | null
   error: string | null
+  step_health?: AgentStepHealth
 }
 
 /** POST /api/v1/agent-loops 返回体（201）：新建的 run 视图与本次循环摘要 */
