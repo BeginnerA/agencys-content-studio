@@ -9,7 +9,7 @@ export async function runPlan(checker: Checker): Promise<void> {
   resetStub()
   const { AGENT_TOOL_SCHEMAS } = await import('../../../src/services/creation-chat/agent-tool-schemas')
   const { jsonSchemaKeySets, minimalPlanSkeleton } = await import('../../../src/services/creation-chat/agent-plan-shape')
-  const { creationPlanShapeSchema } = await import('../../../src/services/creation-chat/contract')
+  const { creationPlanShapeSchema, PLAN_SHOT_DURATION_MAX } = await import('../../../src/services/creation-chat/contract')
   const { AGENT_LOOP_DEFAULT_MAX_STEPS } = await import('../../../src/services/creation-chat/agent-loop')
   const { z } = await import('zod')
   const projectId = await mkProject('probe-agent-loop-plan')
@@ -76,10 +76,12 @@ export async function runPlan(checker: Checker): Promise<void> {
       { id: 's3', duration: 10, image_prompt: '特写三', motion_prompt: '缓推', lines: ['l3'] },
     ],
   }
+  // 越界镜长取「平台上界 + 5」：无论真源常数怎么调，形状违规都必须仍在 schema 层触发而非恰好落回合法区间
+  const overShotDuration = PLAN_SHOT_DURATION_MAX + 5
   const badShape = {
     summary: '用一段口播讲清猫为什么爱窗边',
     genre: 'science',
-    duration: 30,
+    duration: overShotDuration + 10,
     style: '轻松科普',
     script: '第一段。',
     lines: [
@@ -87,7 +89,7 @@ export async function runPlan(checker: Checker): Promise<void> {
       { id: 'l2', text: '第二段' },
     ],
     shots: [
-      { id: 's1', duration: 20, image_prompt: '特写一', motion_prompt: '缓推', lines: ['l1'] },
+      { id: 's1', duration: overShotDuration, image_prompt: '特写一', motion_prompt: '缓推', lines: ['l1'] },
       { id: 's2', duration: 10, image_prompt: '特写二', motion_prompt: '缓推', lines: ['l2'] },
     ],
     aspect_ratio: '9:16',
@@ -133,7 +135,7 @@ export async function runPlan(checker: Checker): Promise<void> {
   const rejects = results.filter((r) => r.name === 'preflight' && r.result.ok === false).map((r) => String((r.result.error as { message?: string }).message))
   check(rejects.length === 2, `同一 run 里两轮预检各拒一次（实际 ${rejects.length} 次）`)
   const first = rejects[0] ?? ''
-  const families = ['title：应为文本', '必须匹配 ^[a-zA-Z][a-zA-Z0-9_-]{0,39}$', 'shots.0.duration：不得大于 15', '「aspect_ratio」']
+  const families = ['title：应为文本', '必须匹配 ^[a-zA-Z][a-zA-Z0-9_-]{0,39}$', `shots.0.duration：不得大于 ${PLAN_SHOT_DURATION_MAX}`, '「aspect_ratio」']
   check(
     families.every((f) => first.includes(f)),
     `四类违规同一次回执列全（命中 ${families.filter((f) => first.includes(f)).length}/4）`,

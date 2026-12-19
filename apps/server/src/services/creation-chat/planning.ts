@@ -757,7 +757,7 @@ export function buildCapsConstraintMessage(caps: VideoModelCaps | null, hasVideo
   if (!hasVideo) return '【Tier A 能力约束】当前未配置可用的视频生成实例 → 若用户未明确要求动态画面，默认 mode="slideshow"（多图配音），不承诺逐镜头动态化；若用户坚持动态，请依旧给 dynamic 方案；仅旁白模式可能降级并告知，人物对白必须保留 dynamic 并说明阻塞。'
   if (!caps) return '【Tier A 能力约束】当前视频实例未登记到平台能力真源表（如部分适配器不下发 duration）。若用户不要求动态，建议优先 mode="slideshow"；若需动态，镜头时长建议 5–10 秒、不主动取极端值，系统预检会在真源层面确认。'
   const usable = usableDurations(caps.durations)
-  if (!usable.length) return `【Tier A 能力约束】当前视频模型声明的单镜时长档位没有任何可用值落在契约单镜时长上界 ${PLAN_SHOT_DURATION_MAX} 秒以内。不要生成具体方案或列出不可用档位；请直接告知用户需改用支持单镜时长不超过 ${PLAN_SHOT_DURATION_MAX} 秒档位的视频模型，或调整该模型的单镜档位配置后重新规划。`
+  if (!usable.length) return `【Tier A 能力约束】当前视频模型声明的单镜时长档位没有任何档位落在平台上界 ${PLAN_SHOT_DURATION_MAX} 秒以内。不要生成具体方案或列出不可用档位；请直接告知用户需在该实例的单镜档位配置中补一个不超过 ${PLAN_SHOT_DURATION_MAX} 秒的档位，或改用平台已背书该模型档位表的配置后重新规划。`
   const durList = usable.join(' / ')
   const aspectList = caps.aspectRatios.join(' / ')
   const defaultDur = usable.find((d) => d >= caps.defaultDuration) ?? usable[usable.length - 1]!

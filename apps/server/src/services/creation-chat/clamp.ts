@@ -1,5 +1,5 @@
 /**
- * 轻松创作 ier A 后置钳制。
+ * 轻松创作 Tier A 后置钳制。
  *
  * 背景：LLM 生成 `CreationPlan` 时不知道当前 video 实例能力档位（`resolveVideoCaps`）；
  * 常在 `preflightPlan` 阶段抛 `duration_unsupported` / `aspect_unsupported` / `capabilities_unverified`，
@@ -12,9 +12,8 @@
  *
  * 红线：
  * - 只调数值/枚举，**不动 script / lines / shots 文本内容**（保留 LLM 创意）。
- * - **不静默降级**：每次钳制记入 `ClampReport.notes`，`planning.ts` 将 notes 追加到
- *   `assistant message` 尾部（「因当前视频模型能力上限：镜头 S3 时长 20→15 秒；...」）。
- * - **clamp 后仍走 preflightPlan**：若还有病态（如 `caps.aspectRatios=[]`），走原 throw 路径。
+ * - **不静默降级**：每次钳制记入 `ClampReport.notes`，由调用方决定怎么透出；本模块自身零写入、零计费。
+ * - 执行期的逐镜档位以 `preflightPlan` 为准：越界在预检按镜头点名拒绝，不在这里替模型改写方案。
  */
 import type { VideoModelCaps } from '../../adapters/video-capabilities'
 import {
@@ -116,7 +115,7 @@ export interface ClampReport {
   unsatisfiable?: ClampUnsatisfiable
 }
 
-/** 可供钳制与档位提示使用的合法档位：剔除契约单镜上界之外的档位（如模型档位写到了 20s） */
+/** 可供钳制与档位提示使用的合法档位：升序排列，剔除非正档位与高于单镜时长平台上界的声明档位 */
 export function usableDurations(durations: number[]): number[] {
   return durations.filter((d) => d > 0 && d <= PLAN_SHOT_DURATION_MAX).sort((a, b) => a - b)
 }
@@ -163,8 +162,8 @@ export function clampPlanToCaps(
         maxDuration: PLAN_DURATION_MAX,
         minShots: 0,
         message:
-          `当前视频模型${declared}，没有任何可用档位落在契约单镜时长上界 ${PLAN_SHOT_DURATION_MAX} 秒以内。` +
-          `请改用支持单镜时长不超过 ${PLAN_SHOT_DURATION_MAX} 秒档位的视频模型，或调整该模型的单镜档位配置后重新规划。` +
+          `当前视频模型${declared}，没有任何档位落在单镜时长平台上界 ${PLAN_SHOT_DURATION_MAX} 秒以内。` +
+          `请在该实例的单镜档位配置中补一个不超过 ${PLAN_SHOT_DURATION_MAX} 秒的档位，或改用平台已背书该模型档位表的配置后重新规划。` +
           `本次请求可能已计费。`,
       }
       return { plan, report }

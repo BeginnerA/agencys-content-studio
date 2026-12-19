@@ -6,7 +6,7 @@
  * 数值一处都不手抄。校验器改了，这里产出的形状、说明与骨架随之改变，对账针即红。
  */
 import { z } from 'zod'
-import { PLAN_INVARIANTS, PLAN_DURATION_MIN, creationPlanShapeSchema, creationPlanSchema, planInvariantAudit, type ParsedPlanShape } from './contract'
+import { PLAN_INVARIANTS, PLAN_DURATION_MIN, PLAN_SHOT_DURATION_MAX, creationPlanShapeSchema, creationPlanSchema, planInvariantAudit, type ParsedPlanShape } from './contract'
 
 type JsonNode = Record<string, unknown>
 
@@ -184,7 +184,7 @@ export function minimalPlanSkeleton(): Record<string, unknown> {
   const shotProps = asNode(shotItem.properties)
   const shotDuration = asNode(shotProps.duration)
   const shotMin = num(shotDuration.minimum, 1)
-  const shotMax = num(shotDuration.maximum, 15)
+  const shotMax = num(shotDuration.maximum, PLAN_SHOT_DURATION_MAX)
   const shotCount = Math.max(num(shotsNode.minItems, 2), Math.min(num(shotsNode.maxItems, 16), Math.ceil(duration / shotMax)))
   const durations = splitDuration(duration, shotCount, shotMin, shotMax)
   const idPattern = typeof asNode(shotProps.id).pattern === 'string' ? String(asNode(shotProps.id).pattern) : null

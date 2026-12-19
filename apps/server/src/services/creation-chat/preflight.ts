@@ -242,7 +242,7 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
       const durations = [...c.durations].sort((a, b) => a - b)
       for (const shot of plan.shots) {
         const duration = durations.find((n) => n >= shot.duration)
-        if (!duration) throw new CreationError('duration_unsupported', `镜头 ${shot.id} 超过已核实时长，请修改分镜`, 422)
+        if (!duration) throw new CreationError('duration_unsupported', `镜头 ${shot.id} 的 ${shot.duration} 秒超出该实例已背书的单镜档位（${durations.join(' / ')} 秒），请把该镜改为其中一档后重新预检`, 422)
         execution.requestDurations[shot.id] = duration
         result.estimate.videoSeconds += duration
       }

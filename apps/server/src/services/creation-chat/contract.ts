@@ -78,13 +78,18 @@ export type ImageAnalysisEntry = z.infer<typeof imageAnalysisEntrySchema>
 
 // 成片时长区间单一真源（下限 10 秒容纳短片；上限可回退：若上线后截断/成本问题显著，把 MAX 下调即全链同步）。
 // 消费点：本文件 schema / clamp.ts 钳制 / planning.ts caps 注入 / route-hint.ts 超上限信号 / dialogue.ts 文案。
-// 单镜 1–15s 不动（受视频模型 caps 档位硬约束，放开无效）；>90s 长内容走毕业通道，不靠膨胀 easy-*。
+// 单镜上界只是平台上界兜底，真正生效的档位由所选实例的能力档决定（见 clamp.ts 的 usableDurations 与预检选档）。
+// >90s 长内容走毕业通道，不靠膨胀 easy-*。
 export const PLAN_DURATION_MIN = 10
 export const PLAN_DURATION_MAX = 90
 export const PLAN_SHOTS_MAX = 16
 export const PLAN_LINES_MAX = 48
-/** 单镜时长硬上界（秒）：契约 schema 与 clamp 选档共用此常数，避免模型档位高于契约时钳出非法方案 */
-export const PLAN_SHOT_DURATION_MAX = 15
+/**
+ * 单镜时长平台上界（秒）：契约 schema 与选档共用此常数。
+ * 它不描述模型能力——可用上界始终由所选实例的能力档位决定（实例只背书到 15 秒时不会出 16 秒镜头）。
+ * 本常数只兜住「实例声明的档位高于平台允许值」这一形态：超出部分不参与选档，也不钳出违反 schema 的方案。
+ */
+export const PLAN_SHOT_DURATION_MAX = 45
 
 const creationPlanObject = z.object({
   title: text(100),

@@ -1,12 +1,14 @@
 /**
- * 轻松创作时长上限放宽探针（轻松创作单条时长/镜头上限「有节制放宽」：60→90s、12→16 镜、36→48 句，单镜 1–15s 不动）——手动执行：
+ * 轻松创作时长上限放宽探针（轻松创作单条时长/镜头上限「有节制放宽」：60→90s、12→16 镜、36→48 句；
+ *   单镜上界只是平台上界，实际可用镜长仍由所选实例的能力档位决定）——手动执行：
  *   cd apps/server && npx tsx scripts/probe-m59.ts [--section=schema|clamp|drift]
  *
  * 隔离策略：纯函数 + 契约级（schema/clampPlanToCaps/buildCapsConstraintMessage/deriveRouteHint/提示词真源），
  *   isolatedEnv('m59', bridge templates+prompts) 即可，零 DB、零网络、零模型调用。
  *
  * 断言聚焦收口契约（一处不落）：
- *   - schema：新边界 90/16/48 合法，91/17/49 拒绝；单镜 16s 仍拒（caps 档位硬约束未放开）；
+ *   - schema：新边界 90/16/48 合法，91/17/49 拒绝；单镜恰好落在平台上界合法、越界按镜头时长被拒
+ *     （平台上界只兜实例声明高于允许值的形态，可用镜长由实例档位决定）；
  *     旧边界 60/12/36 逐字合法（向后兼容）；superRefine「镜头和=duration」在新范围仍成立；
  *   - clamp：总时长重算不再把 61–90 钳回 60（spec 最大风险点专项）；>90 标记超上限、<10 先按档位可达性补齐，
  *     真不可达才标记过短——越界一律交调用方统一拒绝，不产出违反契约的方案；
@@ -104,13 +106,15 @@ async function main(): Promise<void> {
         PLAN_DURATION_MAX,
         PLAN_SHOTS_MAX,
         PLAN_LINES_MAX,
+        PLAN_SHOT_DURATION_MAX,
       } = await import('../src/services/creation-chat/contract')
       check(
         PLAN_DURATION_MIN === 10 &&
           PLAN_DURATION_MAX === 90 &&
           PLAN_SHOTS_MAX === 16 &&
-          PLAN_LINES_MAX === 48,
-        '真源常数取定值：10–90s / 16 镜 / 48 句（下限 10s 单一真源）',
+          PLAN_LINES_MAX === 48 &&
+          PLAN_SHOT_DURATION_MAX === 45,
+        '真源常数取定值：10–90s / 16 镜 / 48 句 / 单镜平台上界 45s（下限 10s 单一真源）',
       )
       check(
         creationPlanSchema.safeParse(makePlan(2, 5)).success,
@@ -148,27 +152,31 @@ async function main(): Promise<void> {
         !creationPlanSchema.safeParse(withLineCount(12, 49)).success,
         '49 句 → 拒绝（台词上限收口）',
       )
+      const withShotDurations = (...durations: number[]) => {
+        const plan = makePlan(durations.length, 5)
+        durations.forEach((d, i) => {
+          plan.shots[i]!.duration = d
+        })
+        plan.duration = durations.reduce((a, b) => a + b, 0)
+        return plan
+      }
+      const atShotCeiling = creationPlanSchema.safeParse(
+        withShotDurations(PLAN_SHOT_DURATION_MAX, PLAN_SHOT_DURATION_MAX),
+      )
+      const overShotCeiling = creationPlanSchema.safeParse(
+        withShotDurations(PLAN_SHOT_DURATION_MAX + 1, 44),
+      )
+      const ceilingIssue = overShotCeiling.success
+        ? null
+        : overShotCeiling.error.issues.find(
+            (i) => i.path[0] === 'shots' && i.path[2] === 'duration',
+          )
       check(
-        !creationPlanSchema.safeParse({
-          ...makePlan(2, 15),
-          shots: [
-            {
-              id: 's1',
-              duration: 16,
-              image_prompt: 'a',
-              motion_prompt: 'b',
-              lines: [],
-            },
-            {
-              id: 's2',
-              duration: 14,
-              image_prompt: 'c',
-              motion_prompt: 'd',
-              lines: [],
-            },
-          ],
-        }).success,
-        '单镜 16s 仍拒绝（1–15s 受视频模型 caps 档位硬约束，本次不动）',
+        atShotCeiling.success &&
+          !overShotCeiling.success &&
+          !!ceilingIssue &&
+          ceilingIssue.path[1] === 0,
+        `单镜恰好 ${PLAN_SHOT_DURATION_MAX}s 过契约、${PLAN_SHOT_DURATION_MAX + 1}s 被 schema 按镜头时长维度拒绝（两例总时长同为 ${PLAN_SHOT_DURATION_MAX + 45}s，越界只可能来自单镜）`,
       )
       check(
         creationPlanSchema.safeParse(makePlan(12, 5)).success &&
@@ -362,8 +370,9 @@ async function main(): Promise<void> {
         '提示词真源四写死点已同步（范围段/duration/lines/shots），无 30–60 残留',
       )
       check(
-        tpl.includes('每镜 1–15 秒'),
-        '提示词单镜 1–15s 未动（caps 档位硬约束）',
+        tpl.includes(`每镜 1–${contract.PLAN_SHOT_DURATION_MAX} 秒`) &&
+          !tpl.includes('每镜 1–15 秒'),
+        `提示词单镜区间随真源（当前 1–${contract.PLAN_SHOT_DURATION_MAX} 秒），并声明必须命中实例背书的档位`,
       )
       // ③ route-hint 阈值与契约上限同真源（90 不再误路由专业链；120 才建议）
       const base = {
