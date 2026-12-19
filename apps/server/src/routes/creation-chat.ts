@@ -21,8 +21,10 @@ import { createAgentLoopRun } from '../services/creation-chat/agent-loop'
 import { BudgetBlockedError } from '../services/budget'
 import { CALLER_HEADER, CONFIRM_FOREIGN_QUERY, readCallerId } from '../services/run-delete'
 import { toRunView } from '../services/run-view'
+import { createLogger } from '../logger'
 
 export const creationChatRoutes = new Hono()
+const log = createLogger('route:creation-chat')
 const path = '/creation-sessions'
 const id = (c: Context) => {
   const value = Number(c.req.param('id'))
@@ -33,6 +35,19 @@ const body = async (c: Context) => {
   const text = await c.req.text()
   if (text.length > 16000) throw new CreationError('too_large', '请求过长，最多 6000 字创作需求', 422)
   try { return JSON.parse(text) as unknown } catch { throw new CreationError('bad_json', '请求不是有效 JSON') }
+}
+/** 未分类异常的定位线索：异常名 + 消息 + 抛出栈前若干帧。栈帧只含源码路径与行列号（V8 不写入实参值），
+ *  因此透出它不会带出密钥或请求体内容；消息按长度截断，避免超长上游回包整段进日志。 */
+function failureTrace(error: unknown): { name: string; message: string; frames: string[] } {
+  const err = error as { name?: unknown; message?: unknown; stack?: unknown } | null
+  const frames = typeof err?.stack === 'string'
+    ? err.stack.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('at ')).slice(0, 14)
+    : []
+  return {
+    name: typeof err?.name === 'string' ? err.name : error === null ? 'null' : typeof error,
+    message: typeof err?.message === 'string' ? err.message.slice(0, 300) : String(error).slice(0, 300),
+    frames,
+  }
 }
 function route(fn: (c: Context) => Promise<Response>) {
   return async (c: Context) => {
@@ -52,6 +67,10 @@ function route(fn: (c: Context) => Promise<Response>) {
       // 与直启/批量入口同口径；落进默认 503 会把「缺声线凭证」伪装成服务不可用，用户无从补救
       if (error instanceof InvalidRunInputError) return jsonError(c, 400, error.code, error.message)
       if (error instanceof BudgetBlockedError) return jsonError(c, 409, error.code, error.message)
+      // 落到这里说明是一条没有任何领域契约的异常（多为代码缺陷，而非用户输入问题）。
+      // 沉默地返回 503 会把缺陷伪装成「服务暂时不可用」：客户端只会重试一个重试不出来的东西，
+      // 用户无从补救，排障也拿不到抛出位置——故返回前响亮记一条 error（异常名/消息/抛出帧，不含请求体）。
+      log.error(`未分类异常落默认 503：${c.req.method} ${c.req.path}`, failureTrace(error))
       return jsonError(c, 503, 'creation_failed', '创作请求未完成，请刷新核对状态；不会自动重复提交')
     }
   }
