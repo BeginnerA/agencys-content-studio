@@ -609,6 +609,20 @@ export function useInspectorForm(props: InspectorProps, emit: InspectorEmitFn) {
     }
   }
 
+  async function resumeTaskRow(t: CanvasGenTaskLite): Promise<void> {
+    opBusy.value = true
+    opErr.value = ''
+    try {
+      await taskApi.retry(t.id, {})
+      emit('notice', `任务 #${t.id} 已续跑`)
+      emit('refresh')
+    } catch (e) {
+      opErr.value = e instanceof Error ? e.message : String(e)
+    } finally {
+      opBusy.value = false
+    }
+  }
+
   async function removeNode(): Promise<void> {
     const n = props.node
     if (!n) return
@@ -759,6 +773,7 @@ export function useInspectorForm(props: InspectorProps, emit: InspectorEmitFn) {
     expandInstruction,
     expandSrc,
     cancelTaskRow,
+    resumeTaskRow,
     adoptResult,
     toggleEntities,
     attachTo,

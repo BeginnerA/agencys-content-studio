@@ -100,6 +100,7 @@ const {
   expandInstruction,
   expandSrc,
   cancelTaskRow,
+  resumeTaskRow,
   adoptResult,
   toggleEntities,
   attachTo,
@@ -337,6 +338,7 @@ function onPreviewChanged(updated: Asset): void {
         :form="form"
         :open-preview="openPreview"
         :cancel-task-row="cancelTaskRow"
+        :resume-task-row="resumeTaskRow"
         :adopt-result="adoptResult"
       />
 

@@ -13,12 +13,37 @@ import { buildNodeTaskParams, extendTaskParams } from './params'
 import { preflightNode } from './preflight'
 import { decodeExecSnapshot, encodeExecSnapshot } from './snapshot'
 import { CanvasTaskCancelled, emitCanvasChanged, nowMs, sleep, taskCancelled } from './video'
+import { WorkbenchError } from '../../shot'
+import { classifyEndpointFingerprint, type EndpointFingerprint } from '../../endpoint-fingerprint'
+import { ENDPOINT_RECOVERY_CHANGED_MSG, ENDPOINT_RECOVERY_UNVERIFIED_MSG } from '../../task-endpoint-fingerprint'
+import { resolveCanvasSpecFingerprint } from './task-fingerprint'
 
 const log = createLogger('creation-gen')
 
 export const CANVAS_MAX_CONCURRENCY = 2
 
 const MAX_ATTEMPTS = 2 // 自动重试 1 次（镜像 ai_image maxRetry=1）
+
+const isBusyError = (e: unknown): boolean =>
+  e instanceof Error && ((e as { code?: string }).code === 'SQLITE_BUSY' || e.message.includes('SQLITE_BUSY'))
+let resumeWriteTail: Promise<unknown> = Promise.resolve()
+
+/** 画布续跑认领写闸：进程内串行 + SQLITE_BUSY 有界重试，避免单连接并发写事务让输家泄漏成 400 */
+function serializedResumeWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const run = async (): Promise<T> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await fn()
+      } catch (e) {
+        if (attempt >= 4 || !isBusyError(e)) throw e
+        await sleep(25 * 2 ** attempt)
+      }
+    }
+  }
+  const next = resumeWriteTail.then(run, run)
+  resumeWriteTail = next.catch(() => undefined)
+  return next
+}
 
 // ---------- 进程内信号量（≤2） ----------
 
@@ -133,11 +158,13 @@ async function runCanvasTask(taskId: number): Promise<void> {
   try {
     // 原子认领：仅 pending 行可被领取（并发恢复/重复入队只有一个 runner 命中）
     const task = (
-      await db
-        .update(genTasks)
-        .set({ status: 'processing', attempts: sql`${genTasks.attempts} + 1`, errorMsg: null, updatedAt: nowMs() })
-        .where(and(eq(genTasks.id, taskId), eq(genTasks.status, 'pending')))
-        .returning()
+      await serializedResumeWrite(() =>
+        db
+          .update(genTasks)
+          .set({ status: 'processing', attempts: sql`${genTasks.attempts} + 1`, errorMsg: null, updatedAt: nowMs() })
+          .where(and(eq(genTasks.id, taskId), eq(genTasks.status, 'pending')))
+          .returning(),
+      )
     )[0]
     if (!task) return // 已被其他 worker 认领 / 已取消
     const node = task.canvasNodeId != null ? await findNode(task.canvasNodeId) : null
@@ -216,6 +243,25 @@ async function failTask(taskId: number, msg: string, canvas: Canvas | null, node
 
 const RESTART_IN_FLIGHT_MSG = '服务重启中断：提交在途无受理号，结果未知，待人工核对（未自动重投）'
 
+/** 恢复期 processing+taskId 任务入队前端点核验：漂移或无法核验返回明确错误文案（交由调用方置 failed，不自动续跑） */
+async function canvasRecoveryEndpointError(task: GenTask): Promise<string | null> {
+  if (task.canvasNodeId == null) return ENDPOINT_RECOVERY_UNVERIFIED_MSG
+  const node = await findNode(task.canvasNodeId)
+  if (!node || node.kind !== 'gen') return '画布节点缺失，无法核验续跑端点，旧任务不可自动续跑，请核验或重新运行'
+  const resolved = await resolveExecInput(task, node)
+  if (!resolved.ok) return '节点配置损坏，无法核验续跑端点，旧任务不可自动续跑，请核验或重新运行'
+  let currentFp: EndpointFingerprint
+  try {
+    currentFp = await resolveCanvasSpecFingerprint(resolved.input.spec)
+  } catch {
+    return ENDPOINT_RECOVERY_UNVERIFIED_MSG
+  }
+  const match = classifyEndpointFingerprint(task.params, { provider: task.provider, model: task.model }, currentFp)
+  if (match === 'mismatch') return ENDPOINT_RECOVERY_CHANGED_MSG
+  if (match === 'unverified') return ENDPOINT_RECOVERY_UNVERIFIED_MSG
+  return null
+}
+
 /**
  * 启动恢复：仅处理画布任务（canvasNodeId 非空）：
  * - pending → 保持 pending 重新入队；
@@ -225,7 +271,7 @@ const RESTART_IN_FLIGHT_MSG = '服务重启中断：提交在途无受理号，�
 export async function recoverCanvasTasks(): Promise<{ failed: number; resumed: number; requeued: number }> {
   const now = nowMs()
   const rows = await db
-    .select({ id: genTasks.id, status: genTasks.status, kind: genTasks.kind, taskId: genTasks.taskId, attempts: genTasks.attempts })
+    .select()
     .from(genTasks)
     .where(and(isNotNull(genTasks.canvasNodeId), inArray(genTasks.status, ['pending', 'processing'])))
   let failed = 0
@@ -239,6 +285,16 @@ export async function recoverCanvasTasks(): Promise<{ failed: number; resumed: n
       continue
     }
     if (row.taskId && (row.kind === 'image' || row.kind === 'video')) {
+      const endpointError = await canvasRecoveryEndpointError(row)
+      if (endpointError) {
+        const failedRow = await db
+          .update(genTasks)
+          .set({ status: 'failed', errorMsg: endpointError, completedAt: now, updatedAt: now })
+          .where(and(eq(genTasks.id, row.id), eq(genTasks.status, 'processing'), eq(genTasks.attempts, row.attempts)))
+          .returning({ id: genTasks.id })
+        if (failedRow.length > 0) failed += 1
+        continue
+      }
       const migrated = await db
         .update(genTasks)
         .set({ status: 'pending', errorMsg: null, updatedAt: now })
@@ -285,4 +341,66 @@ export async function cancelCanvasTasks(canvas: Canvas): Promise<{ cancelled: nu
     emitCanvasChanged(canvas)
   }
   return { cancelled: targets.length }
+}
+
+/**
+ * 画布失败任务凭持久受理号续跑：校验节点/画布/当前端点指纹与节点空闲后，
+ * 条件更新 failed 行回 pending（attempts=0，保留 taskId）再走既有执行器只查询不重新提交。
+ */
+async function resumeCanvasTaskInner(taskId: number): Promise<{ ok: true }> {
+  const task = (await db.select().from(genTasks).where(eq(genTasks.id, taskId)).limit(1))[0]
+  if (!task) throw new WorkbenchError('not_found', `任务 ${taskId} 不存在`, 404)
+  if (task.canvasNodeId == null) throw new WorkbenchError('not_canvas', `任务 ${taskId} 非画布任务，无法续跑`)
+  if (task.status !== 'failed') throw new WorkbenchError('bad_status', `仅 failed 任务可续跑（当前 ${task.status}）`)
+  if (!task.taskId || !task.taskId.trim()) {
+    throw new WorkbenchError('no_task_id', '任务无外部受理号，无法续跑；请重新运行节点')
+  }
+  if (task.kind !== 'image' && task.kind !== 'video') {
+    throw new WorkbenchError('unsupported_kind', `任务类型 ${task.kind} 不支持凭受理号续跑`)
+  }
+  const node = await findNode(task.canvasNodeId)
+  if (!node || node.kind !== 'gen') throw new WorkbenchError('node_missing', '画布节点不存在或已删除，无法续跑')
+  const canvas = await canvasOfNode(node.id)
+  if (!canvas) throw new WorkbenchError('canvas_missing', '画布不存在，无法续跑')
+  const resolved = await resolveExecInput(task, node)
+  if (!resolved.ok) throw new WorkbenchError('bad_spec', `节点配置损坏：${resolved.error}`)
+  let currentFp: EndpointFingerprint
+  try {
+    currentFp = await resolveCanvasSpecFingerprint(resolved.input.spec)
+  } catch (err) {
+    throw new WorkbenchError('endpoint_changed', `端点/型号已变更或不可用，旧任务不可续跑：${(err as Error).message}`, 409)
+  }
+  const match = classifyEndpointFingerprint(task.params, { provider: task.provider, model: task.model }, currentFp)
+  if (match === 'mismatch') {
+    throw new WorkbenchError('endpoint_changed', '端点/型号已变更，旧任务不可续跑，请重新运行节点', 409)
+  }
+  if (match === 'unverified') {
+    throw new WorkbenchError('endpoint_unverified', '旧任务缺少端点指纹与供应商/型号信息，无法核验续跑端点；请核验后重新运行节点', 409)
+  }
+  const now = nowMs()
+  const canvasNodeId: number = task.canvasNodeId
+  const outcome = await db.transaction(async (tx) => {
+    const busy = await tx
+      .select({ id: genTasks.id })
+      .from(genTasks)
+      .where(and(eq(genTasks.canvasNodeId, canvasNodeId), inArray(genTasks.status, ['pending', 'processing'])))
+      .limit(1)
+    if (busy.length > 0) return 'busy' as const
+    const updated = await tx
+      .update(genTasks)
+      .set({ status: 'pending', attempts: 0, errorMsg: null, completedAt: null, updatedAt: now })
+      .where(and(eq(genTasks.id, taskId), eq(genTasks.status, 'failed'), isNotNull(genTasks.taskId)))
+      .returning({ id: genTasks.id })
+    return updated.length > 0 ? ('ok' as const) : ('bad_status' as const)
+  })
+  if (outcome === 'busy') throw new WorkbenchError('node_busy', '节点已有进行中的任务（请等待完成或取消后再续跑）', 409)
+  if (outcome === 'bad_status') throw new WorkbenchError('bad_status', '任务状态已变化，无法续跑', 409)
+  emitCanvasChanged(canvas, node.id)
+  void runCanvasTask(taskId).catch((err) => log.error(`canvas task ${taskId} crashed: ${(err as Error).message}`))
+  return { ok: true }
+}
+
+/** 画布续跑入口：整个校验+认领事务串行执行，避免并发请求在单连接上互相触发 SQLITE_BUSY */
+export function resumeCanvasTask(taskId: number): Promise<{ ok: true }> {
+  return serializedResumeWrite(() => resumeCanvasTaskInner(taskId))
 }

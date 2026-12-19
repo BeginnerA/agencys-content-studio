@@ -1,7 +1,14 @@
 import { and, eq } from 'drizzle-orm'
 import { db } from '../../db'
 import { genTasks, type CharacterRow, type GenTask } from '../../db/schema'
-import { buildImageRequest } from '../../adapters/provider'
+import { buildImageRequest, getImageAdapter, resolveImageRoute } from '../../adapters/provider'
+import {
+  classifyEndpointFingerprint,
+  ENDPOINT_FP_KEY,
+  makeEndpointFingerprint,
+  type EndpointFingerprint,
+} from '../../services/endpoint-fingerprint'
+import { applyTaskEndpointFingerprint, endpointPolicyErrorMessage } from '../../services/task-endpoint-fingerprint'
 import { assetToDataUri } from '../../services/asset-ref'
 import { loadEntityIndex } from '../../services/character'
 import { combineStyleSnippets, resolveProjectStyleSnippets } from '../../services/style-preset'
@@ -220,6 +227,18 @@ export async function runAiImage(
     }
   }
 
+  // 当前生效端点指纹：用于入队期识别端点/实例配置漂移并清空旧受理号（解析失败不阻断入队，执行期再判）
+  let currentFp: EndpointFingerprint | null = null
+  try {
+    const route = await resolveImageRoute(provider, model, pinOf(ctx.settings.image))
+    currentFp = makeEndpointFingerprint(route.endpoint, {
+      adapterProvider: getImageAdapter(route.endpoint.providerKey).provider,
+      model: model ?? route.endpoint.model ?? null,
+    })
+  } catch {
+    currentFp = null
+  }
+
   // 入队前两道拦截都只针对本轮真正会提交出图的镜头：已成功 / 库内复用的镜头沿用既有产物，不因新拦截作废一次已付费用的运行。
   const pendingShots = refReadyShots.filter((s) => {
     if (reuseByShot.has(s.id)) return false
@@ -338,6 +357,7 @@ export async function runAiImage(
       stylePresetIds: styleResolved.map((s) => s.id),
       // 本镜命中实体 id（快照记录用；succeeded 任务不回写，不影响既有溯源）
       entityIds: matchedEntityIds(shot, indexes),
+      ...(currentFp ? { [ENDPOINT_FP_KEY]: currentFp } : {}),
     })
     if (!existingTask) {
       const row = await ctx.createTask({ kind: 'image', provider, model, prompt: promptText, params: paramsJson })
@@ -345,8 +365,14 @@ export async function runAiImage(
     } else if (existingTask.status !== 'succeeded' && existingTask.status !== 'cancelled') {
       // 未成功任务同步最新 prompt/参数（修正分镜或调设置后续跑即生效）；
       // failed 且有变化 → 归零重排队；succeeded 保持产物溯源不动
-      // 参数漂移判定按「旧行已有的键」逐项比对：仅新增可选快照字段不算漂移（详见参数漂移守卫）
-      const changed = existingTask.prompt !== promptText || paramsDrifted(existingTask.params, paramsJson)
+      // 参数漂移判定按「旧行已有的键」逐项比对：仅新增可选快照字段不算漂移（详见参数漂移守卫）；
+      // 端点指纹单独比对（持久指纹精确比对；旧行无指纹时退回行 provider/model 列）
+      const endpointMatch =
+        currentFp !== null
+          ? classifyEndpointFingerprint(existingTask.params, { provider: existingTask.provider, model: existingTask.model }, currentFp)
+          : null
+      const endpointChanged = endpointMatch === 'mismatch'
+      const changed = existingTask.prompt !== promptText || paramsDrifted(existingTask.params, paramsJson) || endpointChanged
       if (changed) {
         if (policy.approved) policy.approved.rejectParamDrift()
         const requeue = existingTask.status === 'failed'
@@ -356,6 +382,7 @@ export async function runAiImage(
             prompt: promptText,
             params: paramsJson,
             taskId: null,
+            ...(currentFp ? { provider: currentFp.providerKey, model: currentFp.model } : {}),
             ...(requeue ? { status: 'pending', attempts: 0, errorMsg: null } : {}),
             updatedAt: nowMs(),
           })
@@ -489,13 +516,19 @@ async function runOneTask(
           refInputs.push(await assetInput('reference', id, { used: false, skipReason: cfg.useRefs ? '供应商不支持参考图' : '参考注入已关闭', shotId, port: 'reference', ordinal: ordinal++ }))
         }
       }
-      const { adapter, request } = await buildImageRequest({
+      const { adapter, request, endpoint } = await buildImageRequest({
         prompt: task.prompt ?? '',
         provider: cfg.provider,
         model: cfg.model,
         size: parsed.size,
         referenceImages: refs,
         pin: pinOf(ctx.settings.image),
+      })
+      const fp = makeEndpointFingerprint(endpoint, { adapterProvider: adapter.provider, model: request.model ?? null })
+      await applyTaskEndpointFingerprint(task, fp, {
+        label: `shot ${shotId} `,
+        log: (msg) => ctx.log(msg),
+        ...(cfg.approved ? { rejectParamDrift: () => cfg.approved!.rejectParamDrift() } : {}),
       })
       if (task.taskId) {
         ctx.log(`shot ${shotId} 复用已受理图像任务（task_id=${task.taskId}），只查询不重新提交`)
@@ -564,7 +597,7 @@ async function runOneTask(
       }
       return null
     } catch (err) {
-      let msg = mediaFailure(err, cfg.approved !== undefined)
+      let msg = endpointPolicyErrorMessage(err) ?? mediaFailure(err, cfg.approved !== undefined)
       const acceptedId = extractAcceptedTaskId(err) ?? (task.taskId || undefined)
       if (acceptedId) {
         task.taskId = acceptedId
@@ -669,6 +702,8 @@ function paramsDrifted(oldParams: string, newParams: string): boolean {
   const oldRecord = oldObj as Record<string, unknown>
   const newRecord = newObj as Record<string, unknown>
   for (const key of Object.keys(oldRecord)) {
+    // 端点指纹单独由 classifyEndpointFingerprint 判定（支持旧行行列回落），这里不参与内容漂移比较
+    if (key === ENDPOINT_FP_KEY) continue
     // 能力快照只按发送口径字段比对（说明文字不算漂移，见 capsSendFields）；其余键保持逐项严格比对
     const oldValue = key === 'caps' ? capsSendFields(oldRecord[key]) : oldRecord[key]
     const newValue = key === 'caps' ? capsSendFields(newRecord[key]) : newRecord[key]

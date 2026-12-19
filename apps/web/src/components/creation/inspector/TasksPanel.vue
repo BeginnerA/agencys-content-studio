@@ -9,6 +9,7 @@ const props = defineProps<{
   form: InspectorForm
   openPreview: (assetId: number | null) => Promise<void>
   cancelTaskRow: InspectorApi['cancelTaskRow']
+  resumeTaskRow: InspectorApi['resumeTaskRow']
   adoptResult: InspectorApi['adoptResult']
 }>()
 const form = props.form
@@ -42,6 +43,15 @@ const form = props.form
           @click="openPreview(t.resultAssetId)"
         >
           查看
+        </button>
+        <button
+          v-if="t.status === 'failed' && t.taskId"
+          type="button"
+          class="btn sm"
+          :disabled="form.opBusy"
+          @click="resumeTaskRow(t)"
+        >
+          续跑
         </button>
         <button
           v-if="t.status === 'pending' || t.status === 'processing'"

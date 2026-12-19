@@ -23,4 +23,4 @@ export { FRAME_SEEK_BACKOFFS, buildFrameExtractArgs, extractVideoFrame } from '.
 export type { FrameMode } from './frame'
 export { preflightNode, previewCanvasRun } from './preflight'
 export type { NodePreflight, PreviewCanvasResult, PreviewNodeItem, PreviewUnitLine } from './preflight'
-export { CANVAS_MAX_CONCURRENCY, cancelCanvasTasks, recoverCanvasTasks, startCanvasNodeRun } from './queue'
+export { CANVAS_MAX_CONCURRENCY, cancelCanvasTasks, recoverCanvasTasks, resumeCanvasTask, startCanvasNodeRun } from './queue'

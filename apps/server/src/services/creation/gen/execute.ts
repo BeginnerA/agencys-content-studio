@@ -34,6 +34,8 @@ import { buildCanvasComposeArgs, planAlignedSegments } from './compose-args'
 import { buildSegmentSrt, parseSrtCues, retimeSrtCues } from '../../subtitle/srt'
 import { appendStyleSnippet, buildEditParams, parseResolution, type ComposeSize } from './params'
 import { emitCanvasChanged, nowMs, pollCanvasVideoTask, taskCancelled } from './video'
+import { makeEndpointFingerprint } from '../../endpoint-fingerprint'
+import { guardTaskEndpointFingerprintForResume } from '../../task-endpoint-fingerprint'
 
 const log = createLogger('creation-gen')
 
@@ -103,6 +105,11 @@ export async function executeOnce(
       apiKey: endpoint.apiKey,
       extra: endpoint.extra,
     }
+    const editFp = makeEndpointFingerprint(endpoint, {
+      adapterProvider: adapter.provider,
+      model: editReq.model ?? endpoint.model ?? null,
+    })
+    await guardTaskEndpointFingerprintForResume(task, editFp)
     if (task.taskId) log.info(`canvas task ${taskId} 复用已受理图像编辑任务（task_id=${task.taskId}），只查询不重新提交`)
     const img = task.taskId
       ? await adapter.edit({ ...editReq, resumeTaskId: task.taskId })
@@ -144,13 +151,15 @@ export async function executeOnce(
         execInputs.push(await assetInput('reference', id, { used: false, skipReason: (err as Error).message, port: 'reference', ordinal: ordinal++ }))
       }
     }
-    const { adapter, request } = await buildImageRequest({
+    const { adapter, request, endpoint } = await buildImageRequest({
       prompt: finalPrompt,
       provider: spec.provider,
       model: spec.model,
       size: spec.size,
       referenceImages: refUris.length > 0 ? refUris : undefined,
     })
+    const fp = makeEndpointFingerprint(endpoint, { adapterProvider: adapter.provider, model: request.model ?? null })
+    await guardTaskEndpointFingerprintForResume(task, fp)
     if (task.taskId) log.info(`canvas task ${taskId} 复用已受理图像任务（task_id=${task.taskId}），只查询不重新提交`)
     const img = task.taskId
       ? await adapter.generate({ ...request, resumeTaskId: task.taskId })
@@ -199,7 +208,7 @@ export async function executeOnce(
         execInputs.push(await assetInput('last_frame', plan.lastFrameAssetId, { used: false, skipReason: (err as Error).message, port: 'last_frame' }))
       }
     }
-    const { adapter, request } = await buildVideoRequest({
+    const { adapter, request, endpoint } = await buildVideoRequest({
       prompt: finalPrompt,
       provider: spec.provider,
       model: spec.model,
@@ -217,6 +226,8 @@ export async function executeOnce(
     if (tier.diagnostic) log.warn(`canvas task ${taskId} ${tier.diagnostic}`)
     request.duration = tier.duration
     request.resolution = tier.resolution
+    const fp = makeEndpointFingerprint(endpoint, { adapterProvider: adapter.provider, model: request.model ?? null })
+    await guardTaskEndpointFingerprintForResume(task, fp)
     const gen = task.taskId
       ? { kind: 'poll' as const, taskId: task.taskId }
       : await adapter.generate(request)

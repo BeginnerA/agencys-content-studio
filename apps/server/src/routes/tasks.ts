@@ -5,7 +5,8 @@ import { assets, genTasks, pipelineRuns, pipelineSteps } from '../db/schema'
 import { engine } from '../pipeline/engine'
 import { isAmbiguousSubmitted, isCreationTemplate } from '../services/creation-chat/recipe'
 import { formatChainIssues, preflightExistingRun } from '../services/chain-preflight'
-import { HttpError, h, idParam, notFound } from './helpers'
+import { resumeCanvasTask } from '../services/creation/gen'
+import { HttpError, h, idParam, notFound, wb } from './helpers'
 
 export const tasksRoutes = new Hono()
 
@@ -54,6 +55,10 @@ tasksRoutes.post('/tasks/:id/retry', h(async (c) => {
   if (!t) return notFound(c, `task ${c.req.param('id')}`)
   if (!['failed', 'cancelled'].includes(t.status)) {
     throw new HttpError(400, 'bad_status', `仅 failed/cancelled 可重试（当前 ${t.status}）`)
+  }
+  // 画布任务凭持久受理号续跑（校验 node/canvas/端点指纹与节点忙碌后再入队，由执行器只查询不重新提交）
+  if (t.runId == null && t.stepId == null && t.canvasNodeId != null) {
+    return c.json(await wb(() => resumeCanvasTask(t.id)))
   }
   if (!t.stepId || !t.runId) throw new HttpError(400, 'no_step', '任务未关联 run/step，无法重试')
   const runRows = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, t.runId)).limit(1)

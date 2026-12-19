@@ -197,6 +197,8 @@ export async function run(ctx: M19Ctx): Promise<void> {
         source?: string
         taskId?: string | null
         attempts?: number
+        provider?: string | null
+        model?: string | null
       } = {},
     ): Promise<number> =>
       (
@@ -208,6 +210,8 @@ export async function run(ctx: M19Ctx): Promise<void> {
             stepId: over.stepId ?? null,
             canvasNodeId: over.canvasNodeId ?? null,
             kind: 'image',
+            provider: over.provider ?? null,
+            model: over.model ?? null,
             params: JSON.stringify({ entity_id: over.entityId ?? cA, variant_index: 0, source: over.source ?? refgen.REFGEN_SOURCE }),
             taskId: over.taskId ?? null,
             attempts: over.attempts ?? 0,
@@ -251,10 +255,36 @@ export async function run(ctx: M19Ctx): Promise<void> {
     off()
 
     // ---- 启动恢复（pending 重入队 / processing+taskId 续跑 / processing 无受理号 failed 待人工核对；他域不动） ----
+    const { apiConfigs: recCfgTbl } = await import('../../../src/db/schema')
+    process.env.PROBE_M19_RECOVER_KEY = 'probe-key-m19-recover'
+    const [recCfgRow] = await db
+      .insert(recCfgTbl)
+      .values({
+        providerKey: 'openai_image',
+        serviceType: 'image',
+        name: 'probe recover image',
+        baseUrl: 'http://127.0.0.1:1/v1',
+        apiKeyRef: 'env:PROBE_M19_RECOVER_KEY',
+        model: 'm19-recover-model',
+        extra: '{}',
+        priority: 0,
+        isDefault: 1,
+        isActive: 1,
+        createdAt: T0,
+        updatedAt: T0,
+      })
+      .returning({ id: recCfgTbl.id })
     const tRecPending = await mkRow('pending')
-    const tRecAccepted = await mkRow('processing', { taskId: 'probe-ref-accepted', attempts: 2 })
+    const tRecAccepted = await mkRow('processing', {
+      taskId: 'probe-ref-accepted',
+      attempts: 2,
+      provider: 'openai_image',
+      model: 'm19-recover-model',
+    })
     const tRecInFlight = await mkRow('processing')
     const rec = await recoverEntityRefTasks()
+    await db.delete(recCfgTbl).where(eq(recCfgTbl.id, recCfgRow!.id))
+    delete process.env.PROBE_M19_RECOVER_KEY
     check(
       rec.requeued >= 1 && rec.resumed >= 1 && rec.failed >= 1,
       `recover 返回 {failed,resumed,requeued}（${JSON.stringify(rec)}）`,

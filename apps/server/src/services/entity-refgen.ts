@@ -15,6 +15,12 @@ import { saveGeneratedMedia } from './net'
 import { combineStyleSnippets, resolveProjectStyleSnippets } from './style-preset'
 import { recordUsage } from './usage'
 import { isRetryableProviderError, extractAcceptedTaskId } from './provider-error'
+import { classifyEndpointFingerprint, makeEndpointFingerprint, type EndpointFingerprint } from './endpoint-fingerprint'
+import {
+  ENDPOINT_RECOVERY_CHANGED_MSG,
+  ENDPOINT_RECOVERY_UNVERIFIED_MSG,
+  guardTaskEndpointFingerprintForResume,
+} from './task-endpoint-fingerprint'
 
 /**
  * 素材页批量生成参考图（⑥）：
@@ -410,13 +416,15 @@ async function executeOnce(
   }
   // 排队期间预算可能已被其它运行花光：出图请求发出前再判一次，命中即弃任务不外发
   await assertBudgetAllows({ projectId: task.projectId })
-  const { adapter: used, request } = await buildImageRequest({
+  const { adapter: used, request, endpoint } = await buildImageRequest({
     prompt,
     provider: cfg.provider,
     model: cfg.model,
     size: cfg.size,
     referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
   })
+  const fp = makeEndpointFingerprint(endpoint, { adapterProvider: used.provider, model: request.model ?? null })
+  await guardTaskEndpointFingerprintForResume(task, fp)
   if (task.taskId) log.info(`ref-gen task ${taskId} 复用已受理任务（task_id=${task.taskId}），只查询不重新提交`)
   const img = task.taskId
     ? await used.generate({ ...request, resumeTaskId: task.taskId })
@@ -495,6 +503,17 @@ async function failTask(task: GenTask, entityId: number, msg: string): Promise<v
 
 const REFGEN_RESTART_IN_FLIGHT_MSG = '服务重启中断：提交在途无受理号，结果未知，待人工核对（未自动重投）'
 
+async function resolveRefGenEndpointFingerprint(projectId: number): Promise<EndpointFingerprint> {
+  const cfg = await readImageConfig(projectId)
+  const { adapter, request, endpoint } = await buildImageRequest({
+    prompt: '',
+    provider: cfg.provider,
+    model: cfg.model,
+    size: cfg.size,
+  })
+  return makeEndpointFingerprint(endpoint, { adapterProvider: adapter.provider, model: request.model ?? null })
+}
+
 /**
  * 启动恢复：本域（run/step/canvas 均空的 entity_ref_gen 行）：
  * - pending → 保持 pending 重新入队；
@@ -504,7 +523,7 @@ const REFGEN_RESTART_IN_FLIGHT_MSG = '服务重启中断：提交在途无受理
 export async function recoverEntityRefTasks(): Promise<{ failed: number; resumed: number; requeued: number }> {
   const now = nowMs()
   const rows = await db
-    .select({ id: genTasks.id, status: genTasks.status, taskId: genTasks.taskId, attempts: genTasks.attempts, params: genTasks.params })
+    .select()
     .from(genTasks)
     .where(
       and(
@@ -527,6 +546,29 @@ export async function recoverEntityRefTasks(): Promise<{ failed: number; resumed
       continue
     }
     if (r.taskId) {
+      let currentFp: EndpointFingerprint
+      try {
+        currentFp = await resolveRefGenEndpointFingerprint(r.projectId)
+      } catch {
+        const failedRow = await db
+          .update(genTasks)
+          .set({ status: 'failed', errorMsg: ENDPOINT_RECOVERY_UNVERIFIED_MSG, completedAt: now, updatedAt: now })
+          .where(and(eq(genTasks.id, r.id), eq(genTasks.status, 'processing'), eq(genTasks.attempts, r.attempts)))
+          .returning({ id: genTasks.id })
+        if (failedRow.length > 0) failed += 1
+        continue
+      }
+      const match = classifyEndpointFingerprint(r.params, { provider: r.provider, model: r.model }, currentFp)
+      if (match !== 'matched') {
+        const msg = match === 'mismatch' ? ENDPOINT_RECOVERY_CHANGED_MSG : ENDPOINT_RECOVERY_UNVERIFIED_MSG
+        const failedRow = await db
+          .update(genTasks)
+          .set({ status: 'failed', errorMsg: msg, completedAt: now, updatedAt: now })
+          .where(and(eq(genTasks.id, r.id), eq(genTasks.status, 'processing'), eq(genTasks.attempts, r.attempts)))
+          .returning({ id: genTasks.id })
+        if (failedRow.length > 0) failed += 1
+        continue
+      }
       const migrated = await db
         .update(genTasks)
         .set({ status: 'pending', errorMsg: null, updatedAt: now })

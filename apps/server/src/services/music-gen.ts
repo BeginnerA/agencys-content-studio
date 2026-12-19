@@ -13,6 +13,11 @@ import { and, desc, eq } from 'drizzle-orm'
 import { resolveEndpoint } from '../adapters/provider'
 import { modelRetirementNotice, modelRetirementRejection } from '../adapters/model-retirement'
 import { getMusicAdapter } from '@agencys/ai-provider-kit'
+import {
+  classifyEndpointFingerprint,
+  ENDPOINT_FP_KEY,
+  makeEndpointFingerprint,
+} from './endpoint-fingerprint'
 import { db } from '../db'
 import { absPathOf, registerAsset, relPathOf, sha256Hex } from './storage'
 import { labelGeneratedFile } from './compliance-label'
@@ -53,6 +58,8 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?:
   }
   const scheduledMsg = modelRetirementNotice(model)
   if (scheduledMsg) ctx.log(`AI 生乐退场提示：${scheduledMsg}`)
+  // 生效端点指纹：实例 configId/configHash 与生效型号一并落任务 params，端点数变即视同任务变化
+  const endpointFp = makeEndpointFingerprint(ep, { adapterProvider: ep.providerKey, model: model || null })
 
   // 真 pipeline 上下文（带 createTask 且 run/step id 有效）才持久化受理号以便重启续跑；探针假上下文走旧行为
   const canPersist =
@@ -62,7 +69,7 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?:
     Number.isInteger(ctx.step?.id) &&
     ctx.step.id > 0
   const promptHash = sha256Hex(Buffer.from(prompt, 'utf8'))
-  const taskParams = JSON.stringify({ source: 'music_gen', prompt, promptHash })
+  const taskParams = JSON.stringify({ source: 'music_gen', prompt, promptHash, [ENDPOINT_FP_KEY]: endpointFp })
   let taskRowId: number | null = null
   let resumeTaskId: string | undefined
   if (canPersist) {
@@ -103,8 +110,32 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?:
         } catch {
           samePrompt = false
         }
-        if (!samePrompt) {
-          // prompt 变化：旧受理失效，清 taskId 且归零重排
+        // 已成功产物优先复用（无论端点指纹是否变更）：不产生新请求、不清 resultAssetId
+        if (samePrompt && mine.status === 'succeeded' && mine.resultAssetId != null) {
+          const existingAsset = (await db.select().from(assets).where(eq(assets.id, mine.resultAssetId)).limit(1))[0]
+          if (
+            existingAsset &&
+            existingAsset.deletedAt == null &&
+            !!existingAsset.relPath &&
+            existsSync(absPathOf(existingAsset.relPath))
+          ) {
+            ctx.log(`AI 生乐复用既有成功产物（asset#${existingAsset.id}），不重复调用供应商`)
+            return existingAsset
+          }
+        }
+        const endpointMatch = classifyEndpointFingerprint(
+          mine.params,
+          { provider: mine.provider, model: mine.model },
+          endpointFp,
+        )
+        if (samePrompt && endpointMatch === 'unverified' && mine.taskId) {
+          ctx.log('AI 生乐旧任务缺少端点指纹与供应商/型号信息，无法核验续跑端点，待人工核验，本次不自动续跑/重投，已降级库内')
+          return null
+        }
+        const sameTask = samePrompt && endpointMatch !== 'mismatch'
+        if (!sameTask) {
+          if (samePrompt) ctx.log('AI 生乐端点/型号已变更，清空旧受理号并按当前端点重新提交')
+          // prompt 或端点指纹变化：旧受理失效，清 taskId/产物且归零重排
           await db
             .update(genTasks)
             .set({
@@ -122,20 +153,10 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?:
           mine.taskId = null
           mine.attempts = 0
           mine.status = 'pending'
+          mine.resultAssetId = null
+          mine.completedAt = null
         }
-        if (samePrompt && mine.status === 'succeeded' && mine.resultAssetId != null) {
-          const existingAsset = (await db.select().from(assets).where(eq(assets.id, mine.resultAssetId)).limit(1))[0]
-          if (
-            existingAsset &&
-            existingAsset.deletedAt == null &&
-            !!existingAsset.relPath &&
-            existsSync(absPathOf(existingAsset.relPath))
-          ) {
-            ctx.log(`AI 生乐复用既有成功产物（asset#${existingAsset.id}），不重复调用供应商`)
-            return existingAsset
-          }
-        }
-        if (samePrompt && mine.taskId) {
+        if (sameTask && mine.taskId) {
           resumeTaskId = mine.taskId
           await db
             .update(genTasks)
@@ -149,14 +170,14 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?:
               updatedAt: Date.now(),
             })
             .where(eq(genTasks.id, mine.id))
-        } else if (samePrompt && mine.status === 'failed' && mine.attempts > 0) {
-          // 同 prompt、无受理号且已尝试过：结果未知，禁止自动重投（避免重复计费）
+        } else if (sameTask && mine.status === 'failed' && mine.attempts > 0) {
+          // 同 prompt、同端点、无受理号且已尝试过：结果未知，禁止自动重投（避免重复计费）
           ctx.log(
             `AI 生乐此前提交结果未知（attempts=${mine.attempts}，无受理号），待人工核验，本次不自动重投，已降级库内`,
           )
           return null
         } else {
-          // 新提交（prompt 变化 / 显式重置 attempts=0 / 首次）：提交前先递增并持久化 attempts
+          // 新提交（prompt/端点变化 / 显式重置 attempts=0 / 首次）：提交前先递增并持久化 attempts
           const nextAttempts = mine.attempts + 1
           await db
             .update(genTasks)

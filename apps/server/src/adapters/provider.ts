@@ -143,7 +143,6 @@ const provider = createProvider({
 })
 
 export const resolveEndpoint = provider.resolveEndpoint
-export const buildVideoRequest = provider.buildVideoRequest
 export const defaultTtsModel = provider.defaultTtsModel
 
 /** 显式型号的择优命中方式：实例自身配置的型号优先，其次才是网关目录声明 */
@@ -202,13 +201,27 @@ export async function resolveImageRoute(
   return { endpoint, matchedBy: hit?.matchedBy ?? 'none' }
 }
 
-/** 与 kit buildImageRequest 同签名：显式型号时钉到声明该型号的实例（调用方已钉则原样透传） */
+/** 与 kit buildImageRequest 同签名：显式型号时钉到声明该型号的实例（调用方已钉则原样透传），并带出生效端点供指纹留档 */
 export async function buildImageRequest(
   params: Parameters<typeof provider.buildImageRequest>[0],
-): ReturnType<typeof provider.buildImageRequest> {
-  if (params.pin) return provider.buildImageRequest(params)
-  const hit = await pickImageConfigByModel(params.provider, params.model)
-  return provider.buildImageRequest(hit ? { ...params, pin: { configId: hit.row.id } } : params)
+): Promise<Awaited<ReturnType<typeof provider.buildImageRequest>> & { endpoint: ResolvedEndpoint }> {
+  let pinned = params
+  if (!params.pin) {
+    const hit = await pickImageConfigByModel(params.provider, params.model)
+    if (hit) pinned = { ...params, pin: { configId: hit.row.id } }
+  }
+  const built = await provider.buildImageRequest(pinned)
+  const endpoint = await provider.resolveEndpoint('image', pinned.provider, pinned.pin)
+  return { ...built, endpoint }
+}
+
+/** 与 kit buildVideoRequest 同签名，并带出生效端点供指纹留档 */
+export async function buildVideoRequest(
+  params: Parameters<typeof provider.buildVideoRequest>[0],
+): Promise<Awaited<ReturnType<typeof provider.buildVideoRequest>> & { endpoint: ResolvedEndpoint }> {
+  const built = await provider.buildVideoRequest(params)
+  const endpoint = await provider.resolveEndpoint('video', params.provider, params.pin)
+  return { ...built, endpoint }
 }
 
 // 注册表与适配器契约从包直接透传（宿主调用点保持 adapters/ 入口不变）

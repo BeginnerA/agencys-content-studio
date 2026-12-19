@@ -21,6 +21,15 @@ import type { StepResult } from '../types'
 import { RunCancelledError } from '../types'
 import { runCancelled } from '../cancel'
 import { mediaFailure, isRetryableProviderError, extractAcceptedTaskId } from '../../services/provider-error'
+import {
+  classifyEndpointFingerprint,
+  ENDPOINT_FP_KEY,
+  makeEndpointFingerprint,
+  parseEndpointFingerprint,
+  stripEndpointFingerprintJson,
+  type EndpointFingerprint,
+} from '../../services/endpoint-fingerprint'
+import { applyTaskEndpointFingerprint, endpointPolicyErrorMessage } from '../../services/task-endpoint-fingerprint'
 import { pinOf } from '../../services/endpoint-pin'
 import { reconcileVideoTiers, tierAdjustmentNote } from '../../services/video-tier'
 import type { VideoParamAdjustment } from '../../adapters/video-capabilities'
@@ -103,12 +112,17 @@ export async function runAiVideo(
   let effectiveProvider = provider
   let effectiveModel = model
   let resolvedPin: EndpointPin | undefined
+  let effectiveFingerprint: EndpointFingerprint | null = null
   const ensureEndpoint = async (): Promise<void> => {
     if (endpointResolved) return
     const resolved = await resolveEndpoint('video', provider, pinOf(ctx.settings.video))
     effectiveProvider = provider ?? resolved.providerKey
     effectiveModel = model ?? resolved.model
     resolvedPin = { configId: resolved.configId, configHash: resolved.configHash }
+    effectiveFingerprint = makeEndpointFingerprint(resolved, {
+      adapterProvider: getVideoAdapter(resolved.providerKey).provider,
+      model: model ?? resolved.model ?? null,
+    })
     endpointResolved = true
   }
 
@@ -185,6 +199,12 @@ export async function runAiVideo(
       // 参数损坏任务：跳过（不参与队列也不视为成功）
     }
   }
+  // 只有存在待建/未成功任务时才需要当前端点（全镜已成功时不让无配置挡住幂等复入）
+  const needsEndpoint = shots.some((s) => {
+    const t = taskByShotId.get(s.id)
+    return !t || (t.status !== 'succeeded' && t.status !== 'cancelled')
+  })
+  if (needsEndpoint) await ensureEndpoint()
 
   for (const shot of shots) {
     const promptFallback = pickPromptText(shot as unknown as Record<string, unknown>, promptFields)
@@ -192,6 +212,7 @@ export async function runAiVideo(
     const promptText = compiled?.prompt ?? promptFallback
     const approvedFrame = approved?.firstFrameAssetId(shot.id) ?? null
     const durationFallback = audioDurByShot?.get(shot.id) ?? shotDurationSec(shot) ?? fallbackDuration ?? null
+    const fpNow = effectiveFingerprint as EndpointFingerprint | null
     const paramsJson = JSON.stringify({
       shotId: shot.id,
       duration: approved ? approved.requestDuration(shot.id, durationFallback) : durationFallback,
@@ -201,17 +222,24 @@ export async function runAiVideo(
       firstFrameAssetId: shotFirstFrameOf(shot) ?? approvedFrame ?? frameIndex.get(shot.id) ?? null,
       setRefAssetIds: audioOptions ? [] : normalizePositiveIds([...(shot.ref_asset_ids ?? []), ...collectSetRefAssetIds(shot, sceneIndex, propIndex)]),
       ...(compiled ? { dialogueHash: compiled.dialogueHash, audioOptions } : {}),
+      ...(fpNow ? { [ENDPOINT_FP_KEY]: fpNow } : {}),
     })
     const existingTask = taskByShotId.get(shot.id)
     if (!existingTask) {
-      await ensureEndpoint()
       const row = await ctx.createTask({ kind: 'video', provider: effectiveProvider, model: effectiveModel, prompt: promptText, params: paramsJson })
       taskByShotId.set(shot.id, row)
     } else if (existingTask.status !== 'succeeded' && existingTask.status !== 'cancelled') {
       // 未成功任务同步最新 prompt/参数：用户修正分镜（如内容审核改词）或调整
       // 项目 video 设置后，断点续跑/重跑即生效；failed 且有变化 → 归零重排队
       // （与 resume 迁移语义一致）；succeeded 保持产物溯源不动
-      const changed = existingTask.prompt !== promptText || existingTask.params !== paramsJson
+      const oldHasFp = parseEndpointFingerprint(existingTask.params) !== null
+      const contentChanged = oldHasFp
+        ? existingTask.params !== paramsJson
+        : stripEndpointFingerprintJson(existingTask.params) !== stripEndpointFingerprintJson(paramsJson)
+      const endpointChanged =
+        fpNow !== null &&
+        classifyEndpointFingerprint(existingTask.params, { provider: existingTask.provider, model: existingTask.model }, fpNow) === 'mismatch'
+      const changed = existingTask.prompt !== promptText || contentChanged || endpointChanged
       if (changed) {
         approved?.rejectParamDrift()
         const requeue = existingTask.status === 'failed'
@@ -220,8 +248,9 @@ export async function runAiVideo(
           .set({
             prompt: promptText,
             params: paramsJson,
-            // 内容变更 → 旧第三方受理失效：无条件清空 task_id，令续跑/重跑重新提交（而非轮询变更前旧结果）
+            // 内容变更或端点漂移 → 旧第三方受理失效：无条件清空 task_id，令续跑/重跑重新提交（而非轮询变更前旧结果）
             taskId: null,
+            ...(fpNow ? { provider: fpNow.providerKey, model: fpNow.model } : {}),
             ...(requeue ? { status: 'pending', attempts: 0, errorMsg: null } : {}),
             updatedAt: nowMs(),
           })
@@ -380,7 +409,7 @@ async function acquireVideoSource(
     }
   }
   if (setRefUris.length > 0) ctx.log(`shot ${shotId} 场景/道具参考图注入 ${setRefUris.length} 张`)
-  const { adapter, request } = await buildVideoRequest({
+  const { adapter, request, endpoint } = await buildVideoRequest({
     prompt: task.prompt ?? '',
     provider: cfg.provider,
     model: cfg.model,
@@ -403,6 +432,12 @@ async function acquireVideoSource(
   if (tier.diagnostic) ctx.log(`shot ${shotId} ${tier.diagnostic}`)
   request.duration = tier.duration
   request.resolution = tier.resolution
+  const fp = makeEndpointFingerprint(endpoint, { adapterProvider: adapter.provider, model: request.model ?? null })
+  await applyTaskEndpointFingerprint(task, fp, {
+    label: `shot ${shotId} `,
+    log: (msg) => ctx.log(msg),
+    ...(cfg.approved ? { rejectParamDrift: () => cfg.approved!.rejectParamDrift() } : {}),
+  })
   // 续跑复用已受理第三方任务：存在 task_id → 只查询不重复提交。
   const taskWasAccepted = task.taskId !== null
   const gen = task.taskId ? { kind: 'poll' as const, taskId: task.taskId } : await adapter.generate(request)
@@ -544,7 +579,7 @@ async function runOneTask(
         && err.message === cfg.approved.firstFrameReadFailureMessage) {
         localValidationError = cfg.approved.firstFrameReadFailureMessage
       }
-      const msg = localValidationError ?? mediaFailure(err, cfg.approved !== undefined)
+      const msg = localValidationError ?? endpointPolicyErrorMessage(err) ?? mediaFailure(err, cfg.approved !== undefined)
       const acceptedId = extractAcceptedTaskId(err) ?? (task.taskId || undefined)
       let finalMsg = msg
       if (acceptedId) {

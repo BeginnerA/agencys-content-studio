@@ -221,15 +221,41 @@ export async function run(ctx: M16Ctx): Promise<void> {
   const docAfter = await jreq('GET', `/api/v1/canvases/${CX}`)
   const dn = docNode(docAfter.body, NX)
   check(dn?.status === 'failed' && dn?.canRun === true && dn?.canCancel === false, '失败后复位：failed → 可重跑')
-  // 复用端点自然不误伤
+  // 复用端点自然不误伤：画布任务无受理号 → 明确 400 no_task_id（不误判 no_step、不启动新任务）
   const retry = await jreq('POST', `/api/v1/tasks/${tid}/retry`)
-  check(retry.status === 400 && retry.body?.error?.code === 'no_step', 'POST /tasks/:id/retry 对画布任务 → 400 no_step（不误伤）')
+  check(retry.status === 400 && retry.body?.error?.code === 'no_task_id', 'POST /tasks/:id/retry 对无受理号画布任务 → 400 no_task_id')
   const cancel = await jreq('POST', `/api/v1/tasks/${tid}/cancel`)
   check(cancel.status === 400, 'POST /tasks/:id/cancel 对终态画布任务 → 400（复用既有端点）')
 
   // recoverCanvasTasks：pending 重新入队 / processing+taskId(image/video) 续跑 / processing 无受理号 failed 待人工核对
   const nowRec = Date.now()
-  const mkRecRow = async (opts: { status: string; kind?: string; taskId?: string | null; attempts?: number }): Promise<number> =>
+  const { apiConfigs: recConfigs } = await import('../../../src/db/schema')
+  process.env.PROBE_M16_RECOVER_KEY = 'probe-key-m16-recover'
+  const [recCfg] = await db
+    .insert(recConfigs)
+    .values({
+      providerKey: 'openai_image',
+      serviceType: 'image',
+      name: 'probe recover image',
+      baseUrl: 'http://127.0.0.1:1/v1',
+      apiKeyRef: 'env:PROBE_M16_RECOVER_KEY',
+      model: 'probe-recover-model',
+      extra: '{}',
+      priority: 0,
+      isDefault: 1,
+      isActive: 1,
+      createdAt: nowRec,
+      updatedAt: nowRec,
+    })
+    .returning({ id: recConfigs.id })
+  const mkRecRow = async (opts: {
+    status: string
+    kind?: string
+    taskId?: string | null
+    attempts?: number
+    provider?: string | null
+    model?: string | null
+  }): Promise<number> =>
     (
       await db
         .insert(genTasks)
@@ -239,6 +265,8 @@ export async function run(ctx: M16Ctx): Promise<void> {
           stepId: null,
           canvasNodeId: NX,
           kind: opts.kind ?? 'image',
+          provider: opts.provider ?? null,
+          model: opts.model ?? null,
           prompt: 'recover-probe',
           params: '{}',
           status: opts.status,
@@ -250,11 +278,19 @@ export async function run(ctx: M16Ctx): Promise<void> {
         .returning({ id: genTasks.id })
     )[0]!.id
   const tRecPending = await mkRecRow({ status: 'pending' })
-  const tRecAccepted = await mkRecRow({ status: 'processing', taskId: 'probe-canvas-accepted', attempts: 2 })
+  const tRecAccepted = await mkRecRow({
+    status: 'processing',
+    taskId: 'probe-canvas-accepted',
+    attempts: 2,
+    provider: 'openai_image',
+    model: 'probe-recover-model',
+  })
   const tRecInFlight = await mkRecRow({ status: 'processing', attempts: 1 })
   const tRecAudio = await mkRecRow({ status: 'processing', kind: 'audio', taskId: 'probe-canvas-audio', attempts: 1 })
   const tRun = await mkTask(PID, { runId: 424242, stepId: 1, status: 'pending' })
   const rec = await recoverCanvasTasks()
+  await db.delete(recConfigs).where(eq(recConfigs.id, recCfg!.id))
+  delete process.env.PROBE_M16_RECOVER_KEY
   check(
     rec.failed >= 2 && rec.resumed >= 1 && rec.requeued >= 1,
     `recoverCanvasTasks 返回 {failed,resumed,requeued}（${JSON.stringify(rec)}）`,
