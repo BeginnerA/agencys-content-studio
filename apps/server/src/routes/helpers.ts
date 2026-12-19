@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { WorkbenchError } from '../services/shot'
 import { BudgetBlockedError } from '../services/budget'
 import { jsonError } from '../services/http-error'
@@ -36,6 +37,26 @@ export function fail(c: Context, err: unknown): Response {
   }
   // 模板/引擎领域错误（引用解析、模板非法、缺配置等）统一 400 语义
   return jsonError(c, 400, 'bad_request', (err as Error).message)
+}
+
+/** 读取文件尾部行（最多 tail 行；大文件仅读尾部 512KB，截断处丢弃残行） */
+export function readTailLines(file: string, tail: number): string[] {
+  const MAX_BYTES = 512 * 1024
+  const fd = openSync(file, 'r')
+  try {
+    const size = fstatSync(fd).size
+    const start = Math.max(0, size - MAX_BYTES)
+    const buf = Buffer.alloc(size - start)
+    readSync(fd, buf, 0, buf.length, start)
+    let text = buf.toString('utf8')
+    if (start > 0) {
+      const nl = text.indexOf('\n')
+      if (nl >= 0) text = text.slice(nl + 1)
+    }
+    return text.split(/\r?\n/).filter(Boolean).slice(-tail)
+  } finally {
+    closeSync(fd)
+  }
 }
 
 /** 404 资源（校验行存在性用） */

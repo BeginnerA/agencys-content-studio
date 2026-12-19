@@ -20,7 +20,7 @@ import RunParamsPanel from './RunParamsPanel.vue'
 import RunPubsPanel from './RunPubsPanel.vue'
 import RunStepRow from './RunStepRow.vue'
 import { planQualityCards } from './quality-plan'
-import { fmtCost } from '../../lib/format'
+import { fmtCost, stepHealthLabel } from '../../lib/format'
 import { fmtSpan } from './internals'
 import type { RunTabKey } from './internals'
 import type { RunDetailApi } from './use-run-detail'
@@ -51,16 +51,15 @@ const done = computed(
       (s) => s.status === 'succeeded' || s.status === 'skipped',
     ).length,
 )
-const actionableFailed = computed(() => {
-  const health = run.value?.summary?.step_health
-  return health
-    ? health.blocking_failed_step_count
-    : steps.value.filter((s) => s.status === 'failed').length
-})
+const stepHealth = computed(() => run.value?.summary?.step_health ?? null)
+const degradedLabel = computed(() => stepHealthLabel(stepHealth.value))
+const actionableFailed = computed(
+  () => stepHealth.value?.blocking_failed_step_count ?? 0,
+)
 const waiting = computed(
   () => steps.value.filter((s) => s.status === 'waiting_input').length,
 )
-/** 需处理 = 失败 + 待审阅（可选：无成片时把「未产出」也算进去反而失焦） */
+/** 需处理 = 服务端归一化的阻塞失败步 + 待审阅步（设计内择优重试不计） */
 const needs = computed(() => actionableFailed.value + waiting.value)
 const shipCount = computed(
   () => exportsList.value.length + publications.value.length,
@@ -134,6 +133,9 @@ const hiddenCardLabels = computed(() =>
 
 <template>
   <aside class="insp">
+    <div v-if="degradedLabel" class="degraded-bar" role="status">
+      <span class="badge partial_failed">{{ degradedLabel }}</span>
+    </div>
     <div class="kpis">
       <div class="kpi">
         <b>{{ done }}/{{ total }}</b
@@ -316,6 +318,12 @@ const hiddenCardLabels = computed(() =>
     position: static;
     max-height: none;
   }
+}
+
+.degraded-bar {
+  display: flex;
+  flex: none;
+  padding: 9px 11px 0;
 }
 
 .kpis {

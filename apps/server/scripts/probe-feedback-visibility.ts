@@ -243,7 +243,7 @@ await runSections({
     },
 
     'tool-titles': async () => {
-      const { AGENT_TOOL_NAMES, AGENT_TOOL_TITLES, agentToolTitle } = await import('../src/services/creation-chat/agent-tool-schemas')
+      const { AGENT_TOOL_NAMES, AGENT_TOOL_TITLES, agentToolTitle, stepDisplayTitle } = await import('../src/services/creation-chat/agent-tool-schemas')
       check(JSON.stringify(Object.keys(AGENT_TOOL_TITLES).sort()) === JSON.stringify([...AGENT_TOOL_NAMES].sort()), '11 枚工具全部有标题映射（键集与工具声明相等）')
       check(
         AGENT_TOOL_NAMES.every((n) => {
@@ -252,6 +252,8 @@ await runSections({
         }),
         '每个工具标题为人话且不等于内部 toolName',
       )
+      check(stepDisplayTitle('generate_text', 'step-1') === 'AI 写文本' && stepDisplayTitle('generate_audio', 'generate_audio:bad') === '配音合成' && stepDisplayTitle('generate_audio:plan-2108-voice-v2', 'x') === '配音合成' && stepDisplayTitle(null, 'compose:final') === '合成成片' && stepDisplayTitle('自定义分镜标题', 'compose') === '自定义分镜标题', '标题兜底查表：历史内部动作名/带后缀键/空标题按 AGENT_TOOL_TITLES 翻译，已是人话的存量标题原样保留')
+      check(stepDisplayTitle(null, 'analyze_script:1') === '未命名阶段（键：analyze_script:1）' && agentToolTitle('unknown_tool') === '未命名阶段（键：unknown_tool）', '未知键不猜人话名：步骤标题与工具标题都落显式「未命名阶段（键：…）」')
       const toolsSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/agent-tools.ts'), 'utf8')
       check(!toolsSrc.includes('title: toolName') && (toolsSrc.match(/title: agentToolTitle\(toolName\)/g)?.length ?? 0) >= 2, 'agent-tools 两处 title 写入均经人话映射（无 title: toolName 残留）')
       // 真实执行一枚写工具（bind_bgm，纯本地零付费）验证落库步骤行标题

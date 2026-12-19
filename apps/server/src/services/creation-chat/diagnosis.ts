@@ -5,6 +5,7 @@
  */
 import type { PipelineRun, genTasks, pipelineSteps } from '../../db/schema'
 import { isEasyChainRun } from '../../pipeline/chain'
+import { TERMINAL_RUN_STATUSES } from '../run-delete'
 import type { ResumeConfigDrift } from './recipe'
 
 export type DiagnosisState = 'waiting' | 'stalled' | 'failed' | 'cancelled' | 'done'
@@ -132,6 +133,62 @@ export function summarizeStepHealth(steps: readonly StepHealthStep[], hasUsableA
     degraded: blocking.length > 0 || !hasUsableArtifact,
     has_usable_artifact: hasUsableArtifact,
   }
+}
+
+function storedStepHealth(summary: string | null): AgentStepHealth | null {
+  try {
+    const parsed = JSON.parse(summary ?? '{}') as { step_health?: unknown }
+    const stored = parsed.step_health
+    if (
+      stored &&
+      typeof stored === 'object' &&
+      !Array.isArray(stored) &&
+      typeof (stored as { failed_step_count?: unknown }).failed_step_count === 'number' &&
+      typeof (stored as { blocking_failed_step_count?: unknown }).blocking_failed_step_count === 'number' &&
+      typeof (stored as { degraded?: unknown }).degraded === 'boolean'
+    ) {
+      return stored as AgentStepHealth
+    }
+  } catch {
+    /* 非法 summary 按无快照回算 */
+  }
+  return null
+}
+
+/**
+ * run 级步骤健康归一化（聊天投影与 run 详情读侧唯一共享入口）：
+ * 仅终态参与；stored 快照与 live 回算共用「本 run 成功步骤产出且归属本 run」的可用产物口径。
+ */
+export function runStepHealthOf(
+  run: Pick<PipelineRun, 'id' | 'status' | 'summary'>,
+  steps: readonly StepHealthStep[],
+  assets: readonly RunOwnedArtifact[],
+): AgentStepHealth | null {
+  if (!TERMINAL_RUN_STATUSES.includes(run.status)) return null
+  const hasUsableArtifact = usableRunArtifactsOf(assets, run.id, [...outputAssetIdsOfSteps(steps)]).length > 0
+  const stored = storedStepHealth(run.summary)
+  if (stored) {
+    return { ...stored, has_usable_artifact: hasUsableArtifact, degraded: stored.blocking_failed_step_count > 0 || !hasUsableArtifact }
+  }
+  return summarizeStepHealth(steps, hasUsableArtifact)
+}
+
+/** run 详情响应体挂载归一化 step_health：非终态不落快照并剥掉陈旧快照。 */
+export function withRunStepHealth(
+  view: Record<string, unknown>,
+  run: Pick<PipelineRun, 'id' | 'status' | 'summary'>,
+  steps: readonly StepHealthStep[],
+  assets: readonly RunOwnedArtifact[],
+): Record<string, unknown> {
+  const health = runStepHealthOf(run, steps, assets)
+  const raw = view.summary
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
+  if (health) view.summary = { ...(obj ?? {}), step_health: health }
+  else if (obj && 'step_health' in obj) {
+    const { step_health: _dropped, ...rest } = obj
+    view.summary = rest
+  }
+  return view
 }
 
 /** 诊断只消费投影已算出的字段，不额外读库；形态与 creationDetail 的 progress 兼容。 */

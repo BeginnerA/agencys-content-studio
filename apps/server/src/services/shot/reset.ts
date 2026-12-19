@@ -4,6 +4,7 @@ import { assets, genTasks, pipelineRuns, pipelineSteps, type PipelineStep } from
 import { cleanupVersions, type CleanupResult } from '../version-cleanup'
 import { WORKBENCH_ACTIONS, WorkbenchError, parseOutputJson, reuseByShotOf, selectedMapOf, sameIds, toIdArray, requeuePatch, type ShotSpec } from './helpers'
 import { isCreationTemplate } from '../creation-chat/recipe'
+import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 import { assertRepairable, assertChainRepairable } from './inspect'
 
 /** 返修可重置的步骤形态（生成步按镜重置 + 合成步整步重置） */
@@ -115,16 +116,16 @@ export async function resetShotsForRework(
     if (!row) throw new WorkbenchError('not_found', `步骤 ${target.stepKey} 不存在`, 404)
     // 对白转写失效只认 dialogue_subtitle 步，且必须显式登记 asrInvalid；不借道通用白名单
     if (target.asrInvalid && row.actionKey !== 'dialogue_subtitle') {
-      throw new WorkbenchError('bad_action', `步骤「${row.title ?? target.stepKey}」不是严格转写步，不能按对白失效处理`)
+      throw new WorkbenchError('bad_action', `步骤「${stepDisplayTitle(row.title, target.stepKey)}」不是严格转写步，不能按对白失效处理`)
     }
     if (!REWORK_ACTIONS.includes(row.actionKey) && !(target.asrInvalid && row.actionKey === 'dialogue_subtitle')) {
-      throw new WorkbenchError('bad_action', `步骤「${row.title ?? target.stepKey}」不支持返修重置（action=${row.actionKey}）`)
+      throw new WorkbenchError('bad_action', `步骤「${stepDisplayTitle(row.title, target.stepKey)}」不支持返修重置（action=${row.actionKey}）`)
     }
     if (row.status !== 'succeeded' && row.status !== 'failed') {
-      throw new WorkbenchError('bad_step_status', `步骤「${row.title ?? target.stepKey}」状态为 ${row.status}，仅 succeeded/failed 可返修`)
+      throw new WorkbenchError('bad_step_status', `步骤「${stepDisplayTitle(row.title, target.stepKey)}」状态为 ${row.status}，仅 succeeded/failed 可返修`)
     }
     if (target.shots.length === 0 && row.actionKey !== 'ffmpeg_merge') {
-      throw new WorkbenchError('bad_plan', `步骤「${row.title ?? target.stepKey}」需指明返修镜头`)
+      throw new WorkbenchError('bad_plan', `步骤「${stepDisplayTitle(row.title, target.stepKey)}」需指明返修镜头`)
     }
   }
   const wanted = new Set(steps.map((s) => s.stepKey))
@@ -141,7 +142,7 @@ export async function resetShotsForRework(
       const rowsOfStep = await executor.select().from(genTasks).where(and(eq(genTasks.runId, runId), eq(genTasks.stepId, step.id)))
       for (const shot of target.shots) {
         const task = rowsOfStep.find((t) => shotIdOfTask(t) === shot.shotId)
-        if (!task) throw new WorkbenchError('no_task', `镜头 ${shot.shotId} 无对应「${step.title ?? target.stepKey}」生成任务`)
+        if (!task) throw new WorkbenchError('no_task', `镜头 ${shot.shotId} 无对应「${stepDisplayTitle(step.title, target.stepKey)}」生成任务`)
         tasks.push({ id: task.id, prompt: shot.prompt })
       }
     }
@@ -293,7 +294,7 @@ async function buildChainInfo(
     const tasksToRun = hasTasks ? (fullReset ? tasks.length : tasks.length - succeeded) : 1
     out.push({
       stepKey: r.stepKey,
-      title: r.title ?? r.stepKey,
+      title: stepDisplayTitle(r.title, r.stepKey),
       actionKey: r.actionKey,
       isTarget,
       tasksTotal: tasks.length,
@@ -357,7 +358,7 @@ export async function resetChainForRerun(
     .update(pipelineRuns)
     .set({ status: 'queued', error: null, completedAt: null, currentStepKey: null, updatedAt: now })
     .where(eq(pipelineRuns.id, runId))
-  const targetTitle = chain.find((c) => c.isTarget)?.title ?? stepKey
+  const targetTitle = chain.find((c) => c.isTarget)?.title ?? stepDisplayTitle(undefined, stepKey)
   const note = `已级联重跑：从「${targetTitle}」起重做 ${chain.length} 步（其中 ${chain.filter((c) => c.charged).length} 步含生成计费，预计 ${chain.reduce((n, c) => n + c.tasksToRun, 0)} 个子任务）；下游产物按新结果重做，历史版本保留`
   return { ...toChainView(runId, stepKey, chain), note }
 }

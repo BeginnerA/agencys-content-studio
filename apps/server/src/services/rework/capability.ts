@@ -26,6 +26,7 @@ import { readComposeConfig, loadBgmAsset, loadSfxAssets, isBgmBindingRow, resolv
 import { resolveBrandConfig } from '../brand-config'
 import { hashJson } from '../../hash'
 import { isAmbiguousSubmitted } from '../creation-chat/recipe'
+import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 import { outputIdsOf } from '../shot/helpers'
 
 export interface ComposeInputCapability {
@@ -178,17 +179,17 @@ export async function assessComposeInputCapability(runId: number, stepKey = 'com
 
   const steps = await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, runId)).orderBy(asc(pipelineSteps.seq))
   const compose = steps.find((s) => s.stepKey === stepKey && s.actionKey === 'ffmpeg_merge')
-  if (!compose) return blockedResult(cap('no_compose_step', `运行内未找到合成步骤「${stepKey}」`))
+  if (!compose) return blockedResult(cap('no_compose_step', `运行内未找到合成步骤「${stepDisplayTitle(undefined, stepKey)}」`))
   if (compose.status !== 'succeeded') return blockedResult(cap('compose_not_settled', `合成步骤状态为 ${compose.status}，尚无可返修的成片基准`))
   for (const s of steps) {
     if (s.id !== compose.id && s.status === 'failed') {
-      return blockedResult(cap('other_failed', `存在范围外失败步骤「${s.stepKey}」，请先按既有流程收敛失败`))
+      return blockedResult(cap('other_failed', `存在范围外失败步骤「${stepDisplayTitle(s.title, s.stepKey)}」，请先按既有流程收敛失败`))
     }
   }
   for (const s of steps) {
     if (s.seq <= compose.seq || s.status === 'succeeded' || s.status === 'skipped' || s.status === 'waiting_input') continue
-    if (PAID_ACTIONS.has(s.actionKey)) return blockedResult(cap('downstream_paid', `下游步骤「${s.stepKey}」为待执行付费生成，本切片确认不能连带触发`))
-    if (!LOCAL_SAFE_ACTIONS.has(s.actionKey)) return blockedResult(cap('downstream_unsupported', `下游步骤「${s.stepKey}」（${s.actionKey}）不在本地安全链路白名单内，本切片不接管`))
+    if (PAID_ACTIONS.has(s.actionKey)) return blockedResult(cap('downstream_paid', `下游步骤「${stepDisplayTitle(s.title, s.stepKey)}」为待执行付费生成，本切片确认不能连带触发`))
+    if (!LOCAL_SAFE_ACTIONS.has(s.actionKey)) return blockedResult(cap('downstream_unsupported', `下游步骤「${stepDisplayTitle(s.title, s.stepKey)}」（${s.actionKey}）不在本地安全链路白名单内，本切片不接管`))
   }
   const tasks = await db.select().from(genTasks).where(eq(genTasks.runId, runId))
   if (tasks.some((t) => isAmbiguousSubmitted(t))) {

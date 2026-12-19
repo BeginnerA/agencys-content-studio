@@ -3,6 +3,7 @@ import { db } from '../../db'
 import { assets, genTasks, pipelineSteps, type Asset, type GenTask, type PipelineRun, type PipelineStep } from '../../db/schema'
 import { WORKBENCH_ACTIONS, getRunOrThrow, getStepOrThrow, outputIdsOf, reuseByShotOf, sameIds, selectedMapOf, shotIdOfAsset, shotDurationSec, type ShotSpec } from './helpers'
 import { isCreationTemplate } from '../creation-chat/recipe'
+import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 import { checkRepairable, isGateReviewStep, resolveStoryboardSource } from './inspect'
 import { derivedReuseByShot } from './reuse-candidates'
 
@@ -47,7 +48,7 @@ export interface BoardShot {
 }
 
 export interface ShotBoard {
-  step: { id: number; key: string; title: string | null; action: string; status: string }
+  step: { id: number; key: string; title: string; action: string; status: string }
   shots: BoardShot[]
   compose: { stepKey: string; composedAt: number | null; stale: boolean | null } | null
   repairable: { ok: boolean; reason: string | null }
@@ -218,7 +219,7 @@ export async function buildShotBoard(runId: number, stepKey: string): Promise<Sh
     shownRepairable.ok && parseError ? { ok: false, reason: `分镜解析失败：${parseError}` } : shownRepairable
 
   return {
-    step: { id: step.id, key: step.stepKey, title: step.title, action: step.actionKey, status: step.status },
+    step: { id: step.id, key: step.stepKey, title: stepDisplayTitle(step.title, step.stepKey), action: step.actionKey, status: step.status },
     shots: boardShots,
     compose,
     repairable: finalRepairable,

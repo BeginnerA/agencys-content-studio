@@ -6,6 +6,7 @@ import { templateForRun } from '../../pipeline/loader'
 import type { Template } from '../../pipeline/types'
 import { readTextAsset } from '../storage'
 import { isAmbiguousSubmitted, isCreationTemplate } from '../creation-chat/recipe'
+import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 import { WorkbenchError, WORKBENCH_ACTIONS, getRunOrThrow, getStepOrThrow, outputIdsOf, type ShotSpec } from './helpers'
 
 export interface StoryboardSource {
@@ -54,7 +55,7 @@ export async function assertRepairable(
     throw new WorkbenchError('bad_status', `run 状态 ${run.status} 不支持返修`)
   }
   if (!gatePause && step.status !== 'succeeded' && step.status !== 'failed') {
-    throw new WorkbenchError('bad_step_status', `步骤「${step.title ?? stepKey}」状态为 ${step.status}，仅 succeeded/failed 可返修`)
+    throw new WorkbenchError('bad_step_status', `步骤「${stepDisplayTitle(step.title, stepKey)}」状态为 ${step.status}，仅 succeeded/failed 可返修`)
   }
   if (allowActions && !allowActions.includes(step.actionKey)) {
     throw new WorkbenchError('bad_action', `步骤 action=${step.actionKey} 不支持此操作`)
@@ -163,7 +164,7 @@ export async function assertChainRepairable(
   }
   const step = await getStepOrThrow(runId, stepKey)
   if (step.status !== 'succeeded' && step.status !== 'failed') {
-    throw new WorkbenchError('bad_step_status', `步骤「${step.title ?? stepKey}」状态为 ${step.status}，仅 succeeded/failed 可级联重跑`)
+    throw new WorkbenchError('bad_step_status', `步骤「${stepDisplayTitle(step.title, stepKey)}」状态为 ${step.status}，仅 succeeded/failed 可级联重跑`)
   }
   const chainKeys = computeChainKeys(run, stepKey)
   if (!chainKeys) throw new WorkbenchError('bad_chain', '无法解析模板依赖图（模板快照缺失或步骤不在模板内）')

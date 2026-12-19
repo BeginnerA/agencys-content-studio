@@ -50,7 +50,7 @@ const {
 
 <template>
   <Modal
-    :title="`分镜编辑器 · ${step.title || step.stepKey}`"
+    :title="`分镜编辑器 · ${step.title}`"
     :width="1000"
     @close="requestClose"
   >

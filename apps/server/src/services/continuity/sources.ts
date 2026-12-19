@@ -5,6 +5,7 @@ import { and, desc, eq } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, contentVersions, execSnapshots, pipelineRuns, pipelineSteps } from '../../db/schema'
 import { recordAssetTextVersion } from '../provenance'
+import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 import { absPathOf, projectAbsDir } from '../storage'
 import { ContinuityError, DocRefSchema, SourcePickSchema, SourceSchema, TemplateSchema,
   type DocRef, type Executor, type Source, type SourceCandidate, type SourcePick, type Unit } from './contract'
@@ -191,13 +192,13 @@ export async function listSources(projectId: number, episodeId: number): Promise
           return parsed.success ? [parsed.data] : []
         })
         const candidate: SourceCandidate = { runId: asset.runId ?? run.id, stepId: asset.stepId ?? step.id,
-          stepKey: step.stepKey, title: step.title ?? step.stepKey, assetId, versionId: rows[0]?.id ?? null,
+          stepKey: step.stepKey, title: stepDisplayTitle(step.title, step.stepKey), assetId, versionId: rows[0]?.id ?? null,
           versions: refs, currentHash: bytesHash(text), confirmable: false, reasons: [], declaredRole: false,
           inheritedViaRunId: asset.runId === run.id && asset.stepId === step.id ? null : run.id }
         try {
           const located = await locate(projectId, episodeId, { runId: run.id, stepId: step.id, assetId }, db)
           candidate.runId = located.run.id; candidate.stepId = located.step.id
-          candidate.stepKey = located.step.stepKey; candidate.title = located.step.title ?? located.step.stepKey
+          candidate.stepKey = located.step.stepKey; candidate.title = stepDisplayTitle(located.step.title, located.step.stepKey)
           candidate.declaredRole = located.declaredRole
           if (!located.declaredRole) candidate.reasons.push('undeclared_role')
           if (located.history === 'history_unavailable') candidate.reasons.push('history_unavailable')

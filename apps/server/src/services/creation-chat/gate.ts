@@ -3,6 +3,7 @@ import { db } from '../../db'
 import { creationMessages, pipelineRuns, pipelineSteps } from '../../db/schema'
 import { engine } from '../../pipeline/engine'
 import { CreationError, gateDecisionSchema } from './contract'
+import { stepDisplayTitle } from './agent-tool-schemas'
 import { creationWrite, sessionRow } from './store'
 import { assertRecipeSources, recipeOf } from './recipe'
 import { loadCreationProjection } from './projection'
@@ -38,7 +39,7 @@ export async function decideCreationGate(id: number, raw: unknown): Promise<void
       const projected = await loadCreationProjection(s, run, [step], [])
       if (!projected.progress.review?.videoId) throw new CreationError('delivery_missing', '本轮成片缺失或未通过对白技术检查，不能批准交付', 409)
     }
-    return { runId: run.id, stepTitle: step.title ?? request.stepKey, finalDialogue }
+    return { runId: run.id, stepTitle: stepDisplayTitle(step.title, step.stepKey || request.stepKey), finalDialogue }
   })
   if (!prepared) return
   try {

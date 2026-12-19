@@ -7,8 +7,8 @@ import { readComposeConfig } from '../compose-config'
 import { creationPlanSchema } from './contract'
 import { isEasyChainRun } from '../../pipeline/chain'
 import { describeRunConfigDrift, recipeSchema, remainingUnpriced, type ResumeConfigDrift } from './recipe'
-import { outputAssetIdsOfSteps, summarizeStepHealth, usableRunArtifactsOf, type AgentStepHealth, type RunDiagnosis } from './diagnosis'
-import { TERMINAL_RUN_STATUSES } from '../run-delete'
+import { runStepHealthOf, type RunDiagnosis } from './diagnosis'
+import { stepDisplayTitle } from './agent-tool-schemas'
 
 type Asset = typeof assets.$inferSelect
 type Step = typeof pipelineSteps.$inferSelect
@@ -25,26 +25,6 @@ const positiveId = (v: unknown): v is number => typeof v === 'number' && Number.
 export function outputAssetIds(raw: string | null): number[] {
   const data = jsonRecord(raw)
   return [...new Set([...(Array.isArray(data.asset_ids) ? data.asset_ids : []), data.asset_id].filter(positiveId))]
-}
-
-function stepHealthFor(run: PipelineRun, steps: Step[], assets: Asset[]): AgentStepHealth | null {
-  // 降级事实只在 run 终态参与徽标；在途态显式 null，前端不另打「在途不显示」补丁。
-  if (!TERMINAL_RUN_STATUSES.includes(run.status)) return null
-  const hasUsableArtifact = usableRunArtifactsOf(assets, run.id, [...outputAssetIdsOfSteps(steps)]).length > 0
-  const stored = jsonRecord(run.summary).step_health
-  if (
-    stored &&
-    typeof stored === 'object' &&
-    !Array.isArray(stored) &&
-    typeof (stored as { failed_step_count?: unknown }).failed_step_count === 'number' &&
-    typeof (stored as { blocking_failed_step_count?: unknown }).blocking_failed_step_count === 'number' &&
-    typeof (stored as { degraded?: unknown }).degraded === 'boolean'
-  ) {
-    const health = stored as unknown as AgentStepHealth
-    // 快照与 live 回算共用同一可用产物口径，避免同一 run 两条路径给出相反的 degraded。
-    return { ...health, has_usable_artifact: hasUsableArtifact, degraded: health.blocking_failed_step_count > 0 || !hasUsableArtifact }
-  }
-  return summarizeStepHealth(steps, hasUsableArtifact)
 }
 
 export interface CreationArtifact {
@@ -195,7 +175,7 @@ export function projectCreation(session: CreationSession, run: PipelineRun, step
     return { id: t.id, kind: t.kind, provider: t.provider, hasExternalId: !!t.taskId, label: shotIndex >= 0 ? `第 ${shotIndex + 1} 镜` : lineIndex >= 0 ? `第 ${lineIndex + 1} 句配音` : `任务 #${t.id}`, status: t.status }
   })
   const technical = new Map<string, string[]>()
-  for (const [scope, message] of [['制作', error], ...steps.map((s) => [s.title ?? s.stepKey, s.error])] as Array<[string, string | null]>) {
+  for (const [scope, message] of [['制作', error], ...steps.map((s) => [stepDisplayTitle(s.title, s.stepKey), s.error])] as Array<[string, string | null]>) {
     if (!message?.trim()) continue
     const text = message.trim()
     technical.set(text, [...new Set([...(technical.get(text) ?? []), scope])])
@@ -215,7 +195,7 @@ export function projectCreation(session: CreationSession, run: PipelineRun, step
   const savedCount = [...new Set([...artifacts.shots.flatMap((s) => [s.image.selected, s.video.selected, ...s.voices]), ...documents].filter((a): a is CreationArtifact => !!a?.available).map((a) => a.assetId))].length
   const settledBad = ['failed', 'cancelled'].includes(status)
   const failedStage = stages.find((s) => s.status === 'failed')
-  const stepHealth = stepHealthFor(run, steps, media)
+  const stepHealth = runStepHealthOf(run, steps, media)
   // 续跑未计价按「剩余工作」计算：已成功任务与规划期已消费项不再阻断，与续跑闸门同源。
   const frozen = recipeSchema.safeParse(recipe)
   // 本 run 是否仍可能出乐：与 loadBgmAsset 同一判据（run 级 bgm 且未软删），从已加载的 media 同步派生，
@@ -230,7 +210,7 @@ export function projectCreation(session: CreationSession, run: PipelineRun, step
     const text = typeof def?.gate?.message === 'string' ? def.gate.message.trim() : ''
     return text || null
   })()
-  const review: CreationGateReview | null = waitingStep ? { stepKey: waitingStep.stepKey, title: waitingStep.title ?? waitingStep.stepKey, message: gateMessage ?? '本阶段产物已生成，请审阅后继续。',
+  const review: CreationGateReview | null = waitingStep ? { stepKey: waitingStep.stepKey, title: stepDisplayTitle(waitingStep.title, waitingStep.stepKey), message: gateMessage ?? '本阶段产物已生成，请审阅后继续。',
     ...(dialogue && waitingStep.stepKey === 'compose' ? { kind: 'dialogue' as const, videoId: final?.id ?? null, subtitleId: subtitle ?? null, rejectStops: true, ...(estimatedDialogue ? { subtitlesEstimated: true } : {}) } : {}),
   } : null
   return {
@@ -241,7 +221,7 @@ export function projectCreation(session: CreationSession, run: PipelineRun, step
       subtitleBurn: readComposeConfig(run.input).subtitleBurn !== false,
       needsVerification: settledBad && uncertainTasks.length > 0, uncertainTasks,
       completedShots: stages.find((s) => s.key === (plan?.mode === 'dynamic' ? 'motion' : 'images'))?.completed ?? 0,
-      steps: steps.map((s) => ({ key: s.stepKey, title: s.title, status: s.status, error: s.error })), stages, stepHealth,
+      steps: steps.map((s) => ({ key: s.stepKey, title: stepDisplayTitle(s.title, s.stepKey), status: s.status, error: s.error })), stages, stepHealth,
       recovery: { resumable: settledBad && ['failed', 'cancelled'].includes(run.status), resumeVia: 'creation_session' as const, requiredTaskIds: uncertainTasks.filter((t) => !t.hasExternalId).map((t) => t.id), queryTaskCount: uncertainTasks.filter((t) => t.hasExternalId).length,
         resubmitTasks: uncertainTasks
           .filter((t) => t.hasExternalId && ['failed', 'cancelled'].includes(t.status))
@@ -275,13 +255,13 @@ async function projectGenericRun(session: CreationSession, run: PipelineRun, ste
   const settledBad = ['failed', 'cancelled'].includes(run.status)
   const doneTasks = tasks.filter((t) => t.status === 'succeeded').length
   const stepsDone = steps.filter((s) => s.status === 'succeeded' || s.status === 'skipped').length
-  const stages = steps.map((s) => ({ key: s.stepKey, title: s.title ?? s.stepKey, applicable: true as const, status: s.status, completed: null, total: null }))
+  const stages = steps.map((s) => ({ key: s.stepKey, title: stepDisplayTitle(s.title, s.stepKey), applicable: true as const, status: s.status, completed: null, total: null }))
   // 产物：文类步骤输出 → documents；video 类 final → result
   const documents: Array<CreationArtifact & { label: string }> = []
   for (const s of steps) {
     for (const id of outputAssetIds(s.output)) {
       const art = avail(id, 'text') ?? avail(id, 'image') ?? avail(id, 'audio') ?? avail(id, 'video')
-      if (art) documents.push({ ...art, label: s.title ?? s.stepKey })
+      if (art) documents.push({ ...art, label: stepDisplayTitle(s.title, s.stepKey) })
     }
   }
   const finalVideo = steps.flatMap((s) => outputAssetIds(s.output)).map((id) => avail(id, 'video')).filter((a): a is CreationArtifact => !!a && a.available).at(-1) ?? null
@@ -300,7 +280,7 @@ async function projectGenericRun(session: CreationSession, run: PipelineRun, ste
   const gateArtifacts = waitingStep ? outputAssetIds(waitingStep.output).map(anyAvail).filter((a): a is CreationArtifact => !!a) : []
   const review: CreationGateReview | null = waitingStep ? {
     stepKey: waitingStep.stepKey,
-    title: waitingStep.title ?? waitingStep.stepKey,
+    title: stepDisplayTitle(waitingStep.title, waitingStep.stepKey),
     message: gateText || '本阶段产物已生成，请审阅后继续。',
     ...(gateDef?.gate?.reject === 'stop' ? { rejectStops: true } : {}),
     ...(gateArtifacts.length ? { artifacts: gateArtifacts } : {}),
@@ -310,7 +290,7 @@ async function projectGenericRun(session: CreationSession, run: PipelineRun, ste
       runId: run.id, status: run.status, currentStep: run.currentStepKey, error: run.error, review, subtitleBurn: true,
       diagnosis: null as RunDiagnosis | null,
       needsVerification: false, uncertainTasks: [] as unknown[],
-      completedShots: stepsDone, steps: steps.map((s) => ({ key: s.stepKey, title: s.title ?? s.stepKey, status: s.status, error: s.error })), stages, stepHealth: stepHealthFor(run, steps, media),
+      completedShots: stepsDone, steps: steps.map((s) => ({ key: s.stepKey, title: stepDisplayTitle(s.title, s.stepKey), status: s.status, error: s.error })), stages, stepHealth: runStepHealthOf(run, steps, media),
       // 通用投影只代表非 easy 执行（route 命中模板 / 专业模板）：续跑入口在运行详情，不在会话内就地重试。
       recovery: { resumable: settledBad, resumeVia: 'run_detail' as const, requiredTaskIds: [] as number[], queryTaskCount: doneTasks, unpriced: [] as string[], configDrift: [] as ResumeConfigDrift[] },
       issue: settledBad ? { summary: `任务未完成；已完成 ${stepsDone}/${steps.length} 步。`, details: [...new Set(steps.map((s) => s.error).filter((e): e is string => !!e?.trim()))].map((message) => ({ message, scopes: ['制作'] })) } : null,

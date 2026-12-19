@@ -20,10 +20,10 @@ import { activatePausedWorkflow, adoptDerivedRun, findAdoptableOrphan, findCreat
 import { retryCreation } from '../services/creation-chat/execution'
 import { CreationError } from '../services/creation-chat/contract'
 import { PARAM_GROUPS, readRunParams, validateRunParams } from '../services/run-params'
-import { existsSync, openSync, closeSync, fstatSync, readSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { RUN_LOGS_DIR } from '../env'
-import { HttpError, h, idParam, notFound, wb } from './helpers'
+import { HttpError, h, idParam, notFound, readTailLines, wb } from './helpers'
 import { isRunDeletable, purgeRunRecords, removeRunLogFiles, CALLER_HEADER, CALLER_KEY, deletionOwnershipOk, foreignRunDeleteMessage, parseCallerStamp, readCallerId } from '../services/run-delete'
 import { recountBatch } from '../services/batch'
 import {
@@ -42,7 +42,8 @@ import { linkEpisode, toRunView } from '../services/run-view'
 import { scoreQuality } from '../services/eval-quality.js'
 import { parseJsonColumnOrText } from '../services/json-column'
 import { formatChainIssues, pendingStepKeysOf, preflightExistingRun } from '../services/chain-preflight'
-
+import { withRunStepHealth } from '../services/creation-chat/diagnosis'
+import { stepDisplayTitle } from '../services/creation-chat/agent-tool-schemas'
 export const runsRoutes = new Hono()
 
 // GET /runs —— 运行列表（?project_id=&status=）
@@ -124,6 +125,7 @@ runsRoutes.get('/runs/:id', h(async (c) => {
     .from(pipelineSteps)
     .where(eq(pipelineSteps.runId, run.id))
     .orderBy(asc(pipelineSteps.seq))
+  const runAssets = await db.select({ id: assets.id, runId: assets.runId, deletedAt: assets.deletedAt }).from(assets).where(and(eq(assets.projectId, run.projectId), eq(assets.runId, run.id)))
   // 反查归属轻松创作会话：先按会话持有的 run_id，未命中再按链归属兜底（派生 run 尚未回绑时两端仍可互认），
   // 专业端据此把「断点续跑/任务重试」死路换成直达会话的恢复入口
   const creationSessionId = (await findCreationSessionForRun(run))?.id ?? null
@@ -195,7 +197,7 @@ runsRoutes.get('/runs/:id', h(async (c) => {
     }
   }
   return c.json({
-    run: toRunView(run),
+    run: withRunStepHealth(toRunView(run), run, steps, runAssets),
     // 只读预算态：续跑/重出/返修等本页付费入口据此提示是否受熔断保护
     budgetGuard: await budgetGuard(run.projectId),
     creationSessionId,
@@ -211,7 +213,7 @@ runsRoutes.get('/runs/:id', h(async (c) => {
       seq: s.seq,
       stepKey: s.stepKey,
       actionKey: s.actionKey,
-      title: s.title,
+      title: stepDisplayTitle(s.title, s.stepKey),
       status: s.status,
       attempts: s.attempts,
       input: parseJsonColumnOrText(s.input),
@@ -775,24 +777,4 @@ async function assertRunPreflight(
 ): Promise<void> {
   const issues = await preflightExistingRun(run, opts)
   if (issues.length > 0) throw new HttpError(409, 'chain_preflight_failed', formatChainIssues(issues))
-}
-
-/** 读取文件尾部行（最多 tail 行；大文件仅读尾部 512KB，截断处丢弃残行） */
-function readTailLines(file: string, tail: number): string[] {
-  const MAX_BYTES = 512 * 1024
-  const fd = openSync(file, 'r')
-  try {
-    const size = fstatSync(fd).size
-    const start = Math.max(0, size - MAX_BYTES)
-    const buf = Buffer.alloc(size - start)
-    readSync(fd, buf, 0, buf.length, start)
-    let text = buf.toString('utf8')
-    if (start > 0) {
-      const nl = text.indexOf('\n')
-      if (nl >= 0) text = text.slice(nl + 1)
-    }
-    return text.split(/\r?\n/).filter(Boolean).slice(-tail)
-  } finally {
-    closeSync(fd)
-  }
 }

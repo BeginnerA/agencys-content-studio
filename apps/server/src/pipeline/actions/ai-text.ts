@@ -25,6 +25,7 @@ import type { StepResult } from '../types'
 import { normalizeSubtitleOutput, srtName, validateTextOutput } from './text-output'
 import { RunCancelledError } from '../types'
 import { isRetryableProviderError } from '../../services/provider-error'
+import { stepDisplayTitle } from '../../services/creation-chat/agent-tool-schemas'
 
 /** 分镜 JSON 的长输出档：20 镜分镜实测 reasoning 18-19K + 正文 5-6K，兜底档会在 JSON 中途截断 */
 const STORYBOARD_MAX_TOKENS = 64_000
@@ -142,7 +143,7 @@ export async function aiText(ctx: StepContext): Promise<StepResult> {
   await recordLlmUsage({ projectId: ctx.run.projectId, runId: ctx.run.id, stepId: ctx.step.id,
     provider: res.provider, model: res.model, usage: res.usage })
   // 费用先留痕再判截断：这一步的钱已经花掉了，失败也要留下用量记录
-  assertNotTruncated(res, maxTokens, ctx.step.title ?? ctx.step.stepKey)
+  assertNotTruncated(res, maxTokens, stepDisplayTitle(ctx.step.title, ctx.step.stepKey))
   const norm = normalizeSubtitleOutput(res.content, outputFormat, outputPurpose)
   const content = norm.content
   ctx.log(`LLM 返回 ${content.length} 字符`)
@@ -522,7 +523,7 @@ async function runOneTextTask(
         model: res.model,
         usage: res.usage,
       })
-      assertNotTruncated(res, maxTokens, ctx.step.title ?? ctx.step.stepKey)
+      assertNotTruncated(res, maxTokens, stepDisplayTitle(ctx.step.title, ctx.step.stepKey))
       const norm = normalizeSubtitleOutput(res.content, outputFormat, outputPurpose)
       validateTextOutput(norm.content, norm.format)
       logScriptSpec(ctx, norm.content, p, norm.format)

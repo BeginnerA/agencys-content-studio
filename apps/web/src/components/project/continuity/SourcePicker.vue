@@ -114,7 +114,7 @@ async function doSnapshot(s: SourceCandidate) {
       :class="{ sel: selectedRun === s.runId }"
     >
       <button class="sp-main" @click="choose(s)">
-        <span class="sp-title">{{ s.title || s.stepKey }}</span>
+        <span class="sp-title">{{ s.title }}</span>
         <span class="muted mono sp-meta"
           >Run #{{ s.runId }} · {{ s.stepKey
           }}<template v-if="s.inheritedViaRunId">

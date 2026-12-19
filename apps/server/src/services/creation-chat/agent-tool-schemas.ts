@@ -263,6 +263,14 @@ export const AGENT_TOOL_TITLES: Record<string, string> = {
 }
 
 export function agentToolTitle(name: string): string {
-  return AGENT_TOOL_TITLES[name] ?? '制作步骤'
+  return AGENT_TOOL_TITLES[name] ?? `未命名阶段（键：${name}）`
+}
+
+/** 展示层步骤标题统一兜底：已知内部键按 AGENT_TOOL_TITLES 翻译；缺映射显式标注，不编造人话名。 */
+export function stepDisplayTitle(title: string | null | undefined, stepKey: string): string {
+  const baseOf = (key: string): string => (key.includes(':') ? key.slice(0, key.indexOf(':')) : key)
+  const stored = typeof title === 'string' ? title.trim() : ''
+  if (stored) return AGENT_TOOL_TITLES[stored] ?? AGENT_TOOL_TITLES[baseOf(stored)] ?? stored
+  return AGENT_TOOL_TITLES[stepKey] ?? AGENT_TOOL_TITLES[baseOf(stepKey)] ?? `未命名阶段（键：${stepKey}）`
 }
 
