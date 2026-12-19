@@ -4,13 +4,10 @@
  */
 import type { InputPlan } from '../../src/services/creation'
 
-export const json = (body: unknown, status = 200): Response =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
-export const bytes = (data: Buffer | Uint8Array | string, type: string): Response =>
-  new Response(data, { status: 200, headers: { 'content-type': type } })
+export const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+export const bytes = (data: Buffer | Uint8Array | string, type: string): Response => new Response(data, { status: 200, headers: { 'content-type': type } })
 
-export const PNG_1X1 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+export const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 export const PNG_BYTES = Buffer.from(PNG_1X1, 'base64')
 export const MP3_BYTES = Uint8Array.from([0x49, 0x44, 0x33, 0x00, 0x01, 0x02])
 
@@ -33,14 +30,7 @@ export function makeEmptyPlan(over: Partial<InputPlan> = {}): InputPlan {
   }
 }
 
-export async function seedResilienceWorkspace(opts: {
-  db: any
-  projects: any
-  canvases: any
-  apiConfigs: any
-  ensureProjectDirs: (projectId: number) => void
-  T0: number
-}): Promise<{ pid: number; canvas: any }> {
+export async function seedResilienceWorkspace(opts: { db: any; projects: any; canvases: any; apiConfigs: any; ensureProjectDirs: (projectId: number) => void; T0: number }): Promise<{ pid: number; canvas: any }> {
   const { db, projects, canvases, apiConfigs, ensureProjectDirs, T0 } = opts
   const pid = (
     await db
@@ -57,9 +47,7 @@ export async function seedResilienceWorkspace(opts: {
       .returning()
   )[0]!.id as number
   ensureProjectDirs(pid)
-  const canvas = (
-    await db.insert(canvases).values({ projectId: pid, name: '恢复探针画布', createdAt: T0, updatedAt: T0 }).returning()
-  )[0]!
+  const canvas = (await db.insert(canvases).values({ projectId: pid, name: '恢复探针画布', createdAt: T0, updatedAt: T0 }).returning())[0]!
   await db.insert(apiConfigs).values([
     {
       providerKey: 'comfyui_image',
@@ -121,12 +109,7 @@ export async function seedResilienceWorkspace(opts: {
   return { pid, canvas }
 }
 
-export function makeNodeFactory(opts: {
-  db: any
-  canvasNodes: any
-  canvasId: number
-  T0: number
-}): (spec: unknown) => Promise<any> {
+export function makeNodeFactory(opts: { db: any; canvasNodes: any; canvasId: number; T0: number }): (spec: unknown) => Promise<any> {
   const { db, canvasNodes, canvasId, T0 } = opts
   return async (spec: unknown) =>
     (
@@ -137,12 +120,7 @@ export function makeNodeFactory(opts: {
     )[0]!
 }
 
-export function makeWaitTerminal(opts: {
-  db: any
-  genTasks: any
-  eq: (...args: any[]) => any
-  sleep: (ms: number) => Promise<void>
-}): (taskId: number, timeoutMs?: number) => Promise<void> {
+export function makeWaitTerminal(opts: { db: any; genTasks: any; eq: (...args: any[]) => any; sleep: (ms: number) => Promise<void> }): (taskId: number, timeoutMs?: number) => Promise<void> {
   const { db, genTasks, eq, sleep } = opts
   return async (taskId: number, timeoutMs = 20_000): Promise<void> => {
     const deadline = Date.now() + timeoutMs

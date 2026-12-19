@@ -15,22 +15,14 @@
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import type { NodeSpec } from '../src/services/creation'
 import { isolatedEnv, makeChecker } from './probe-lib'
-import {
-  bytes,
-  json,
-  makeWaitTerminal,
-  MP3_BYTES,
-  PNG_BYTES,
-  seedResilienceWorkspace,
-} from './probes/kit-resilience-lib'
+import { bytes, json, makeWaitTerminal, MP3_BYTES, PNG_BYTES, seedResilienceWorkspace } from './probes/kit-resilience-lib'
 
 const ENV = isolatedEnv('canvas-resume')
 
 async function main(): Promise<void> {
   const { initDb, db } = await import('../src/db')
   await initDb()
-  const { apiConfigs, assets, canvases, canvasNodes, characters, genTasks, pipelineRuns, pipelineSteps, projects } =
-    await import('../src/db/schema')
+  const { apiConfigs, assets, canvases, canvasNodes, characters, genTasks, pipelineRuns, pipelineSteps, projects } = await import('../src/db/schema')
   const { createLogger } = await import('../src/logger')
   const { ensureProjectDirs, writeTextAsset } = await import('../src/services/storage')
   const { app } = await import('../src/app')
@@ -151,10 +143,7 @@ async function main(): Promise<void> {
         format: 'storyboard-json',
         params: {},
       })
-      const [run] = await db
-        .insert(pipelineRuns)
-        .values({ projectId: pid, templateKey: 'mengbao-episode', chainKind: 'route', input: '{}', createdAt: T0, updatedAt: T0 })
-        .returning()
+      const [run] = await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'mengbao-episode', chainKind: 'route', input: '{}', createdAt: T0, updatedAt: T0 }).returning()
       const [step] = await db
         .insert(pipelineSteps)
         .values({
@@ -188,46 +177,32 @@ async function main(): Promise<void> {
         log: (s: string) => logs.push(s),
         assetIdsOf: (key: string) => (key === 'shots' ? [shotsAsset.id] : []),
         readText: storage.readTextAsset,
-        pathOf: async (id: number) =>
-          storage.absPathOf((await db.select().from(assets).where(eq(assets.id, id)).limit(1))[0]!.relPath!),
+        pathOf: async (id: number) => storage.absPathOf((await db.select().from(assets).where(eq(assets.id, id)).limit(1))[0]!.relPath!),
         assetsOf: async (ids: number[]) => (ids.length ? await db.select().from(assets).where(inArray(assets.id, ids)) : []),
         createTask: makeCreateTask(run!, step!),
       } as never
       const taskRows = async () =>
-        await db.select().from(genTasks).where(and(eq(genTasks.runId, run!.id), eq(genTasks.stepId, step!.id)))
+        await db
+          .select()
+          .from(genTasks)
+          .where(and(eq(genTasks.runId, run!.id), eq(genTasks.stepId, step!.id)))
 
       sent = []
       await aiImage(ctx)
       const row1 = (await taskRows())[0]!
-      const fp1 = (JSON.parse(row1.params) as { endpointFingerprint?: { configHash?: string; configId?: number } })
-        .endpointFingerprint
-      check(
-        row1.status === 'succeeded' && row1.taskId === 'comfy-1' && row1.resultAssetId != null && !!fp1?.configHash && Number.isInteger(fp1?.configId),
-        `ai-image 首次提交落 taskId 与端点指纹（status=${row1.status}/taskId=${row1.taskId}/fp=${JSON.stringify(fp1)}）`,
-      )
+      const fp1 = (JSON.parse(row1.params) as { endpointFingerprint?: { configHash?: string; configId?: number } }).endpointFingerprint
+      check(row1.status === 'succeeded' && row1.taskId === 'comfy-1' && row1.resultAssetId != null && !!fp1?.configHash && Number.isInteger(fp1?.configId), `ai-image 首次提交落 taskId 与端点指纹（status=${row1.status}/taskId=${row1.taskId}/fp=${JSON.stringify(fp1)}）`)
 
       // 指纹未变：failed + 已持 taskId → 只查询历史，零 POST
-      await db
-        .update(genTasks)
-        .set({ status: 'failed', resultAssetId: null, errorMsg: 'probe keep taskId', attempts: 0, completedAt: null })
-        .where(eq(genTasks.id, row1.id))
+      await db.update(genTasks).set({ status: 'failed', resultAssetId: null, errorMsg: 'probe keep taskId', attempts: 0, completedAt: null }).where(eq(genTasks.id, row1.id))
       sent = []
       await aiImage(ctx)
       const row2 = (await taskRows())[0]!
-      check(
-        row2.status === 'succeeded' && row2.taskId === 'comfy-1' && row2.resultAssetId != null,
-        `ai-image 指纹未变复用旧受理号续跑成功（status=${row2.status}/taskId=${row2.taskId}）`,
-      )
-      check(
-        sent.filter((r) => r.method === 'POST').length === 0 && sent.some((r) => r.url.includes('/history/comfy-1')),
-        `ai-image 指纹未变续跑零 POST（方法=${sent.map((r) => r.method).join(',')}）`,
-      )
+      check(row2.status === 'succeeded' && row2.taskId === 'comfy-1' && row2.resultAssetId != null, `ai-image 指纹未变复用旧受理号续跑成功（status=${row2.status}/taskId=${row2.taskId}）`)
+      check(sent.filter((r) => r.method === 'POST').length === 0 && sent.some((r) => r.url.includes('/history/comfy-1')), `ai-image 指纹未变续跑零 POST（方法=${sent.map((r) => r.method).join(',')}）`)
 
       // 实例 configHash 漂移：清旧 taskId，重新提交并更新 taskId；旧 taskId 不再查询
-      await db
-        .update(genTasks)
-        .set({ status: 'failed', resultAssetId: null, taskId: 'comfy-old-stale', errorMsg: 'probe drift', attempts: 0, completedAt: null })
-        .where(eq(genTasks.id, row1.id))
+      await db.update(genTasks).set({ status: 'failed', resultAssetId: null, taskId: 'comfy-old-stale', errorMsg: 'probe drift', attempts: 0, completedAt: null }).where(eq(genTasks.id, row1.id))
       const comfyCfg = (
         await db
           .select()
@@ -246,16 +221,8 @@ async function main(): Promise<void> {
       logs.length = 0
       await aiImage(ctx)
       const row3 = (await taskRows())[0]!
-      check(
-        row3.status === 'succeeded' && row3.taskId === 'comfy-2' && row3.resultAssetId != null,
-        `ai-image 端点 configHash 漂移后重提并更新 taskId（taskId=${row3.taskId}/status=${row3.status}）`,
-      )
-      check(
-        sent.filter((r) => r.method === 'POST').length === 1 &&
-          !sent.some((r) => r.url.includes('comfy-old-stale')) &&
-          sent.some((r) => r.url.includes('/history/comfy-2')),
-        `ai-image 漂移后仅新提交 1 次 POST 且不查询旧 taskId（请求=${sent.map((r) => `${r.method} ${r.url}`).join(' | ')}）`,
-      )
+      check(row3.status === 'succeeded' && row3.taskId === 'comfy-2' && row3.resultAssetId != null, `ai-image 端点 configHash 漂移后重提并更新 taskId（taskId=${row3.taskId}/status=${row3.status}）`)
+      check(sent.filter((r) => r.method === 'POST').length === 1 && !sent.some((r) => r.url.includes('comfy-old-stale')) && sent.some((r) => r.url.includes('/history/comfy-2')), `ai-image 漂移后仅新提交 1 次 POST 且不查询旧 taskId（请求=${sent.map((r) => `${r.method} ${r.url}`).join(' | ')}）`)
     }
 
     // ================= 2) music-gen：端点漂移清旧 taskId/resultAssetId 并重新提交 =================
@@ -273,10 +240,7 @@ async function main(): Promise<void> {
         if (url.endsWith('.mp3')) return bytes(MP3_BYTES, 'audio/mpeg')
         throw new Error(`未知 music 请求：${method} ${url}`)
       }
-      const [mrun] = await db
-        .insert(pipelineRuns)
-        .values({ projectId: pid, templateKey: 'probe-canvas-resume', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 })
-        .returning()
+      const [mrun] = await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'probe-canvas-resume', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 }).returning()
       const [mstep] = await db
         .insert(pipelineSteps)
         .values({
@@ -308,10 +272,7 @@ async function main(): Promise<void> {
       sent = []
       const a1 = await generateMusicAsset(mctx, '探针纯音乐')
       const mrow1 = (await musicRows())[0]!
-      check(
-        a1 !== null && mrow1.status === 'succeeded' && mrow1.taskId === 'music-1',
-        `music-gen 首次提交落 taskId 与指纹（taskId=${mrow1.taskId}/status=${mrow1.status}）`,
-      )
+      check(a1 !== null && mrow1.status === 'succeeded' && mrow1.taskId === 'music-1', `music-gen 首次提交落 taskId 与指纹（taskId=${mrow1.taskId}/status=${mrow1.status}）`)
       const musicCfg = (
         await db
           .select()
@@ -327,40 +288,14 @@ async function main(): Promise<void> {
       mlogs.length = 0
       const a2 = await generateMusicAsset(mctx, '探针纯音乐')
       const mrow2 = (await musicRows())[0]!
-      check(
-        a1 !== null &&
-          a2 !== null &&
-          a2.id === a1.id &&
-          mrow2.id === mrow1.id &&
-          mrow2.status === 'succeeded' &&
-          mrow2.taskId === 'music-1' &&
-          mrow2.resultAssetId === mrow1.resultAssetId &&
-          sent.length === 0,
-        `music-gen 已成功产物端点漂移仍直接复用（asset#${a2?.id}/taskId=${mrow2.taskId}/请求数=${sent.length}）`,
-      )
-      await db
-        .update(genTasks)
-        .set({ status: 'failed', resultAssetId: null, errorMsg: 'probe failed', attempts: 1, completedAt: null })
-        .where(eq(genTasks.id, mrow1.id))
+      check(a1 !== null && a2 !== null && a2.id === a1.id && mrow2.id === mrow1.id && mrow2.status === 'succeeded' && mrow2.taskId === 'music-1' && mrow2.resultAssetId === mrow1.resultAssetId && sent.length === 0, `music-gen 已成功产物端点漂移仍直接复用（asset#${a2?.id}/taskId=${mrow2.taskId}/请求数=${sent.length}）`)
+      await db.update(genTasks).set({ status: 'failed', resultAssetId: null, errorMsg: 'probe failed', attempts: 1, completedAt: null }).where(eq(genTasks.id, mrow1.id))
       sent = []
       mlogs.length = 0
       const a3 = await generateMusicAsset(mctx, '探针纯音乐')
       const mrow3 = (await musicRows())[0]!
-      check(
-        a3 !== null &&
-          mrow3.id === mrow1.id &&
-          mrow3.status === 'succeeded' &&
-          mrow3.taskId === 'music-2' &&
-          mrow3.attempts === 1 &&
-          mrow3.resultAssetId !== mrow1.resultAssetId,
-        `music-gen 未成功行端点漂移清旧 taskId/resultAssetId 后重提（taskId=${mrow3.taskId}/attempts=${mrow3.attempts}/asset=${mrow3.resultAssetId}）`,
-      )
-      check(
-        sent.filter((r) => r.method === 'POST').length === 1 &&
-          !sent.some((r) => r.url.includes('/query/music-1')) &&
-          sent.some((r) => r.url.includes('/query/music-2')),
-        `music-gen 未成功行漂移重新提交 1 次且不查询旧 taskId（请求=${sent.map((r) => `${r.method} ${r.url}`).join(' | ')}）`,
-      )
+      check(a3 !== null && mrow3.id === mrow1.id && mrow3.status === 'succeeded' && mrow3.taskId === 'music-2' && mrow3.attempts === 1 && mrow3.resultAssetId !== mrow1.resultAssetId, `music-gen 未成功行端点漂移清旧 taskId/resultAssetId 后重提（taskId=${mrow3.taskId}/attempts=${mrow3.attempts}/asset=${mrow3.resultAssetId}）`)
+      check(sent.filter((r) => r.method === 'POST').length === 1 && !sent.some((r) => r.url.includes('/query/music-1')) && sent.some((r) => r.url.includes('/query/music-2')), `music-gen 未成功行漂移重新提交 1 次且不查询旧 taskId（请求=${sent.map((r) => `${r.method} ${r.url}`).join(' | ')}）`)
     }
 
     // ================= 3) 画布失败任务凭 taskId 续跑（新入口） =================
@@ -381,14 +316,8 @@ async function main(): Promise<void> {
       check(rOk.status === 200 && rOk.body?.ok === true, `画布续跑入口：failed+taskId → 200 ok（status=${rOk.status}/body=${JSON.stringify(rOk.body)}）`)
       await waitTerminal(tOk.id, 20_000)
       const tOkAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tOk.id)))[0]!
-      check(
-        tOkAfter.status === 'succeeded' && tOkAfter.taskId === 'canvas-resume-1' && tOkAfter.resultAssetId != null && tOkAfter.attempts === 1,
-        `画布续跑：续跑成功并保留 taskId/落库产物（status=${tOkAfter.status}/taskId=${tOkAfter.taskId}/asset=${tOkAfter.resultAssetId}/attempts=${tOkAfter.attempts}）`,
-      )
-      check(
-        sent.filter((r) => r.method === 'POST').length === 0 && sent.some((r) => r.url.includes('/history/canvas-resume-1')),
-        `画布续跑凭 taskId 只查询零新 POST（请求=${sent.map((r) => `${r.method} ${r.url}`).join(' | ')}）`,
-      )
+      check(tOkAfter.status === 'succeeded' && tOkAfter.taskId === 'canvas-resume-1' && tOkAfter.resultAssetId != null && tOkAfter.attempts === 1, `画布续跑：续跑成功并保留 taskId/落库产物（status=${tOkAfter.status}/taskId=${tOkAfter.taskId}/asset=${tOkAfter.resultAssetId}/attempts=${tOkAfter.attempts}）`)
+      check(sent.filter((r) => r.method === 'POST').length === 0 && sent.some((r) => r.url.includes('/history/canvas-resume-1')), `画布续跑凭 taskId 只查询零新 POST（请求=${sent.map((r) => `${r.method} ${r.url}`).join(' | ')}）`)
 
       // 3b) failed 但无 taskId → 400 no_task_id 且不启动新任务
       const nodeNo = await mkNode(imageSpec)
@@ -398,10 +327,7 @@ async function main(): Promise<void> {
       await sleep(100)
       const tNoAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tNo.id)))[0]!
       const noRows = await db.select().from(genTasks).where(eq(genTasks.canvasNodeId, nodeNo))
-      check(
-        rNo.status === 400 && rNo.body?.error?.code === 'no_task_id' && String(rNo.body?.error?.message ?? '').includes('无外部受理号'),
-        `画布续跑：无 taskId → 400 no_task_id 明确报错（status=${rNo.status}/code=${rNo.body?.error?.code}）`,
-      )
+      check(rNo.status === 400 && rNo.body?.error?.code === 'no_task_id' && String(rNo.body?.error?.message ?? '').includes('无外部受理号'), `画布续跑：无 taskId → 400 no_task_id 明确报错（status=${rNo.status}/code=${rNo.body?.error?.code}）`)
       check(tNoAfter.status === 'failed' && noRows.length === 1 && sent.length === 0, '画布续跑：无 taskId 不启动任务/不外发请求')
 
       // 3c) 同节点已有 processing 任务 → 409 node_busy
@@ -423,10 +349,7 @@ async function main(): Promise<void> {
       sent = []
       const rBusy = await jreq('POST', `/api/v1/tasks/${tBusy.id}/retry`)
       const tBusyAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tBusy.id)))[0]!
-      check(
-        rBusy.status === 409 && rBusy.body?.error?.code === 'node_busy',
-        `画布续跑：节点忙碌 → 409 node_busy（status=${rBusy.status}/code=${rBusy.body?.error?.code}）`,
-      )
+      check(rBusy.status === 409 && rBusy.body?.error?.code === 'node_busy', `画布续跑：节点忙碌 → 409 node_busy（status=${rBusy.status}/code=${rBusy.body?.error?.code}）`)
       check(tBusyAfter.status === 'failed' && sent.length === 0, '画布续跑：节点忙碌时不改行/不外发')
 
       // 3d) 端点指纹漂移 → 409 endpoint_changed（绝不静默新付费提交）
@@ -445,14 +368,8 @@ async function main(): Promise<void> {
       sent = []
       const rDrift = await jreq('POST', `/api/v1/tasks/${tDrift.id}/retry`)
       const tDriftAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tDrift.id)))[0]!
-      check(
-        rDrift.status === 409 && rDrift.body?.error?.code === 'endpoint_changed',
-        `画布续跑：端点指纹漂移 → 409 endpoint_changed（status=${rDrift.status}/code=${rDrift.body?.error?.code}）`,
-      )
-      check(
-        tDriftAfter.status === 'failed' && tDriftAfter.taskId === 'canvas-drift-1' && sent.length === 0,
-        '画布续跑：指纹漂移拒绝且保留失败行/不外发新请求',
-      )
+      check(rDrift.status === 409 && rDrift.body?.error?.code === 'endpoint_changed', `画布续跑：端点指纹漂移 → 409 endpoint_changed（status=${rDrift.status}/code=${rDrift.body?.error?.code}）`)
+      check(tDriftAfter.status === 'failed' && tDriftAfter.taskId === 'canvas-drift-1' && sent.length === 0, '画布续跑：指纹漂移拒绝且保留失败行/不外发新请求')
 
       // 3e) 旧行无指纹且 provider/model 列均空 → 409 endpoint_unverified（fail-closed）
       const nodeUnv = await mkNode(imageSpec)
@@ -465,45 +382,27 @@ async function main(): Promise<void> {
       sent = []
       const rUnv = await jreq('POST', `/api/v1/tasks/${tUnv.id}/retry`)
       const tUnvAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tUnv.id)))[0]!
-      check(
-        rUnv.status === 409 &&
-          rUnv.body?.error?.code === 'endpoint_unverified' &&
-          String(rUnv.body?.error?.message ?? '').includes('无法核验'),
-        `画布续跑：旧行无指纹且无 provider/model → 409 endpoint_unverified（status=${rUnv.status}/code=${rUnv.body?.error?.code}）`,
-      )
-      check(
-        tUnvAfter.status === 'failed' && tUnvAfter.taskId === 'canvas-unverified-1' && sent.length === 0,
-        '画布续跑：无法核验端点时拒绝并保留失败行/不外发',
-      )
+      check(rUnv.status === 409 && rUnv.body?.error?.code === 'endpoint_unverified' && String(rUnv.body?.error?.message ?? '').includes('无法核验'), `画布续跑：旧行无指纹且无 provider/model → 409 endpoint_unverified（status=${rUnv.status}/code=${rUnv.body?.error?.code}）`)
+      check(tUnvAfter.status === 'failed' && tUnvAfter.taskId === 'canvas-unverified-1' && sent.length === 0, '画布续跑：无法核验端点时拒绝并保留失败行/不外发')
 
       // 3f) 同节点两个不同 failed 任务并发续跑：仅一个成功，另一个 409 node_busy
       const nodeConc = await mkNode(imageSpec)
       const tConc1 = await mkCanvasTask(nodeConc, { status: 'failed', taskId: 'canvas-conc-1' })
       const tConc2 = await mkCanvasTask(nodeConc, { status: 'failed', taskId: 'canvas-conc-2' })
       sent = []
-      const [rConc1, rConc2] = await Promise.all([
-        jreq('POST', `/api/v1/tasks/${tConc1.id}/retry`),
-        jreq('POST', `/api/v1/tasks/${tConc2.id}/retry`),
-      ])
+      const [rConc1, rConc2] = await Promise.all([jreq('POST', `/api/v1/tasks/${tConc1.id}/retry`), jreq('POST', `/api/v1/tasks/${tConc2.id}/retry`)])
       const concStatuses = [rConc1.status, rConc2.status].sort((a, b) => a - b)
       const concRejected = rConc1.status === 409 ? rConc1 : rConc2
-      check(
-        concStatuses[0] === 200 && concStatuses[1] === 409 && concRejected.body?.error?.code === 'node_busy',
-        `并发续跑同节点两个不同 failed 任务：仅一个 200 另一个 409 node_busy（status=${rConc1.status}/${rConc2.status}/code=${concRejected.body?.error?.code}）`,
-      )
+      check(concStatuses[0] === 200 && concStatuses[1] === 409 && concRejected.body?.error?.code === 'node_busy', `并发续跑同节点两个不同 failed 任务：仅一个 200 另一个 409 node_busy（status=${rConc1.status}/${rConc2.status}/code=${concRejected.body?.error?.code}）`)
       await waitTerminal(tConc1.id, 20_000)
       await waitTerminal(tConc2.id, 20_000)
-      const concRows = await db.select().from(genTasks).where(inArray(genTasks.id, [tConc1.id, tConc2.id]))
+      const concRows = await db
+        .select()
+        .from(genTasks)
+        .where(inArray(genTasks.id, [tConc1.id, tConc2.id]))
       const concSucceeded = concRows.filter((r) => r.status === 'succeeded')
       const concFailed = concRows.filter((r) => r.status === 'failed')
-      check(
-        concSucceeded.length === 1 &&
-          concFailed.length === 1 &&
-          concSucceeded[0]!.resultAssetId != null &&
-          concFailed[0]!.errorMsg === 'old failure' &&
-          sent.filter((r) => r.method === 'POST').length === 0,
-        `并发续跑：恰一条成功落产物、另一条保持 failed，全程零新 POST（成功=${concSucceeded.length}/失败=${concFailed.length}）`,
-      )
+      check(concSucceeded.length === 1 && concFailed.length === 1 && concSucceeded[0]!.resultAssetId != null && concFailed[0]!.errorMsg === 'old failure' && sent.filter((r) => r.method === 'POST').length === 0, `并发续跑：恰一条成功落产物、另一条保持 failed，全程零新 POST（成功=${concSucceeded.length}/失败=${concFailed.length}）`)
 
       // 3g) F-1 执行期漂移：pending+taskId 行被恢复入队后执行器拒绝，保留 taskId、零新提交
       const nodeExecDrift = await mkNode(imageSpec)
@@ -516,13 +415,7 @@ async function main(): Promise<void> {
       await recoverCanvasTasks()
       await waitTerminal(tExecDrift.id, 20_000)
       const tExecAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tExecDrift.id)))[0]!
-      check(
-        tExecAfter.status === 'failed' &&
-          tExecAfter.taskId === 'canvas-exec-drift-1' &&
-          String(tExecAfter.errorMsg ?? '').includes('端点/型号已变更') &&
-          String(tExecAfter.errorMsg ?? '').includes('无法续跑'),
-        `F-1 执行期端点漂移：拒绝续跑并落 failed 带端点变更语义（taskId=${tExecAfter.taskId}/errorMsg=${String(tExecAfter.errorMsg).slice(0, 60)}）`,
-      )
+      check(tExecAfter.status === 'failed' && tExecAfter.taskId === 'canvas-exec-drift-1' && String(tExecAfter.errorMsg ?? '').includes('端点/型号已变更') && String(tExecAfter.errorMsg ?? '').includes('无法续跑'), `F-1 执行期端点漂移：拒绝续跑并落 failed 带端点变更语义（taskId=${tExecAfter.taskId}/errorMsg=${String(tExecAfter.errorMsg).slice(0, 60)}）`)
       check(sent.length === 0, `F-1 执行期端点漂移：零新请求（实得 ${sent.length}）`)
 
       // 3h) F-1 恢复期漂移：processing+taskId 不重新入队、不清 taskId，直接 failed
@@ -535,14 +428,7 @@ async function main(): Promise<void> {
       sent = []
       const recDrift = await recoverCanvasTasks()
       const tRecDriftAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRecDrift.id)))[0]!
-      check(
-        recDrift.failed >= 1 &&
-          tRecDriftAfter.status === 'failed' &&
-          tRecDriftAfter.taskId === 'canvas-recover-drift-1' &&
-          String(tRecDriftAfter.errorMsg ?? '').includes('端点/型号已变更') &&
-          String(tRecDriftAfter.errorMsg ?? '').includes('不可自动续跑'),
-        `F-1 恢复期端点漂移：直接 failed 且保留 taskId（status=${tRecDriftAfter.status}/taskId=${tRecDriftAfter.taskId}/errorMsg=${String(tRecDriftAfter.errorMsg).slice(0, 60)}）`,
-      )
+      check(recDrift.failed >= 1 && tRecDriftAfter.status === 'failed' && tRecDriftAfter.taskId === 'canvas-recover-drift-1' && String(tRecDriftAfter.errorMsg ?? '').includes('端点/型号已变更') && String(tRecDriftAfter.errorMsg ?? '').includes('不可自动续跑'), `F-1 恢复期端点漂移：直接 failed 且保留 taskId（status=${tRecDriftAfter.status}/taskId=${tRecDriftAfter.taskId}/errorMsg=${String(tRecDriftAfter.errorMsg).slice(0, 60)}）`)
       check(sent.length === 0, `F-1 恢复期端点漂移：不重新入队/零新请求（实得 ${sent.length}）`)
 
       // 3i) F-1/M-3 恢复期无法核验：旧行无指纹也无 provider/model → failed 且不自动续跑
@@ -556,14 +442,7 @@ async function main(): Promise<void> {
       sent = []
       await recoverCanvasTasks()
       const tRecUnvAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRecUnv.id)))[0]!
-      check(
-        tRecUnvAfter.status === 'failed' &&
-          tRecUnvAfter.taskId === 'canvas-recover-unverified-1' &&
-          String(tRecUnvAfter.errorMsg ?? '').includes('无法核验') &&
-          String(tRecUnvAfter.errorMsg ?? '').includes('不可自动续跑') &&
-          sent.length === 0,
-        `F-1/M-3 恢复期无法核验端点：直接 failed 保留 taskId/零新请求（errorMsg=${String(tRecUnvAfter.errorMsg).slice(0, 60)}）`,
-      )
+      check(tRecUnvAfter.status === 'failed' && tRecUnvAfter.taskId === 'canvas-recover-unverified-1' && String(tRecUnvAfter.errorMsg ?? '').includes('无法核验') && String(tRecUnvAfter.errorMsg ?? '').includes('不可自动续跑') && sent.length === 0, `F-1/M-3 恢复期无法核验端点：直接 failed 保留 taskId/零新请求（errorMsg=${String(tRecUnvAfter.errorMsg).slice(0, 60)}）`)
     }
 
     // ================= 4) entity-refgen 端点漂移：执行期/恢复期均不静默新提交 =================
@@ -631,15 +510,7 @@ async function main(): Promise<void> {
       sent = []
       const refRec = await recoverEntityRefTasks()
       const tRefRecAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRefRec.id)))[0]!
-      check(
-        refRec.failed >= 1 &&
-          tRefRecAfter.status === 'failed' &&
-          tRefRecAfter.taskId === 'ref-recover-drift-1' &&
-          String(tRefRecAfter.errorMsg ?? '').includes('端点/型号已变更') &&
-          String(tRefRecAfter.errorMsg ?? '').includes('不可自动续跑') &&
-          sent.length === 0,
-        `F-1 entity-refgen 恢复期漂移：直接 failed 保留 taskId/零新请求（taskId=${tRefRecAfter.taskId}/errorMsg=${String(tRefRecAfter.errorMsg).slice(0, 60)}）`,
-      )
+      check(refRec.failed >= 1 && tRefRecAfter.status === 'failed' && tRefRecAfter.taskId === 'ref-recover-drift-1' && String(tRefRecAfter.errorMsg ?? '').includes('端点/型号已变更') && String(tRefRecAfter.errorMsg ?? '').includes('不可自动续跑') && sent.length === 0, `F-1 entity-refgen 恢复期漂移：直接 failed 保留 taskId/零新请求（taskId=${tRefRecAfter.taskId}/errorMsg=${String(tRefRecAfter.errorMsg).slice(0, 60)}）`)
 
       // 4b) 执行期漂移：pending+taskId 重新入队后执行器拒绝，零新提交
       const tRefExec = await mkRefTask('pending', 'ref-exec-drift-1', refStale)
@@ -647,14 +518,7 @@ async function main(): Promise<void> {
       await recoverEntityRefTasks()
       await waitTerminal(tRefExec.id, 20_000)
       const tRefExecAfter = (await db.select().from(genTasks).where(eq(genTasks.id, tRefExec.id)))[0]!
-      check(
-        tRefExecAfter.status === 'failed' &&
-          tRefExecAfter.taskId === 'ref-exec-drift-1' &&
-          String(tRefExecAfter.errorMsg ?? '').includes('端点/型号已变更') &&
-          String(tRefExecAfter.errorMsg ?? '').includes('无法续跑原已受理任务') &&
-          sent.length === 0,
-        `F-1 entity-refgen 执行期漂移：拒绝续跑保留 taskId/零新请求（taskId=${tRefExecAfter.taskId}/errorMsg=${String(tRefExecAfter.errorMsg).slice(0, 60)}）`,
-      )
+      check(tRefExecAfter.status === 'failed' && tRefExecAfter.taskId === 'ref-exec-drift-1' && String(tRefExecAfter.errorMsg ?? '').includes('端点/型号已变更') && String(tRefExecAfter.errorMsg ?? '').includes('无法续跑原已受理任务') && sent.length === 0, `F-1 entity-refgen 执行期漂移：拒绝续跑保留 taskId/零新请求（taskId=${tRefExecAfter.taskId}/errorMsg=${String(tRefExecAfter.errorMsg).slice(0, 60)}）`)
     }
 
     // ================= 5) 非画布且无 run/step 任务重试保持原行为 =================
@@ -676,10 +540,7 @@ async function main(): Promise<void> {
         })
         .returning()
       const rNon = await jreq('POST', `/api/v1/tasks/${tNon!.id}/retry`)
-      check(
-        rNon.status === 400 && rNon.body?.error?.code === 'no_step',
-        `非画布无 run/step 任务重试保持 400 no_step（status=${rNon.status}/code=${rNon.body?.error?.code}）`,
-      )
+      check(rNon.status === 400 && rNon.body?.error?.code === 'no_step', `非画布无 run/step 任务重试保持 400 no_step（status=${rNon.status}/code=${rNon.body?.error?.code}）`)
     }
   } finally {
     globalThis.fetch = realFetch
