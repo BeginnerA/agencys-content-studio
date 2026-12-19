@@ -4,6 +4,7 @@ import { canvasEdges, canvasNodes, genTasks } from '../../../db/schema'
 import type { Canvas, CanvasNode, GenTask } from '../../../db/schema'
 import { createLogger } from '../../../logger'
 import { extractAcceptedTaskId, isRetryableProviderError } from '../../provider-error'
+import { resumeClaimWrite } from '../../run-resume'
 import { resolveProjectStyleSnippets } from '../../style-preset'
 import { loadInputPlan } from '../inputs'
 import { canvasOfNode, findNode } from '../nodes'
@@ -23,27 +24,6 @@ const log = createLogger('creation-gen')
 export const CANVAS_MAX_CONCURRENCY = 2
 
 const MAX_ATTEMPTS = 2 // 自动重试 1 次（镜像 ai_image maxRetry=1）
-
-const isBusyError = (e: unknown): boolean =>
-  e instanceof Error && ((e as { code?: string }).code === 'SQLITE_BUSY' || e.message.includes('SQLITE_BUSY'))
-let resumeWriteTail: Promise<unknown> = Promise.resolve()
-
-/** 画布续跑认领写闸：进程内串行 + SQLITE_BUSY 有界重试，避免单连接并发写事务让输家泄漏成 400 */
-function serializedResumeWrite<T>(fn: () => Promise<T>): Promise<T> {
-  const run = async (): Promise<T> => {
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        return await fn()
-      } catch (e) {
-        if (attempt >= 4 || !isBusyError(e)) throw e
-        await sleep(25 * 2 ** attempt)
-      }
-    }
-  }
-  const next = resumeWriteTail.then(run, run)
-  resumeWriteTail = next.catch(() => undefined)
-  return next
-}
 
 // ---------- 进程内信号量（≤2） ----------
 
@@ -158,7 +138,7 @@ async function runCanvasTask(taskId: number): Promise<void> {
   try {
     // 原子认领：仅 pending 行可被领取（并发恢复/重复入队只有一个 runner 命中）
     const task = (
-      await serializedResumeWrite(() =>
+      await resumeClaimWrite(() =>
         db
           .update(genTasks)
           .set({ status: 'processing', attempts: sql`${genTasks.attempts} + 1`, errorMsg: null, updatedAt: nowMs() })
@@ -400,7 +380,10 @@ async function resumeCanvasTaskInner(taskId: number): Promise<{ ok: true }> {
   return { ok: true }
 }
 
-/** 画布续跑入口：整个校验+认领事务串行执行，避免并发请求在单连接上互相触发 SQLITE_BUSY */
+/**
+ * 画布续跑入口：校验 + 认领整体走 run-resume 的续跑认领闸（resumeClaimWrite）——画布任务认领与运行续跑认领
+ * 同为「短认领写入 + 单连接并发写」同形场景，共用同一串行实例与有界重试，不再在本文件另持一条 tail。
+ */
 export function resumeCanvasTask(taskId: number): Promise<{ ok: true }> {
-  return serializedResumeWrite(() => resumeCanvasTaskInner(taskId))
+  return resumeClaimWrite(() => resumeCanvasTaskInner(taskId))
 }

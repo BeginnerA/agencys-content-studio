@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, isNotNull, isNull } from 'drizzle-orm'
 import { db } from '../../db'
+import { createWriteGate } from '../../db/write-gate'
 import { creationMessages, creationSessions, genTasks, pipelineRuns, pipelineSteps, projects, usageRecords, type CreationSession, type PipelineRun } from '../../db/schema'
 import { CreationError, initialDraftSchema } from './contract'
 import { jsonRecord, loadCreationProjection } from './projection'
@@ -14,12 +15,14 @@ import type { TargetRequest } from '../continuity/contract'
 import { getWorkflow, parseSegments, setWorkflowStatus } from '../workflow'
 import { activatePausedWorkflow, rebindCreationSession } from './run-link'
 
-/** 只串行化短数据库操作；模型/媒体调用不占锁。数据库条件更新仍是最终仲裁。 */
-let tail: Promise<unknown> = Promise.resolve()
+/**
+ * 创作对话写入闸：串行化短数据库操作（模型/媒体调用不占锁），数据库条件更新仍是最终仲裁。
+ * 队列与忙等重试的实现真源在 db/write-gate.ts；本实例独立于续跑认领闸——两个出网域各持自己的 tail，
+ * 合并会让无关写操作互等（有实测反证）。创作域此前只做串行不做重试，接入后与续跑域共享同一有界重试策略。
+ */
+const creationGate = createWriteGate({ name: 'creation', retry: true })
 export function creationWrite<T>(fn: () => Promise<T>): Promise<T> {
-  const next = tail.then(fn, fn)
-  tail = next.catch(() => undefined)
-  return next
+  return creationGate.run(fn)
 }
 export async function sessionRow(id: number): Promise<CreationSession> {
   const [session] = await db.select().from(creationSessions).where(eq(creationSessions.id, id))

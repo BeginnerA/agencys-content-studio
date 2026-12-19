@@ -7,6 +7,7 @@
  */
 import { and, desc, eq, inArray, ne } from 'drizzle-orm'
 import { db } from '../db'
+import { createWriteGate } from '../db/write-gate'
 import {
   batches,
   creationSessions,
@@ -127,32 +128,16 @@ export async function assertNoDerivedSuccessor(ex: Executor, runId: number): Pro
   }
 }
 
-/** 驱动层锁冲突（同一连接上并发写事务）可重试；有界重试让输家看到已提交的赢家。 */
-const isBusyError = (e: unknown): boolean =>
-  e instanceof Error
-  && ((e as { code?: string }).code === 'SQLITE_BUSY' || e.message.includes('SQLITE_BUSY'))
-
-let resumeTail: Promise<unknown> = Promise.resolve()
-
 /**
  * 续跑认领写入闸：本进程内的续跑事务串行执行，并对驱动层锁冲突做有界重试。
  * 单连接 libsql 不允许并发写事务；不串行时输家会拿到 SQLITE_BUSY 而被兜底成 400，
  * 串行后输家的条件更新读到已 queued 的 run，按认领语义自然返回 409 already_resuming。
+ * 队列与重试的实现真源在 db/write-gate.ts：本实例只持自己的 tail，不与创作域 creationWrite 合并——
+ * 跨出网域合成一条队列会让无关写操作互等、放大争用（有实测反证）。
  */
+const resumeGate = createWriteGate({ name: 'resume-claim', retry: true })
 export function resumeClaimWrite<T>(fn: () => Promise<T>): Promise<T> {
-  const run = async (): Promise<T> => {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await fn()
-      } catch (e) {
-        if (attempt >= 4 || !isBusyError(e)) throw e
-        await new Promise((resolve) => setTimeout(resolve, 25 * 2 ** attempt))
-      }
-    }
-  }
-  const next = resumeTail.then(run, run)
-  resumeTail = next.catch(() => undefined)
-  return next
+  return resumeGate.run(fn)
 }
 
 /** failed/cancelled → queued 的条件更新；批次已取消不复活。默认不认领 completed，只有显式放宽时才允许。 */
