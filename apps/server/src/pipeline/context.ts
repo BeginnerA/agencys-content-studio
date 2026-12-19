@@ -2,7 +2,7 @@ import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { db } from '../db'
 import { assets, genTasks, type Asset, type GenTask, type PipelineRun, type PipelineStep } from '../db/schema'
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { RUN_LOGS_DIR } from '../env'
 import { emitStudioEvent } from '../services/events'
 import { readRunParams } from '../services/run-params'
@@ -153,9 +153,14 @@ export async function createStepContext(opts: {
       const rows = await db
         .select()
         .from(assets)
-        .where(inArray(assets.id, ids))
+        .where(and(inArray(assets.id, ids), isNull(assets.deletedAt)))
       const byId = new Map(rows.map((r) => [r.id, r]))
-      return ids.map((id) => byId.get(id)!).filter(Boolean)
+      const out = ids.map((id) => byId.get(id)!).filter(Boolean)
+      if (out.length < ids.length) {
+        const missing = [...new Set(ids.filter((id) => !byId.has(id)))]
+        log(`资产引用缺失或已删除（回收站），已跳过：${missing.join(', ')}`)
+      }
+      return out
     },
     isReleasedForDeletion(runId: number): boolean {
       return opts.isReleasedForDeletion?.(runId) ?? false

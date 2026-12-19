@@ -7,7 +7,7 @@ import { absPathOf } from './storage'
 import { thumbAbsPath } from './thumb'
 import { parseSubtitleEdits } from './rework/ledger'
 import { isContinuityPurpose } from './continuity/reserved'
-import { clearRefsForAssetDeletion } from './entity-references'
+import { detachAssetFromEntityRefs } from './entity-references'
 
 // 旧版本清理 + 回收空间（物理 GC）。
 // 清理保留规则（统一）：组内最新 / isFavorite / 被任意步骤 output.asset_ids 引用（在用）→ 保留；
@@ -82,6 +82,8 @@ export async function cleanupVersions(opts: { projectId: number; runId?: number;
       .update(assets)
       .set({ deletedAt: Date.now(), updatedAt: Date.now() })
       .where(inArray(assets.id, toClean))
+    // 软删同样解绑实体参考：回收站里的资产不得继续被出图/复用当作有效参考
+    await detachAssetFromEntityRefs(toClean)
   }
   log.info(`项目 #${opts.projectId} 版本清理：组 ${groups.size}，清理 ${toClean.length}，保留 ${kept}`)
   return { groups: groups.size, cleaned: toClean.length, kept, cleanedIds: toClean }
@@ -158,8 +160,8 @@ export async function emptyTrash(projectId: number): Promise<EmptyTrashResult> {
       files += 1
       freedBytes += thumbSize
     }
-    // 该资产被分层登记引用时外键无级联：先清引用它的分层行并回跑受影响实体的派生同步，再硬删资产行。
-    await clearRefsForAssetDeletion([a.id])
+    // 先解绑引用它的实体参考（分层行 + 扁平列），再硬删资产行
+    await detachAssetFromEntityRefs([a.id])
     await db.delete(assets).where(eq(assets.id, a.id))
     purged += 1
   }
@@ -289,8 +291,8 @@ export async function purgeAsset(assetId: number): Promise<{ files: number; free
     files += 1
     freedBytes += ts
   }
-  // 该资产被分层登记引用时外键无级联：先清引用它的分层行并回跑受影响实体的派生同步（保持 refAssetIds == enabled 行重算），再硬删资产行。
-  await clearRefsForAssetDeletion([assetId])
+  // 先解绑引用它的实体参考（分层行 + 扁平列），再硬删资产行（否则留悬空 id，下游静默丢图）
+  await detachAssetFromEntityRefs([assetId])
   await db.delete(assets).where(eq(assets.id, assetId))
   log.info(`彻底删除资产 #${assetId}：${files} 文件 / ${freedBytes} 字节`)
   return { files, freedBytes }

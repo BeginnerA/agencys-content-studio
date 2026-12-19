@@ -172,14 +172,22 @@ export async function runDeleteCascades(checker: Checker): Promise<void> {
       assert.deepEqual(await flatRefIds(g.entityId), [g.secondAsset], `扁平列已剔除被删资产、仅余另一张，实得 ${JSON.stringify(await flatRefIds(g.entityId))}`)
     })
 
-    // ── 五、清空回收站面：批量硬删同样不留孤儿登记行，派生列保持与启用行一致 ──
+    // ── 五、清空回收站面：软删即解绑参考，批量硬删同样不留孤儿登记行，派生列保持与启用行一致 ──
     const z = await layeredWithTwoBaseRefs('回收站')
-    await t('清空回收站 → 回收站内资产被硬删、其登记行随之消失且扁平列回正', async () => {
+    await t('逻辑删被引用资产 → 分层行与扁平列同步解绑（出图不再拿回收站里的图当参考）', async () => {
       const soft = await call('DELETE', `/assets/${z.firstAsset}`)
       assert.equal(soft.status, 200, `资产先逻辑删入回收站应 200，实得 ${soft.status} ${soft.body}`)
       assert.equal(await count('SELECT COUNT(*) AS n FROM assets WHERE id = ?', [z.firstAsset]), 1, '逻辑删后资产行仍在回收站内')
-      assert.equal(await refRows(z.entityId), 2, '逻辑删不动登记行（可恢复，非级联删除）')
+      assert.equal(
+        await count('SELECT COUNT(*) AS n FROM entity_references WHERE asset_id = ?', [z.firstAsset]),
+        0,
+        '逻辑删同样解绑分层登记行（回收站里的资产不可再作为参考）',
+      )
+      assert.equal(await refRows(z.entityId), 1, '只解绑被删那张资产的登记行，另一张仍在位')
+      assert.deepEqual(await flatRefIds(z.entityId), [z.secondAsset], `扁平列同步剔掉已删资产，实得 ${JSON.stringify(await flatRefIds(z.entityId))}`)
+    })
 
+    await t('清空回收站 → 回收站内资产被硬删、不留孤儿且扁平列仍等于启用行重算', async () => {
       const empty = await call('POST', `/projects/${z.projectId}/assets/trash/empty`)
       assert.equal(empty.status, 200, `清空回收站应 200（非外键 400），实得 ${empty.status} ${empty.body}`)
       assert.equal(await count('SELECT COUNT(*) AS n FROM assets WHERE id = ?', [z.firstAsset]), 0, '回收站清空后资产行消失')
@@ -190,6 +198,28 @@ export async function runDeleteCascades(checker: Checker): Promise<void> {
       )
       assert.deepEqual(await flatRefIds(z.entityId), await recomputeRefIds(z.entityId), '回收站清空后扁平列仍等于剩余启用行重算（派生不变式）')
       assert.deepEqual(await flatRefIds(z.entityId), [z.secondAsset], `扁平列只剩另一张启用行，实得 ${JSON.stringify(await flatRefIds(z.entityId))}`)
+    })
+
+    // 未分层实体的扁平参考列没有分层行可派生：逻辑删/彻底删都必须直接摘掉被删 id，不留悬空引用。
+    await t('未分层实体扁平参考：逻辑删解绑、还原不回填、彻底删后不残留悬空 id', async () => {
+      const pid = await newProject('级联-扁平参考')
+      const entityId = await newCharacter(pid, '级联扁平角色')
+      const a1 = await newImageAsset(pid, '扁平将删一')
+      const a2 = await newImageAsset(pid, '扁平保留二')
+      const put = await call('PUT', `/entities/${entityId}`, { ref_asset_ids: [a1, a2] })
+      assert.equal(put.status, 200, `前置写扁平参考应 200，实得 ${put.status} ${put.body}`)
+      assert.deepEqual(await flatRefIds(entityId), [a1, a2], '前置：扁平列含两张参考')
+      const del = await call('DELETE', `/assets/${a1}`)
+      assert.equal(del.status, 200, `逻辑删应 200，实得 ${del.status} ${del.body}`)
+      assert.deepEqual(await flatRefIds(entityId), [a2], `逻辑删后扁平列摘除被删 id，实得 ${JSON.stringify(await flatRefIds(entityId))}`)
+      const restore = await call('POST', `/assets/${a1}/restore`)
+      assert.equal(restore.status, 200, `回收站还原应 200，实得 ${restore.status} ${restore.body}`)
+      assert.deepEqual(await flatRefIds(entityId), [a2], '还原只恢复资产本体，参考解绑不回填（界面可重新挂接）')
+      await call('DELETE', `/assets/${a1}`)
+      const purge = await call('DELETE', `/assets/${a1}/purge`)
+      assert.equal(purge.status, 200, `彻底删除应 200，实得 ${purge.status} ${purge.body}`)
+      assert.equal(await count('SELECT COUNT(*) AS n FROM assets WHERE id = ?', [a1]), 0, '彻底删除后资产行消失')
+      assert.deepEqual(await flatRefIds(entityId), [a2], '彻底删除后扁平列不残留悬空 id')
     })
 
     // ── 六、会话影子项目面：登记过分层行的影子项目仍能整批删除 ────────────────
@@ -402,6 +432,37 @@ export async function runDeleteCascades(checker: Checker): Promise<void> {
       const strayAlerts = await count("SELECT COUNT(*) AS n FROM budget_alerts WHERE scope = 'project' AND scope_id NOT IN (SELECT id FROM projects)")
       if (strayAlerts) ghosts.push(`budget_alerts(scope=project)=${strayAlerts}`)
       assert.deepEqual(ghosts, [], `删除链留下无主行：${ghosts.join(' / ')}`)
+    })
+
+    // ── 十一、结构不变量：实体参考不得指向不存在或已删除的资产 ───────────────
+    // 扁平 refAssetIds 与分层登记行都不得悬空或被删资产占位：删除链漏解绑时这里会点名具体实体与资产。
+    await t('结构不变量：实体参考（扁平列 + 分层行）全指向库内未删除资产', async () => {
+      const charRows = await rowsOf<{ id: number; refAssetIds: string }>('SELECT id, ref_asset_ids AS refAssetIds FROM characters')
+      const assetRows = await rowsOf<{ id: number; deletedAt: number | null }>('SELECT id, deleted_at AS deletedAt FROM assets')
+      const assetsById = new Map(assetRows.map((a) => [Number(a.id), a.deletedAt]))
+      const violations: string[] = []
+      for (const c of charRows) {
+        let ids: number[] = []
+        try {
+          const v = JSON.parse(c.refAssetIds) as unknown
+          if (Array.isArray(v)) ids = v.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+        } catch {
+          /* 坏 JSON 由别的哨兵管，此处只看可解析引用 */
+        }
+        for (const id of ids) {
+          if (!assetsById.has(id)) violations.push(`character#${c.id}.refAssetIds→缺失资产 ${id}`)
+          else if (assetsById.get(id) != null) violations.push(`character#${c.id}.refAssetIds→已删资产 ${id}`)
+        }
+      }
+      const refRows = await rowsOf<{ id: number; entityId: number; assetId: number }>(
+        'SELECT id, entity_id AS entityId, asset_id AS assetId FROM entity_references',
+      )
+      for (const r of refRows) {
+        const id = Number(r.assetId)
+        if (!assetsById.has(id)) violations.push(`entity_references#${r.id}→缺失资产 ${id}`)
+        else if (assetsById.get(id) != null) violations.push(`entity_references#${r.id}→已删资产 ${id}`)
+      }
+      assert.deepEqual(violations, [], `实体参考悬空或指向已删资产：${violations.join(' / ')}`)
     })
   } finally {
     restoreFetch()

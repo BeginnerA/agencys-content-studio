@@ -12,6 +12,7 @@ import { currentRevision } from '../services/provenance'
 import { ensureThumb } from '../services/thumb'
 import { checkAndRecordAsset, scheduleImageCheck } from '../services/image-check'
 import { cleanupVersions, emptyTrash, restoreAsset, purgeAsset, CleanupError } from '../services/version-cleanup'
+import { detachAssetFromEntityRefs } from '../services/entity-references'
 import { excludeReservedPurpose, isContinuityPurpose } from '../services/continuity/reserved'
 import { HttpError, h, idParam, notFound } from './helpers'
 import { parseJsonColumn } from '../services/json-column'
@@ -225,7 +226,8 @@ assetsRoutes.patch('/assets/:id/content', h(async (c) => {
   }
 }))
 
-// DELETE /assets/:id —— 逻辑删除（进入回收站，可还原；物理文件留待 GC）
+// DELETE /assets/:id —— 逻辑删除（进入回收站，可还原；物理文件留待 GC）。
+// 同时从实体参考（分层行 + 扁平列）解绑：回收站里的图不得再被出图当参考发给供应商。
 assetsRoutes.delete('/assets/:id', h(async (c) => {
   const a = await findAsset(idParam(c))
   if (!a) return notFound(c, `资产 ${c.req.param('id')}`)
@@ -233,6 +235,7 @@ assetsRoutes.delete('/assets/:id', h(async (c) => {
     throw new HttpError(409, 'reserved_purpose', '该资产是连续性台账保留素材，普通素材面不可删除（请走项目级清理或连续性台账管理）')
   }
   await db.update(assets).set({ deletedAt: Date.now(), updatedAt: Date.now() }).where(eq(assets.id, a.id))
+  await detachAssetFromEntityRefs([a.id])
   return c.json({ ok: true })
 }))
 

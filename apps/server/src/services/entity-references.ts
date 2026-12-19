@@ -523,17 +523,39 @@ export async function clearLayeringRowsForProject(executor: CleanupExecutor, pro
 }
 
 /**
- * 资产硬删前清理引用它的分层登记行，并对受影响实体回跑派生同步。
- * 不变式：characters.refAssetIds 是由该实体 enabled 分层行重算的派生列——删掉被登记的资产后，
- * 派生列必须重新等于剩余 enabled 行的重算结果，否则扁平列仍含已消失资产、与分层行背离。
- * 仅回跑「确有分层登记行指向被删资产」的实体：未登记分层行的实体其扁平列是隐式基准、不在本不变式射程，
- * 沿用删除资产对历史软引用的既有悬空容错，故不触碰、也不写实体版本。派生同步用全局连接，故本函数不在事务内调用。
+ * 资产删除前的解绑单点（逻辑删入回收站、版本清理、单条彻底删除、清空回收站共用）：
+ * 把被删资产从所有实体的参考引用中摘除，绝不让已删/已消失的资产留在参考集里被下游误用。
+ * - 分层行：删掉指向这些资产的 entity_references 行；受影响实体回跑派生同步（列值等于剩余启用行重算）。
+ * - 扁平列（未分层实体、以及遗留脏列）：从 characters.refAssetIds 摘除这些 id；无分层行的实体直写列并记实体版本，
+ *   有分层行的实体由派生同步整体重算（不另写一次避免双版本）。
+ * 派生同步用全局连接；重复调用幂等（无引用即零写、零版本）。
  */
-export async function clearRefsForAssetDeletion(assetIds: number[]): Promise<void> {
+export async function detachAssetFromEntityRefs(assetIds: number[]): Promise<void> {
   const ids = [...new Set(assetIds.filter((n) => Number.isInteger(n) && n > 0))]
   if (ids.length === 0) return
-  const affected = await db.select({ entityId: entityReferences.entityId }).from(entityReferences).where(inArray(entityReferences.assetId, ids))
-  const entityIds = [...new Set(affected.map((r) => r.entityId))]
-  await db.delete(entityReferences).where(inArray(entityReferences.assetId, ids))
-  for (const entityId of entityIds) await deriveSync(entityId)
+  const hitRows = await db.select({ entityId: entityReferences.entityId }).from(entityReferences).where(inArray(entityReferences.assetId, ids))
+  const layeredAffected = new Set(hitRows.map((r) => r.entityId))
+  if (layeredAffected.size > 0) await db.delete(entityReferences).where(inArray(entityReferences.assetId, ids))
+  const all = await db
+    .select({ id: characters.id, projectId: characters.projectId, refAssetIds: characters.refAssetIds })
+    .from(characters)
+  const flatAffected: Array<{ id: number; projectId: number | null; next: number[] }> = []
+  for (const row of all) {
+    if (layeredAffected.has(row.id)) continue
+    const cur = parseNumArr(row.refAssetIds)
+    if (cur.length === 0) continue
+    const next = cur.filter((id) => !ids.includes(id))
+    if (next.length !== cur.length) flatAffected.push({ id: row.id, projectId: row.projectId, next })
+  }
+  for (const entityId of layeredAffected) await deriveSync(entityId)
+  const now = Date.now()
+  for (const row of flatAffected) {
+    // 有分层行但没登记过这些资产（遗留脏扁平行）：按分层真源重算，不直写派生列
+    if (await hasEntityRefRows(row.id)) {
+      await deriveSync(row.id)
+      continue
+    }
+    await db.update(characters).set({ refAssetIds: JSON.stringify(row.next), updatedAt: now }).where(eq(characters.id, row.id))
+    await recordEntityVersion({ entityId: row.id, projectId: row.projectId, source: 'edit', label: '资产删除解绑参考图' })
+  }
 }
