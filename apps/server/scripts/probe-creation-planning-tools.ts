@@ -399,7 +399,8 @@ async function main(): Promise<void> {
         const runMsgs = (detail.messages ?? []).filter((m: any) => m.payload?.kind === 'run')
         const runMsg = runMsgs[runMsgs.length - 1]
         check(runMsgs.length === 1 && runMsg?.payload?.runId === runId && runMsg?.payload?.termination === 'delivered', '对话流写入唯一 kind:run 交付消息')
-        check(runMsg?.payload?.delivery?.asset_ids?.[0] === videoId && runMsg?.payload?.delivery?.summary === '已完成口播、配音与合成' && runMsg?.content === '已完成口播、配音与合成', 'assistant 交付消息正文与 payload 使用模型 delivery.summary')
+        const groundedText = `已完成口播、配音与合成。运行 #${runId} 本轮产出可用产物 1 个（引用既有资产 0 个；提交资产 #${videoId}）；步骤失败 0 步（阻塞 0 步、设计内重试补产 0 步），未降级。`
+        check(runMsg?.payload?.delivery?.asset_ids?.[0] === videoId && runMsg?.payload?.delivery?.summary === groundedText && runMsg?.content === groundedText, 'assistant 交付消息正文与 payload 保留有据模型文案并在末尾追加可核验事实（run/可用产物数/step_health）')
         check(!(detail.messages ?? []).some((m: any) => m.payload?.kind === 'plan' || m.payload?.kind === 'clarify' || m.payload?.kind === 'failure'), '交付成功不写 plan/clarify/failure 消息')
         const usageRows = await db.select().from(usageRecords).where(eq(usageRecords.projectId, pid))
         const planningRows = usageRows.filter((r) => {

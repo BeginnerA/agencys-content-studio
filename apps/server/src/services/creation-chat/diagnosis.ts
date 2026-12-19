@@ -33,6 +33,107 @@ export interface RunDiagnosis {
 type Step = typeof pipelineSteps.$inferSelect
 type Task = typeof genTasks.$inferSelect
 
+export interface StepHealthStep {
+  stepKey: string
+  actionKey: string
+  status: string
+  output: string | null
+}
+
+export interface AgentStepHealth {
+  /** 本 run status=failed 的步骤行数（与下方 failedSteps 判定同源，不另立口径） */
+  failed_step_count: number
+  failed_step_keys: string[]
+  /** 真实阻塞：失败步骤所在工具族没有任何成功产物（计入「需处理」与降级） */
+  blocking_failed_step_count: number
+  blocking_failed_step_keys: string[]
+  /** 设计内择优重试：失败步骤所在工具族已有成功产物，不计「需处理」 */
+  retry_recovered_step_count: number
+  retry_recovered_step_keys: string[]
+  degraded: boolean
+  has_usable_artifact: boolean
+}
+
+export interface RunOwnedArtifact {
+  id: number
+  runId: number | null
+  deletedAt: number | null
+}
+
+/**
+ * 「可用产物」唯一口径：必须归属本 run 且未删除（交付落库与 live 投影共用同一结论）。
+ * 项目级既有资产、跨 run 资产不计入；交付声明里引用既有资产只计数不冒充本轮产出。
+ */
+export function usableRunArtifactsOf<T extends RunOwnedArtifact>(rows: readonly T[], runId: number, allowedIds?: readonly number[]): T[] {
+  const allowed = allowedIds ? new Set(allowedIds) : null
+  return rows.filter((a) => a.runId === runId && a.deletedAt === null && (!allowed || allowed.has(a.id)))
+}
+
+/** 本 run 成功步骤声明的产出资产编号集合（交付可用产物与 live 投影共用）。 */
+export function outputAssetIdsOfSteps(steps: readonly StepHealthStep[]): Set<number> {
+  const ids = new Set<number>()
+  for (const s of steps) {
+    if (s.status !== 'succeeded') continue
+    try {
+      const data = JSON.parse(s.output ?? '{}') as { asset_ids?: unknown; asset_id?: unknown }
+      const raw = Array.isArray(data.asset_ids) ? [...data.asset_ids, data.asset_id] : [data.asset_id]
+      for (const n of raw) {
+        if (typeof n === 'number' && Number.isInteger(n) && n > 0) ids.add(n)
+      }
+    } catch {
+      /* 非法输出按无产物处理 */
+    }
+  }
+  return ids
+}
+
+/** 失败步骤的唯一口径：pipeline_steps 中 status === 'failed' 的行（诊断与交付终态聚合同源）。 */
+export function failedStepsOf<T extends { status: string }>(steps: readonly T[]): T[] {
+  return steps.filter((s) => s.status === 'failed')
+}
+
+function outputAssetCount(raw: string | null): number {
+  try {
+    const data = JSON.parse(raw ?? '{}') as { asset_ids?: unknown; asset_id?: unknown }
+    if (Array.isArray(data.asset_ids)) return data.asset_ids.filter((n) => typeof n === 'number' && Number.isInteger(n) && n > 0).length
+    if (typeof data.asset_id === 'number' && Number.isInteger(data.asset_id) && data.asset_id > 0) return 1
+  } catch {
+    /* 非法输出按无产物处理 */
+  }
+  return 0
+}
+
+function stepFamily(step: { stepKey: string; actionKey: string }): string {
+  const idx = step.stepKey.indexOf(':')
+  return idx > 0 ? step.stepKey.slice(0, idx) : step.actionKey
+}
+
+/**
+ * 交付终态的步骤健康摘要（纯函数，供交付落库与历史 run 投影共用）：
+ * 失败步骤按工具族是否已有成功产物分为「设计内择优重试」与「真实阻塞（需处理）」；
+ * 存在阻塞失败或终态无可用产物即 degraded=true，降级事实随 summary 结构化落库。
+ */
+export function summarizeStepHealth(steps: readonly StepHealthStep[], hasUsableArtifact: boolean): AgentStepHealth {
+  const failed = failedStepsOf(steps)
+  const succeededFamilies = new Set(
+    steps
+      .filter((s) => s.status === 'succeeded' && outputAssetCount(s.output) > 0)
+      .map(stepFamily),
+  )
+  const blocking = failed.filter((s) => !succeededFamilies.has(stepFamily(s)))
+  const retryRecovered = failed.filter((s) => succeededFamilies.has(stepFamily(s)))
+  return {
+    failed_step_count: failed.length,
+    failed_step_keys: [...new Set(failed.map((s) => s.stepKey))],
+    blocking_failed_step_count: blocking.length,
+    blocking_failed_step_keys: [...new Set(blocking.map((s) => s.stepKey))],
+    retry_recovered_step_count: retryRecovered.length,
+    retry_recovered_step_keys: [...new Set(retryRecovered.map((s) => s.stepKey))],
+    degraded: blocking.length > 0 || !hasUsableArtifact,
+    has_usable_artifact: hasUsableArtifact,
+  }
+}
+
 /** 诊断只消费投影已算出的字段，不额外读库；形态与 creationDetail 的 progress 兼容。 */
 export interface DiagnosisProgress {
   status: string
@@ -190,7 +291,7 @@ export function diagnoseRun(input: DiagnosisInput, now = Date.now()): RunDiagnos
 
   // 8 明确的失败任务或失败步骤
   const failedTasks = tasks.filter((t) => t.status === 'failed')
-  const failedSteps = steps.filter((s) => s.status === 'failed')
+  const failedSteps = failedStepsOf(steps)
   if (failedTasks.length || failedSteps.length) {
     return { ...base, state: 'failed',
       facts: [...(failedTasks.length ? [`${failedTasks.length} 个生成任务失败`] : []), ...(failedSteps.length ? [`${failedSteps.length} 个步骤失败`] : [])],

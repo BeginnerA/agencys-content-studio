@@ -109,6 +109,8 @@ export interface AgentLoopSummary {
   tool_events: Array<Record<string, unknown>>
   budget_block: { code: string; message: string; where: string } | null
   error: string | null
+  /** 交付终态步骤健康摘要：由规划交付事务聚合本 run 步骤态写入（历史 summary 可缺省，读侧按步骤回算） */
+  step_health?: import('./diagnosis').AgentStepHealth
 }
 
 interface ModelResponse {
@@ -164,13 +166,18 @@ function parseDelivery(content: string): { ok: true; assetIds: number[]; summary
   return { ok: false, error: '未找到有效的 delivery.asset_ids' }
 }
 
-async function validateDeliveredAssets(projectId: number, ids: number[]): Promise<number[]> {
+async function validateDeliveredAssets(projectId: number, ids: number[], runId: number | null): Promise<{ missing: number[]; crossRun: number[] }> {
   const rows = await db
-    .select({ id: assets.id })
+    .select({ id: assets.id, runId: assets.runId })
     .from(assets)
     .where(and(eq(assets.projectId, projectId), isNull(assets.deletedAt), inArray(assets.id, ids)))
-  const found = new Set(rows.map((r) => r.id))
-  return ids.filter((id) => !found.has(id))
+  const byId = new Map(rows.map((r) => [r.id, r]))
+  const missing = ids.filter((id) => !byId.has(id))
+  const crossRun = runId === null ? [] : ids.filter((id) => {
+    const row = byId.get(id)
+    return !!row && row.runId !== null && row.runId !== runId
+  })
+  return { missing, crossRun }
 }
 
 /** 从工具真实返回里收集资产编号：asset_ids / assets[].id / asset_id 三种既有返回形状 */
@@ -210,6 +217,8 @@ export interface AgentToolLoopOptions<TCompat = undefined> {
   guardBudget: (ctx: { stage: 'model' | 'tool'; tool?: string; messages: Record<string, unknown>[] }) => Promise<{ code: string; message: string } | null>
   onModelResponse?: (response: ToolChannelResponse) => Promise<void> | void
   executeTool: (tc: ToolChannelToolCall) => Promise<AgentToolResult>
+  /** 交付校验用：当前 run 归属（null = 尚无 run；跨 run 资产拒绝受理） */
+  deliveryRunIdOf?: () => number | null
   onNoToolText?: (content: string, finishReason: string | null) => Promise<AgentToolLoopCompatResult<TCompat>> | AgentToolLoopCompatResult<TCompat>
 }
 
@@ -344,8 +353,8 @@ export async function runAgentToolLoop<TCompat = undefined>(opts: AgentToolLoopO
     const parsed = parseDelivery(response.content)
     if (parsed.ok) {
       const unknown = parsed.assetIds.filter((id) => !knownAssetIds.has(id))
-      const missing = await validateDeliveredAssets(opts.projectId, parsed.assetIds)
-      if (unknown.length === 0 && missing.length === 0) {
+      const { missing, crossRun } = await validateDeliveredAssets(opts.projectId, parsed.assetIds, opts.deliveryRunIdOf?.() ?? null)
+      if (unknown.length === 0 && missing.length === 0 && crossRun.length === 0) {
         delivery = { asset_ids: parsed.assetIds, summary: parsed.summary }
         termination = 'delivered'
         break
@@ -353,6 +362,7 @@ export async function runAgentToolLoop<TCompat = undefined>(opts: AgentToolLoopO
       const reasons: string[] = []
       if (unknown.length > 0) reasons.push(`资产编号 ${unknown.join('、')} 不是本轮工具真实返回过的编号`)
       if (missing.length > 0) reasons.push(`资产编号 ${missing.join('、')} 不属于本项目或已删除`)
+      if (crossRun.length > 0) reasons.push(`资产编号 ${crossRun.join('、')} 归属其他运行，不能作为本轮交付产物`)
       messages.push({
         role: 'user',
         content: `交付校验失败：${reasons.join('；')}。请依据工具真实返回的资产编号重新交付。`,
@@ -439,6 +449,8 @@ export interface AgentLoopAssemblyOptions {
   existingRun?: PipelineRun
   previousFailure?: AgentLoopFailureContext
   notifyOnSettle?: boolean
+  /** 新建 run 后立即回调（规划轮用于绑定 session.runId，使下一次读面可见步骤态） */
+  onRunCreated?: (run: PipelineRun) => Promise<void> | void
 }
 
 export interface AgentLoopAssemblyResult {
@@ -482,6 +494,7 @@ export async function executeAgentLoopAssembly(opts: AgentLoopAssemblyOptions): 
       ...(opts.inputMaxSteps !== undefined ? { maxSteps: opts.inputMaxSteps } : {}),
       ...(opts.inputExtra ? { inputExtra: opts.inputExtra } : {}),
     })
+    if (opts.onRunCreated) await opts.onRunCreated(run)
   }
   let endpoint: Awaited<ReturnType<typeof resolveLlmEndpoint>>
   try {
@@ -538,6 +551,7 @@ export async function executeAgentLoopAssembly(opts: AgentLoopAssemblyOptions): 
       }
     },
     executeTool: async (tc) => await executeAgentTool({ run, template: agentLoopSpec, toolCallId: tc.id }, tc.name, tc.arguments),
+    deliveryRunIdOf: () => run.id,
   })
   const finalTermination: AgentLoopTermination = core.termination === 'compat' ? 'model_error' : core.termination
   const delivery = core.delivery

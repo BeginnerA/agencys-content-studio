@@ -53,8 +53,13 @@ export interface SideCardsInput {
  * 返回顺序 = 前端渲染顺序（自上而下）。
  */
 export function computeSideCards(i: SideCardsInput): SideCard[] {
-  // 规划在途：只出进度卡，避免与后续态混叠
-  if (i.status === 'planning') return [{ key: 'planning', props: {} }]
+  // 规划在途：保留 planning 阶段卡；已建 run（session.runId 已盖戳）时并出 progress 卡，
+  // 让「正在做什么」可读到真实步骤态，避免规划中途侧栏结构性空白。未起 run 时仍只出 planning。
+  if (i.status === 'planning') {
+    const cards: SideCard[] = [{ key: 'planning', props: {} }]
+    if (i.hasRun) cards.push({ key: 'progress', props: { status: i.runStatus } })
+    return cards
+  }
 
   // 尚未起 run：有 route 决策就出确认卡（预检未过也保留卡片并透出原因）；历史 easy 方案只读不再出确认卡。
   if (!i.hasRun) {

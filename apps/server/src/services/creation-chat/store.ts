@@ -90,14 +90,17 @@ export async function creationDetail(id: number) {
         .join('；') || null
     : null
   const runStatus = projection?.progress?.status ?? null
-  // 纯图片反推交付判定：最新一条 assistant 消息携非空 imageAnalysis（是否抬为右侧成果卡由 computeSideCards 统一按状态门控）
+  // 纯反推交付判定：最新一条 assistant 消息携非空 imageAnalysis 或 refsAnalysis（是否抬为右侧成果卡由 computeSideCards 统一按状态门控）
   const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
   const lastAssistantPayload = parseJson<{
     imageAnalysis?: unknown
+    refsAnalysis?: unknown
     kind?: string
     questions?: unknown
   } | null>(lastAssistant?.payload ?? null, null)
-  const hasReverseDeliverable = Array.isArray(lastAssistantPayload?.imageAnalysis) && (lastAssistantPayload!.imageAnalysis as unknown[]).length > 0
+  const hasImageReverse = Array.isArray(lastAssistantPayload?.imageAnalysis) && (lastAssistantPayload!.imageAnalysis as unknown[]).length > 0
+  const hasVideoReverse = Array.isArray(lastAssistantPayload?.refsAnalysis) && (lastAssistantPayload!.refsAnalysis as unknown[]).length > 0
+  const hasReverseDeliverable = hasImageReverse || hasVideoReverse
   // 待你补充态：最新一条 assistant 为 clarify 且携追问（右侧下一步卡据此取代固定 guide）
   const awaitingClarify = lastAssistantPayload?.kind === 'clarify' && Array.isArray(lastAssistantPayload?.questions) && (lastAssistantPayload!.questions as unknown[]).length > 0
   // chain 段间待续跑投影：纯读派生——active 正常等待（既有口径逐字不变）或 paused 且明确 continuity input
@@ -333,6 +336,7 @@ export async function reconcileCreationSessions(): Promise<void> {
     .update(creationSessions)
     .set({
       status: 'draft',
+      runId: null,
       error: '规划被服务重启中断，可能已计费。请核验后发送新消息重试',
       preflight: null,
       updatedAt: Date.now(),

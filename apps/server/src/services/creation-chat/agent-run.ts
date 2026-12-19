@@ -154,7 +154,7 @@ export async function persistRouteDecision(
     if (!project) throw new CreationError('project_deleted', '项目已删除，规划结果未采纳', 409)
     const updated = await tx.update(creationSessions).set({
       status: readyStatusFromPreflight(true, pf),
-      plan: null, planHash: null, preflight: JSON.stringify(pf),
+      runId: null, plan: null, planHash: null, preflight: JSON.stringify(pf),
       decision: JSON.stringify(decision), decisionHash: hash,
       planRevision: claimed.planRevision + 1,
       error: pf.ready ? null : (pf.issues.map((i) => i.message).join('；') || '调度未通过预检'),

@@ -20,7 +20,7 @@ import { creationPlanSchema, CreationError, parsePlanningReply, createSessionSch
 import { resolveAttachmentRefs, MAX_REFS } from './attachments'
 import { requiredEndpoint, resolveVideoInstanceCapabilities } from './preflight'
 import { projectMetaPrompt, resolveDefaultTemplateKey } from './project-meta'
-import { wantsReverseIntent, wantsPhotoMontage } from './route-hint'
+import { classifyReverseIntent, classifyTextOnlyIntent, wantsPhotoMontage } from './route-hint'
 import { normalizeRefsAnalysis, normalizeImageAnalysis, parseStoryboardDraft, renderStoryboardDraft, renderImageReverseBrief, renderReverseFacts, type StoryboardDraftShot } from './refs-analysis'
 import { loadReverseSeed, seedContext, selectUnseededRefs } from './reverse-pack'
 import { applyCreationPresets, resolveCreationPresetHint } from './presets'
@@ -33,7 +33,8 @@ import { AGENT_TOOL_SCHEMAS } from './agent-tool-schemas'
 import type { ToolChannelUsage } from './agent-tool-channel'
 import { agentLoopSpec, executeAgentTool } from './agent-tools'
 import { AGENT_LOOP_DEFAULT_MAX_STEPS, createAgentLoopRunRow, executeAgentLoopAssembly, runAgentToolLoop, type AgentLoopSummary } from './agent-loop'
-import { DIRECT_EXECUTION_SYSTEM_MESSAGE, persistAgentDelivery, persistAgentLoopFailure } from './planning-agent-delivery'
+import { DIRECT_EXECUTION_SYSTEM_MESSAGE, bindPlanningSessionRun, persistAgentDelivery, persistAgentLoopFailure } from './planning-agent-delivery'
+import { persistReversePromptDelivery, persistTextOnlyDelivery } from './reverse-delivery'
 import { buildPlanExecutionGoal } from './plan-to-goal'
 import { CALLER_KEY, readCallerId } from '../run-delete'
 
@@ -232,7 +233,17 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     const effectiveRefs = mergeRefs(priorRefs, thisTurnRefs)
     // route 物化输入的 asset 引用只能落此集合（已编译 refs ∪ 本轮上传附件）；幽灵 id 由归一层剔除并留痕。
     const allowedAssetIds = new Set<number>([...effectiveRefs.map((r) => r.assetId), ...(input.attachments ?? [])])
-    const reverseIntent = wantsReverseIntent(input.content)
+    const hasImageRef = effectiveRefs.some((r) => r.kind === 'image' && r.role !== 'content')
+    const hasVideoContentRef = effectiveRefs.some((r) => r.kind === 'video' && r.role === 'content')
+    const reverseIntentClass = classifyReverseIntent(input.content, { hasImageRef, hasVideoContentRef })
+    const textOnlyIntent = classifyTextOnlyIntent(input.content, { hasImageRef, hasVideoContentRef })
+    const reverseIntent = reverseIntentClass !== 'none'
+    // 纯文本交付或明确否定/暂缓出片：不进入付费分析/工具循环，直接落免费文本交付（拿不准一律落不花钱那侧）。
+    if (isAgent && reverseIntentClass !== 'prompt_only' && textOnlyIntent !== 'none') {
+      await persistTextOnlyDelivery(id, claimed, textOnlyIntent)
+      endPlanningProgress(id)
+      return creationDetail(id)
+    }
     // 反推参考包种子：应用包时已把反推产物与参考素材冻结进会话。种子覆盖的参考不再重复解析（零额外视觉/文本计费），
     // 分镜蓝本直接进规划上下文；同轮新上传/新绑定的参考仍走常规编译链（增量分析，不丢新输入）。
     const seed = await loadReverseSeed(id)
@@ -243,13 +254,19 @@ export async function sendCreationMessage(id: number, raw: unknown) {
       : { messages: [] as ChatMessage[], analyses: [] as RefsAnalysisEntry[], imageAnalyses: [] as ImageAnalysisEntry[], shots: [] as StoryboardDraftShot[] }
     const analyses = [...seedComp.analyses, ...refComp.analyses].slice(0, MAX_REFS_ANALYSIS)
     const imageAnalyses = [...seedComp.imageAnalyses, ...refComp.imageAnalyses].slice(0, MAX_IMAGE_ANALYSIS)
+    // 只要提示词/文案/分镜：不进入工具循环、不建 run、不排任何媒体任务，直接以已有反推解析产物确定性交付。
+    if (reverseIntentClass === 'prompt_only') {
+      await persistReversePromptDelivery({ sessionId: id, claimed, imageAnalyses, refsAnalyses: analyses })
+      endPlanningProgress(id)
+      return creationDetail(id)
+    }
     // 反推分镜初稿：命中反推措辞（措辞真源与 route-hint 同源）且本轮已有解析产物时，用现成 video-storyboard.md
     // 把时间轴转成 shots 蓝本喂进规划上下文（复用同一 llm 端点、tokens 计价同口径入账，不新增付费面）。
     // 失败/非契约输出：可见说明不静默，方案仍基于时间轴摘要规划；真产出初稿才给 shots 权威标 source:'reverse'。
     // 计费口径沿用参考解析分析期事实（解析/初稿先入账后进预算闸）：creationDetail.planningUsage 自动含本笔。
     let draftNote: ChatMessage | null = null
     let draftShots: StoryboardDraftShot[] | null = seedComp.shots.length ? seedComp.shots : null
-    if (!draftShots && refComp.analyses.length > 0 && wantsReverseIntent(input.content)) {
+    if (!draftShots && refComp.analyses.length > 0 && reverseIntentClass === 'recreate') {
       try {
         const draftMessages: ChatMessage[] = [
           { role: 'system', content: loadPromptTemplate('video-storyboard.md') },
@@ -350,6 +367,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
         if (!run) {
           const created = await createAgentLoopRunRow({ projectId: claimed.projectId, goal: input.content, inputExtra: { session_id: id } })
           run = created
+          await bindPlanningSessionRun(id, created.id)
           try {
             await attachPlanningTurnUsageToRun({ projectId: claimed.projectId, runId: created.id, planningTurn: activePlanningTurn })
           } catch (error) {
@@ -400,6 +418,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
           const activeRun = await ensureRun()
           return await executeAgentTool({ run: activeRun, template: agentLoopSpec, toolCallId: tc.id }, tc.name, tc.arguments)
         },
+        deliveryRunIdOf: () => run?.id ?? null,
         onNoToolText: (content, finishReason) => {
           if (run) {
             return {
@@ -428,6 +447,12 @@ export async function sendCreationMessage(id: number, raw: unknown) {
         error: core.error,
       })
       if (core.termination === 'delivered' && core.delivery) {
+        if (core.tool_events.length === 0) {
+          const message = '本轮未调用任何工具，未受理交付'
+          await persistAgentLoopFailure({ sessionId: id, claimed, run: null, runSummary: null, termination: 'empty_delivery', error: message })
+          endPlanningProgress(id)
+          return creationDetail(id)
+        }
         const deliveredRun = await ensureRun()
         const delivery = core.delivery
         if (ep.apiKey && JSON.stringify(delivery).includes(ep.apiKey)) {
@@ -524,6 +549,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
           goal,
           maxSteps: AGENT_LOOP_DEFAULT_MAX_STEPS,
           inputExtra: { session_id: id },
+          onRunCreated: (created) => bindPlanningSessionRun(id, created.id),
         })
         if (result.summary.termination === 'delivered' && result.summary.delivery) {
           await persistAgentDelivery({ sessionId: id, claimed, run: result.run, delivery: result.summary.delivery, runSummary: result.summary })
@@ -549,7 +575,7 @@ export async function sendCreationMessage(id: number, raw: unknown) {
       const [project] = await tx.select().from(projects).where(and(eq(projects.id, claimed.projectId), isNull(projects.deletedAt)))
       if (!project) throw new CreationError('project_deleted', '项目已删除，规划结果未采纳', 409)
       const updated = await tx.update(creationSessions).set({
-        status: 'draft', plan: null,
+        status: 'draft', runId: null, plan: null,
         planRevision: claimed.planRevision + 1, planHash: null,
         preflight: null, updatedAt: Date.now(), error: null,
       }).where(and(eq(creationSessions.id, id), eq(creationSessions.status, 'planning'), eq(creationSessions.planRevision, claimed.planRevision))).returning()
@@ -560,6 +586,8 @@ export async function sendCreationMessage(id: number, raw: unknown) {
   } catch (error) {
     endPlanningProgress(id)
     const message = planningFailureMessage(error)
+    // 已知设计取舍：此条件更新不校验影响行数；现网进入 planning 的写路径不会并发改 planRevision。
+    // 日后若放开任何 planning 态写 planRevision 的入口，必须同批为这里的落库补影响行数校验。
     await creationWrite(async () => {
       await db.update(creationSessions).set({ status: 'draft', error: message, preflight: null, planHash: null, runId: null, updatedAt: Date.now() })
         .where(and(eq(creationSessions.id, id), eq(creationSessions.status, 'planning'), eq(creationSessions.planRevision, claimed.planRevision)))
@@ -632,7 +660,7 @@ export async function persistReverseFallback(id: number, claimed: CreationSessio
     const [project] = await tx.select().from(projects).where(and(eq(projects.id, claimed.projectId), isNull(projects.deletedAt)))
     if (!project) throw new CreationError('project_deleted', '项目已删除，规划结果未采纳', 409)
     const updated = await tx.update(creationSessions).set({
-      status: 'draft', plan: null, planHash: null, preflight: null, decision: null, decisionHash: null, error: null,
+      status: 'draft', runId: null, plan: null, planHash: null, preflight: null, decision: null, decisionHash: null, error: null,
       planRevision: claimed.planRevision + 1, updatedAt: Date.now(),
     }).where(and(eq(creationSessions.id, id), eq(creationSessions.status, 'planning'), eq(creationSessions.planRevision, claimed.planRevision))).returning()
     if (!updated.length) throw new CreationError('conflict', '会话版本已变化，旧回复未采纳', 409)
@@ -661,7 +689,7 @@ export function buildMontageRouteNudge(content: string, imageAssetIds: number[])
  * 在轻松创作里应作为升级建议而非本轮执行载体。未命中（非反推措辞 / 无解析产物）→ 空数组（不干扰其它意图）。
  */
 export function buildVideoReversePlanNudge(content: string, videoAnalysisCount: number): ChatMessage[] {
-  if (!videoAnalysisCount || !wantsReverseIntent(content)) return []
+  if (!videoAnalysisCount || classifyReverseIntent(content, { hasVideoContentRef: true }) !== 'recreate') return []
   return [{ role: 'system', content: '【本轮路由指令】检测到「反推参考视频」意图；系统已随消息注入参考视频的时间轴事实与反推分镜初稿。请直接调用工具制作，不再输出 plan：shots 以初稿为蓝本（画面/景别/运镜/切镜节奏贴近原作），按时间轴与初稿直接执行制作并交付成片。不要选 templateKey="video-reverse"：video-reverse 是专业端的独立交付包（分镜 JSON + 文案包），本轮对话内的反推结果应直接交付成片。若用户明确只要独立反推交付物而无成片方案，请在 message 里说明并建议升级专业链。' }]
 }
 
@@ -675,7 +703,7 @@ export async function persistLegacyRetiredNotice(id: number, claimed: CreationSe
     const [project] = await tx.select().from(projects).where(and(eq(projects.id, claimed.projectId), isNull(projects.deletedAt)))
     if (!project) throw new CreationError('project_deleted', '项目已删除，规划结果未采纳', 409)
     const updated = await tx.update(creationSessions).set({
-      status: 'draft', plan: null, planHash: null, preflight: null, error: null,
+      status: 'draft', runId: null, plan: null, planHash: null, preflight: null, error: null,
       planRevision: claimed.planRevision + 1, updatedAt: Date.now(),
     }).where(and(eq(creationSessions.id, id), eq(creationSessions.status, 'planning'), eq(creationSessions.planRevision, claimed.planRevision))).returning()
     if (!updated.length) throw new CreationError('conflict', '会话版本已变化，旧回复未采纳', 409)
@@ -707,7 +735,7 @@ export async function persistParseFallback(id: number, claimed: CreationSession,
     const [project] = await tx.select().from(projects).where(and(eq(projects.id, claimed.projectId), isNull(projects.deletedAt)))
     if (!project) throw new CreationError('project_deleted', '项目已删除，规划结果未采纳', 409)
     const updated = await tx.update(creationSessions).set({
-      status: 'draft', plan: null, planHash: null, preflight: null, decision: null, decisionHash: null, error: null,
+      status: 'draft', runId: null, plan: null, planHash: null, preflight: null, decision: null, decisionHash: null, error: null,
       planRevision: claimed.planRevision + 1, updatedAt: Date.now(),
     }).where(and(eq(creationSessions.id, id), eq(creationSessions.status, 'planning'), eq(creationSessions.planRevision, claimed.planRevision))).returning()
     if (!updated.length) throw new CreationError('conflict', '会话版本已变化，旧回复未采纳', 409)

@@ -23,7 +23,7 @@ import { resolveTtsVoice } from '../tts'
 import { modelRetirementNotice, modelRetirementRejection, modelRetirementStatus } from '../../adapters/model-retirement'
 import { readTextAsset, rewriteTextAsset, sha256Hex, writeTextAsset } from '../storage'
 import { usageSummary } from '../usage'
-import { AGENT_TOOL_SCHEMAS, AGENT_TOOL_NAMES, TEXT_OUTPUT_FORMATS } from './agent-tool-schemas'
+import { AGENT_TOOL_SCHEMAS, AGENT_TOOL_NAMES, TEXT_OUTPUT_FORMATS, agentToolTitle } from './agent-tool-schemas'
 export { AGENT_TOOL_SCHEMAS, AGENT_TOOL_NAMES } from './agent-tool-schemas'
 
 import { AGENT_LOOP_KIND } from '../../pipeline/agent-loop-kind'
@@ -270,7 +270,7 @@ async function runIdempotentTool(
         seq: (seqRows[0]?.seq ?? 0) + 1,
         stepKey,
         actionKey,
-        title: toolName,
+        title: agentToolTitle(toolName),
         status: 'running',
         input: JSON.stringify(args),
         attempts: 1,
@@ -286,7 +286,7 @@ async function runIdempotentTool(
     const def: TemplateStepDef = {
       key: stepKey,
       action: actionKey,
-      title: toolName,
+      title: agentToolTitle(toolName),
       inputs: built.inputs,
       ...(built.params ? { params: built.params } : {}),
       ...(built.batch ? { batch: built.batch } : {}),

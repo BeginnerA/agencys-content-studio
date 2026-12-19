@@ -244,3 +244,25 @@ export const AGENT_TOOL_SCHEMAS: ToolSchema[] = [
 
 export const AGENT_TOOL_NAMES: string[] = AGENT_TOOL_SCHEMAS.map((t) => t.function.name)
 
+/**
+ * 工具对应的用户可读步骤标题（与工具声明同处单一真源；步骤行/审阅/运行详情只展示它，不外泄工具名或 actionKey）。
+ * 动作类措辞沿用界面动作文案（AI 写文本 / AI 出图 / AI 生成视频 / 配音合成 / 合成成片），查询类用用户可读动作名。
+ */
+export const AGENT_TOOL_TITLES: Record<string, string> = {
+  list_project_assets: '查看项目资产',
+  cost_snapshot: '查看成本快照',
+  list_capabilities: '查看可用能力',
+  read_text_asset: '读取文本资产',
+  preflight: '方案预检',
+  generate_text: 'AI 写文本',
+  generate_image: 'AI 出图',
+  generate_audio: '配音合成',
+  generate_video: 'AI 生成视频',
+  compose: '合成成片',
+  bind_bgm: '绑定背景音乐',
+}
+
+export function agentToolTitle(name: string): string {
+  return AGENT_TOOL_TITLES[name] ?? '制作步骤'
+}
+
