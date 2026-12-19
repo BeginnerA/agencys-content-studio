@@ -9,10 +9,12 @@
  *          并列序是可解释的确定序（is_default 降 → priority 升 → id 升），并列不再靠存储运气；
  *          过滤后池空必须响亮失败——展示给出逐行成因、闸拒绝且确认凭证也不放行、
  *          执行侧解析抛可读指引（宁可不跑，不把配音请求发给转写或未知用途端点）。
- *   family：实例登记声线与目录候选按「同族版本」对齐——同名词干仅版本后缀不同视为该端点
- *          真实可服务（目录只列 v3.6 而实例现配 v3.1 时，v3.1 以目录族谱性别进候选、
- *          可用性闸认可对齐）；不同名词干不认可对齐（不把可用声线换未核实令牌，
- *          可用性闸的本意不因族匹配而放宽）；对齐后女声人设应自动拿到女声（无显式无确认）。
+ *   family：v2.6.1 音色目录按型号族登记（qwen-audio-3.1 族直接列出本族 v3.1 音色、含 1 男声；跨族 v3.6
+ *          不在册）。实例登记声线与候选按「同族版本」对齐——同名词干仅版本后缀不同视为该端点真实可服务
+ *          （现配跨版本 v3.6 时按词干对齐计入候选、可用性闸认可）；不同名词干不认可对齐（不把可用声线换
+ *          未核实令牌，可用性闸的本意不因族匹配而放宽）。对齐后同性别候选直接注入：女声人设拿女声、
+ *          男声人设拿本族男声（kit v2.6.1 起按型号族登记音色，同族男声在册即可零显式零确认注入）；
+ *          本族确无同性别候选则 no_gendered 给出可解释成因、run 走确认而非硬造声线。
  *   draft ：prefill 接受当前表单草稿值（draft JSON）——手输人设名即可触发性别推荐，
  *          不必先有历史 run；非法 draft 宽容忽略；下划线键与容器值不进草稿合成。
  *   ui    ：被拦成因与池空的说明措辞在 web 单一真源（voice-echo），两个面板只引用不抄写；
@@ -211,13 +213,17 @@ runSections({
       check(egressCalls.length === 0, '池空链路零出网（无供应商请求）')
     },
 
-    // —— 声线族对齐：同族版本入候选、可用性闸仍不放宽；女声人设零显式零确认拿到女声 ——
+    // —— 声线族对齐：同族版本入候选、可用性闸仍不放宽；同性别候选直接注入（女声→女声、男声→本族男声）——
     family: async () => {
       const { voiceCandidatesInfo } = await import('../src/services/voice-effective')
-      // 目录原事实不变：qwen-audio 族仍只登记 v3.6（探针不要求改 kit 目录）
+      // v2.6.1 目录把 qwen-audio-3.1 族登记为 4 个官方 v3.1 音色（含 1 男声），跨族 v3.6 不再出现；
+      // 判定域仍限型号自身族（值读自已装 kit src/catalog/extra-params.ts，非手抄）
       const raw = voiceCandidatesInfo('aliyun_bailian_tts', 'qwen-audio-3.1-tts-flash')
-      check(raw.candidates.length === 1 && raw.candidates[0]?.value === 'longanhuan_v3.6',
-        '目录侧候选原样（同族对齐发生在实例候选推导层，不改 kit 真源枚举）')
+      const rawVals = raw.candidates.map((c) => c.value)
+      check(raw.modelScoped && raw.candidates.length === 4 && rawVals.includes('longanhuan_v3.1') && rawVals.includes('xunanchuan_v3.1') && !rawVals.includes('longanhuan_v3.6'),
+        `目录侧候选原样：qwen-audio-3.1 族 4 音色（含男声 xunanchuan_v3.1、不含跨族 v3.6；实得 ${rawVals.join('/')}）`)
+      check(raw.candidates.some((c) => c.value === 'longanhuan_v3.1' && c.gender === 'female') && raw.candidates.some((c) => c.value === 'xunanchuan_v3.1' && c.gender === 'male'),
+        '候选自带目录族谱性别：longanhuan_v3.1=女声、xunanchuan_v3.1=男声各归其位')
 
       // 无 provider 钉死的配音模板（出厂 quick-video 钉 openai_audio，覆盖不到百炼直连形态）
       const tpl = await jreq('POST', '/api/v1/templates', {
@@ -255,12 +261,12 @@ runSections({
         is_default: true,
         extra: { voice: 'longanhuan_v3.1' },
       })
-      check(aliyun.status === 201, '百炼直连实例（现配目录外同族声线 v3.1）经真实入口建立')
+      check(aliyun.status === 201, '百炼直连实例（现配本族在册声线 v3.1）经真实入口建立')
 
       // m78 模板无 provider 钉死：生效实例=百炼默认行
       const pf = await jreq('GET', `/api/v1/templates/${K_NOPIN}/prefill?project_id=${pid}&draft=${encodeURIComponent(JSON.stringify({ persona: '小雅' }))}`)
       const v = pf.body?.overrides?.voice
-      check(v?.source === 'instance' && v?.instanceVoice === 'longanhuan_v3.1', '回显实例现配 v3.1（不因目录缺列而失真）')
+      check(v?.source === 'instance' && v?.instanceVoice === 'longanhuan_v3.1', '回显实例现配 v3.1（该音色已在本族目录在册，回显与实例登记同值）')
       check((v?.candidates ?? []).some((c: any) => c.value === 'longanhuan_v3.1' && c.gender === 'female'),
         '同族版本声线以目录族谱性别进候选（候选反映实例真实可服务集）')
       check(v?.gender === 'female' && v?.genderVoice === 'longanhuan_v3.1' && v?.needsAck === false,
@@ -275,13 +281,18 @@ runSections({
         `女主播零显式零确认放行并注入 v3.1（实得 ${run.status}/${run.body?.run?.input?._params?.audio?.voice}）`)
       await jreq('POST', `/api/v1/runs/${run.body?.run?.id}/cancel`)
 
-      // 同性别无候选：男声人设 → 仍走确认（族匹配没有硬造男声）
+      // 同性别候选直接注入的机制前提：kit v2.6.1 起按型号族登记音色，同族男声 xunanchuan_v3.1 已在
+      // qwen-audio-3.1 族在册 → 男声人设可直接拿到本族男声候选并注入，不再只能走确认。
       const pfM = await jreq('GET', `/api/v1/templates/${K_NOPIN}/prefill?project_id=${pid}&draft=${encodeURIComponent(JSON.stringify({ persona: '大壮' }))}`)
       const vm = pfM.body?.overrides?.voice
-      check(vm?.gender === 'male' && vm?.genderVoice === null && vm?.genderBlocked === 'no_gendered',
-        `目录无同性别候选 → genderBlocked=no_gendered 可解释（实得 ${vm?.genderBlocked}）`)
+      check(vm?.gender === 'male' && (vm?.candidates ?? []).some((c: any) => c.value === 'xunanchuan_v3.1' && c.gender === 'male'),
+        `男声人设可拿到同族男声候选 xunanchuan_v3.1（实得男声候选 ${(vm?.candidates ?? []).filter((c: any) => c.gender === 'male').map((c: any) => c.value).join('/') || '无'}）`)
+      check(vm?.genderVoice === 'xunanchuan_v3.1' && vm?.genderBlocked == null && vm?.needsAck === false,
+        `男声人设 + 本族有男声 → 自动沿用 xunanchuan_v3.1、无需确认（实得 ${vm?.genderVoice}/${vm?.genderBlocked}）`)
       const runM = await jreq('POST', `/api/v1/projects/${pid}/runs`, { template_key: K_NOPIN, input: { persona: '大壮' } })
-      check(runM.status === 400 && runM.body?.error?.code === 'voice_required', '无可注入候选时闸仍拦下走确认')
+      check(runM.status === 202 && runM.body?.run?.input?._params?.audio?.voice === 'xunanchuan_v3.1',
+        `男声人设零显式零确认放行并注入本族男声 xunanchuan_v3.1（实得 ${runM.status}/${runM.body?.run?.input?._params?.audio?.voice}）`)
+      await jreq('POST', `/api/v1/runs/${runM.body?.run?.id}/cancel`)
 
       // 非同族实例声线：不认可对齐（可用性闸的本意不因族匹配而放宽）
       await jreq('PUT', `/api/v1/api-configs/${cfgId(aliyun)}`, { extra: { voice: 'brand-new-voice-888' } })
@@ -298,14 +309,14 @@ runSections({
       check(runG.status === 400 && String(JSON.stringify(runG.body ?? '')).includes('核实音色目录'),
         `集外现配音色经确认仍拒（假放行已堵死；实得 ${runG.status}）`)
 
-      // 知情沿用通道对「目录内现值」仍成立：现配精确命中目录（v3.6）+ 男声人设无同性别候选可注入 →
-      // 确认即沿用现值放行（闸只拦「注入换声」与「集外假放行」，不拦已核实现值的知情确认）
+      // 同词干跨版本现值走确认同样放行：v3.6 不在本族目录直接项内，但与在册 v3.1 同词干 → 按族对齐计入候选，
+      // 既非「注入换声」也非「集外假放行」，闸放行（与上一条真正集外现值必拒形成对偶）。
       await jreq('PUT', `/api/v1/api-configs/${cfgId(aliyun)}`, { extra: { voice: 'longanhuan_v3.6' } })
       const runG2 = await jreq('POST', `/api/v1/projects/${pid}/runs`, {
         template_key: K_NOPIN,
         input: { persona: '大壮', _params: { audio: { ack_default: true } } },
       })
-      check(runG2.status === 202, `目录内现配音色经确认沿用现值（实得 ${runG2.status}）`)
+      check(runG2.status === 202, `同词干对齐现值经确认放行（非集外假放行；实得 ${runG2.status}）`)
       await jreq('POST', `/api/v1/runs/${runG2.body?.run?.id}/cancel`)
 
       // 族判定对抗面：同前缀但后缀不是纯版本号 = 另一个人设变体，不得按前缀对齐——
@@ -316,14 +327,38 @@ runSections({
       check(vp?.genderBlocked === 'unaligned' && !(vp?.candidates ?? []).some((c: any) => c.value === 'longanhuan_v3.1_plus'),
         `「_plus」非版本后缀 → unaligned，不按前缀对齐入候选（实得 ${vp?.genderBlocked}）`)
 
-      // 精确命中优先：实例现配就在目录（v3.6）→ 直接按精确值可用；不存在把注入值
-      // 换成目录其它版本令牌（上面 v3.1 注入断言已钉「注入=实例令牌」，此处钉「精确=不剥写」）。
+      // 注入值不被剥写：现配 v3.6 非本族目录直接项，但与目录 v3.1 同词干 → 经族对齐计入候选后，
+      // 女声人设直接沿用实例令牌 v3.6（不换成目录其它版本；上面 v3.1 断言钉「注入=实例令牌」，此处钉「跨版本=不剥写」）。
       await jreq('PUT', `/api/v1/api-configs/${cfgId(aliyun)}`, { extra: { voice: 'longanhuan_v3.6' } })
       const pfX = await jreq('GET', `/api/v1/templates/${K_NOPIN}/prefill?project_id=${pid}&draft=${encodeURIComponent(JSON.stringify({ persona: '小雅' }))}`)
       const vx = pfX.body?.overrides?.voice
       check(vx?.genderVoice === 'longanhuan_v3.6' && vx?.needsAck === false && vx?.genderBlocked == null,
-        `现配精确命中目录 → 注入值即该令牌，无需对齐也无需确认（实得 ${vx?.genderVoice}）`)
+        `现配经词干对齐命中候选 → 注入值即该令牌，不剥写为目录其它版本（实得 ${vx?.genderVoice}）`)
       await jreq('PUT', `/api/v1/api-configs/${cfgId(aliyun)}`, { extra: { voice: 'longanhuan_v3.1' } })
+
+      // 负例（真无同族候选仍可解释）：把型号换成 qwen-audio-2.0 → 男声人设无同性别候选
+      // → genderBlocked=no_gendered 给出可解释成因，run 走确认而非硬造男声或换型号（闸判定域未因目录重构放宽）。
+      // 该负例的成立前提是「该型号只有 1 枚女声候选」：kit 未为 2.0 写专属 profile，命中 /^qwen-audio-/
+      // 兜底档（仅登记 longanhuan_v3.1 女声）。先把前提显式钉住——将来 kit 给该版本补上男声时，
+      // 失败落在本条「前提不再成立」，而不是被误归因为宿主注入链回归。
+      await jreq('PUT', `/api/v1/api-configs/${cfgId(aliyun)}`, { model: 'qwen-audio-2.0-tts-flash' })
+      const ngRaw = voiceCandidatesInfo('aliyun_bailian_tts', 'qwen-audio-2.0-tts-flash')
+      const ngVals = ngRaw.candidates.map((c) => `${c.value}(${c.gender ?? '无标注'})`).join('/')
+      check(ngRaw.modelScoped && ngRaw.candidates.length === 1 && ngRaw.candidates[0]?.gender === 'female',
+        `负例前提：兜底档型号命中 1 枚女声候选（前提变则本条先红；实得 ${ngVals || '无候选'}）`)
+      const pfNg = await jreq('GET', `/api/v1/templates/${K_NOPIN}/prefill?project_id=${pid}&draft=${encodeURIComponent(JSON.stringify({ persona: '大壮' }))}`)
+      const vng = pfNg.body?.overrides?.voice
+      check(vng?.gender === 'male' && vng?.genderVoice === null && vng?.genderBlocked === 'no_gendered',
+        `本族仅 1 枚女声候选 + 男声人设 → genderBlocked=no_gendered 可解释（实得 ${vng?.genderBlocked}）`)
+      const runNg = await jreq('POST', `/api/v1/projects/${pid}/runs`, { template_key: K_NOPIN, input: { persona: '大壮' } })
+      check(runNg.status === 400 && runNg.body?.error?.code === 'voice_required', '真无同性别候选时闸仍拦下走确认（不硬造男声、不静默换型号）')
+      // 还原型号，避免牵连后续默认回落判定。该行被本节反复突变、后面的断言仍以它作共享夹具，
+      // PUT 静默失败会让「已还原」停在假设上，故读回整行确认型号与声线都回到建行之初的形态。
+      await jreq('PUT', `/api/v1/api-configs/${cfgId(aliyun)}`, { model: 'qwen-audio-3.1-tts-flash' })
+      const rows = await jreq('GET', '/api/v1/api-configs')
+      const aliyunRow = (rows.body?.items ?? []).find((x: any) => x.id === Number(cfgId(aliyun)))
+      check(aliyunRow?.model === 'qwen-audio-3.1-tts-flash' && aliyunRow?.extra?.voice === 'longanhuan_v3.1',
+        `负例夹具经读回确认已还原（共享行不留突变尾；实得 ${aliyunRow?.model ?? '行缺失'}/${aliyunRow?.extra?.voice ?? '无声线'}）`)
 
       // 自由文本供应商（候选目录无枚举命中）：blocked 成因单列
       const sf = await cfg({

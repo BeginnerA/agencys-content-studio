@@ -36,18 +36,31 @@ async function main(): Promise<void> {
 
   // ================= registry：逐模型 profile 解析（纯函数，不触库） =================
   const registry = async (): Promise<void> => {
-    const { resolveExtraSchema, defaultVoice, defaultImageSize } = await import('@agencys/ai-provider-kit')
+    const { resolveExtraSchema, defaultVoice, defaultImageSize, ttsVoiceIssue } = await import('@agencys/ai-provider-kit')
     const voiceField = (p: string, m?: string) => resolveExtraSchema(p, 'audio', m).find((f) => f.key === 'voice')
     const sizeField = (p: string, m?: string) => resolveExtraSchema(p, 'image', m).find((f) => f.key === 'size')
 
-    // 阿里云千问 TTS：qwen3-tts 系逐模型专属枚举（官方音色列表核实），qwen-tts 老一代回落 provider 级
-    const instruct = voiceField('aliyun_bailian_tts', 'qwen3-tts-instruct-flash')
-    check(!!instruct && instruct.type === 'select' && (instruct.options ?? []).some((o) => o.value === 'Eldric Sage') && (instruct.options ?? []).every((o) => !o.value.startsWith('Jennifer')), 'aliyun qwen3-tts-instruct-flash：专属枚举（含 Eldric Sage、不含 flash 系独有 Jennifer）')
-    check(!!instruct && instruct.default === 'Cherry' && !!instruct.help && instruct.help.includes('instruct'), 'instruct profile：默认 Cherry + help 标注情绪指令能力')
+    // 阿里云千问 TTS：kit v2.6.1 目录已摘除 qwen3-tts-instruct 专属 profile（instruct 档停用），
+    // 该型号回落 provider 级 4 音色枚举；qwen3-tts-flash 仍逐模型专属枚举；老 qwen-tts 不变。
+    // 「profile 确已摘除」由枚举形态那条承担（回到 provider 级 4 项 + instruct 独有 Eldric Sage 缺席）；
+    // default/help 那条只钉回落后拿到的 provider 级默认形态，本身不构成移除证据。
+    const removedInstruct = voiceField('aliyun_bailian_tts', 'qwen3-tts-instruct-flash')
+    check(!!removedInstruct && removedInstruct.type === 'select' && (removedInstruct.options ?? []).length === 4 && (removedInstruct.options ?? []).some((o) => o.value === 'Chelsie') && !(removedInstruct.options ?? []).some((o) => o.value === 'Eldric Sage'), 'aliyun qwen3-tts-instruct-flash：v2.6.1 摘除专属 profile 后回落 provider 级 4 音色（不再含 instruct 独有 Eldric Sage）')
+    check(!!removedInstruct && removedInstruct.default === 'Cherry' && !(removedInstruct.help ?? '').includes('instruct'), 'instruct 档回落后取 provider 级默认：default 回落 Cherry、help 不再标注情绪指令能力（本条只钉回落形态，不单独证明 profile 移除）')
     const flash = voiceField('aliyun_bailian_tts', 'qwen3-tts-flash-2025-11-17')
     check(!!flash && flash.type === 'select' && (flash.options ?? []).some((o) => o.value === 'Jennifer') && (flash.options ?? []).some((o) => o.value === 'Roy'), 'qwen3-tts-flash（含快照版）：36 音色集含美语/方言音色')
     const legacy = voiceField('aliyun_bailian_tts', 'qwen-tts')
     check(!!legacy && legacy.type === 'select' && (legacy.options ?? []).length === 4 && (legacy.options ?? []).some((o) => o.value === 'Chelsie'), '未注册 profile 的 qwen-tts：回落 provider 级 4 音色（行为不劣于 M38）')
+
+    // v2.6.1 音色目录按型号族拆分后的不变量（值取自已装 kit src/catalog/extra-params.ts，非手抄旧值）：
+    // ① 默认音色按型号分族正确（3.1 / 3.0-plus / 3.0-flash 各自的目录默认）
+    check(defaultVoice('aliyun_bailian_tts', 'qwen-audio-3.1-tts-flash') === 'longanhuan_v3.1', '分族默认音色：qwen-audio-3.1 → longanhuan_v3.1')
+    check(defaultVoice('aliyun_bailian_tts', 'qwen-audio-3.0-tts-plus') === 'longanlingxin', '分族默认音色：qwen-audio-3.0-tts-plus → longanlingxin')
+    check(defaultVoice('aliyun_bailian_tts', 'qwen-audio-3.0-tts-flash') === 'longanhuan_v3.6', '分族默认音色：qwen-audio-3.0-tts-flash → longanhuan_v3.6')
+    // ② 跨型号族混用音色仍被拒（族隔离未因目录重构而放宽）
+    const crossIssue = ttsVoiceIssue('aliyun_bailian_tts', 'qwen-audio-3.1-tts-flash', 'Cherry')
+    check(!!crossIssue && crossIssue.includes('qwen3-tts'), '跨族混用仍被拒：qwen-audio-3.1 配 qwen3 专属音色 Cherry → 指明音色族')
+    check(ttsVoiceIssue('aliyun_bailian_tts', 'qwen-audio-3.1-tts-flash', 'longanhuan_v3.1') === null, '同族音色不被拒：qwen-audio-3.1 配本族默认 longanhuan_v3.1')
 
     // OpenAI：gpt-4o-mini-tts 11 音色 vs tts-1 系 9 音色（ballad/verse 仅前者）
     const oai4o = voiceField('openai_audio', 'gpt-4o-mini-tts')

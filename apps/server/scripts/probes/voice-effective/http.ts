@@ -140,7 +140,7 @@ export const runHttp = async (checker: Checker): Promise<void> => {
   })
   check(plainRun.status === 400 && plainRun.body?.error?.code === 'voice_required', '人设未命中角色 → 回到确认闸门（不放行实例男声默认）')
 
-  // —— 同族对齐：实例现配 v3.1 与目录 v3.6 同词干 → 以族谱性别入候选并沿用 v3.1，不换成未核实令牌 ——
+  // —— v2.6.1 同族候选：目录已直接登记本族 v3.1 → 实例现配 v3.1 精确命中、以族谱性别入候选，不换成跨族 v3.6 ——
   const cfgAliyun = await jreq('POST', '/api/v1/api-configs', {
     provider_key: 'aliyun_bailian_tts',
     service_type: 'audio',
@@ -155,7 +155,8 @@ export const runHttp = async (checker: Checker): Promise<void> => {
   const pfGate = await jreq('GET', `/api/v1/templates/quick-video/prefill?project_id=${pid}`)
   const vGate = pfGate.body?.overrides?.voice
   check(vGate?.source === 'instance' && vGate?.instanceVoice === 'longanhuan_v3.1', '设置偏好指向百炼 → 生效实例切换如实呈现')
-  check((vGate?.candidates ?? []).some((c: any) => c.value === 'longanhuan_v3.6') && (vGate?.candidates ?? []).some((c: any) => c.value === 'longanhuan_v3.1' && c.gender === 'female'), `目录只列 v3.6、实例现配 v3.1 → 同词干族对齐以族谱性别并入候选（不改目录真源；实得 ${(vGate?.candidates ?? []).map((c: any) => c.value).join(',')}）`)
+  const candVals = (vGate?.candidates ?? []).map((c: any) => c.value)
+  check(candVals.includes('longanhuan_v3.1') && (vGate?.candidates ?? []).some((c: any) => c.value === 'longanhuan_v3.1' && c.gender === 'female') && candVals.length === 4 && !candVals.includes('longanhuan_v3.6'), `v2.6.1 目录已直接登记本族 v3.1 → 实例现配 v3.1 精确命中候选（含女声标注），跨族 v3.6 不在册（不改目录真源；实得 ${candVals.join(',')}）`)
   check(vGate?.gender === 'female' && vGate?.genderVoice === 'longanhuan_v3.1' && vGate?.needsAck === false, `女声人设 + 同族可用声线 → 沿用实例现配 v3.1，不漂移到未核实的 v3.6（genderVoice=${vGate?.genderVoice ?? 'null'}，needsAck=${vGate?.needsAck}）`)
   const aliyunRun = await jreq('POST', `/api/v1/projects/${pid}/runs`, {
     template_key: 'quick-video',

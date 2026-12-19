@@ -41,9 +41,12 @@ export const runPure = async (checker: Checker): Promise<void> => {
   const openaiNoModel = ve.voiceCandidatesInfo('openai_audio', undefined)
   check(openaiNoModel.candidates.length === 6 && openaiNoModel.candidates.every((c) => c.gender === null) && !openaiNoModel.modelScoped, '不带型号 → provider 级 6 音色无性别（旧遮蔽形态只在无型号事实时出现）')
   const qwen = ve.voiceCandidatesInfo('aliyun_bailian_tts', 'qwen-audio-3.1-tts-flash')
-  check(qwen.modelScoped && qwen.candidates.length === 1 && qwen.candidates[0]?.value === 'longanhuan_v3.6' && qwen.candidates[0]?.gender === 'female', 'qwen-audio 族：目录只登记 longanhuan_v3.6（女声），不含 v3/v3.1')
-  // 目录真源不含 v3.1：实例候选侧靠同词干族对齐补入（见 services/voice-effective 的族谱对齐），目录本身不改
-  check(!qwen.candidates.some((c) => c.value === 'longanhuan_v3.1'), 'longanhuan_v3.1 ∉ 目录候选（直连官方未列 v3.6 的对偶事实）')
+  const qwenVals = qwen.candidates.map((c) => c.value)
+  check(qwen.modelScoped && qwen.candidates.length === 4 && qwenVals.includes('longanhuan_v3.1') && qwenVals.includes('xunanchuan_v3.1') && !qwenVals.includes('longanhuan_v3.6'),
+    `qwen-audio-3.1 族：v2.6.1 目录登记 4 个本族 v3.1 音色（含男声 xunanchuan_v3.1），跨族 v3.6 不在册（实得 ${qwenVals.join('/')}）`)
+  // 目录族谱性别直供：kit v2.6.1 起按型号族登记音色，同族男声在册 → 男声人设可直接拿到本族候选
+  check(qwen.candidates.some((c) => c.value === 'longanhuan_v3.1' && c.gender === 'female') && qwen.candidates.some((c) => c.value === 'xunanchuan_v3.1' && c.gender === 'male'),
+    '目录族谱性别：longanhuan_v3.1=女声、xunanchuan_v3.1=男声（判定域仍限型号自身族，未放宽）')
   check(ve.deriveGenderVoice(cosy.candidates, 'female', 'FunAudioLLM/CosyVoice2-0.5B:alex') === 'FunAudioLLM/CosyVoice2-0.5B:anna', 'CosyVoice2 实例男声 + 人设女 → 候选首个女声 anna')
 
   // —— 来源裁决与执行链同序 ——
