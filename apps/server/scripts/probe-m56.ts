@@ -212,6 +212,24 @@ async function main(): Promise<void> {
         [{ id: 'S1', characters: ['主播'] }],
       )
       check(idMapTwoAssets.size === 0, 'buildIdentityRefMap：两张以上底图且名称全不命中 → 零绑定（歧义交回用户）')
+      // 角色登记名常带尾部限定（小小杨（6个月）），分镜里写的是裸名（小小杨）：只比字面会让这张定妆照永远挂不上。
+      // 兜底沿用实体名的等价口径（限定 ↔ 裸名互认），但不同限定之间（6个月 / 1岁）不得互相冒充。
+      const idMapQual = buildIdentityRefMap(
+        [{ id: 41, name: '小小杨（6个月）.png' }, { id: 42, name: '爸爸.png' }],
+        [
+          { id: 'S1', characters: ['小小杨'] },
+          { id: 'S2', characters: ['小小杨（6个月）'] },
+          { id: 'S3', characters: ['小小杨（1岁）'] },
+        ],
+      )
+      check(idMapQual.get('S1') === 41 && idMapQual.get('S2') === 41, 'buildIdentityRefMap：底图文件名带限定、分镜写裸名 → 同一人兜底命中')
+      check(!idMapQual.has('S3'), 'buildIdentityRefMap：不同限定（6个月 / 1岁）不冒充，该镜零绑定')
+      // 反方向同样要通：底图按裸名命名、分镜写限定名（多张底图排掉单人物兜底，否则这条断言恒真）
+      const idMapBareFile = buildIdentityRefMap(
+        [{ id: 43, name: '小小杨.png' }, { id: 44, name: '爸爸.png' }],
+        [{ id: 'S1', characters: ['小小杨（1岁）'] }],
+      )
+      check(idMapBareFile.get('S1') === 43 && idMapBareFile.size === 1, 'buildIdentityRefMap：底图裸名、分镜限定名 → 兜底命中且不牵连另一张底图')
       // [v7/v18] 智能复用纯函数：逐镜查库内实体已有参考图→命中复用、空 ref/未建档/未命中均不复用（照常生成）
       const idx = (rows: Array<{ name: string; ids: number[] }>): Map<string, unknown> => {
         const m = new Map<string, unknown>()

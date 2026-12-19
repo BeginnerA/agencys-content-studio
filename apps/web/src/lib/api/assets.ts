@@ -102,7 +102,7 @@ export const memoryApi = {
 export const entityApi = {
   list: (kind: EntityKind, params = '') =>
     api.get<Items<EntityItem>>(`/api/v1/entities?kind=${kind}${params}`),
-  /** 新建/具名 upsert（name/别名命中同域同名时更新）；后端返回包裹体 { entity, created } */
+  /** 新建/具名 upsert（同域逐字命中 name/别名走更新；create_only=true 时任意命中 409 entity_exists） */
   create: (body: Record<string, unknown>) =>
     api.post<{ entity: EntityItem; created: boolean }>(
       '/api/v1/entities',

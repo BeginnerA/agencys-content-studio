@@ -1,5 +1,5 @@
 import type { CharacterRow } from '../../db/schema'
-import { isBaselineIdentityShot, lookupEntity } from '../../services/entity-name'
+import { isBaselineIdentityShot, lookupEntity, entityNamesEquivalent } from '../../services/entity-name'
 
 /**
  * 参考图复用判定纯函数集（定妆照 / 场景 / 道具参考图「智能判断是否需要重新生成」的确定性依据）。
@@ -51,21 +51,32 @@ function parseNumArr(s: string): number[] {
  * 名称全不命中时的单人物兜底：只有一张底图、且整批镜头里没有出现第二个角色名，这张图就是本期出镜人本身
  * （手机/相机导出的原名如 ys.jpg 与分镜里的「主播」天然对不上，要求改名才生效等于让「上传底图」这个动作失效）。
  * 多角色名或多多张底图时不兜底——那种情况下一张图绑到所有人会直接把两个角色画成同一张脸。
+ *
+ * 精确同名之后还有一层「限定 ↔ 裸名」兜底：角色登记名常带尾部限定（小小杨（6个月）），分镜却写裸名（小小杨），
+ * 只比字面会让这张定妆照永远挂不上。兜底沿用实体名的等价口径，不同限定之间（6个月 / 1岁）不互相冒充。
  */
 export function buildIdentityRefMap(
   refAssets: Array<{ id: number; name: string }>,
   shots: Array<{ id: string; characters?: string[] }>,
 ): Map<string, number> {
+  const stems = refAssets.map((a) => a.name.replace(/\.[^.]+$/, '').trim())
   const byChar = new Map<string, number>()
-  for (const a of refAssets) {
-    const stem = a.name.replace(/\.[^.]+$/, '').trim().toLowerCase()
-    if (stem && !byChar.has(stem)) byChar.set(stem, a.id)
+  for (const [i, stem] of stems.entries()) {
+    const key = stem.toLowerCase()
+    if (key && !byChar.has(key)) byChar.set(key, refAssets[i]!.id)
+  }
+  /** 等价兜底：按资产原序取首个等价名，避免两张限定底图抢同一裸名时结果随输入序漂移 */
+  const equivalentRefId = (name: string): number | undefined => {
+    for (const [i, stem] of stems.entries()) if (stem && entityNamesEquivalent(stem, name)) return refAssets[i]!.id
+    return undefined
   }
   const out = new Map<string, number>()
   for (const s of shots) {
     const names = [String(s.id), ...(Array.isArray(s.characters) ? s.characters : [])]
     for (const n of names) {
-      const id = byChar.get(String(n).trim().toLowerCase())
+      const raw = String(n).trim()
+      if (!raw) continue
+      const id = byChar.get(raw.toLowerCase()) ?? equivalentRefId(raw)
       if (id !== undefined) {
         out.set(s.id, id)
         break

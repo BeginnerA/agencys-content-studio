@@ -3,7 +3,7 @@ import { db } from '../db'
 import { characters, type CharacterRow } from '../db/schema'
 import { recordEntityVersion, type VersionSource } from './provenance'
 import { attachDerivedRefs, hasEntityRefRows } from './entity-references'
-import { lookupEntity } from './entity-name'
+import { findEntityNameMatch, lookupEntity, type EntityNameMatch } from './entity-name'
 import { parseJsonColumn } from './json-column'
 
 /**
@@ -17,6 +17,14 @@ export type EntityKind = 'character' | 'scene' | 'prop'
 
 /** 实体类型全集（路由/服务校验复用） */
 export const ENTITY_KINDS = ['character', 'scene', 'prop'] as const
+
+/** 名称冲突错误：写侧查重命中既有行且按调用语义不得静默并入（createOnly 撞任意命中、非 createOnly 撞等价命中） */
+export class EntityConflictError extends Error {
+  constructor(public match: EntityNameMatch, message: string) {
+    super(message)
+    this.name = 'EntityConflictError'
+  }
+}
 
 /** 实体索引：kind 限定（项目域 + 全局行 → Map（name/aliases → 行））；供 ai_image 注入与 tts 声线链复用。
  * projectId=null → 仅全局域行（全局实体按名挂图用，不遮蔽进项目私有行）。 */
@@ -46,7 +54,11 @@ export async function findEntity(projectId: number | null, name: string, kind: E
   return lookupEntity(index, name) ?? null
 }
 
-/** 具名 upsert（kind 分派）：name（含别名命中）匹配同域同 kind 行 → 更新非空字段（保 id、保未传字段；aliases/refAssetIds 并集去重； states 非空覆盖）；否则插入。
+/** 具名 upsert（kind 分派）：写侧查重与读侧同用实体名等价口径（限定 ↔ 裸名）。
+ * - 逐字命中（name/别名，大小写不敏感）→ 更新非空字段（保 id、保未传字段；aliases/refAssetIds 并集去重； states 非空覆盖）；
+ * - 仅有等价命中（如填裸名撞带括号限定行）→ 抛 EntityConflictError 拒绝静默并入（避免同域双行让读侧遮蔽权随 updatedAt 漂移）；
+ * - createOnly=true（新建入口）→ 任意命中都拒绝并回带既有行信息，由界面明确提示改为编辑或换名；
+ * - 无命中 → 插入，created=true。
  * refAssetIds 在更新分支走分层真源：已有分层登记行的实体改由 entity_references 描述参考集，扁平列只是派生列。 */
 export async function upsertEntity(p: {
   projectId: number | null
@@ -63,6 +75,8 @@ export async function upsertEntity(p: {
   states?: string[]
   refAssetIds?: number[]
   meta?: Record<string, unknown>
+  /** 新建入口语义：命中既有行（任意方式）时拒绝而不是更新既有行 */
+  createOnly?: boolean
 }): Promise<{ id: number; created: boolean }> {
   const now = Date.now()
   const kind = p.kind ?? 'character'
@@ -71,13 +85,14 @@ export async function upsertEntity(p: {
     p.projectId === null ? isNull(characters.projectId) : eq(characters.projectId, p.projectId),
   )
   const rows = await db.select().from(characters).where(scopeCond)
-  const lower = p.name.toLowerCase()
-  const hit = rows.find(
-    (r) =>
-      r.name === p.name ||
-      r.name.toLowerCase() === lower ||
-      safeArr(r.aliases).some((a) => a === p.name || a.toLowerCase() === lower),
-  )
+  const match = findEntityNameMatch(rows, p.name)
+  if (match && p.createOnly) {
+    throw new EntityConflictError(match, conflictMessage(p.name, match))
+  }
+  if (match && match.matchedBy === 'equivalent') {
+    throw new EntityConflictError(match, conflictMessage(p.name, match))
+  }
+  const hit = match?.row
   if (hit) {
     const patch: Record<string, unknown> = { updatedAt: now }
     if (p.aliases && p.aliases.length > 0) patch['aliases'] = JSON.stringify([...new Set([...safeArr(hit.aliases), ...p.aliases])])
@@ -186,6 +201,18 @@ export async function upsertCharacter(p: {
   meta?: Record<string, unknown>
 }): Promise<{ id: number; created: boolean }> {
   return upsertEntity({ ...p, kind: 'character' })
+}
+
+/** 写侧名称冲突文案：区分同名/别名/等价三种命中，带既有行名称与编号供界面直接展示 */
+function conflictMessage(name: string, match: EntityNameMatch): string {
+  const row = match.row
+  if (match.matchedBy === 'name') {
+    return `同域已存在同名素材「${row.name}」（#${row.id}），未新建；请直接编辑该素材或换名`
+  }
+  if (match.matchedBy === 'alias') {
+    return `名称「${name}」命中既有素材「${row.name}」（#${row.id}）的别名，未新建；请直接编辑该素材或换名`
+  }
+  return `名称「${name}」与既有素材「${row.name}」（#${row.id}）按限定/裸名等价，拒绝静默并入；请直接编辑该素材或换名`
 }
 
 function putKeys(index: Map<string, CharacterRow>, r: CharacterRow): void {

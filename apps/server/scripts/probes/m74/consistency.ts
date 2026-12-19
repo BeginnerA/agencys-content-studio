@@ -7,7 +7,7 @@
  *
  * 夹具口径：项目/角色/分层行/素材一律经真实端点或真实服务产生；
  * 运行记录与出图任务行是评价的历史输入（无服务形态）由引导文件直建；
- * 「资产被删/漂到邻项目」这类历史脏数据只由一条更新语句造出——真实删除会走级联，造不出这个状态。
+ * 「资产被删/漂到邻项目」这类历史脏数据只由更新语句造出——真实删除端点现在会同步解绑参考，造不出这个状态。
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -96,13 +96,19 @@ async function newCharacter(projectId: number, name: string, flatRefs: number[] 
 }
 
 /**
- * 造一条脏数据：软删资产本体。走真实逻辑删端点（进回收站、登记行不动），才是要复现的历史态——
- * 「分层行还在、图却已不可用」；彻底删除会级联带走登记行，那种状态本来就没有缺口可评。
+ * 造一条脏数据：软删资产本体。走真实逻辑删端点（进回收站、解绑参考登记）。
+ * 评价侧要复现的历史脏态是「分层行还在、图却已不可用」——新删除面会同步解绑，这个状态只能由直写更新造出。
  */
 async function softDeleteAsset(assetId: number): Promise<void> {
   const del = await call('DELETE', `/assets/${assetId}`)
   assert.equal(del.status, 200, `软删资产应 200，实得 ${del.status} ${del.body}`)
   assert.equal(await count('SELECT COUNT(*) AS n FROM assets WHERE id = ?', [assetId]), 1, '逻辑删只打删除标记，资产行仍留在回收站内')
+}
+
+/** 造历史脏态：只给资产打删除标记、不动分层登记行（真实删除端点现已解绑参考） */
+async function markAssetDeletedDirect(assetId: number): Promise<void> {
+  const { sqlite } = await import('../../../src/db')
+  await sqlite.execute({ sql: 'UPDATE assets SET deleted_at = ? WHERE id = ?', args: [Date.now(), assetId] })
 }
 
 /** 造一条脏数据：把资产漂到邻项目（同上，正常服务面禁止跨项目引用） */
@@ -127,7 +133,7 @@ export async function runConsistency(checker: Checker): Promise<void> {
   installStubFetch()
   try {
     const { runConsistencyEval } = await import('../../../src/services/consistency-eval')
-    const { addEntityRef, listEntityRefs, patchEntityRef } = await import('../../../src/services/entity-references')
+    const { addEntityRef, deriveSync, listEntityRefs, patchEntityRef } = await import('../../../src/services/entity-references')
     const { registerAsset } = await import('../../../src/services/storage')
     const { sanitizeErrorNote } = await import('../../../src/services/error-note')
     const { runStage } = await import('../../../src/services/stage-check')
@@ -152,11 +158,11 @@ export async function runConsistency(checker: Checker): Promise<void> {
     ] as Array<[number, string]>) {
       await addEntityRef({ entityId: eLayered, assetId, role, viewKey: role === 'view' ? '正面' : null })
     }
-    await softDeleteAsset(b2)
+    await markAssetDeletedDirect(b2)
     assert.equal(
       await count('SELECT COUNT(*) AS n FROM entity_references WHERE asset_id = ?', [b2]),
       1,
-      '逻辑删不动登记行：脏态正是「分层行还在、图已不可用」',
+      '历史脏态构造：分层行仍在而资产已删（真实删除端点现已解绑，只能直写造出）',
     )
     await driftAssetToProject(b3, p2)
     const disabledRow = await rowsOf<{ id: number }>('SELECT id FROM entity_references WHERE entity_id = ? AND asset_id = ?', [eLayered, b4])
@@ -694,6 +700,14 @@ export async function runConsistency(checker: Checker): Promise<void> {
       assert.deepEqual(outboundViolations(), [], '无任何请求落到桩地址之外')
       assert.equal(blockedAttempts(), 0, '未出现绕过桩替的真实外发尝试')
     })
+
+    // 收尾清掉本节故意制造的历史脏引用（真实写入面已不允许），避免污染后续节的库级结构不变量扫描
+    {
+      const { sqlite: rawSqlite } = await import('../../../src/db')
+      await rawSqlite.execute({ sql: 'DELETE FROM entity_references WHERE asset_id = ?', args: [b2] })
+      await deriveSync(eLayered)
+      await setFlatRefIds(eFlat, flatValid)
+    }
   } finally {
     restoreFetch()
   }

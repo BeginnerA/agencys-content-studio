@@ -70,6 +70,43 @@ function preferredRow(candidate: CharacterRow, current: CharacterRow | undefined
   return candidate.id > current.id
 }
 
+/** 写侧查重命中类型：name/alias 为逐字（大小写不敏感）命中，equivalent 为「限定 ↔ 裸名」等价命中 */
+export type EntityNameMatchKind = 'name' | 'alias' | 'equivalent'
+
+export interface EntityNameMatch {
+  row: CharacterRow
+  matchedBy: EntityNameMatchKind
+}
+
+/** 逐字命中：名称或别名与入参全等（大小写不敏感） */
+function exactMatchBy(row: CharacterRow, name: string): 'name' | 'alias' | null {
+  const lower = name.toLowerCase()
+  if (row.name === name || row.name.toLowerCase() === lower) return 'name'
+  if (aliasesOf(row).some((alias) => alias === name || alias.toLowerCase() === lower)) return 'alias'
+  return null
+}
+
+/**
+ * 写侧查重：与读侧 lookupEntity 共用同一等价口径（限定 ↔ 裸名），但区分逐字命中与等价命中。
+ * 逐字命中优先（同名/别名照旧走 upsert 更新）；仅有等价命中时交调用方决定拒绝，避免静默并入近名实体。
+ */
+export function findEntityNameMatch(rows: CharacterRow[], raw: string): EntityNameMatch | undefined {
+  const name = typeof raw === 'string' ? raw.trim() : ''
+  if (!name) return undefined
+  let exact: EntityNameMatch | undefined
+  let equivalent: EntityNameMatch | undefined
+  for (const row of rows) {
+    const by = exactMatchBy(row, name)
+    if (by) {
+      if (preferredRow(row, exact?.row)) exact = { row, matchedBy: by }
+      continue
+    }
+    if (!rowMatches(row, name)) continue
+    if (preferredRow(row, equivalent?.row)) equivalent = { row, matchedBy: 'equivalent' }
+  }
+  return exact ?? equivalent
+}
+
 /**
  * 实体索引查询：先按原样/小写直查（保持既有精确语义），未命中再按归一/主体名扫描唯一行。
  * 索引含全局与项目两域行；同一实体在索引里可能出现多条键，扫描按 id 去重。

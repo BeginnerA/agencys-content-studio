@@ -285,7 +285,13 @@ export function useEntitiesPage() {
         body.kind = kind.value
         if (form.projectId) body.project_id = form.projectId
         if (form.refIds.length) body.ref_asset_ids = form.refIds
-        await entityApi.create(body)
+        // 新建入口用 create_only 语义：名称/别名/限定等价命中既有素材时服务端 409（表单内显示提示），
+        // 不再默默走 upsert 把既有卡片的外观改掉
+        body.create_only = true
+        const r = await entityApi.create(body)
+        if (!r.created) {
+          notice.value = `名称命中了既有${cfg.value.label}「${r.entity.name}」，已更新该素材（未新建）`
+        }
       }
       showForm.value = false
       await load()

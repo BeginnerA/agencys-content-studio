@@ -385,7 +385,7 @@ export async function runEndpoints(checker: Checker): Promise<void> {
     const second = await newImageAsset(pid, '建档追加')
 
     const re = await call('POST', '/entities', { project_id: pid, name: '建档主角', kind: 'character', ref_asset_ids: [second] })
-    assert.equal(re.status, 201, `同名建档应 201，实得 ${re.status} ${re.body}`)
+    assert.equal(re.status, 200, `同名建档命中更新分支应 200（非 201 Created），实得 ${re.status} ${re.body}`)
     assert.equal(re.data?.created, false, '同名命中更新分支（不重复插入）')
     assert.equal(re.data?.entity?.id, eid, '更新分支保原行标识')
     const payload = await getRefs(eid)
@@ -393,6 +393,11 @@ export async function runEndpoints(checker: Checker): Promise<void> {
     assert.ok(payload.refs.some((r) => r.assetId === second && r.role === 'base' && r.enabled === true), '新参考是启用的基准行（出图选择层只读分层行，不落行等于白写）')
     assert.deepEqual(await flatRefIds(eid), [first, second], `派生列随真源同步，实得 ${JSON.stringify(await flatRefIds(eid))}`)
     assert.deepEqual(re.data?.entity?.refAssetIds, [first, second], '响应体回显派生同步后的参考集（前端拿不到过期值）')
+    assert.deepEqual(
+      (re.data?.entity?.refAssets ?? []).map((a: { id: number }) => a.id),
+      [first, second],
+      '响应体 refAssets 与写后读一致（不再恒为空数组）',
+    )
     const versions = await rowsOf<{ label: string | null; source: string }>(
       "SELECT source, label FROM content_versions WHERE obj_kind = 'entity' AND obj_id = ?",
       [eid],
@@ -414,6 +419,34 @@ export async function runEndpoints(checker: Checker): Promise<void> {
     assert.deepEqual(again.data?.entity?.refAssetIds, [q1, q2], '未分层路径保持并集去重直写')
     assert.deepEqual(await flatRefIds(eid), [q1, q2], '扁平列即全部参考（未分层不引入派生语义）')
     assert.equal((await getRefs(eid)).refs.length, 0, '未分层实体同名建档不建分层行')
+  })
+
+  await t('create_only 新建撞别名 → 409 entity_exists 且既有行外观不被改写', async () => {
+    const pid = await newProject('新建撞别名')
+    const target = await newEntity(pid, '旧卡主角')
+    const put = await call('PUT', `/entities/${target}`, { aliases: ['小名靶'], appearance: '旧外观' })
+    assert.equal(put.status, 200, `前置别名写入应 200，实得 ${put.status} ${put.body}`)
+    const hit = await call('POST', '/entities', { project_id: pid, kind: 'character', name: '小名靶', appearance: '新卡外观', create_only: true })
+    assert.equal(hit.status, 409, `新建撞别名应 409（非静默更新），实得 ${hit.status} ${hit.body}`)
+    assert.equal(hit.code, 'entity_exists', `错误码为实体已存在，实得 ${hit.code}`)
+    assert.ok(String(hit.message).includes('旧卡主角') && String(hit.message).includes(`#${target}`), `文案带既有素材名与编号，实得 ${hit.message}`)
+    const after = await call('GET', `/entities/${target}`)
+    assert.equal(after.data?.entity?.appearance, '旧外观', '既有卡外观未被新卡内容覆盖')
+    assert.equal(await count('SELECT COUNT(*) AS n FROM characters WHERE project_id = ? AND kind = ?', [pid, 'character']), 1, '不新增重复行')
+    const badType = await call('POST', '/entities', { project_id: pid, kind: 'character', name: '类型检查', create_only: 'yes' })
+    assert.equal(badType.status, 400, `create_only 非布尔应 400，实得 ${badType.status}`)
+  })
+
+  await t('写侧等价口径与读侧一致：同域裸名撞「限定名」行 → 409 拒绝静默建双行', async () => {
+    const pid = await newProject('写侧等价查重')
+    const qualified = await newEntity(pid, '阿福（少年）')
+    const create = await call('POST', '/entities', { project_id: pid, kind: 'character', name: '阿福', appearance: '冲突外观' })
+    assert.equal(create.status, 409, `等价命中应 409（不再长出双行），实得 ${create.status} ${create.body}`)
+    assert.equal(create.code, 'entity_exists', `错误码为实体已存在，实得 ${create.code}`)
+    assert.ok(String(create.message).includes('阿福（少年）') && String(create.message).includes('等价'), `文案点明等价既有行，实得 ${create.message}`)
+    assert.equal(await count('SELECT COUNT(*) AS n FROM characters WHERE project_id = ? AND kind = ?', [pid, 'character']), 1, '同域只一行（无近名双行）')
+    const after = await call('GET', `/entities/${qualified}`)
+    assert.equal(after.data?.entity?.appearance, '圆脸短发', '既有行字段不被等价命中请求改写')
   })
 
   // ── 四、图像能力端点 ─────────────────────────────────────────────────────

@@ -4,7 +4,7 @@ import { and, desc, eq, inArray, isNull, or } from 'drizzle-orm'
 import { db } from '../db'
 import { assets, characters, type CharacterRow } from '../db/schema'
 import { assertRefAssetsForScope, GLOBAL_POOL_ID } from '../services/global-pool'
-import { attachRefAssetsById, ENTITY_KINDS, upsertEntity, type EntityKind } from '../services/character'
+import { attachRefAssetsById, EntityConflictError, ENTITY_KINDS, upsertEntity, type EntityKind } from '../services/character'
 import { recordEntityVersion } from '../services/provenance'
 import { BudgetBlockedError, GLOBAL_ONLY_PROJECT_ID } from '../services/budget'
 import { clearLayeringRowsForEntity, hasEntityRefRows, replaceDerivedRefs } from '../services/entity-references'
@@ -60,12 +60,17 @@ const getEntity = h(async (c) => {
 charactersRoutes.get('/entities/:id', getEntity)
 charactersRoutes.get('/characters/:id', getEntity)
 
-// POST /entities|/characters —— 新建 / 具名 upsert（name 含别名命中；同域同名更新而非重复插入）
+// POST /entities|/characters —— 新建 / 具名 upsert（同域同 kind；逐字命中 name/别名更新既有行，等价命中拒绝静默并入）。
+// create_only=true 为新建入口语义：任意命中即 409 entity_exists（带既有素材名与编号），界面据此提示而非静默改写旧卡。
 const createEntity = h(async (c) => {
   const body = await c.req.json().catch(() => { throw new HttpError(400, 'bad_json', '请求体非合法 JSON') })
   const kind = parseKind(body['kind'])
   const name = body['name']
   if (typeof name !== 'string' || !name.trim()) throw new HttpError(400, 'bad_name', 'name 必填（非空字符串）')
+  if (body['create_only'] !== undefined && typeof body['create_only'] !== 'boolean') {
+    throw new HttpError(400, 'bad_create_only', 'create_only 需为布尔值')
+  }
+  const createOnly = body['create_only'] === true
   let projectId: number | null = null
   if (body['project_id'] !== undefined && body['project_id'] !== null) {
     const pid = Number(body['project_id'])
@@ -98,22 +103,33 @@ const createEntity = h(async (c) => {
   const createMeta = kind === 'character' && (body['gender'] === 'female' || body['gender'] === 'male')
     ? { ...(meta ?? {}), gender: body['gender'] as string }
     : meta
-  const { id, created } = await upsertEntity({
-    projectId,
-    kind,
-    name: name.trim(),
-    aliases,
-    summary,
-    appearance,
-    negative,
-    voice,
-    voiceDesc,
-    states,
-    refAssetIds: refAssetIds && refAssetIds.length > 0 ? refAssetIds : undefined,
-    meta: createMeta,
-  })
+  let id: number
+  let created: boolean
+  try {
+    const r = await upsertEntity({
+      projectId,
+      kind,
+      name: name.trim(),
+      aliases,
+      summary,
+      appearance,
+      negative,
+      voice,
+      voiceDesc,
+      states,
+      refAssetIds: refAssetIds && refAssetIds.length > 0 ? refAssetIds : undefined,
+      meta: createMeta,
+      createOnly,
+    })
+    id = r.id
+    created = r.created
+  } catch (err) {
+    if (err instanceof EntityConflictError) throw new HttpError(409, 'entity_exists', err.message)
+    throw err
+  }
   const row = await findEntityRow(id)
-  return c.json({ entity: toEntityView(row!, new Map()), created }, 201)
+  const byId = await refAssetsOf([row!])
+  return c.json({ entity: toEntityView(row!, byId), created }, created ? 201 : 200)
 })
 charactersRoutes.post('/entities', createEntity)
 charactersRoutes.post('/characters', createEntity)
