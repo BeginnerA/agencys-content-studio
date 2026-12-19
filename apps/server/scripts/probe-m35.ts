@@ -390,7 +390,7 @@ async function main(): Promise<void> {
       check(r2.plan.shots.every((s: { duration: number }) => [4, 5, 6, 10, 15].includes(s.duration)), '所有 shot.duration 收敛到 caps.durations 合法集')
       check(r2.plan.shots[1]!.duration === 15 && r2.plan.shots[2]!.duration === 15, '20s → 15s（就近上取；超过最大取最大）')
       check(r2.report.shotDurations.length === 2, 'report.shotDurations 精确记录两条钳制')
-      // 新 duration = 5 + 15 + 15 = 35（∈ 30–60 契约）
+      // 新 duration = 5 + 15 + 15 = 35（∈ 10–90 契约）
       check(r2.plan.duration === 35, 'plan.duration 重算为镜头和 35（保持 superRefine 不变式）')
       check(r2.report.notes.some((n: string) => n.includes('镜头时长钳制')), 'report.notes 含镜头钳制说明')
       // mode 保持 dynamic（有 caps + hasVideo=true）

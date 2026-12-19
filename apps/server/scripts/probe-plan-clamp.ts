@@ -286,8 +286,13 @@ async function main(): Promise<void> {
   const emptyMid = clampPlanToCaps(narrationPlan([20, 20], 40) as never, noTierCaps, true)
   const emptyMidMsg = emptyMid.report.unsatisfiable?.message ?? ''
   check(emptyMid.report.unsatisfiable?.kind === 'no_usable_duration' && emptyMidMsg.includes('20 秒') && emptyMidMsg.includes('15 秒') && emptyMidMsg.includes('视频模型') && emptyMidMsg.includes('档位配置') && emptyMidMsg.includes('可能已计费') && badTokens.every((t) => !emptyMidMsg.includes(t)), `空可用档位在总时长区间内也响亮拒绝且文案自洽（${emptyMidMsg.slice(0, 90)}…）`)
-  const emptyLow = clampPlanToCaps(narrationPlan([10, 10], 20) as never, noTierCaps, true)
-  check(emptyLow.report.unsatisfiable?.kind === 'no_usable_duration' && emptyLow.report.unsatisfiable.sumSeconds === 20, `空可用档位在镜头和低于最短成片时同样拒绝（kind ${emptyLow.report.unsatisfiable?.kind ?? '无'} / 和 ${emptyLow.report.unsatisfiable?.sumSeconds ?? '无'}）`)
+  const emptyInRange = clampPlanToCaps(narrationPlan([10, 10], 20) as never, noTierCaps, true)
+  const emptyInRangeMsg = emptyInRange.report.unsatisfiable?.message ?? ''
+  check(emptyInRange.report.unsatisfiable?.kind === 'no_usable_duration' && emptyInRange.report.unsatisfiable.sumSeconds === 20 && badTokens.every((t) => !emptyInRangeMsg.includes(t)), `空可用档位在总时长区间内（镜头和 20s）同样拒绝且不拼 0 秒句子（kind ${emptyInRange.report.unsatisfiable?.kind ?? '无'} / 和 ${emptyInRange.report.unsatisfiable?.sumSeconds ?? '无'}）`)
+  // 真正低于最短成片下限（和 4s < 10s）且档位为空：空档位判定先于总时长判定，命中 no_usable_duration 而非 too_short
+  const emptyBelowMin = clampPlanToCaps(narrationPlan([2, 2], 4) as never, noTierCaps, true)
+  const emptyBelowMinMsg = emptyBelowMin.report.unsatisfiable?.message ?? ''
+  check(emptyBelowMin.report.unsatisfiable?.kind === 'no_usable_duration' && emptyBelowMin.report.unsatisfiable.sumSeconds === 4 && emptyBelowMin.report.unsatisfiable.minDuration === 10 && emptyBelowMinMsg.includes('15 秒') && emptyBelowMinMsg.includes('档位配置') && badTokens.every((t) => !emptyBelowMinMsg.includes(t)) && !emptyBelowMinMsg.includes('低于成片最短总时长'), `空可用档位在镜头和 4s 低于最短成片 10s 时仍按空档位优先归 no_usable_duration（kind ${emptyBelowMin.report.unsatisfiable?.kind ?? '无'} / 和 ${emptyBelowMin.report.unsatisfiable?.sumSeconds ?? '无'}）`)
   const emptyOver = clampPlanToCaps(
     narrationPlan(
       Array.from({ length: 6 }, () => 20),

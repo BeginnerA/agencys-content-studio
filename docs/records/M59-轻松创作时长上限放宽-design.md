@@ -7,7 +7,7 @@
 
 ## 零、实施态机制修正（对下文 §三 的偏差点，以实测契约为准）
 
-1. **上限收敛为单一真源常数（修正 §一「四处写死」为五处）**：新增 `contract.ts` 导出 `PLAN_DURATION_MIN=30 / PLAN_DURATION_MAX=90 / PLAN_SHOTS_MAX=16 / PLAN_LINES_MAX=48`，schema/clamp/planning caps 注入/dialogue 文案四处均改为消费真源常数（不再是各自魔法数），回退只需下调这四个值。实实施中另发现**第 5 写死点 `route-hint.ts wantsLongerThanCap`（硬编 `maxSec > 60`）**——若不同步，M59 放宽后 61–90s 的合法轻创作诉求会被误判为「超上限」而路由去专业链，与放宽意图相左；已改为消费 `PLAN_DURATION_MAX`（probe-m59 drift③ + probe-m57「90秒→null」双探针锁死不漂移）。
+1. **上限收敛为单一真源常数（修正 §一「四处写死」为五处）**：新增 `contract.ts` 导出 `PLAN_DURATION_MIN=30 / PLAN_DURATION_MAX=90 / PLAN_SHOTS_MAX=16 / PLAN_LINES_MAX=48`（现状更正 2026-12-18：下限已由 30 下调为 10，真源仍为 contract.ts 的 PLAN_DURATION_MIN 单点；上限 90/镜头 16/台词 48 未变，历史交付叙述不改），schema/clamp/planning caps 注入/dialogue 文案四处均改为消费真源常数（不再是各自魔法数），回退只需下调这四个值。实实施中另发现**第 5 写死点 `route-hint.ts wantsLongerThanCap`（硬编 `maxSec > 60`）**——若不同步，M59 放宽后 61–90s 的合法轻创作诉求会被误判为「超上限」而路由去专业链，与放宽意图相左；已改为消费 `PLAN_DURATION_MAX`（probe-m59 drift③ + probe-m57「90秒→null」双探针锁死不漂移）。
 2. **§3.4 截断闸 65000 显式不放宽（取「断言未放宽」分支）**：典型 90s/16 镜 plan ≈ 2–6k 字符（远小于 65000），真正的输出预算闸是 `maxTokens=64000`（planning.ts 截断修复已定）；放宽 65000 只会放大异常输出面而无实际收益，故保留原值 + probe-m59 显式断言「仍拒」（防无声漏改）。
 3. **前端零改动**：`CreationPlanCard.vue` 时长/镜头数为动态渲染 `plan.duration`/`plan.shots.length`，无写死 60/12 上限输入控件（§五 预期的人工检索已执行，确认无魔法数需改）。
 
