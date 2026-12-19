@@ -129,8 +129,8 @@ export function initNotify(router: Router): void {
     void maybePush(
       router,
       (n) => n.run_terminal,
-      `运行 #${p.runId} 失败：${p.stepKey}`,
-      p.error ? clip(p.error, 100) : '',
+      `运行 #${p.runId} 失败`,
+      p.error ? clip(p.error, 100) : '点进运行详情查看失败步骤',
       `run-${p.runId}`,
       `/runs/${p.runId}`,
     )
@@ -140,7 +140,7 @@ export function initNotify(router: Router): void {
       router,
       (n) => n.gate,
       `运行 #${p.runId} 等待审阅`,
-      p.message ? clip(p.message, 100) : `步骤 ${p.stepKey}`,
+      p.message ? clip(p.message, 100) : '有步骤等待你审阅',
       `run-${p.runId}`,
       `/runs/${p.runId}`,
     )

@@ -3,8 +3,8 @@
  * 必须对同一 run 给出相同 blocking_failed_step_count / degraded，并钉住前端不再回退数原始 failed 行。
  * 手动执行：cd apps/server && npx tsx scripts/probe-run-detail-health.ts
  */
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { isolatedEnv, makeChecker, runSections, REPO_ROOT } from './probe-lib'
 
 const { cleanup } = isolatedEnv('run-detail-health', { bridge: ['templates', 'prompts'] })
@@ -152,6 +152,86 @@ await runSections({
       const runsRoute = readFileSync(join(REPO_ROOT, 'apps/server/src/routes/runs.ts'), 'utf8')
       const diagnosis = readFileSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/diagnosis.ts'), 'utf8')
       check(!projection.includes('function stepHealthFor(') && projection.includes('runStepHealthOf(run, steps, media)') && runsRoute.includes("from '../services/creation-chat/diagnosis'") && runsRoute.includes('withRunStepHealth(toRunView(run), run, steps, runAssets)') && diagnosis.includes('runStepHealthOf(run, steps, assets)') && diagnosis.includes('step_health: health'), '服务端归一化单点：聊天投影与 GET /runs/:id 共同消费 diagnosis.runStepHealthOf/withRunStepHealth')
+
+      const webRead = (rel: string): string => readFileSync(join(REPO_ROOT, 'apps/web/src', rel), 'utf8')
+      const templateOf = (src: string): string => {
+        const start = src.indexOf('<template>')
+        const end = src.lastIndexOf('</template>')
+        return start >= 0 && end > start ? src.slice(start, end) : ''
+      }
+      const visibleInterpolations = (tpl: string): string[] => {
+        const cleaned = tpl.replace(/<!--[\s\S]*?-->/g, '')
+        const mustache = [...cleaned.matchAll(/{{[\s\S]*?}}/g)].map((m) => m[0])
+        const attrs = [...cleaned.matchAll(/\bv-(?:text|html)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)].map((m) => m[1] ?? m[2] ?? m[3] ?? '')
+        return [...mustache, ...attrs]
+      }
+      const webTargets = {
+        RunStepRow: webRead('views/run-detail/RunStepRow.vue'),
+        RunStepCard: webRead('views/run-detail/RunStepCard.vue'),
+        RerunModal: webRead('components/run/RerunModal.vue'),
+        notify: webRead('lib/notify.ts'),
+      }
+      const collectVueFiles = (dir: string): string[] =>
+        readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+          const full = join(dir, entry.name)
+          return entry.isDirectory() ? collectVueFiles(full) : entry.name.endsWith('.vue') ? [full] : []
+        })
+      const vueFiles = collectVueFiles(join(REPO_ROOT, 'apps/web/src')).sort()
+      const visibleKeyExprs = vueFiles.flatMap((file) =>
+        visibleInterpolations(templateOf(readFileSync(file, 'utf8')))
+          .filter((expr) => /stepkey|actionkey/i.test(expr))
+          .map((expr) => `${relative(REPO_ROOT, file).replace(/\\/g, '/')}:${expr.replace(/\s+/g, ' ')}`),
+      )
+      check(vueFiles.length > 0 && visibleKeyExprs.length === 0, `界面可见文本不含内部键插值（递归枚举 apps/web/src/**/*.vue 共 ${vueFiles.length} 枚；含跨行/任意空白/v-text/v-html）：${visibleKeyExprs.length ? visibleKeyExprs.join(' | ') : '零命中'}`)
+
+      const rowTitle = /\[props\.s\.title,\s*props\.s\.actionKey,\s*tail\.value\]/.test(webTargets.RunStepRow) && /<button[^>]*:title="full"/.test(templateOf(webTargets.RunStepRow))
+      const cardTitle = /<span(?=[^>]*class="tt")(?=[^>]*:title="s\.actionKey")[^>]*>\s*\{\{\s*s\.title\s*\}\}\s*<\/span>/.test(templateOf(webTargets.RunStepCard))
+      const rerunTargetTitle = /<span(?=[^>]*class="tt")(?=[^>]*:title="step\.stepKey")[^>]*>\s*\{\{\s*step\.title\s*\}\}\s*<\/span>/.test(templateOf(webTargets.RerunModal))
+      const rerunChainTitle = /<span(?=[^>]*class="nm")(?=[^>]*:title="c\.actionKey")[^>]*>\s*\{\{\s*c\.title\s*\}\}\s*<\/span>/.test(templateOf(webTargets.RerunModal))
+      const titleKept: Array<[string, boolean]> = [
+        ['RunStepRow 整行 title=full 含 actionKey', rowTitle],
+        ['RunStepCard .tt title=s.actionKey', cardTitle],
+        ['RerunModal 目标 .tt title=step.stepKey', rerunTargetTitle],
+        ['RerunModal 链路 .nm title=c.actionKey', rerunChainTitle],
+      ]
+      const missingTitle = titleKept.filter(([, ok]) => !ok).map(([label]) => label)
+      check(missingTitle.length === 0, `每个删除点所在元素仍以 title 保留内部键（逐点点名）：${missingTitle.length ? `缺失 ${missingTitle.join('；')}` : 'RunStepRow/RunStepCard/RerunModal目标/RerunModal链路 全部命中'}`)
+
+      check(!/\$\{\s*p\.stepKey\s*\}/.test(webTargets.notify) && webTargets.notify.includes('点进运行详情查看失败步骤') && webTargets.notify.includes('有步骤等待你审阅'), 'notify.ts 可见通知文案不再拼 p.stepKey，失败/闸门兜底为人话')
+
+      const sourcePickerSrc = webRead('components/project/continuity/SourcePicker.vue')
+      const sourcePickerTpl = templateOf(sourcePickerSrc)
+      const spMetaOk = sourcePickerTpl.includes(':title="`步骤 ${s.stepKey}`"') && /<span(?=[^>]*class="[^"]*sp-meta")[^>]*:title="`步骤 \$\{s\.stepKey\}`"/.test(sourcePickerTpl) && /Run\s*#\{\{\s*s\.runId/.test(sourcePickerTpl) && /继承自\s*#\{\{\s*s\.inheritedViaRunId/.test(sourcePickerTpl) && visibleInterpolations(sourcePickerTpl).every((expr) => !/stepkey|actionkey/i.test(expr))
+      check(spMetaOk, 'SourcePicker 来源 meta 逐点：可见键插值已移除、Run #/继承自保留、步骤键只在 :title 中')
+      const spEmptyOk = !sourcePickerSrc.includes('write_script') && sourcePickerSrc.includes('本项目还没有可作来源的剧本产物（先把剧本步骤跑出来）。')
+      check(spEmptyOk, 'SourcePicker 空态文案逐点：write_script 动作名已移除，人话句存在')
+      const kindsSrc = webRead('views/entities/entity-kinds.ts')
+      const noKindKeys = !kindsSrc.includes('（character_sync）') && !kindsSrc.includes('（entity_sync）')
+      const kindChecks: Array<[string, boolean]> = [
+        ['角色空态', noKindKeys && kindsSrc.includes('还没有角色。运行角色建档类模板自动入库，或手动新建；定妆照用于出图一致性锚定。')],
+        ['场景空态', noKindKeys && kindsSrc.includes('还没有场景。运行素材建档模板自动入库，或手动新建；场景参考图用于空镜一致性锚定。')],
+        ['道具空态', noKindKeys && kindsSrc.includes('还没有道具。运行素材建档模板自动入库，或手动新建；道具参考图用于出图一致性锚定。')],
+      ]
+      const kindMissing = kindChecks.filter(([, ok]) => !ok).map(([label]) => label)
+      check(kindMissing.length === 0, `entity-kinds 三句空态逐点：${kindMissing.length ? `缺失 ${kindMissing.join('；')}` : '角色/场景/道具三句均去键且人话句存在'}`)
+
+      const inspectSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/shot/inspect.ts'), 'utf8')
+      const inspectReasonOk = /others\.map\(\(r\)\s*=>\s*stepDisplayTitle\(r\.title,\s*r\.stepKey\)\)/.test(inspectSrc) && !inspectSrc.includes("others.map((r) => r.stepKey).join('、')") && inspectSrc.includes('others.map((r) => r.stepKey)')
+      check(inspectReasonOk, 'shot/inspect.ts 的 other_failed reason 逐点：可见名单经 stepDisplayTitle、原始键集合保留在结构化字段')
+      const canvasSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/canvas.ts'), 'utf8')
+      const canvasReasonOk = /others\.map\(\(s\)\s*=>\s*stepDisplayTitle\(s\.title,\s*s\.stepKey\)\)/.test(canvasSrc) && !canvasSrc.includes("others.map((s) => s.stepKey).join('、')") && canvasSrc.includes('keys: others.map((s) => s.stepKey)')
+      check(canvasReasonOk, 'canvas.ts 的 computeRerun reason 逐点：可见名单经 stepDisplayTitle、原始键集合保留在 keys')
+      const runsPanelSrc = webRead('views/project-detail/RunsPanel.vue')
+      const runsPanelTpl = templateOf(runsPanelSrc)
+      const runsPanelOk = /:title="r\.currentStepKey/.test(runsPanelTpl) && /停在\s*\{\{\s*waitingStepText\(r\)\s*\}\}/.test(runsPanelTpl) && !/停在\s*\{\{\s*r\.currentStepKey/.test(runsPanelTpl) && runsPanelSrc.includes("from '../../lib/template-dict'") && runsPanelSrc.includes('actionText')
+      check(runsPanelOk, 'RunsPanel 停在文案逐点：可见文本走人话映射、currentStepKey 只在 :title')
+      const assetGridSrc = webRead('components/asset/AssetGrid.vue')
+      const assetGridTpl = templateOf(assetGridSrc)
+      const assetGridOk = assetGridSrc.includes("from '../../lib/template-dict'") && assetGridSrc.includes('actionText') && !/\{\{\s*a\.tags\[0\]\s*\}\}/.test(assetGridTpl) && !/\{\{\s*a\.tags\[1\]\s*\}\}/.test(assetGridTpl) && /tagText\(\s*a\.tags\[0\]\s*\)/.test(assetGridTpl) && /tagText\(\s*a\.tags\[1\]\s*\)/.test(assetGridTpl) && /:title="a\.tags\.join\('、'\)"/.test(assetGridTpl)
+      check(assetGridOk, 'AssetGrid 标签胶囊逐点：可见文本走 actionText 映射、:title 保留原值数组')
+      const chainSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/chain-preflight.ts'), 'utf8')
+      const chainOk = /步骤 \$\{stepDisplayTitle\(null,\s*i\.stepKey\)\}/.test(chainSrc) && !/步骤 \$\{i\.stepKey\}/.test(chainSrc) && chainSrc.includes("from './creation-chat/agent-tool-schemas'")
+      check(chainOk, 'chain-preflight formatChainIssues 逐点：可见步骤名经 stepDisplayTitle(null, i.stepKey) 真源、无裸键直拼')
     },
   },
 })

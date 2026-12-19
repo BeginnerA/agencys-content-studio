@@ -4,6 +4,7 @@ import { assets, pipelineSteps } from '../db/schema'
 import type { Template, TemplateInputDef } from './types'
 import { RefResolveError, DATE_INPUT_RE, isValidDateInput } from './types'
 import { isContinuityPurpose } from '../services/continuity/reserved'
+import { stepDisplayTitle } from '../services/creation-chat/agent-tool-schemas'
 
 /**
  * 引用解析器（engine 内置 ~100 行）。
@@ -57,12 +58,14 @@ async function resolveRefString(ref: string, ctx: RefContext): Promise<unknown> 
     if (!(key in ctx.runInput)) return undefined
     return ctx.runInput[key]
   }
+  const stepOutputs = ctx.stepOutputs
+  const stepTitles = stepTitlesByOutputs.get(stepOutputs)
   const stepsM = /^steps\.([\w-]+)\.(asset|assets)$/.exec(ref)
   if (stepsM) {
     const stepKey = stepsM[1]!
     const ids = ctx.stepOutputs.get(stepKey)
     if (!ids) {
-      throw new RefResolveError(ref, `上游步骤 ${stepKey} 尚未成功（无产物）`)
+      throw new RefResolveError(ref, `上游步骤「${stepDisplayTitle(stepTitles?.get(stepKey), stepKey)}」尚未成功（无产物）`)
     }
     // 终态但零产物（when 分支跳过/空结果）：引用端宽容为 []，由下游 action 校验
     // （互斥分支模板如 compose 双字段 images/motion_clips 依赖此语义取非空分支）
@@ -235,14 +238,19 @@ export function whenRefs(op: WhenOp): { inputKey?: string; stepKey?: string } {
 }
 
 /** 收集 run 已终态步骤的产物（engine 每步执行前调用；succeeded/skipped 均收录，skipped 记空数组） */
+const stepTitlesByOutputs = new WeakMap<Map<string, number[]>, Map<string, string>>()
+
 export async function loadStepOutputs(runId: number): Promise<Map<string, number[]>> {
   const map = new Map<string, number[]>()
+  const titles = new Map<string, string>()
   const rows = await db
-    .select({ key: pipelineSteps.stepKey, output: pipelineSteps.output })
+    .select({ key: pipelineSteps.stepKey, title: pipelineSteps.title, status: pipelineSteps.status, output: pipelineSteps.output })
     .from(pipelineSteps)
-    .where(and(eq(pipelineSteps.runId, runId), inArray(pipelineSteps.status, ['succeeded', 'skipped'])))
+    .where(eq(pipelineSteps.runId, runId))
     .orderBy(asc(pipelineSteps.seq))
   for (const r of rows) {
+    if (r.title) titles.set(r.key, r.title)
+    if (r.status !== 'succeeded' && r.status !== 'skipped') continue
     if (!r.output) {
       // skipped 无 output 也入 map（引用解析为空数组而非「未成功」）
       if (!map.has(r.key)) map.set(r.key, [])
@@ -256,6 +264,7 @@ export async function loadStepOutputs(runId: number): Promise<Map<string, number
       if (!map.has(r.key)) map.set(r.key, [])
     }
   }
+  stepTitlesByOutputs.set(map, titles)
   return map
 }
 

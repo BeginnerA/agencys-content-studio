@@ -125,8 +125,7 @@ async function submit() {
     <div class="rr">
       <div class="rr-target">
         <Icon name="refresh" :size="13" />
-        <span class="tt">{{ step.title }}</span>
-        <span class="muted mono">{{ step.stepKey }}</span>
+        <span class="tt" :title="step.stepKey">{{ step.title }}</span>
       </div>
 
       <BudgetGuardNote :guard="budgetGuard" />
@@ -237,8 +236,7 @@ async function submit() {
           <ul class="rr-chain-list">
             <li v-for="c in preview.chain" :key="c.stepKey">
               <span class="dot" :class="{ tgt: c.isTarget }" />
-              <span class="nm">{{ c.title }}</span>
-              <span class="muted mono ac">{{ c.actionKey }}</span>
+              <span class="nm" :title="c.actionKey">{{ c.title }}</span>
               <span v-if="c.isTarget" class="tag tgt">目标</span>
               <span v-if="c.charged" class="tag charge"
                 >计费 {{ c.tasksToRun
@@ -423,10 +421,6 @@ async function submit() {
 
 .rr-chain-list .nm {
   font-weight: 500;
-}
-
-.rr-chain-list .ac {
-  font-size: 11px;
 }
 
 .rr-chain-list .tag {

@@ -260,7 +260,7 @@ export async function applyComposeInputRework(p: { requestId: string; previewHas
 async function applyShotSelection(sel: ComposeInputSelection): Promise<void> {
   const rows = await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, sel.stepId)).limit(1)
   const step = rows[0]
-  if (!step) throw new Error(`候选改选产出步 ${sel.stepKey} 已不存在`)
+  if (!step) throw new Error('候选改选产出步已不存在，请重新预览确认')
   const { selected } = await selectedMapOf(step)
   const shots: ShotSpec[] = Array.from(selected.keys()).map((id) => ({ id }))
   await rebuildShotOutput(step, shots, { shotId: sel.shotId, assetId: sel.toAssetId })

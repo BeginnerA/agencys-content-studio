@@ -51,7 +51,7 @@ export interface ShotBoard {
   step: { id: number; key: string; title: string; action: string; status: string }
   shots: BoardShot[]
   compose: { stepKey: string; composedAt: number | null; stale: boolean | null } | null
-  repairable: { ok: boolean; reason: string | null }
+  repairable: { ok: boolean; reason: string | null; keys?: string[] }
   /** 审阅闸门暂停：本步正持有 waiting_input 人工闸→允许逐镜重出（其余工作台操作仍锁） */
   gateRegenerate: boolean
   /** 闸门暂停且非轻松创作：开放逐镜改词+保存并重生成（轻松创作批准链冻结 prompt，仍只可同词重出） */

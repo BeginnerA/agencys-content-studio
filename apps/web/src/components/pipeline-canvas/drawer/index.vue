@@ -157,7 +157,12 @@ const {
           :title="
             rn.actions.rerun.allowed
               ? '重跑该步骤（可复用成功子任务）'
-              : (rn.actions.rerun.reason ?? '')
+              : [
+                  rn.actions.rerun.reason ?? '',
+                  ...(rn.actions.rerun.keys ?? []),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
           "
           @click="showRerun = true"
         >
@@ -171,7 +176,12 @@ const {
           :title="
             rn.actions.recompose.allowed
               ? '重置合成并重新执行（本地 ffmpeg）'
-              : (rn.actions.recompose.reason ?? '')
+              : [
+                  rn.actions.recompose.reason ?? '',
+                  ...(rn.actions.recompose.keys ?? []),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
           "
           @click="doRecompose"
         >
@@ -202,6 +212,7 @@ const {
           rn.actions.rerun.reason
         "
         class="muted reason"
+        :title="rn.actions.rerun.keys?.join('、')"
       >
         {{ rn.actions.rerun.reason }}
       </div>
@@ -213,6 +224,7 @@ const {
           rn.actions.recompose.reason
         "
         class="muted reason"
+        :title="rn.actions.recompose.keys?.join('、')"
       >
         {{ rn.actions.recompose.reason }}
       </div>

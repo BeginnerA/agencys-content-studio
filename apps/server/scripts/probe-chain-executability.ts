@@ -168,6 +168,8 @@ await runSections({
         createErr = err
       }
       check(createErr instanceof InvalidRunInputError && createErr.code === 'chain_preflight_failed', `createRunRow 对不可执行链路 400 chain_preflight_failed（实得 ${String((createErr as Error)?.message ?? '通过')}）`)
+      const createMsg = String((createErr as Error)?.message ?? '')
+      check(createMsg.includes('步骤 未命名阶段（键：motion）') && !createMsg.includes('步骤 motion '), `createRunRow 预检错误文案步骤名经 stepDisplayTitle（实得 ${createMsg}）`)
 
       await setVideoDefault(s.cleanVideoId)
       const good = await preflightChain({ template, input: {}, projectId: s.projectId })
@@ -196,6 +198,8 @@ await runSections({
       const denied = await jreq('POST', `/api/v1/projects/${s.projectId}/runs`, { template_key: 'probe-chain-video', input: {} })
       check(denied.status === 400 && denied.body?.error?.code === 'chain_preflight_failed', `HTTP 建 run 对不可执行链路 400 chain_preflight_failed（实得 ${denied.status}/${denied.body?.error?.code ?? ''}）`)
       check(String(denied.body?.error?.message ?? '').includes('Seedance 2.x'), 'HTTP 错误消息带型号族指引')
+      const deniedMsg = String(denied.body?.error?.message ?? '')
+      check(deniedMsg.includes('步骤 未命名阶段（键：motion）') && !deniedMsg.includes('步骤 motion '), 'HTTP 预检错误消息步骤名经 stepDisplayTitle（不含裸 stepKey）')
       await setVideoDefault(s.cleanVideoId)
       const accepted = await jreq('POST', `/api/v1/projects/${s.projectId}/runs`, { template_key: 'probe-chain-video', input: {} })
       check(accepted.status === 202, `修复默认实例后 HTTP 建 run 202（实得 ${accepted.status}/${accepted.body?.error?.code ?? ''}）`)

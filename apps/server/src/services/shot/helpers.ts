@@ -8,6 +8,7 @@ export class WorkbenchError extends Error {
     readonly code: string,
     message: string,
     readonly status: number = 400,
+    readonly keys?: string[],
   ) {
     super(message)
     this.name = 'WorkbenchError'

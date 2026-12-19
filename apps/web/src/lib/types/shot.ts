@@ -63,7 +63,7 @@ export interface ShotBoardData {
   shots: ShotBoardShot[]
   compose: ShotBoardCompose | null
   /** 返修可用性（不抛错判定：活跃 run / 其他 failed 步骤等） */
-  repairable: { ok: boolean; reason: string | null }
+  repairable: { ok: boolean; reason: string | null; keys?: string[] }
   /** 审阅闸门暂停：本步持有 waiting_input 人工闸→仅开放逐镜重出（其余工作台操作仍锁） */
   gateRegenerate: boolean
   /** 闸门暂停且非轻松创作：开放逐镜改词＋保存并重生成（批准链模板仍只可同词重出） */

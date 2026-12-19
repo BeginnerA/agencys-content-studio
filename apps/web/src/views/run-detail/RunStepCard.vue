@@ -55,7 +55,7 @@ const {
     </div>
     <div class="card">
       <div class="head">
-        <span class="tt">{{ s.title }}</span>
+        <span class="tt" :title="s.actionKey">{{ s.title }}</span>
         <span
           class="badge"
           :class="s.status === 'waiting_input' ? 'waiting_input' : s.status"
@@ -69,9 +69,6 @@ const {
         >
           {{ skipInfo(s)?.text }}
         </span>
-        <span class="muted mono" style="font-size: 11px">{{
-          s.actionKey
-        }}</span>
         <span v-if="badges[s.id]" class="badge mem">{{ badges[s.id] }}</span>
       </div>
       <div v-if="skipInfo(s)?.userSkip" class="skipnote muted">

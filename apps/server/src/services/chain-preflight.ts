@@ -20,6 +20,7 @@ import { pinOf } from './endpoint-pin'
 import { resolveFfmpeg } from './ffmpeg'
 import { resolveLlmEndpoint } from './llm'
 import { validateRunParams } from './run-params'
+import { stepDisplayTitle } from './creation-chat/agent-tool-schemas'
 
 export type ChainIssueCode = 'channel_unconfigured' | 'model_unsupported' | 'model_retired' | 'frame_unsupported' | 'ffmpeg_missing'
 
@@ -265,6 +266,6 @@ export async function preflightExistingRun(
 }
 
 export function formatChainIssues(issues: ChainIssue[]): string {
-  const lines = issues.map((i) => `${i.stepKey ? `步骤 ${i.stepKey} ` : ''}[${i.channel}] ${i.message}`)
+  const lines = issues.map((i) => `${i.stepKey ? `步骤 ${stepDisplayTitle(null, i.stepKey)} ` : ''}[${i.channel}] ${i.message}`)
   return `链路预检未通过（${issues.length} 项）：${lines.join('；')}`
 }

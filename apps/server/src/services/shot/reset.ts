@@ -119,7 +119,7 @@ export async function resetShotsForRework(
       throw new WorkbenchError('bad_action', `步骤「${stepDisplayTitle(row.title, target.stepKey)}」不是严格转写步，不能按对白失效处理`)
     }
     if (!REWORK_ACTIONS.includes(row.actionKey) && !(target.asrInvalid && row.actionKey === 'dialogue_subtitle')) {
-      throw new WorkbenchError('bad_action', `步骤「${stepDisplayTitle(row.title, target.stepKey)}」不支持返修重置（action=${row.actionKey}）`)
+      throw new WorkbenchError('bad_action', `步骤「${stepDisplayTitle(row.title, target.stepKey)}」不支持返修重置`, 400, [row.actionKey, target.stepKey])
     }
     if (row.status !== 'succeeded' && row.status !== 'failed') {
       throw new WorkbenchError('bad_step_status', `步骤「${stepDisplayTitle(row.title, target.stepKey)}」状态为 ${row.status}，仅 succeeded/failed 可返修`)
@@ -129,9 +129,14 @@ export async function resetShotsForRework(
     }
   }
   const wanted = new Set(steps.map((s) => s.stepKey))
-  const outsideFailed = rows.filter((r) => r.status === 'failed' && !wanted.has(r.stepKey)).map((r) => r.stepKey)
+  const outsideFailed = rows.filter((r) => r.status === 'failed' && !wanted.has(r.stepKey))
   if (outsideFailed.length > 0) {
-    throw new WorkbenchError('other_failed', `存在返修范围外的失败步骤（${outsideFailed.join('、')}），请先修复后再返修`)
+    throw new WorkbenchError(
+      'other_failed',
+      `存在返修范围外的失败步骤（${outsideFailed.map((r) => stepDisplayTitle(r.title, r.stepKey)).join('、')}），请先修复后再返修`,
+      400,
+      outsideFailed.map((r) => r.stepKey),
+    )
   }
   // 校验全部先于写入：镜头无任务时不产生半途重置（整批要么全部可执行，要么不动）
   const plan: Array<{ step: PipelineStep; tasks: Array<{ id: number; prompt: string }>; asrInvalid: boolean }> = []

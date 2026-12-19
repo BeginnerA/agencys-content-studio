@@ -38,6 +38,8 @@ export interface CanvasGateActions {
 export interface CanvasRerunActions {
   allowed: boolean
   reason: string | null
+  /** 触发拒绝的原始步骤键（仅诊断，供悬停 title 保留） */
+  keys?: string[]
 }
 
 export interface CanvasTaskAgg {

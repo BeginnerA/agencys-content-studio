@@ -270,7 +270,8 @@ runsRoutes.post('/runs/:id/gate', h(async (c) => {
     const tpl = templateForRun(run)
     const def = tpl.steps.find((s) => s.key === stepKey)
     if (!def?.gate?.skip_label) {
-      throw new HttpError(400, 'bad_skip', `步骤 ${stepKey} 的 gate 未声明 skip_label，不允许跳过`)
+      const label = def ? stepDisplayTitle(def.title, stepKey) : '该步骤'
+      throw new HttpError(400, 'bad_skip', `步骤「${label}」的 gate 未声明 skip_label，不允许跳过`)
     }
     await engine.skipGate(runId, stepKey, { note })
   } else {

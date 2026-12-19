@@ -5,6 +5,7 @@ import { stepDepEdges } from '../pipeline/dag'
 import { loadTemplate, templateForRun } from '../pipeline/loader'
 import { interpolate } from '../pipeline/refs'
 import { isAmbiguousSubmitted, isCreationTemplate } from './creation-chat/recipe'
+import { stepDisplayTitle } from './creation-chat/agent-tool-schemas'
 import type { Template, TemplateStepDef } from '../pipeline/types'
 import { parseJsonColumnOrText } from './json-column'
 
@@ -63,8 +64,8 @@ export interface RunCanvasNode {
   inputsRefs: RefEntry[]
   actions: {
     gate: { approve: boolean; reject: boolean; skip: boolean } | null
-    rerun: { allowed: boolean; reason: string | null } | null
-    recompose: { allowed: boolean; reason: string | null } | null
+    rerun: { allowed: boolean; reason: string | null; keys?: string[] } | null
+    recompose: { allowed: boolean; reason: string | null; keys?: string[] } | null
     taskRetry: { count: number } | null
   }
 }
@@ -142,7 +143,7 @@ export async function buildRunCanvas(runId: number): Promise<RunCanvas | null> {
     .where(eq(pipelineSteps.runId, runId))
     .orderBy(asc(pipelineSteps.seq))
   const rowsByKey = new Map(stepRows.map((s) => [s.stepKey, s]))
-  const failedKeys = stepRows.filter((s) => s.status === 'failed').map((s) => s.stepKey)
+  const failedSteps = stepRows.filter((s) => s.status === 'failed').map((s) => ({ stepKey: s.stepKey, title: s.title }))
 
   const taskRows = await db
     .select({
@@ -184,7 +185,7 @@ export async function buildRunCanvas(runId: number): Promise<RunCanvas | null> {
         row,
         run,
         runInput,
-        failedKeys,
+        failedSteps,
         tasks: row ? (tasksByStep.get(row.id) ?? emptyTaskAgg()) : emptyTaskAgg(),
         orderByKey,
       }),
@@ -194,7 +195,7 @@ export async function buildRunCanvas(runId: number): Promise<RunCanvas | null> {
   for (const row of stepRows) {
     if (usedKeys.has(row.stepKey)) continue
     nodes.push(
-      buildRunNode({ def: null, row, run, runInput, failedKeys, tasks: tasksByStep.get(row.id) ?? emptyTaskAgg(), orderByKey }),
+      buildRunNode({ def: null, row, run, runInput, failedSteps, tasks: tasksByStep.get(row.id) ?? emptyTaskAgg(), orderByKey }),
     )
   }
 
@@ -262,11 +263,11 @@ function buildRunNode(ctx: {
   row: typeof pipelineSteps.$inferSelect | null
   run: typeof pipelineRuns.$inferSelect
   runInput: Record<string, unknown>
-  failedKeys: string[]
+  failedSteps: Array<{ stepKey: string; title: string | null }>
   tasks: TaskAgg
   orderByKey: Map<string, number>
 }): RunCanvasNode {
-  const { def, row, run, runInput, failedKeys, tasks, orderByKey } = ctx
+  const { def, row, run, runInput, failedSteps, tasks, orderByKey } = ctx
   const key = row?.stepKey ?? def!.key
   const status = row?.status ?? 'pending'
   const output = asRecord(parseJsonColumnOrText(row?.output ?? null)) as StepOutputLite
@@ -277,7 +278,7 @@ function buildRunNode(ctx: {
   const skippedReason = typeof output.skipped?.reason === 'string' ? output.skipped.reason : null
 
   const candidate = status === 'succeeded' || status === 'failed'
-  const rerun = candidate ? computeRerun(run.status, status, key, failedKeys) : null
+  const rerun = candidate ? computeRerun(run.status, status, key, failedSteps) : null
   const actionKey = row?.actionKey ?? def?.action ?? ''
   const gateDef = def?.gate ?? null
   const gateInfo: CanvasGateInfo | null = gateDef
@@ -329,8 +330,8 @@ function computeRerun(
   runStatus: string,
   stepStatus: string,
   stepKey: string,
-  failedKeys: string[],
-): { allowed: boolean; reason: string | null } {
+  failedSteps: Array<{ stepKey: string; title: string | null }>,
+): { allowed: boolean; reason: string | null; keys?: string[] } {
   if (runStatus === 'running' || runStatus === 'queued' || runStatus === 'waiting_input') {
     return { allowed: false, reason: `run 正在执行/排队（${runStatus}），请等待收敛后再操作` }
   }
@@ -343,9 +344,13 @@ function computeRerun(
   if (stepStatus !== 'succeeded' && stepStatus !== 'failed') {
     return { allowed: false, reason: `步骤状态为 ${stepStatus}，仅 succeeded/failed 可返修` }
   }
-  const others = failedKeys.filter((k) => k !== stepKey)
+  const others = failedSteps.filter((s) => s.stepKey !== stepKey)
   if (others.length > 0) {
-    return { allowed: false, reason: `存在其他失败步骤（${others.join('、')}），请先修复后再操作` }
+    return {
+      allowed: false,
+      reason: `存在其他失败步骤（${others.map((s) => stepDisplayTitle(s.title, s.stepKey)).join('、')}），请先修复后再操作`,
+      keys: others.map((s) => s.stepKey),
+    }
   }
   return { allowed: true, reason: null }
 }

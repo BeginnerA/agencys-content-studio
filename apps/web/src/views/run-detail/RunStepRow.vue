@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 步骤行（Inspector 步骤 Tab）：状态点 + 标题 + actionKey + 耗时，点击在左栏展开该步工作台。 */
+/** 步骤行（Inspector 步骤 Tab）：状态点 + 标题 + 耗时，点击在左栏展开该步工作台。 */
 import { computed } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import { stepStatus } from '../../lib/format'
@@ -67,7 +67,6 @@ const full = computed(() =>
     <span class="d" :class="nodeClass(s)" />
     <span class="tt">
       <span class="ttx">{{ s.title }}</span>
-      <span class="k">{{ s.actionKey }}</span>
     </span>
     <span
       v-if="tail"
@@ -198,7 +197,7 @@ const full = computed(() =>
 
 .tt {
   display: flex;
-  /* 标题先让步：长标题截断，actionKey 保留（整串一起省略会把 key 切掉） */
+  /* 标题列占满剩余宽度，过长时省略号截断（完整信息见整行悬停 title） */
   align-items: baseline;
   gap: 7px;
   flex: 1 1 auto;
@@ -210,13 +209,6 @@ const full = computed(() =>
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.k {
-  flex: none;
-  font-size: 10px;
-  font-family: var(--mono);
-  color: var(--text-3);
 }
 
 /* 状态说明独立成列：标题让位、状态不被省略号吃掉 */

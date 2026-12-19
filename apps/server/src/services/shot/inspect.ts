@@ -58,15 +58,20 @@ export async function assertRepairable(
     throw new WorkbenchError('bad_step_status', `步骤「${stepDisplayTitle(step.title, stepKey)}」状态为 ${step.status}，仅 succeeded/failed 可返修`)
   }
   if (allowActions && !allowActions.includes(step.actionKey)) {
-    throw new WorkbenchError('bad_action', `步骤 action=${step.actionKey} 不支持此操作`)
+    throw new WorkbenchError('bad_action', `步骤「${stepDisplayTitle(step.title, stepKey)}」不支持此操作`, 400, [step.actionKey])
   }
   const rows = await db
-    .select({ id: pipelineSteps.id, status: pipelineSteps.status, stepKey: pipelineSteps.stepKey })
+    .select({ id: pipelineSteps.id, status: pipelineSteps.status, stepKey: pipelineSteps.stepKey, title: pipelineSteps.title })
     .from(pipelineSteps)
     .where(eq(pipelineSteps.runId, runId))
   const others = rows.filter((r) => r.status === 'failed' && r.id !== step.id)
   if (others.length > 0) {
-    throw new WorkbenchError('other_failed', `存在其他失败步骤（${others.map((r) => r.stepKey).join('、')}），请先修复后再操作`)
+    throw new WorkbenchError(
+      'other_failed',
+      `存在其他失败步骤（${others.map((r) => stepDisplayTitle(r.title, r.stepKey)).join('、')}），请先修复后再操作`,
+      400,
+      others.map((r) => r.stepKey),
+    )
   }
   return { run, step, gatePause }
 }
@@ -170,15 +175,18 @@ export async function assertChainRepairable(
   if (!chainKeys) throw new WorkbenchError('bad_chain', '无法解析模板依赖图（模板快照缺失或步骤不在模板内）')
   const chain = new Set(chainKeys)
   const rows = await db
-    .select({ id: pipelineSteps.id, status: pipelineSteps.status, stepKey: pipelineSteps.stepKey })
+    .select({ id: pipelineSteps.id, status: pipelineSteps.status, stepKey: pipelineSteps.stepKey, title: pipelineSteps.title })
     .from(pipelineSteps)
     .where(eq(pipelineSteps.runId, runId))
   const statusByKey = new Map(rows.map((r) => [r.stepKey, r.status] as const))
-  const outsideFailed = rows.filter((r) => r.status === 'failed' && !chain.has(r.stepKey)).map((r) => r.stepKey)
+  const rowByKey = new Map(rows.map((r) => [r.stepKey, r] as const))
+  const outsideFailed = rows.filter((r) => r.status === 'failed' && !chain.has(r.stepKey))
   if (outsideFailed.length > 0) {
     throw new WorkbenchError(
       'other_failed',
-      `存在级联范围外的失败步骤（${outsideFailed.join('、')}），请改从该步骤起级联或先修复后再操作`,
+      `存在级联范围外的失败步骤（${outsideFailed.map((r) => stepDisplayTitle(r.title, r.stepKey)).join('、')}），请改从该步骤起级联或先修复后再操作`,
+      400,
+      outsideFailed.map((r) => r.stepKey),
     )
   }
   const upstream = computeUpstreamKeys(run, stepKey) ?? []
@@ -187,10 +195,8 @@ export async function assertChainRepairable(
     return st !== 'succeeded' && st !== 'skipped'
   })
   if (badUpstream.length > 0) {
-    throw new WorkbenchError(
-      'upstream_not_ready',
-      `上游步骤（${badUpstream.join('、')}）未成功，请改从更早步骤起级联`,
-    )
+    const names = badUpstream.map((k) => stepDisplayTitle(rowByKey.get(k)?.title, k)).join('、')
+    throw new WorkbenchError('upstream_not_ready', `上游步骤（${names}）未成功，请改从更早步骤起级联`, 400, badUpstream)
   }
   return { run, step, chainKeys }
 }
@@ -200,12 +206,16 @@ export async function checkRepairable(
   runId: number,
   stepKey: string,
   allowActions?: string[],
-): Promise<{ ok: boolean; reason: string | null }> {
+): Promise<{ ok: boolean; reason: string | null; keys?: string[] }> {
   try {
     await assertRepairable(runId, stepKey, allowActions)
     return { ok: true, reason: null }
   } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : '校验失败' }
+    return {
+      ok: false,
+      reason: err instanceof Error ? err.message : '校验失败',
+      ...(err instanceof WorkbenchError && err.keys?.length ? { keys: err.keys } : {}),
+    }
   }
 }
 

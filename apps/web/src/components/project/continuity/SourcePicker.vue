@@ -105,7 +105,7 @@ async function doSnapshot(s: SourceCandidate) {
   <div class="sp-box">
     <div v-if="err" class="err-text">{{ err }}</div>
     <div v-if="!sources.length" class="muted">
-      本项目还没有可作来源的剧本产物（先跑出 write_script 产物）。
+      本项目还没有可作来源的剧本产物（先把剧本步骤跑出来）。
     </div>
     <div
       v-for="s in sources"
@@ -115,8 +115,8 @@ async function doSnapshot(s: SourceCandidate) {
     >
       <button class="sp-main" @click="choose(s)">
         <span class="sp-title">{{ s.title }}</span>
-        <span class="muted mono sp-meta"
-          >Run #{{ s.runId }} · {{ s.stepKey
+        <span class="muted mono sp-meta" :title="`步骤 ${s.stepKey}`"
+          >Run #{{ s.runId
           }}<template v-if="s.inheritedViaRunId">
             · 继承自 #{{ s.inheritedViaRunId }}</template
           ></span

@@ -8,6 +8,7 @@ import {
   parseAssetQuality,
   qualityText,
 } from '../../lib/format'
+import { actionText } from '../../lib/template-dict'
 import AssetPreviewer from './previewer/index.vue'
 import AssetThumb from './AssetThumb.vue'
 import Icon from '../common/Icon.vue'
@@ -70,6 +71,10 @@ function activate(a: Asset) {
 
 function kindText(kind: string): string {
   return KIND_TEXT[kind] ?? kind
+}
+
+function tagText(tag: string | undefined): string {
+  return tag ? actionText(tag) : ''
 }
 
 /** 键盘与读屏可用的整卡描述 */
@@ -154,8 +159,10 @@ function qualityWarn(a: Asset): string | null {
         <span class="meta">
           <span class="nm" :title="a.name">{{ a.name }}</span>
           <span v-if="a.tags?.length" class="tgs" :title="a.tags.join('、')">
-            <span class="tg">{{ a.tags[0] }}</span>
-            <span v-if="a.tags.length > 1" class="tg">{{ a.tags[1] }}</span>
+            <span class="tg">{{ tagText(a.tags[0]) }}</span>
+            <span v-if="a.tags.length > 1" class="tg">{{
+              tagText(a.tags[1])
+            }}</span>
             <span v-if="a.tags.length > 2" class="tg more"
               >+{{ a.tags.length - 2 }}</span
             >

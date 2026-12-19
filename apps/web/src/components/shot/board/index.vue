@@ -216,7 +216,11 @@ const {
       </div>
     </div>
 
-    <div v-if="!repairable.ok && repairable.reason" class="wb-lock">
+    <div
+      v-if="!repairable.ok && repairable.reason"
+      class="wb-lock"
+      :title="repairable.keys?.join('、')"
+    >
       <Icon name="alert" :size="12" /> {{ repairable.reason }}
     </div>
     <div v-else-if="props.active" class="wb-lock muted">
