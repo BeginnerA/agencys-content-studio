@@ -1,11 +1,11 @@
 import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '../../db'
-import { assets, genTasks, type CharacterRow, type GenTask } from '../../db/schema'
+import { assets, genTasks, type GenTask } from '../../db/schema'
 import { buildVideoRequest, getVideoAdapter } from '../../adapters/video'
 import { resolveEndpoint, type EndpointPin } from '../../adapters/provider'
 import type { GeneratedVideo, VideoAdapter, VideoGenRequest } from '../../adapters/types'
 import type { VideoTaskQueryResult } from '@agencys/ai-provider-kit'
-import { assetToDataUri } from '../../services/asset-ref'
+import { assetToDataUri, normalizeFirstFrameForI2v } from '../../services/asset-ref'
 import { loadEntityIndex } from '../../services/character'
 import { probeMediaDuration } from '../../services/ffmpeg'
 import { absPathOf } from '../../services/storage'
@@ -36,6 +36,10 @@ import type { VideoParamAdjustment } from '../../adapters/video-capabilities'
 import type { AiVideoApprovedPolicy, AiVideoPolicy, NativeAudioOptions, VideoShotSpec as ShotSpec } from './ai-video/types'
 
 export type { AiVideoApprovedPolicy, AiVideoPolicy, NativeAudioOptions, VideoShotSpec } from './ai-video/types'
+
+// 能力/引用规划辅助在 ./ai-video-refs；再导出公共符号，既有消费者与探针仍按本模块路径取用。
+import { collectSetRefAssetIds, planVideoRefs, shotFirstFrameOf, videoFirstFrameCapability, videoReferenceCapability } from './ai-video-refs'
+export { collectSetRefAssetIds, planVideoRefs, shotFirstFrameOf } from './ai-video-refs'
 
 const nowMs = (): number => Date.now()
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -360,6 +364,21 @@ interface VideoSourceResult {
   sentDuration: number | undefined
   sentResolution: string | undefined
   tierAdjustments: VideoParamAdjustment[]
+  /**
+   * 首帧归一账（实发几何，非请求档）：随成片行 params 常驻，供「这一镜实际下发的是原图还是裁切派生图」
+   * 与「请求画幅 vs 实发画幅是否一致」从数据面直接读出。派生行会被按 taskId 的旧版本清理软删，故事实必须落成片行。
+   * 无首帧注入时缺省（undefined）；注入但回落（未裁切）时 normalized=false 且 sentAssetId 即原首帧。
+   */
+  firstFrame?: {
+    normalized: boolean
+    sourceAssetId: number
+    sentAssetId: number
+    declaredAspect: string | null
+    originalWidth: number | null
+    originalHeight: number | null
+    sentWidth: number | null
+    sentHeight: number | null
+  }
 }
 
 /**
@@ -384,11 +403,38 @@ async function acquireVideoSource(
   native: NativeAudioOptions | null,
 ): Promise<VideoSourceResult> {
   // 首帧注入：能力支持且有图 → data URI（单图失败跳过 + 记日志，不使任务失败）
+  // 送 i2v 前按声明画幅归一：首帧画幅≠目标时居中裁切到目标画幅（供应商有 first_frame 时按首帧几何出片、ratio 让位）；
+  // 无声明/已一致/不可测/裁切失败 → 逐字节走原 assetToDataUri，不改现有成功路径。派生素材另登记，原图不动。
   let ffUri: string | undefined
+  let firstFrame: VideoSourceResult['firstFrame']
   if (cfg.frameCap !== 'none' && typeof parsed.firstFrameAssetId === 'number') {
     try {
-      ffUri = await assetToDataUri(parsed.firstFrameAssetId, ctx.run.projectId, cfg.uriCache)
-      ctx.log(`shot ${shotId} 首帧注入完成`)
+      const norm = await normalizeFirstFrameForI2v({
+        assetId: parsed.firstFrameAssetId,
+        projectId: ctx.run.projectId,
+        aspectRatio: parsed.aspectRatio,
+        uriCache: cfg.uriCache,
+        stepId: ctx.step.id,
+        taskId: task.id,
+        runId: ctx.run.id,
+        log: (msg) => ctx.log(`shot ${shotId} ${msg}`),
+      })
+      ffUri = norm.uri
+      firstFrame = {
+        normalized: norm.normalized,
+        sourceAssetId: parsed.firstFrameAssetId,
+        sentAssetId: norm.sentAssetId,
+        declaredAspect: parsed.aspectRatio ?? null,
+        originalWidth: norm.originalSize?.width ?? null,
+        originalHeight: norm.originalSize?.height ?? null,
+        sentWidth: norm.sentSize?.width ?? null,
+        sentHeight: norm.sentSize?.height ?? null,
+      }
+      ctx.log(
+        norm.normalized
+          ? `shot ${shotId} 首帧注入完成（画幅归一：原 ${firstFrame.originalWidth}×${firstFrame.originalHeight} 偏离请求 ${firstFrame.declaredAspect} → 实发 ${firstFrame.sentWidth}×${firstFrame.sentHeight}，派生素材#${norm.sentAssetId}）`
+          : `shot ${shotId} 首帧注入完成（沿用原图#${norm.sentAssetId}${firstFrame.originalWidth ? `，实发几何 ${firstFrame.originalWidth}×${firstFrame.originalHeight}` : ''}）`,
+      )
     } catch (err) {
       if (cfg.approved?.firstFrameReadFailureMessage) throw new Error(cfg.approved.firstFrameReadFailureMessage)
       ctx.log(`shot ${shotId} 首帧图跳过（${(err as Error).message}）`)
@@ -471,6 +517,7 @@ async function acquireVideoSource(
     sentDuration: tier.duration,
     sentResolution: tier.resolution,
     tierAdjustments: tier.adjustments,
+    firstFrame,
   }
 }
 
@@ -533,6 +580,7 @@ async function runOneTask(
           duration: result.sentDuration ?? null,
           resolution: result.sentResolution ?? null,
           ...(result.tierAdjustments.length ? { tierAdjustments: result.tierAdjustments } : {}),
+          ...(result.firstFrame ? { firstFrame: result.firstFrame } : {}),
           ...(native ? { dialogueHash: cfg.approved!.dialogueHashForShot(shotId), audioOptions: native } : {}),
         },
         source,
@@ -664,92 +712,6 @@ async function pollVideoTask(
     }
     if (Date.now() > deadline) throw new Error(`视频任务轮询超时（>10 分钟，task_id=${taskId}）`)
     await sleep(POLL_INTERVAL_MS)
-  }
-}
-
-/** 首帧能力判定（入队前 resolve 一次）：端点/适配器不可用 → 'none'（不阻断主线） */
-async function videoFirstFrameCapability(provider?: string): Promise<'none' | 'base64' | 'as-reference'> {
-  try {
-    const endpoint = await resolveEndpoint('video', provider)
-    return getVideoAdapter(endpoint.providerKey).firstFrame ?? 'none'
-  } catch {
-    return 'none'
-  }
-}
-
-/** 参考图能力判定（入队前 resolve 一次）：端点/适配器不可用 → 'none' */
-async function videoReferenceCapability(provider?: string): Promise<'none' | 'base64'> {
-  try {
-    const endpoint = await resolveEndpoint('video', provider)
-    return getVideoAdapter(endpoint.providerKey).referenceImages ?? 'none'
-  } catch {
-    return 'none'
-  }
-}
-
-/** 分镜直通首帧资产读取（正整数校验；无效 → null，回退 gen_frames 索引） */
-export function shotFirstFrameOf(shot: ShotSpec): number | null {
-  const v = shot.first_frame_asset_id
-  return typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null
-}
-
-/**
- * 本镜场景/道具参考图收集（纯函数，任务 params.setRefAssetIds 快照源）：
- * 场景（location 命中行 → refAssetIds[0]，≤1）→ 道具（props 顺序首个命中行 → refAssetIds[0]，≤1）；
- * 保序去重，总量 ≤2（镜像 ai_image 场景/道具段；角色参考图不参与——视频侧由首帧承载）。
- */
-export function collectSetRefAssetIds(
-  shot: ShotSpec,
-  sceneIndex: Map<string, CharacterRow>,
-  propIndex: Map<string, CharacterRow>,
-): number[] {
-  const ids: number[] = []
-  const loc = typeof shot.location === 'string' ? shot.location.trim() : ''
-  if (loc) {
-    const row = lookupEntity(sceneIndex, loc)
-    const id = row ? parseNumArr(row.refAssetIds)[0] : undefined
-    if (id !== undefined) ids.push(id)
-  }
-  for (const raw of shot.props ?? []) {
-    if (typeof raw !== 'string' || !raw.trim()) continue
-    const row = lookupEntity(propIndex, raw.trim())
-    const id = row ? parseNumArr(row.refAssetIds)[0] : undefined
-    if (id !== undefined) {
-      if (!ids.includes(id)) ids.push(id)
-      break
-    }
-  }
-  return ids
-}
-
-/**
- * 视频参考图注入决策（纯函数，供探针断言；首帧优先为产品决策——规避 Wan 帧/参考互斥）：
- * - refCap 非 base64 或 setRefIds 空 → 不注入；
- * - 有首帧图 → 不注入（frame_first：首帧已承载视觉一致性）；
- * - 无首帧图 → 注入全部（ok）。
- */
-export function planVideoRefs(p: {
-  hasFirstFrame: boolean
-  setRefIds: number[]
-  refCap: 'none' | 'base64'
-}): { inject: number[]; reason: 'ok' | 'frame_first' | 'no_cap' | 'none' } {
-  if (p.setRefIds.length === 0) return { inject: [], reason: 'none' }
-  if (p.refCap !== 'base64') return { inject: [], reason: 'no_cap' }
-  if (p.hasFirstFrame) return { inject: [], reason: 'frame_first' }
-  return { inject: p.setRefIds, reason: 'ok' }
-}
-
-/** 名称/别名命中（原样精确 + 小写兜底；与 ai_image lookupCharacter 同口径） */
-function lookupEntity(index: Map<string, CharacterRow>, name: string): CharacterRow | null {
-  return index.get(name) ?? index.get(name.toLowerCase()) ?? null
-}
-
-function parseNumArr(s: string): number[] {
-  try {
-    const v = JSON.parse(s) as unknown
-    return Array.isArray(v) ? v.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []
-  } catch {
-    return []
   }
 }
 

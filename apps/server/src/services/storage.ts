@@ -96,6 +96,7 @@ export function purposeSubDir(purpose?: string | null): string {
       return 'exports'
     case 'shot_image':
     case 'first_frame':
+    case 'video_first_frame': // i2v 首帧画幅归一的居中裁切派生图，与 first_frame 同属图片组（否则落 default→source/ 与用户上传源文件混目录）
     case 'reference_character':
     case 'reference_scene':
     case 'reference_prop':

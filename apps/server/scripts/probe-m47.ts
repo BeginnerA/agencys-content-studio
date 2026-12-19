@@ -15,7 +15,8 @@
  *  - srt：estimatedDialogueSrt 纯函数（字数占比分配/跨镜单调连续/越界与空台词拒绝）；
  *  - action：dialogue_subtitle estimated 分支零网络零计费 + params 诚实标注 + 重入复用 + 静音守卫；
  *  - merge：ffmpeg-merge estimated 分支同源重算匹配 / 陈旧字幕拒绝 / 成片 params 标注 + 缺原声轨拒绝；
- *  - plan：规划注入三段式（ON 逐字现状 / OFF+背书免核验指令 / OFF+未背书降级旁白）。
+ *  - plan：规划注入三段式（ON 逐字现状 / OFF+背书免核验指令 / OFF+未背书降级旁白）；
+ *  - fframe：首帧画幅归一的端到端判据（真跑 ai_video 动作，反解下发请求体的首帧字节；零真实网络出口）。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元（保 parseProbeOutput 精确）。
  */
@@ -28,7 +29,7 @@ import type { Asset } from '../src/db/schema'
 const { cleanup } = isolatedEnv('m47', { bridge: ['templates', 'prompts'] })
 process.env.PROBE_M47_KEY = 'offline-m47'
 
-const SECTIONS = ['recipe', 'preflight', 'execution', 'srt', 'action', 'motion', 'merge', 'plan'] as const
+const SECTIONS = ['recipe', 'preflight', 'execution', 'srt', 'action', 'motion', 'merge', 'plan', 'fframe'] as const
 
 const { createLogger } = await import('../src/logger')
 /** 多角色对白 fixture（与此前探针同一份现场数据，零回归对照）。 */
@@ -548,5 +549,127 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
       check(injected.includes('未命中原生对白背书') && injected.includes('改用 performance=narration'), 'OFF + 未背书：维持路 A 降级旁白指令（不产出会被预检拒绝的对白）')
       check(captured.every((messages) => !messages.some((m) => m.includes('【人物对白能力】'))), '每轮规划仅注入一条对白能力指令（无重复分片）')
     } finally { globalThis.fetch = original }
+  },
+
+  // ============ fframe：首帧画幅归一的端到端判据（真跑 ai_video 动作，反解下发请求体首帧字节） ============
+  // 桩面取自本探针既有「内存假视频适配器 + 真跑 ai_video」设计（registerVideoAdapter 接管 generate）：
+  // 宿主把首帧 data URI 装进 request.firstFrameUrl 后交给适配器，这里原样捕获该 request，再从请求体反解首帧字节落盘实测。
+  // B：源 2:3 首帧 + 声明 9:16 → 下发首帧实测画幅须为 9:16（且 != 原图字节，证明居中裁切真正生效）；成片行 params.firstFrame 常驻归一账。
+  // C：源已 9:16 → 下发首帧逐字节 == 原图（无重编码，钉「已一致不裁」）。零真实网络：假适配器直返 base64，fetch 全程计数须为 0。
+  fframe: async () => {
+    const { db, initDb } = await import('../src/db')
+    const { apiConfigs, assets: assetsTbl, genTasks, projects, pipelineRuns, pipelineSteps } = await import('../src/db/schema')
+    const { eq, and } = await import('drizzle-orm')
+    const { registerVideoAdapter } = await import('@agencys/ai-provider-kit')
+    const { aiVideo } = await import('../src/pipeline/actions/ai-video')
+    const { makeCreateTask } = await import('../src/pipeline/context')
+    const { ensureProjectDirs, registerAsset, relPathOf, absPathOf, writeTextAsset } = await import('../src/services/storage')
+    const { resolveFfmpeg, probeMediaSize } = await import('../src/services/ffmpeg')
+    const { assetToDataUri, isSameAspectRatio } = await import('../src/services/asset-ref')
+    const { mkdirSync } = await import('node:fs')
+    const { dirname } = await import('node:path')
+    const ffmpeg = resolveFfmpeg()
+    if (!ffmpeg) {
+      checker.skip('fframe：内置 ffmpeg 不可用，无法生成可测画幅的样图 → 跳过本节')
+      return
+    }
+    await initDb()
+    await db.delete(apiConfigs)
+    const now = Date.now()
+    await db.insert(apiConfigs).values({
+      providerKey: 'volcengine_video', serviceType: 'video', name: 'fframe 假视频实例', baseUrl: 'http://fake.local',
+      apiKeyRef: 'env:PROBE_M47_KEY', model: 'doubao-seedance-2-0-260128', extra: '{}', isDefault: 1, isActive: 1, createdAt: now, updatedAt: now,
+    })
+    const FAKE_MP4_B64 = Buffer.from('fframe-fake-video-bytes').toString('base64')
+    const captured: Array<{ firstFrameUrl?: string }> = []
+    registerVideoAdapter('volcengine_video', {
+      provider: 'volcengine_video',
+      firstFrame: 'base64',
+      referenceImages: 'none',
+      async generate(req) {
+        captured.push({ firstFrameUrl: req.firstFrameUrl })
+        return { kind: 'base64', data: FAKE_MP4_B64, mime: 'video/mp4' }
+      },
+      async query() {
+        return { status: 'completed', url: 'http://fake.local/video.mp4' }
+      },
+    })
+    let egress = 0
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      egress += 1
+      throw new Error(`fframe 禁止真实网络出口: ${String(input)}`)
+    }) as typeof fetch
+    try {
+      const mkProject = async (name: string): Promise<number> => {
+        const [p] = await db.insert(projects).values({ name, createdAt: now, updatedAt: now }).returning()
+        ensureProjectDirs(p!.id)
+        return p!.id
+      }
+      const mkPngAsset = async (pid: number, name: string, lavfi: string): Promise<number> => {
+        const rel = relPathOf(pid, 'shot_image', name)
+        const abs = absPathOf(rel)
+        mkdirSync(dirname(abs), { recursive: true })
+        const r = spawnSync(ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', lavfi, '-frames:v', '1', abs], { windowsHide: true })
+        if (r.status !== 0) throw new Error(`fframe 样图生成失败 exit=${r.status}`)
+        const row = await registerAsset(pid, { name, kind: 'image', purpose: 'shot_image', relPath: rel, ext: 'png', mime: 'image/png' })
+        return row.id
+      }
+      // 反解下发请求体的首帧：拆 data URI → 落临时 PNG → ffprobe 实测宽高
+      const probeFrame = (dataUri: string | undefined, pid: number, tag: string) => {
+        if (!dataUri || !dataUri.startsWith('data:') || !dataUri.includes(',')) return null
+        const rel = relPathOf(pid, 'shot_image', `fframe-cap-${tag}.png`)
+        const abs = absPathOf(rel)
+        mkdirSync(dirname(abs), { recursive: true })
+        writeFileSync(abs, Buffer.from(dataUri.slice(dataUri.indexOf(',') + 1), 'base64'))
+        return probeMediaSize(abs)
+      }
+      const runOne = async (pid: number, ffAssetId: number, label: string) => {
+        const shots = [{ id: 's1', image_prompt: '推镜', duration: 5, first_frame_asset_id: ffAssetId }]
+        const shotsAsset = await writeTextAsset(pid, { name: `ff-${label}-shots.json`, content: JSON.stringify(shots), purpose: 'shots' })
+        const [run] = await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'fframe', chainKind: 'route', status: 'running', input: '{}', createdAt: now, updatedAt: now }).returning()
+        const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'motion', actionKey: 'ai_video', status: 'running', createdAt: now, updatedAt: now }).returning()
+        const ctx = {
+          run, step, template: { key: 'fframe', version: 1, name: 'fframe', genre: 'test', inputs: [], steps: [] },
+          def: { key: 'motion', action: 'ai_video', title: '视频', inputs: {}, batch: { field: 'shots', maxConcurrent: 1, retry: 0 }, params: { prompt_field: 'image_prompt' } },
+          input: {}, settings: { video: { provider: 'volcengine_video', model: 'doubao-seedance-2-0-260128', aspect_ratio: '9:16', resolution: '720p', duration: 5 } },
+          log: () => undefined, assetIdsOf: (k: string) => (k === 'shots' ? [shotsAsset.id] : []), readText: async () => JSON.stringify(shots),
+          pathOf: async () => '', assetsOf: async () => [], createTask: makeCreateTask(run!, step!),
+        } as unknown as Parameters<typeof aiVideo>[0]
+        await aiVideo(ctx)
+        const [task] = await db.select().from(genTasks).where(eq(genTasks.runId, run!.id))
+        const [clip] = await db.select().from(assetsTbl).where(and(eq(assetsTbl.taskId, task!.id), eq(assetsTbl.purpose, 'shot_video')))
+        return { req: captured[captured.length - 1], clip: clip! }
+      }
+
+      // —— B：源 2:3 首帧 + 声明 9:16 ——
+      const pidB = await mkProject('fframe B 归一')
+      const ffB = await mkPngAsset(pidB, 'ff-23.png', 'color=c=black:s=1024x1536')
+      const runB = await runOne(pidB, ffB, 'b')
+      check(egress === 0, `fframe 全程零真实网络出口（fetch 计数=${egress}，假适配器直返 base64 产物）`)
+      check(typeof runB.req?.firstFrameUrl === 'string' && (runB.req?.firstFrameUrl ?? '').startsWith('data:image/'), `B 下发请求体带首帧 data URI（${(runB.req?.firstFrameUrl ?? '').slice(0, 22)}…）`)
+      const sizeB = probeFrame(runB.req?.firstFrameUrl, pidB, 'b')
+      check(!!sizeB && isSameAspectRatio(sizeB.width, sizeB.height, 9 / 16), `B 反解下发请求体首帧实测画幅==9:16（实测 ${sizeB?.width}x${sizeB?.height}，源 1024x1536=2:3 → 证明居中裁切真正下发）`)
+      const origUriB = await assetToDataUri(ffB, pidB)
+      check(!!runB.req?.firstFrameUrl && runB.req.firstFrameUrl !== origUriB, 'B 下发首帧 != 原图字节（证明确实替换为裁切派生，而非原样透传）')
+      const paramsB = JSON.parse(runB.clip.params ?? '{}') as { firstFrame?: Record<string, unknown> }
+      const ffBp = paramsB.firstFrame
+      check(!!ffBp && ffBp.normalized === true && ffBp.sourceAssetId === ffB && ffBp.sentAssetId !== ffB && ffBp.declaredAspect === '9:16' && ffBp.originalWidth === 1024 && ffBp.originalHeight === 1536 && ffBp.sentWidth === 864 && ffBp.sentHeight === 1536, `A 成片行 params.firstFrame 常驻归一账：normalized:true、源#≠下发#、原 1024x1536→实发 864x1536（实得 ${JSON.stringify(ffBp ?? null)}）`)
+
+      // —— C：源已 9:16 → 反向对照，无重编码 ——
+      const pidC = await mkProject('fframe C 一致')
+      const ffC = await mkPngAsset(pidC, 'ff-916.png', 'color=c=black:s=720x1280')
+      const runC = await runOne(pidC, ffC, 'c')
+      const origUriC = await assetToDataUri(ffC, pidC)
+      check(!!runC.req && runC.req.firstFrameUrl === origUriC, 'C 源已 9:16 → 下发请求体首帧逐字节 == 原图（无重编码，钉「已一致不裁」）')
+      const sizeC = probeFrame(runC.req?.firstFrameUrl, pidC, 'c')
+      check(!!sizeC && isSameAspectRatio(sizeC.width, sizeC.height, 9 / 16), `C 反解下发首帧实测仍为 9:16（实测 ${sizeC?.width}x${sizeC?.height}）`)
+      const paramsC = JSON.parse(runC.clip.params ?? '{}') as { firstFrame?: Record<string, unknown> }
+      const ffCp = paramsC.firstFrame
+      check(!!ffCp && ffCp.normalized === false && ffCp.sentAssetId === ffC && ffCp.originalWidth === 720 && ffCp.originalHeight === 1280, `C 成片行 params.firstFrame 标 normalized:false 且 sentAsset=原素材（未派生；实得 ${JSON.stringify(ffCp ?? null)}）`)
+      check(egress === 0, `B+C 两镜全程零真实网络出口（fetch 计数=${egress}）`)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   },
 } })
