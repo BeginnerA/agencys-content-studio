@@ -177,7 +177,7 @@ await runSections({
   },
   runners: {
     classifier: async () => {
-      const { classifyReverseIntent, deriveRouteHint } = await import('../src/services/creation-chat/route-hint')
+      const { classifyReverseIntent, classifyTextOnlyIntent, deriveRouteHint } = await import('../src/services/creation-chat/route-hint')
       const { buildVideoReversePlanNudge } = await import('../src/services/creation-chat/planning')
       const image = { hasImageRef: true, hasVideoContentRef: false }
       const video = { hasImageRef: false, hasVideoContentRef: true }
@@ -196,6 +196,24 @@ await runSections({
       check(deriveRouteHint({ ...base, userText: '反推这张图片并做成同款视频', hasImageRef: true })?.target === 'image-reverse', 'route-hint 反推提醒在成片档照发：image-reverse')
       check(deriveRouteHint({ ...base, userText: '反推这个视频的分镜，做同款视频', hasVideoContentRef: true })?.target === 'video-reverse', 'route-hint 反推提醒在成片档照发：video-reverse')
       check(buildVideoReversePlanNudge('帮我反推这个视频', 1).length === 0 && buildVideoReversePlanNudge('帮我反推这个视频并做成同款视频', 1).length === 1, '视频反推出片指令只给明确成片档，只反推语义不注入投产指令')
+
+      // 要成片 + 附作品词：上下文承担宾语的成片动作要识别（有参考才可达），附带化文本词只算组成件
+      const hintOf = (text: string, refs: typeof image) => deriveRouteHint({ ...base, userText: text, ...refs })?.target ?? null
+      check(classifyReverseIntent('照这个视频的风格做一条，封面文案写得抓眼一点', video) === 'recreate' && classifyTextOnlyIntent('照这个视频的风格做一条，封面文案写得抓眼一点', video) === 'none', '要成片+附作品词：A1 判 recreate/none，不再被吞成纯文本交付')
+      check(classifyReverseIntent('按这个视频来一条，标题和简介记得写好', video) === 'recreate' && classifyTextOnlyIntent('按这个视频来一条，标题和简介记得写好', video) === 'none', '要成片+附作品词：A3 判 recreate/none（「记得」邻近作品词只算组成件提及）')
+      check(classifyReverseIntent('照这个视频来一条，字幕直接烧进去', video) === 'recreate' && classifyTextOnlyIntent('照这个视频来一条，字幕直接烧进去', video) === 'none', '要成片+附作品词：照这个视频来一条+字幕烧录 → recreate/none')
+      check(classifyReverseIntent('按这张图做条视频，文案抓人一点', image) === 'none' && classifyTextOnlyIntent('按这张图做条视频，文案抓人一点', image) === 'none', '要成片+附作品词：显式做条视频 + 文案 → 不落 prompt_only/text_only')
+      check(hintOf('照这个视频的风格做一条，封面文案写得抓眼一点', video) === null && hintOf('按这个视频来一条，标题和简介记得写好', video) === null, '要出片句不被建议去走专业反推链（A1/A3 route-hint 不回推 video-reverse）')
+      check(buildVideoReversePlanNudge('照这个视频的风格做一条，封面文案写得抓眼一点', 1).length === 1 && buildVideoReversePlanNudge('按这个视频来一条，标题和简介记得写好', 1).length === 1, '要出片句进入规划侧直接执行指令（不走 video-reverse，按反推初稿直接制作）')
+      check(classifyReverseIntent('帮我把这条视频的脚本和分镜写出来，我要拍', video) === 'prompt_only' && classifyTextOnlyIntent('帮我把这条视频的脚本和分镜写出来，我要拍', video) === 'text_only', 'A2 型显式写脚本/分镜仍落免费侧（判定不改）')
+      check(classifyReverseIntent('给这张图写个封面文案', image) === 'prompt_only' && classifyTextOnlyIntent('给这张图写个封面文案', image) === 'text_only', '负例：给这张图写个封面文案（无成片动作）仍 prompt_only/text_only')
+      check(classifyReverseIntent('标题和简介帮我写一下', none) === 'none' && classifyTextOnlyIntent('标题和简介帮我写一下', none) === 'text_only', '负例：标题和简介帮我写一下 → none/text_only')
+      check(classifyReverseIntent('这个视频的文案重写一版就行', video) === 'prompt_only' && classifyTextOnlyIntent('这个视频的文案重写一版就行', video) === 'text_only', '负例：这个视频的文案重写一版就行 → prompt_only/text_only')
+      check(classifyReverseIntent('只要提示词', video) === 'prompt_only' && classifyTextOnlyIntent('只要提示词', video) === 'text_only', '负例：只要提示词 → prompt_only/text_only')
+      check(classifyReverseIntent('先别出片，把分镜脚本给我', video) !== 'recreate' && classifyTextOnlyIntent('先别出片，把分镜脚本给我', video) === 'text_only', '负例：先别出片+分镜脚本 → 仍落免费侧')
+      check(classifyReverseIntent('做一条，文案写抓人一点', none) === 'none' && classifyTextOnlyIntent('做一条，文案写抓人一点', none) === 'text_only', '上下文边界：无参考说「做一条」不认定成片动作，仍走文本闸')
+      check(classifyReverseIntent('照这个视频的风格做一条，封面文案写得抓眼一点', none) === 'none' && classifyTextOnlyIntent('照这个视频的风格做一条，封面文案写得抓眼一点', none) === 'text_only', '上下文边界：无参考附作品词回落到文本交付')
+      check(classifyReverseIntent('照这个视频做一条，只要文案', video) === 'prompt_only', '上下文边界：有参考但显式「只要文案」仍 prompt_only')
 
       // 失败条件：无 vision 时只提示词档不得投产，可见报错留在会话
       const { db } = await import('../src/db')
@@ -513,10 +531,23 @@ await runSections({
       const runs2 = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, pid2))
       const tasks2 = await db.select().from(genTasks).where(eq(genTasks.projectId, pid2))
       check(detail2.session.status === 'draft' && detail2.session.runId === null && runs2.length === 0 && tasks2.length === 0, '否定式「只要提示词/不要视频」→ 不投产（draft、无 run、无任务）')
-      const msgs2 = detail2.messages as unknown as Array<{ role: string; payload?: unknown }>
+      const msgs2 = detail2.messages as unknown as Array<{ role: string; content?: unknown; payload?: unknown }>
       const last2 = [...msgs2].reverse().find((m) => m.role === 'assistant')
       const payload2 = (last2?.payload ?? {}) as Record<string, unknown>
       check(Array.isArray(payload2.imageAnalysis) && (payload2.imageAnalysis as unknown[]).length === 1, '否定式「只要提示词」→ payload 仍带反推产物')
+      // A2 型：显式索要脚本/分镜并说「我要拍」仍落免费侧，但交付时必须留下可见追问，不许静默停在文本
+      resetStub()
+      const a2Content = '帮我把这条视频的脚本和分镜写出来，我要拍'
+      const a2Created = await createSession({ content: a2Content, requestKey: `rev_a2_${++sequence}_${Date.now()}`, deferPlanning: true })
+      const a2Att = await addAttachment(a2Created.session.id, { name: 'ref.mp4', data: new Uint8Array(readFileSync(mp4Path)) }, 'content')
+      const a2Detail = await sendCreationMessage(a2Created.session.id, { content: a2Content, requestKey: `first_a2_${Date.now()}`, attachments: [a2Att.assetId] })
+      const a2Runs = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, a2Created.session.projectId))
+      const a2Tasks = await db.select().from(genTasks).where(eq(genTasks.projectId, a2Created.session.projectId))
+      const a2Msgs = a2Detail.messages as unknown as Array<{ role: string; content?: unknown; payload?: unknown }>
+      const a2Last = [...a2Msgs].reverse().find((m) => m.role === 'assistant')
+      const a2Payload = (a2Last?.payload ?? {}) as Record<string, unknown>
+      check(a2Detail.session.status === 'draft' && a2Detail.session.runId === null && a2Runs.length === 0 && a2Tasks.length === 0 && stub.imageCalls === 0 && stub.speechCalls === 0, 'A2 型落免费侧：draft、不建 run、不排任务、零媒体生成调用')
+      check(typeof a2Last?.content === 'string' && a2Last.content.includes('还是调整风格/主体后重新反推') && Array.isArray(a2Payload.questions) && (a2Payload.questions as unknown[]).length === 2, 'A2 型交付留可见追问（正文含下一步问句 + 两个追问 chip，不静默停在文本）')
     },
 
     recreate: async () => {
