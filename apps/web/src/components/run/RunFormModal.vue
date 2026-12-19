@@ -75,10 +75,16 @@ const advResolutionNote = computed(() => {
   return '该模型暂无背书档位（能力表未命中且实例未声明画质档），留空走项目设置。'
 })
 const durationMin = computed(() => videoOverride.value?.durations?.[0] ?? 1)
+// 无背书档位时不再自造上界：此处只在能力表给出档位时收窄输入，未给就留空由服务端按平台能力裁定
 const durationMax = computed(() => {
   const d = videoOverride.value?.durations
-  return d?.length ? d[d.length - 1] : 30
+  return d?.length ? (d[d.length - 1] ?? null) : null
 })
+const durationPlaceholder = computed(() =>
+  durationMax.value == null
+    ? `不低于 ${durationMin.value} 秒，留空用项目设置`
+    : `${durationMin.value}–${durationMax.value}（默认用项目设置）`,
+)
 // ===== 配音声线：面板拆至 RunVoicePanel（展示与「设为项目默认」）；父级保留闸判定所需的三份状态：
 // voiceOverride（服务端预填真源）、voiceAck（确认凭证）、VOICE_GATE_MSG（提交预检文案单一真源） =====
 /** 服务端声线块（仅含配音步骤模板；null = 预填失败/无信息 → 回退自由文本手填） */
@@ -602,10 +608,12 @@ init()
                   v-model="adv.duration"
                   type="number"
                   :min="durationMin"
-                  :max="durationMax"
-                  :placeholder="`${durationMin}–${durationMax}（默认用项目设置）`"
+                  :max="durationMax ?? undefined"
+                  :placeholder="durationPlaceholder"
                 />
-                <span v-if="videoOverride" class="cap-hint"
+                <span
+                  v-if="videoOverride && durationMax != null"
+                  class="cap-hint"
                   >推荐 {{ videoOverride.defaultDuration }}s（本模型
                   {{ durationMin }}–{{ durationMax }}s）</span
                 >

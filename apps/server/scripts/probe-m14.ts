@@ -165,6 +165,7 @@ async function main(): Promise<void> {
       await import('../src/services/run-params')
     const { prepareRunInput, InvalidRunInputError } = await import('../src/services/run-create')
     const { createStepContext } = await import('../src/pipeline/context')
+    const { PLAN_SHOT_DURATION_MAX } = await import('../src/services/creation-chat/contract')
 
     // ---- validateRunParams 矩阵 ----
     check(validateRunParams(undefined).errors.length === 0 && Object.keys(validateRunParams(undefined).params).length === 0, '缺省 → {} 无错')
@@ -184,7 +185,10 @@ async function main(): Promise<void> {
     check(validateRunParams({ video: { resolution: '720P' } }).params.video!.resolution === '720p', 'video.resolution 720P 合法并就地归一为 canonical 档形')
     check(validateRunParams({ video: { resolution: '360p' } }).errors.length === 1, 'video.resolution 非法 → 错误')
     check(validateRunParams({ video: { duration: 0 } }).params.video!.duration === 1, 'video.duration clamp 下限 1')
-    check(validateRunParams({ video: { duration: 99 } }).params.video!.duration === 30, 'video.duration clamp 上限 30')
+    check(validateRunParams({ video: { duration: 99 } }).params.video!.duration === PLAN_SHOT_DURATION_MAX, `video.duration 超界夹到单镜平台上界 ${PLAN_SHOT_DURATION_MAX}`)
+    // 平台上界内的长镜必须原样落账：数值键是静默 clamp，任何比平台上界更小的写死值都会把
+    // 实例已背书的档夹回短档，用户填的秒数与账上计费秒数就此分叉。
+    check(validateRunParams({ video: { duration: 40 } }).params.video!.duration === 40 && validateRunParams({ video: { duration: PLAN_SHOT_DURATION_MAX } }).params.video!.duration === PLAN_SHOT_DURATION_MAX, '上界内的 31–45 秒长镜不被改写')
     check(validateRunParams({ video: { duration: 'abc' } }).errors.length === 1, 'video.duration 非数 → 错误')
     check(validateRunParams({ llm: { temperature: 3 } }).params.llm!.temperature === 2, 'llm.temperature clamp 2')
     check(validateRunParams({ llm: { temperature: -1 } }).params.llm!.temperature === 0, 'llm.temperature clamp 0')
@@ -298,7 +302,7 @@ async function main(): Promise<void> {
     const hOk = await jreq('POST', `/api/v1/projects/${pidP}/runs`, { template_key: 'video-plan', input: { genre: 'x', _params: { video: { resolution: '1080p', duration: 99 }, llm: { temperature: 1.5 } } } })
     check(hOk.status === 202, `HTTP 合法 _params → 202（${hOk.status}）`)
     const snap = hOk.body?.run?.input?._params
-    check(snap?.video?.duration === 30 && snap?.video?.resolution === '1080p' && snap?.llm?.temperature === 1.5, '快照为 clamp 后值')
+    check(snap?.video?.duration === PLAN_SHOT_DURATION_MAX && snap?.video?.resolution === '1080p' && snap?.llm?.temperature === 1.5, '快照为 clamp 后值')
     const runCountAfter = (await db.select().from(pipelineRuns)).length
     check(runCountAfter === runCountBefore + 1, `400 两连不建 run 行（${runCountBefore} → ${runCountAfter}，仅合法 +1）`)
     // 合规检查开关随 run 快照落库（建 run 即可预先关闭，不必等失败后热调）

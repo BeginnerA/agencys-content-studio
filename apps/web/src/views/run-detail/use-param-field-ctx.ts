@@ -115,23 +115,23 @@ export function useParamFieldCtx(
     return ctx
   }
 
-  /** 单镜时长域：能力表给出可选值时按它收窄输入，否则沿用服务端值域 1–30 */
+  /** 单镜时长域：能力表给出档位时按它收窄输入；没给就只标下限——替模型编一个上界会让界面把合法长镜拦在框外 */
   function secondsCtx(): FieldCtx {
     const ctx = emptyCtx()
     const caps = videoCaps.value
     const list = caps?.durations ?? []
     const lo = list.length ? Math.min(...list) : 1
-    const hi = list.length ? Math.max(...list) : 30
+    const hi = list.length ? Math.max(...list) : null
     ctx.min = lo
-    ctx.max = hi
+    ctx.max = hi ?? undefined
     ctx.step = 1
-    ctx.placeholder = `${lo}–${hi} 秒`
+    ctx.placeholder = hi == null ? `不低于 ${lo} 秒` : `${lo}–${hi} 秒`
     const rec = caps?.defaultDuration
       ? `，模型推荐 ${caps.defaultDuration}s`
       : ''
     ctx.note = list.length
       ? `本通道可发 ${lo}–${hi} 秒${rec}`
-      : `服务端值域 ${lo}–${hi} 秒，实际由模型能力决定${rec}`
+      : `该模型暂无背书单镜档位，实际能发多久由服务端按通道能力裁定${rec}`
     return ctx
   }
 

@@ -324,7 +324,7 @@ export function makeRunParamsSection(check: Checker['check'], loadWebModule: Web
 
     const secCaps = build({ videoCaps: { value: capsTier } })(videoGroup, secField)
     const secFallback = build()(videoGroup, secField)
-    check(secCaps.min === 5 && secCaps.max === 10 && secFallback.min === 1 && secFallback.max === 30, `单镜时长域随能力表收窄、取不到时退回服务端值域（能力表：${secCaps.min}–${secCaps.max}；无能力表：${secFallback.min}–${secFallback.max}）`)
+    check(secCaps.min === 5 && secCaps.max === 10 && secFallback.min === 1 && secFallback.max === undefined && (secFallback.placeholder ?? '').includes('不低于') && secFallback.note.includes('暂无背书'), `单镜时长域随能力表收窄；取不到能力表时只给下限、不自造上界（能力表：${secCaps.min}–${secCaps.max}；无能力表：min ${secFallback.min}、max ${String(secFallback.max)}、占位「${secFallback.placeholder ?? ''}」）`)
 
     const vBlocked = build({
       voiceInfo: { value: { audioBlocked: { provider: 'minimax', instances: [{ id: 1, name: '实例A', model: null, reason: 'asr' }] }, candidates: [{ value: 'Cherry', label: 'Cherry', gender: 'female' }] } },

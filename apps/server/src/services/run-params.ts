@@ -15,6 +15,7 @@
 
 import { parseComposePixelSize, parsePixelSize, parseTierSpelling, RESOLUTION_DOMAIN_HINT } from '../adapters/video-capabilities'
 import { modelRetirementRejection } from '../adapters/model-retirement'
+import { PLAN_SHOT_DURATION_MAX } from './creation-chat/contract'
 
 /** 校验失败（路由层转 400 bad_params；services 不依赖路由层） */
 export class RunParamsError extends Error {
@@ -91,7 +92,9 @@ const RULES: Record<ParamGroup, Record<string, FieldRule>> = {
       test: (s) => parseComposePixelSize(s) !== null,
       hint: '需为 宽x高 且边长为正偶数（如 1080x1920）；画质档位请写 video.resolution',
     },
-    duration: { kind: 'number', lo: 1, hi: 30, nullable: true },
+    // 上界与轻松创作契约的单镜平台上界同源：数值键是静默 clamp 而非拒绝，这里另抄一档
+    // 会把实例已背书的长镜夹回短档，用户填的秒数与账上计费秒数就各说各话。
+    duration: { kind: 'number', lo: 1, hi: PLAN_SHOT_DURATION_MAX, nullable: true },
   },
   audio: {
     provider: { kind: 'string', nullable: true, transform: (s) => s.trim() },
