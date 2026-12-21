@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import AssetGrid from '../../components/asset/AssetGrid.vue'
 import AssetTrashModal from '../../components/asset/AssetTrashModal.vue'
 import { purposeText } from '../../lib/format'
+import { actionText } from '../../lib/template-dict'
 import type { ProjectDetailApi } from './use-project-detail'
 const props = defineProps<{ s: ProjectDetailApi }>()
 const route = useRoute()
@@ -95,7 +96,9 @@ const {
             aria-label="按标签筛选资产"
           >
             <option value="all">全部标签</option>
-            <option v-for="t in allTags" :key="t" :value="t">{{ t }}</option>
+            <option v-for="t in allTags" :key="t" :value="t" :title="t">
+              {{ actionText(t) }}
+            </option>
           </select>
           <button
             class="btn sm"

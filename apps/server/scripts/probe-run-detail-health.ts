@@ -357,6 +357,86 @@ await runSections({
       const freeTags = ['auto', 'link', 'aigc', 'voice']
       const freePreserved = freeTags.every((tag) => actionText(tag) === tag)
       check(systemTagFiles.size >= 1 && systemTagIssues.length === 0 && freePreserved, `标签转写封闭集：生产者字面量∩(ACTION_TEXT∪AGENT_TOOL_TITLES) 共 ${systemTagFiles.size} 键全部经 actionText 出人话，自由标签原样透传（未映射：${systemTagIssues.join(' | ') || '无'}；自由标签透传=${freePreserved}）`)
+
+      const reworkBaselineSrc = serverSource('apps/server/src/services/rework/baseline.ts')
+      const reworkCapabilitySrc = serverSource('apps/server/src/services/rework/capability.ts')
+      const parentheticalActionKeyRe = /[（(]\s*\$\{[^}]*actionKey[^}]*\}\s*[）)]/
+      const parentheticalActionKeyOff = offendingFiles(parentheticalActionKeyRe)
+      const reworkBaselineOk = reworkBaselineSrc.includes('下游步骤「${stepDisplayTitle(s.title, s.stepKey)}」不在本地安全链路白名单内，本切片不接管') && reworkBaselineSrc.includes("cap('downstream_unsupported'") && !parentheticalActionKeyRe.test(reworkBaselineSrc) && parentheticalActionKeyOff.length === 0
+      check(reworkBaselineOk, `rework/baseline 下游步骤白名单句逐点：可见人话名不含括注裸键、downstream_unsupported 保留（违规：${parentheticalActionKeyOff.join('、') || '无'}）`)
+      const reworkCapabilityOk = reworkCapabilitySrc.includes('下游步骤「${stepDisplayTitle(s.title, s.stepKey)}」不在本地安全链路白名单内，本切片不接管') && reworkCapabilitySrc.includes("cap('downstream_unsupported'") && !parentheticalActionKeyRe.test(reworkCapabilitySrc) && parentheticalActionKeyOff.length === 0
+      check(reworkCapabilityOk, `rework/capability 下游步骤白名单句逐点：可见人话名不含括注裸键、downstream_unsupported 保留（违规：${parentheticalActionKeyOff.join('、') || '无'}）`)
+
+      const assetsPanelSrc = webRead('views/project-detail/AssetsPanel.vue')
+      const assetsPanelTpl = templateOf(assetsPanelSrc)
+      const assetsPanelTagSelectOk = assetsPanelSrc.includes("from '../../lib/template-dict'") && assetsPanelTpl.includes('actionText(t)') && /<option\b[^>]*v-for="t in allTags"[^>]*:key="t"[^>]*:value="t"[^>]*:title="t"[^>]*>\s*\{\{\s*actionText\(t\)\s*\}\}\s*<\/option>/.test(assetsPanelTpl)
+      check(assetsPanelTagSelectOk, `AssetsPanel 标签筛选下拉逐点：可见 actionText(t)、:key/:value 仍原键、:title 留原键（文件：${assetsPanelTagSelectOk ? 'apps/web/src/views/project-detail/AssetsPanel.vue 命中' : 'apps/web/src/views/project-detail/AssetsPanel.vue'}）`)
+
+      const TAG_COLLECTION_EXEMPTIONS: Array<{ file: string; code: string; reason: string }> = [
+        {
+          file: 'apps/web/src/views/projects/index.vue',
+          code: 'project-tags-are-human-edited-labels',
+          reason: 'project-tags-are-human-edited-labels：项目标签不承载 step/action 键——真库只读副本 13 个项目的 projects.tags 全为中文人话标签（如「轻松创作」「赛事」「预测」）；系统侧生产者 services/creation-chat/project-meta.ts:79 写「轻松创作」/projectGenreLabel(genre)/「动态视频」｜「图文配音」/「竖屏」；用户侧入口 components/project/ProjectFormModal.vue:293 自由文本 tagsInput；属「键本身就是被编辑的对象」，原样显示合法',
+        },
+      ]
+      const exemptTagFiles = new Set(TAG_COLLECTION_EXEMPTIONS.map((item) => item.file))
+      const tagCollectionSites = vueFiles.flatMap((file) => {
+        const rel = relative(REPO_ROOT, file).replace(/\\/g, '/')
+        const src = readFileSync(file, 'utf8')
+        const tpl = templateOf(src)
+        const tplStart = src.indexOf('<template>')
+        const sites: Array<{ rel: string; line: number; coll: string; domain: string; visible: string[]; throughDict: boolean }> = []
+        for (const m of tpl.matchAll(/\bv-for\s*=\s*(?:"([^"]+)"|'([^']+)')/g)) {
+          const expr = m[1] ?? m[2] ?? ''
+          const inMatch = /^\s*\(?\s*[A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)?\s*\)?\s+(?:in|of)\s+([\s\S]+?)\s*$/.exec(expr)
+          const coll = inMatch?.[1]?.trim() ?? ''
+          if (!/[A-Za-z]*Tags\b/.test(coll)) continue
+          const idx = m.index ?? 0
+          const openStart = tpl.lastIndexOf('<', idx)
+          if (openStart < 0) continue
+          const tagName = /^<([A-Za-z][\w-]*)/.exec(tpl.slice(openStart))?.[1]
+          if (!tagName) continue
+          let cursor = openStart + 1
+          let quote: string | null = null
+          for (; cursor < tpl.length; cursor += 1) {
+            const ch = tpl[cursor]
+            if (quote) {
+              if (ch === quote) quote = null
+            } else if (ch === '"' || ch === "'") quote = ch
+            else if (ch === '>') break
+          }
+          const openEnd = cursor + 1
+          let depth = 1
+          let content = ''
+          const tagRe = new RegExp(`<\\/?${tagName}\\b[^>]*>`, 'g')
+          tagRe.lastIndex = openEnd
+          let tm: RegExpExecArray | null
+          while ((tm = tagRe.exec(tpl))) {
+            if (tm[0].startsWith('</')) {
+              depth -= 1
+              if (depth === 0) {
+                content = tpl.slice(openEnd, tm.index)
+                break
+              }
+            } else if (!tm[0].endsWith('/>')) depth += 1
+          }
+          const visible = visibleInterpolations(content)
+          const throughDict = visible.length > 0 && visible.every((item) => /\b(?:actionText|tagText)\s*\(/.test(item))
+          const domain = rel.startsWith('apps/web/src/views/projects/') ? 'project' : rel.includes('/components/asset/') || rel.includes('/views/project-detail/') ? 'asset' : 'other'
+          sites.push({ rel, line: src.slice(0, tplStart + idx).split('\n').length, coll, domain, visible, throughDict })
+        }
+        return sites
+      })
+      const tagSiteViolations = tagCollectionSites.filter((site) => !site.throughDict && !exemptTagFiles.has(site.rel))
+      const tagSiteViolationSummary = tagSiteViolations.map((site) => `${site.rel}:${site.line}`).join('、')
+      const tagSiteSummary = tagCollectionSites.map((site) => `${site.rel}:${site.line}[${site.domain}/${site.coll}]`).join('、')
+      const exemptionOk = TAG_COLLECTION_EXEMPTIONS.length === 1 && TAG_COLLECTION_EXEMPTIONS[0]?.file === 'apps/web/src/views/projects/index.vue' && TAG_COLLECTION_EXEMPTIONS[0]?.code === 'project-tags-are-human-edited-labels'
+      check(tagCollectionSites.length >= 1 && tagSiteViolations.length === 0 && exemptionOk, `标签集合站点可见文本经真源（v-for <v> in *Tags，递归 ${vueFiles.length} 枚 .vue）：命中 ${tagCollectionSites.length} 站点（${tagSiteSummary}）；非豁免未走真源违规：${tagSiteViolationSummary || '零命中'}；豁免：${TAG_COLLECTION_EXEMPTIONS.map((item) => `${item.file}（${item.code}）`).join('、')}`)
+
+      const previewerSrc = webRead('components/asset/previewer/index.vue')
+      const previewerTpl = templateOf(previewerSrc)
+      const previewerChipOk = previewerSrc.includes("from '../../../lib/template-dict'") && /<span\b(?=[^>]*v-for="t in curTags")(?=[^>]*:key="t")(?=[^>]*:title="t")[^>]*>\s*\{\{\s*actionText\(t\)\s*\}\}/.test(previewerTpl) && previewerTpl.includes(':aria-label="`删除标签 ${t}`"') && previewerTpl.includes('@click="removeTag(t)"') && previewerTpl.includes('v-model="tagDraft"') && previewerTpl.includes('@keydown.enter.prevent="addTag"') && tagSiteViolations.length === 0
+      check(previewerChipOk, `previewer 标签胶囊逐点：可见 actionText(t)、:key/removeTag 入参仍原键、:title 留原键、无裸 *Tags 站点（违规：${tagSiteViolationSummary || '无'}）`)
     },
   },
 })

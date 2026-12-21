@@ -7,6 +7,7 @@ import type { Asset } from '../../../lib/types'
 import Icon from '../../common/Icon.vue'
 import AssetStage from './AssetStage.vue'
 import VersionHistoryPanel from '../../version/VersionHistoryPanel.vue'
+import { actionText } from '../../../lib/template-dict'
 import { useAssetPreviewer } from './use-asset-previewer'
 
 const props = defineProps<{
@@ -282,8 +283,8 @@ const {
           <div class="metaline mono">{{ metaLine }}</div>
           <div v-if="!readonly" class="tagedit">
             <span class="tglb">标签</span>
-            <span v-for="t in curTags" :key="t" class="tgchip">
-              {{ t }}
+            <span v-for="t in curTags" :key="t" class="tgchip" :title="t">
+              {{ actionText(t) }}
               <button
                 class="tgx"
                 type="button"

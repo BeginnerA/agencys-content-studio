@@ -166,7 +166,7 @@ export async function assessSubtitleCapability(runId: number, stepKey = 'compose
   for (const s of steps) {
     if (s.seq <= compose.seq || s.status === 'succeeded' || s.status === 'skipped' || s.status === 'waiting_input') continue
     if (PAID_ACTIONS.has(s.actionKey)) return blockedResult(cap('downstream_paid', `下游步骤「${stepDisplayTitle(s.title, s.stepKey)}」为待执行付费生成，本切片确认不能连带触发`))
-    if (!LOCAL_SAFE_ACTIONS.has(s.actionKey)) return blockedResult(cap('downstream_unsupported', `下游步骤「${stepDisplayTitle(s.title, s.stepKey)}」（${s.actionKey}）不在本地安全链路白名单内，本切片不接管`))
+    if (!LOCAL_SAFE_ACTIONS.has(s.actionKey)) return blockedResult(cap('downstream_unsupported', `下游步骤「${stepDisplayTitle(s.title, s.stepKey)}」不在本地安全链路白名单内，本切片不接管`))
   }
   const tasks = await db.select().from(genTasks).where(eq(genTasks.runId, runId))
   if (tasks.some((t) => isAmbiguousSubmitted(t))) {
