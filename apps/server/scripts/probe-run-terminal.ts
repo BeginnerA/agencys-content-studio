@@ -3,12 +3,12 @@
  * 手动执行：cd apps/server && npx tsx scripts/probe-run-terminal.ts
  * 隔离策略：isolatedEnv 先于任何 src 动态导入；不触网、不建真实 run、不写真实 DB。
  */
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { isolatedEnv, makeChecker, runSections, REPO_ROOT } from './probe-lib'
 
 const { cleanup } = isolatedEnv('run-terminal', { bridge: ['templates', 'prompts'] })
-const SECTIONS = ['delivery', 'reentry', 'template-semantics'] as const
+const SECTIONS = ['delivery', 'reentry', 'template-semantics', 'delivery-skipped'] as const
 
 let sequence = 0
 type Summary = {
@@ -104,7 +104,7 @@ await runSections({
       // ① 全步骤成功：不降级、无失败步骤、有可用产物
       const ok = await seedCase()
       await addStep(ok.runId, 1, 'generate_text:ok', 'ai_text', 'succeeded', JSON.stringify({ asset_ids: [ok.assetId] }))
-      await addStep(ok.runId, 2, 'compose:ok', 'ffmpeg_merge', 'skipped', null)
+      await addStep(ok.runId, 2, 'compose:ok', 'ffmpeg_merge', 'succeeded', JSON.stringify({ asset_ids: [] }))
       const okOut = await deliver(ok, [ok.assetId])
       const okHealth = okOut.summary.step_health as Record<string, unknown>
       const okProgress = okOut.progress as { stepHealth?: Record<string, unknown> }
@@ -208,6 +208,115 @@ await runSections({
       check(/const allDone = template\.steps\.every\(\(s\) => \{[\s\S]*?\['succeeded', 'skipped'\]\.includes\(r\.status\)/.test(engineSrc), '模板链 completed 仅当全部步骤 succeeded/skipped（与 agent 链 step_health 降级口径同批钉住）')
       const deliverySrc = readFileSync(join(REPO_ROOT, 'apps', 'server', 'src', 'services', 'creation-chat', 'planning-agent-delivery.ts'), 'utf8')
       check(deliverySrc.includes('step_health') && deliverySrc.includes('summarizeStepHealth') && deliverySrc.includes('stepHealthOf'), 'agent 交付终态在落库事务内聚合步骤态（单点落点）')
+    },
+
+    'delivery-skipped': async () => {
+      const { db } = await import('../src/db')
+      const { creationSessions, pipelineRuns, pipelineSteps, projects } = await import('../src/db/schema')
+      const { eq } = await import('drizzle-orm')
+      const { persistAgentDelivery } = await import('../src/services/creation-chat/planning-agent-delivery')
+      const { writeTextAsset } = await import('../src/services/storage')
+      const { app } = await import('../src/app')
+
+      const baseSummary = (assetId: number): Summary => ({
+        termination: 'delivered',
+        goal: 'probe-terminal-skip',
+        max_steps: 20,
+        steps: 3,
+        rounds: 2,
+        model_calls: 2,
+        delivery: { asset_ids: [assetId], summary: 'delivery summary' },
+        tool_events: [],
+        budget_block: null,
+        error: null,
+      })
+      const seedCase = async (): Promise<{ pid: number; sid: number; runId: number; assetId: number }> => {
+        const t = Date.now()
+        const [project] = await db
+          .insert(projects)
+          .values({ name: `terminal-skip-${++sequence}`, genre: 'other', templateKey: 'easy-video', status: 'draft', brief: 'b', tags: '[]', settings: '{}', createdAt: t, updatedAt: t })
+          .returning()
+        const [run] = await db
+          .insert(pipelineRuns)
+          .values({ projectId: project!.id, templateKey: 'agent-loop', chainKind: 'route', status: 'running', input: JSON.stringify({ goal: 'probe-terminal-skip' }), templateSnapshot: '{}', createdAt: t, updatedAt: t })
+          .returning()
+        const [session] = await db
+          .insert(creationSessions)
+          .values({ projectId: project!.id, requestKey: `terminal-skip-req-${++sequence}-${t}`, status: 'planning', agentMode: 1, planRevision: 1, runHistory: '[]', createdAt: t, updatedAt: t })
+          .returning()
+        const asset = await writeTextAsset(project!.id, { name: 'delivered-skip.txt', content: 'ok', purpose: 'text', runId: run!.id })
+        return { pid: project!.id, sid: session!.id, runId: run!.id, assetId: asset.id }
+      }
+      const addStep = async (runId: number, seq: number, stepKey: string, actionKey: string, status: string, output: string | null): Promise<void> => {
+        const t = Date.now()
+        await db.insert(pipelineSteps).values({ runId, seq, stepKey, actionKey, title: stepKey, status, output, error: status === 'failed' ? 'boom' : null, createdAt: t, updatedAt: t })
+      }
+      const deliver = async (seed: { pid: number; sid: number; runId: number }, assetIds: number[]): Promise<Record<string, unknown>> => {
+        const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, seed.runId))
+        const [claimed] = await db.select().from(creationSessions).where(eq(creationSessions.id, seed.sid))
+        const base = baseSummary(assetIds[0] ?? 0)
+        await persistAgentDelivery({
+          sessionId: seed.sid,
+          claimed: claimed!,
+          run: run!,
+          delivery: { asset_ids: assetIds, summary: base.delivery!.summary },
+          runSummary: { ...base, delivery: { asset_ids: assetIds, summary: base.delivery!.summary } },
+        })
+        const [updated] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, seed.runId))
+        return JSON.parse(updated?.summary ?? '{}') as Record<string, unknown>
+      }
+      const restHealthOf = async (runId: number): Promise<{ status: number; health: Record<string, unknown> | null }> => {
+        const res = await app.request(`/api/v1/runs/${runId}`)
+        const body = res.status === 200 ? ((await res.json()) as { run?: { summary?: { step_health?: Record<string, unknown> } } }) : null
+        return { status: res.status, health: body?.run?.summary?.step_health ?? null }
+      }
+      const sameSkippedHealth = (stored: Record<string, unknown> | null, rest: Record<string, unknown> | null): boolean => !!stored && !!rest && ['skipped_step_count', 'skipped_step_keys', 'skipped_reason_counts', 'degraded'].every((key) => JSON.stringify(stored[key]) === JSON.stringify(rest[key]))
+
+      // 正例：故意按非 seq 顺序插入；交付步 seq=3 skipped 先插，旧写路径按 DB 返回末行取交付步会误判
+      const skippedSeed = await seedCase()
+      await addStep(skippedSeed.runId, 3, 'compose:final', 'ffmpeg_merge', 'skipped', JSON.stringify({ asset_ids: [], skipped: { reason: 'when_condition', at: Date.now() } }))
+      await addStep(skippedSeed.runId, 1, 'generate_text:ok', 'ai_text', 'succeeded', JSON.stringify({ asset_ids: [skippedSeed.assetId] }))
+      await addStep(skippedSeed.runId, 2, 'generate_audio:ok', 'tts', 'succeeded', JSON.stringify({ asset_ids: [] }))
+      const skippedStored = (await deliver(skippedSeed, [skippedSeed.assetId])).step_health as Record<string, unknown> | null
+      const skippedRest = await restHealthOf(skippedSeed.runId)
+      const persistedSkipOk = skippedStored?.degraded === true && typeof skippedStored?.skipped_step_count === 'number' && skippedStored.skipped_step_count >= 1 && (skippedStored?.skipped_reason_counts as Record<string, number> | undefined)?.when_condition === 1
+      const restSameOk = skippedRest.status === 200 && sameSkippedHealth(skippedStored, skippedRest.health)
+
+      // 负例：交付步 seq=3 succeeded 先插、中间步 seq=2 skipped 后插 ⇒ 必须不降级
+      const negSeed = await seedCase()
+      await addStep(negSeed.runId, 3, 'compose:final', 'ffmpeg_merge', 'succeeded', JSON.stringify({ asset_ids: [] }))
+      await addStep(negSeed.runId, 1, 'generate_text:ok', 'ai_text', 'succeeded', JSON.stringify({ asset_ids: [negSeed.assetId] }))
+      await addStep(negSeed.runId, 2, 'generate_audio:variant', 'tts', 'skipped', JSON.stringify({ asset_ids: [], skipped: { reason: 'when_condition', at: Date.now() } }))
+      const negStored = (await deliver(negSeed, [negSeed.assetId])).step_health as Record<string, unknown> | null
+      const negRest = await restHealthOf(negSeed.runId)
+      const negativeOk = negStored?.degraded === false && negStored?.skipped_step_count === 1 && (negStored?.skipped_reason_counts as Record<string, number> | undefined)?.when_condition === 1 && negRest.status === 200 && sameSkippedHealth(negStored, negRest.health)
+
+      const collectTs = (dir: string): string[] =>
+        readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+          const full = join(dir, entry.name)
+          return entry.isDirectory() ? collectTs(full) : entry.name.endsWith('.ts') ? [full] : []
+        })
+      const skippedWriterFiles = [
+        ...new Set(
+          collectTs(join(REPO_ROOT, 'apps/server/src')).flatMap((file) =>
+            readFileSync(file, 'utf8')
+              .split('\n')
+              .filter((line) => /status\s*:\s*['"]skipped['"]/.test(line))
+              .map(() => relative(REPO_ROOT, file).replace(/\\/g, '/')),
+          ),
+        ),
+      ]
+      const unexpectedWriterFiles = skippedWriterFiles.filter((rel) => rel !== 'apps/server/src/pipeline/engine.ts')
+      const planningSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/planning-agent-delivery.ts'), 'utf8')
+      const diagnosisSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/diagnosis.ts'), 'utf8')
+      const writeContractIssues: string[] = []
+      if (!planningSrc.includes('seq: pipelineSteps.seq') || !planningSrc.includes('orderBy(asc(pipelineSteps.seq))')) {
+        writeContractIssues.push('apps/server/src/services/creation-chat/planning-agent-delivery.ts 缺 seq/orderBy')
+      }
+      if (/steps\s*\[\s*steps\.length\s*-\s*1\s*\]/.test(diagnosisSrc)) {
+        writeContractIssues.push('apps/server/src/services/creation-chat/diagnosis.ts 交付步判定保留末项回落')
+      }
+      check(persistedSkipOk && restSameOk && negativeOk && unexpectedWriterFiles.length === 0 && writeContractIssues.length === 0, `D-6 交付写路径端到端（planning-agent-delivery.ts stepHealthOf 取数 seq+orderBy、交付步判定与写读同源）：落库 degraded/skipped 事实与 REST 读侧同值（persisted=${persistedSkipOk} / restSame=${restSameOk} / negative=${negativeOk}）；写路径/判定违规：${writeContractIssues.join('；') || '无'}；域外 skipped 写点违规：${unexpectedWriterFiles.join('、') || '无'}`)
     },
   },
 })

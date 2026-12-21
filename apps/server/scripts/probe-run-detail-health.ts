@@ -141,6 +141,146 @@ await runSections({
       const runApi = await getJson(`/api/v1/runs/${rRun}`)
       const runDetail = await creationDetail(sRun)
       check(runApi.status === 200 && runApi.body?.run?.summary?.step_health === undefined && (runDetail.progress?.stepHealth ?? null) === null, '在途反例：running + 失败步骤 → 两读侧都不下发 step_health（降级只在终态可见）')
+
+      const { summarizeStepHealth } = await import('../src/services/creation-chat/diagnosis')
+      const skipOut = (reason: string) => JSON.stringify({ asset_ids: [], skipped: { reason, at: Date.now() } })
+      const pSkip = await mkProject('delivery-skip')
+      const rSkip = await mkRun(pSkip, 'completed', null)
+      const aSkip = await writeTextAsset(pSkip, { name: 'p25-delivery.txt', content: 'ok', purpose: 'text', runId: rSkip })
+      await addStep(rSkip, 0, 'generate_text:ok', 'ai_text', 'generate_text', 'succeeded', JSON.stringify({ asset_ids: [aSkip.id] }))
+      await addStep(rSkip, 1, 'compose:final', 'ffmpeg_merge', 'compose', 'skipped', skipOut('action_skip'))
+      const sSkip = await mkSession(pSkip, rSkip)
+      const apiSkip = await getJson(`/api/v1/runs/${rSkip}`)
+      const detailSkip = await creationDetail(sSkip)
+      const hSkip = apiSkip.body?.run?.summary?.step_health
+      const cSkip = detailSkip.progress?.stepHealth
+      const deliverySkippedOk = apiSkip.status === 200 && JSON.stringify(hSkip) === JSON.stringify(cSkip) && hSkip?.skipped_step_count === 1 && Array.isArray(hSkip?.skipped_step_keys) && hSkip.skipped_step_keys.join(',') === 'compose:final' && hSkip?.skipped_reason_counts?.action_skip === 1 && Object.keys(hSkip?.skipped_reason_counts ?? {}).length === 1 && hSkip?.degraded === true && hSkip?.has_usable_artifact === true && hSkip?.failed_step_count === 0 && hSkip?.blocking_failed_step_count === 0
+
+      const pMid = await mkProject('middle-skip')
+      const rMid = await mkRun(pMid, 'completed', null)
+      const aMid = await writeTextAsset(pMid, { name: 'p25-middle.txt', content: 'ok', purpose: 'text', runId: rMid })
+      await addStep(rMid, 0, 'generate_text:ok', 'ai_text', 'generate_text', 'succeeded', JSON.stringify({ asset_ids: [aMid.id] }))
+      await addStep(rMid, 1, 'generate_text:variant', 'ai_text', 'generate_text', 'skipped', skipOut('when_condition'))
+      await addStep(rMid, 2, 'compose:final', 'ffmpeg_merge', 'compose', 'succeeded', JSON.stringify({ asset_ids: [] }))
+      const sMid = await mkSession(pMid, rMid)
+      const apiMid = await getJson(`/api/v1/runs/${rMid}`)
+      const detailMid = await creationDetail(sMid)
+      const hMid = apiMid.body?.run?.summary?.step_health
+      const cMid = detailMid.progress?.stepHealth
+      const middleSkippedOk = apiMid.status === 200 && JSON.stringify(hMid) === JSON.stringify(cMid) && hMid?.skipped_step_count === 1 && Array.isArray(hMid?.skipped_step_keys) && hMid.skipped_step_keys.join(',') === 'generate_text:variant' && hMid?.skipped_reason_counts?.when_condition === 1 && Object.keys(hMid?.skipped_reason_counts ?? {}).length === 1 && hMid?.degraded === false && hMid?.has_usable_artifact === true
+
+      const oldStored = JSON.stringify({
+        step_health: {
+          failed_step_count: 0,
+          failed_step_keys: [],
+          blocking_failed_step_count: 0,
+          blocking_failed_step_keys: [],
+          retry_recovered_step_count: 0,
+          retry_recovered_step_keys: [],
+          degraded: false,
+          has_usable_artifact: true,
+        },
+      })
+      const pStoredSkip = await mkProject('stored-skip')
+      const rStoredSkip = await mkRun(pStoredSkip, 'completed', oldStored)
+      const aStoredSkip = await writeTextAsset(pStoredSkip, { name: 'p25-stored.txt', content: 'ok', purpose: 'text', runId: rStoredSkip })
+      await addStep(rStoredSkip, 0, 'generate_text:ok', 'ai_text', 'generate_text', 'succeeded', JSON.stringify({ asset_ids: [aStoredSkip.id] }))
+      await addStep(rStoredSkip, 1, 'compose:stored', 'ffmpeg_merge', 'compose', 'skipped', skipOut('upstream_skipped'))
+      const sStoredSkip = await mkSession(pStoredSkip, rStoredSkip)
+      const apiStoredSkip = await getJson(`/api/v1/runs/${rStoredSkip}`)
+      const detailStoredSkip = await creationDetail(sStoredSkip)
+      const hStoredSkip = apiStoredSkip.body?.run?.summary?.step_health
+      const cStoredSkip = detailStoredSkip.progress?.stepHealth
+      const storedSkippedOk = apiStoredSkip.status === 200 && JSON.stringify(hStoredSkip) === JSON.stringify(cStoredSkip) && hStoredSkip?.skipped_step_count === 1 && Array.isArray(hStoredSkip?.skipped_step_keys) && hStoredSkip.skipped_step_keys.join(',') === 'compose:stored' && hStoredSkip?.skipped_reason_counts?.upstream_skipped === 1 && hStoredSkip?.degraded === true && hStoredSkip?.has_usable_artifact === true
+
+      const pureSkip = summarizeStepHealth(
+        [
+          { seq: 0, stepKey: 'generate_text:a', actionKey: 'ai_text', status: 'skipped', output: JSON.stringify({ skipped: { reason: 'upstream_skipped' } }) },
+          { seq: 1, stepKey: 'generate_text:a', actionKey: 'ai_text', status: 'skipped', output: JSON.stringify({ skipped: { reason: 'when_condition' } }) },
+          { seq: 2, stepKey: 'compose:final', actionKey: 'ffmpeg_merge', status: 'succeeded', output: '{}' },
+        ],
+        true,
+      )
+      const pureSkipOk = pureSkip.skipped_step_count === 2 && pureSkip.skipped_step_keys.join(',') === 'generate_text:a' && pureSkip.skipped_reason_counts.upstream_skipped === 1 && pureSkip.skipped_reason_counts.when_condition === 1 && Object.keys(pureSkip.skipped_reason_counts).length === 2 && pureSkip.degraded === false
+      const collectServerTs = (dir: string): string[] =>
+        readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+          const full = join(dir, entry.name)
+          return entry.isDirectory() ? collectServerTs(full) : entry.name.endsWith('.ts') ? [full] : []
+        })
+      const serverTsSources = collectServerTs(join(REPO_ROOT, 'apps/server/src')).map((file) => ({
+        rel: relative(REPO_ROOT, file).replace(/\\/g, '/'),
+        src: readFileSync(file, 'utf8'),
+      }))
+      const diagnosisSrc = serverTsSources.find((item) => item.rel === 'apps/server/src/services/creation-chat/diagnosis.ts')?.src ?? ''
+      const duplicateSkipFactsFiles = serverTsSources.filter((item) => item.rel !== 'apps/server/src/services/creation-chat/diagnosis.ts' && /\b(?:function|const|let|var)\s+(?:skippedFactsOf|summarizeStepHealth)\b/.test(item.src)).map((item) => item.rel)
+      check(deliverySkippedOk && middleSkippedOk && storedSkippedOk && pureSkipOk && diagnosisSrc.includes('function skippedFactsOf') && diagnosisSrc.includes('delivery_step_skipped') && duplicateSkipFactsFiles.length === 0, `D-6 服务端 skipped 事实与降级判定：交付步 skipped→degraded、中间 skipped 不误降、历史快照补算（delivery=${deliverySkippedOk} / middle=${middleSkippedOk} / stored=${storedSkippedOk} / pure=${pureSkipOk}；重复定义违规：${duplicateSkipFactsFiles.join('、') || '无'}）`)
+
+      const planningRel = 'apps/server/src/services/creation-chat/planning-agent-delivery.ts'
+      const planningSrc = serverTsSources.find((item) => item.rel === planningRel)?.src ?? ''
+      const fallbackPattern = /steps\s*\[\s*steps\.length\s*-\s*1\s*\]/
+      const fallbackOffenders = serverTsSources.filter((item) => fallbackPattern.test(item.src)).map((item) => item.rel)
+      const contractIssues: string[] = []
+      if (!planningSrc.includes('seq: pipelineSteps.seq')) contractIssues.push(`${planningRel} 缺 seq: pipelineSteps.seq`)
+      if (!planningSrc.includes('orderBy(asc(pipelineSteps.seq))')) contractIssues.push(`${planningRel} 缺 orderBy(asc(pipelineSteps.seq))`)
+      if (fallbackPattern.test(diagnosisSrc)) contractIssues.push('apps/server/src/services/creation-chat/diagnosis.ts 交付步判定保留 steps[steps.length - 1] 末项回落')
+      if (fallbackOffenders.length) contractIssues.push(`域外末项回落文件：${fallbackOffenders.join('、')}`)
+      check(contractIssues.length === 0, `D-6 交付写路径 seq 契约针：planning-agent-delivery.ts 取数含 seq+orderBy、diagnosis.ts 无末项回落（违规：${contractIssues.join('；') || '无'}）`)
+
+      const skippedStatusSites = serverTsSources.flatMap((item) =>
+        item.src
+          .split('\n')
+          .map((line, idx) => ({ rel: item.rel, line: idx + 1, text: line }))
+          .filter((site) => /status\s*:\s*['"]skipped['"]/.test(site.text)),
+      )
+      const skippedStatusWriteFiles = [...new Set(skippedStatusSites.map((site) => site.rel))]
+      const unexpectedSkippedWriteFiles = skippedStatusWriteFiles.filter((rel) => rel !== 'apps/server/src/pipeline/engine.ts')
+      const reasonlessSkippedSites = skippedStatusSites.filter((site) => !/\boutput\s*:/.test(site.text)).map((site) => `${site.rel}:${site.line}`)
+      const skippedStatusSummary = skippedStatusSites.map((site) => `${site.rel}:${site.line}`).join('、')
+      const skippedCount = typeof hSkip?.skipped_step_count === 'number' ? hSkip.skipped_step_count : -1
+      const skipReasonCounts = (hSkip?.skipped_reason_counts ?? {}) as Record<string, number>
+      const reasonSum = Object.values(skipReasonCounts).reduce((sum: number, n: number) => sum + Number(n || 0), 0)
+      const reasonlessFixture = summarizeStepHealth(
+        [
+          { seq: 0, stepKey: 'skip:reasonless', actionKey: 'ai_text', status: 'skipped', output: null },
+          { seq: 1, stepKey: 'compose:final', actionKey: 'ffmpeg_merge', status: 'succeeded', output: '{}' },
+        ],
+        true,
+      )
+      const reasonlessFixtureOk = reasonlessFixture.skipped_step_count === 1 && Object.keys(reasonlessFixture.skipped_reason_counts).length === 0 && reasonlessFixture.skipped_step_count >= 0
+      check(skippedCount >= 0 && skippedCount >= reasonSum && reasonlessFixtureOk && skippedStatusSites.length >= 1 && unexpectedSkippedWriteFiles.length === 0, `D-6 skipped 差额与写点枚举针：同一夹具 skipped_step_count=${skippedCount} >= Σreason_counts=${reasonSum}；置 skipped 写点=${skippedStatusSummary || '无'}；未写 output.skipped.reason 站点=${reasonlessSkippedSites.join('、') || '无'}；域外写点违规=${unexpectedSkippedWriteFiles.join('、') || '无'}`)
+
+      const skipOrderPositive = [
+        { seq: 1, stepKey: 'generate_text:ok', actionKey: 'ai_text', status: 'succeeded', output: JSON.stringify({ asset_ids: [1] }) },
+        { seq: 2, stepKey: 'generate_audio:ok', actionKey: 'tts', status: 'succeeded', output: JSON.stringify({ asset_ids: [] }) },
+        { seq: 3, stepKey: 'compose:final', actionKey: 'ffmpeg_merge', status: 'skipped', output: JSON.stringify({ asset_ids: [], skipped: { reason: 'when_condition' } }) },
+      ]
+      const skipOrderNegative = [
+        { seq: 1, stepKey: 'generate_text:ok', actionKey: 'ai_text', status: 'succeeded', output: JSON.stringify({ asset_ids: [1] }) },
+        { seq: 2, stepKey: 'generate_audio:variant', actionKey: 'tts', status: 'skipped', output: JSON.stringify({ asset_ids: [], skipped: { reason: 'when_condition' } }) },
+        { seq: 3, stepKey: 'compose:final', actionKey: 'ffmpeg_merge', status: 'succeeded', output: JSON.stringify({ asset_ids: [] }) },
+      ]
+      const orderPerms = (steps: typeof skipOrderPositive) => [
+        [steps[0]!, steps[1]!, steps[2]!],
+        [steps[2]!, steps[1]!, steps[0]!],
+        [steps[1]!, steps[0]!, steps[2]!],
+      ]
+      const skipReadingOf = (h: ReturnType<typeof summarizeStepHealth>) => ({
+        delivery_step_skipped: h.degraded && h.failed_step_count === 0 && h.blocking_failed_step_count === 0 && h.has_usable_artifact === true,
+        degraded: h.degraded,
+        skipped_step_count: h.skipped_step_count,
+        skipped_reason_counts: JSON.stringify(h.skipped_reason_counts),
+      })
+      const posOrderReadings = orderPerms(skipOrderPositive).map((p) => skipReadingOf(summarizeStepHealth(p, true)))
+      const posOrderSignature = JSON.stringify(posOrderReadings[0])
+      const posOrderAllSame = posOrderReadings.every((r) => JSON.stringify(r) === posOrderSignature)
+      const posOrderOk = posOrderAllSame && posOrderReadings.every((r) => r.delivery_step_skipped === true && r.degraded === true && r.skipped_step_count === 1 && r.skipped_reason_counts === JSON.stringify({ when_condition: 1 }))
+      check(posOrderOk, `D-6 交付步顺序无关行为针（正例）：升序/降序/乱序三排列的 delivery_step_skipped/degraded/skipped_step_count/skipped_reason_counts 全等且交付步被跳过（全等=${posOrderAllSame} delivery_step_skipped=${posOrderReadings.map((r) => r.delivery_step_skipped).join('/')} degraded=${posOrderReadings.map((r) => r.degraded).join('/')} count=${posOrderReadings.map((r) => r.skipped_step_count).join('/')} reasons=${posOrderReadings.map((r) => r.skipped_reason_counts).join('/')}）`)
+
+      const negOrderReadings = orderPerms(skipOrderNegative).map((p) => skipReadingOf(summarizeStepHealth(p, true)))
+      const negOrderSignature = JSON.stringify(negOrderReadings[0])
+      const negOrderAllSame = negOrderReadings.every((r) => JSON.stringify(r) === negOrderSignature)
+      const negOrderOk = negOrderAllSame && negOrderReadings.every((r) => r.delivery_step_skipped === false && r.degraded === false && r.skipped_step_count === 1 && r.skipped_reason_counts === JSON.stringify({ when_condition: 1 }))
+      check(negOrderOk, `D-6 交付步顺序无关行为针（反例）：中间步 skipped 且交付步 succeeded 时三排列 degraded 恒 false、读数全等（全等=${negOrderAllSame} delivery_step_skipped=${negOrderReadings.map((r) => r.delivery_step_skipped).join('/')} degraded=${negOrderReadings.map((r) => r.degraded).join('/')} count=${negOrderReadings.map((r) => r.skipped_step_count).join('/')} reasons=${negOrderReadings.map((r) => r.skipped_reason_counts).join('/')}）`)
     },
 
     'frontend-no-raw-fallback': async () => {
@@ -437,6 +577,37 @@ await runSections({
       const previewerTpl = templateOf(previewerSrc)
       const previewerChipOk = previewerSrc.includes("from '../../../lib/template-dict'") && /<span\b(?=[^>]*v-for="t in curTags")(?=[^>]*:key="t")(?=[^>]*:title="t")[^>]*>\s*\{\{\s*actionText\(t\)\s*\}\}/.test(previewerTpl) && previewerTpl.includes(':aria-label="`删除标签 ${t}`"') && previewerTpl.includes('@click="removeTag(t)"') && previewerTpl.includes('v-model="tagDraft"') && previewerTpl.includes('@keydown.enter.prevent="addTag"') && tagSiteViolations.length === 0
       check(previewerChipOk, `previewer 标签胶囊逐点：可见 actionText(t)、:key/removeTag 入参仍原键、:title 留原键、无裸 *Tags 站点（违规：${tagSiteViolationSummary || '无'}）`)
+
+      const collectWebSources = (dir: string): string[] =>
+        readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+          const full = join(dir, entry.name)
+          return entry.isDirectory() ? collectWebSources(full) : entry.name.endsWith('.ts') || entry.name.endsWith('.vue') ? [full] : []
+        })
+      const webSourceFiles = collectWebSources(join(REPO_ROOT, 'apps/web/src')).sort()
+      const engineSkipCodes = [...new Set([...[...engineSrc.matchAll(/markStepSkipped\(\s*[^,]+,\s*'([^']+)'/g)].map((m) => m[1] ?? ''), ...[...engineSrc.matchAll(/skipped:\s*\{\s*reason:\s*'([^']+)'/g)].map((m) => m[1] ?? '')].filter(Boolean))].sort()
+      const { skipReasonText } = await import('../../web/src/lib/format')
+      const fallbackSkipText = skipReasonText('__p25_unknown_skip_reason__')
+      const missingSkipReasons = engineSkipCodes.filter((code) => {
+        const text = skipReasonText(code)
+        return !text || text === fallbackSkipText
+      })
+      const duplicateSkipReasonFiles = webSourceFiles
+        .map((file) => ({ rel: relative(REPO_ROOT, file).replace(/\\/g, '/'), src: readFileSync(file, 'utf8') }))
+        .filter((item) => item.rel !== 'apps/web/src/lib/format.ts' && /\b(?:function|const|let|var)\s+skipReasonText\b/.test(item.src))
+        .map((item) => item.rel)
+      check(engineSkipCodes.length >= 4 && missingSkipReasons.length === 0 && duplicateSkipReasonFiles.length === 0, `skipReasonText 映射表覆盖写侧跳过原因码（引擎 ${engineSkipCodes.join('/')}）：缺失：${missingSkipReasons.length ? `${missingSkipReasons.join('、')}@apps/web/src/lib/format.ts` : '无'}；重复定义：${duplicateSkipReasonFiles.join('、') || '无'}；未知码兜底=${fallbackSkipText}`)
+
+      const baseSrc = webRead('lib/types/base.ts')
+      const baseSkipFieldsOk = baseSrc.includes('skipped_step_count?: number') && baseSrc.includes('skipped_step_keys?: string[]') && baseSrc.includes('skipped_reason_counts?: Record<string, number>') && baseSrc.includes('历史快照')
+      const runInspectorSkipSrc = webRead('views/run-detail/RunInspector.vue')
+      const runInspectorSkipTpl = templateOf(runInspectorSkipSrc)
+      const rawSkipVisibleOff = vueFiles.flatMap((file) =>
+        visibleInterpolations(templateOf(readFileSync(file, 'utf8')))
+          .filter((expr) => /\bskipped_(?:step_count|step_keys|reason_counts)\b/.test(expr))
+          .map((expr) => `${relative(REPO_ROOT, file).replace(/\\/g, '/')}:${expr.replace(/\s+/g, ' ')}`),
+      )
+      const runInspectorSkipOk = runInspectorSkipSrc.includes("from '../../lib/format'") && /\bskipReasonText\(\s*code\s*\)/.test(runInspectorSkipSrc) && runInspectorSkipSrc.includes('skipped_step_count') && runInspectorSkipSrc.includes('skipped_reason_counts') && runInspectorSkipSrc.includes('未评估') && runInspectorSkipSrc.includes('无跳过') && runInspectorSkipTpl.includes('degraded-bar') && runInspectorSkipTpl.includes('skipHealth') && /\{\{\s*skipHealth\.text\s*\}\}/.test(runInspectorSkipTpl) && /:title="skipHealth\.title/.test(runInspectorSkipTpl) && rawSkipVisibleOff.length === 0
+      check(baseSkipFieldsOk && runInspectorSkipOk, `D-6 前端健康行跳过读数与三态（类型字段可选=${baseSkipFieldsOk}；健康行=${runInspectorSkipOk}；可见裸跳过字段违规：${rawSkipVisibleOff.join('、') || '无'}）`)
     },
   },
 })

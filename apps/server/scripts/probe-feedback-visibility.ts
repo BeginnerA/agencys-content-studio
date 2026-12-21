@@ -331,7 +331,7 @@ await runSections({
       check(warmText === `已为你完成口播与配音合成。${facts}` && warmText.endsWith(facts), '有据文案纯模型句：正文以模型句开头、事实行置尾')
       const emptyText = groundedDeliveryText({ runId: run!.id, assetIds: [asset.id], usableCount: 1, health: health!, summary: '   ' })
       check(emptyText === facts && supportedDeliveryNarration('') === '' && supportedDeliveryNarration(null) === '', '空文案态：回落纯事实行且不插入模型/空标记')
-      const fake = groundedDeliveryText({ runId: 9, assetIds: [999999], usableCount: 0, health: { failed_step_count: 0, failed_step_keys: [], blocking_failed_step_count: 0, blocking_failed_step_keys: [], retry_recovered_step_count: 0, retry_recovered_step_keys: [], degraded: true, has_usable_artifact: false } })
+      const fake = groundedDeliveryText({ runId: 9, assetIds: [999999], usableCount: 0, health: { failed_step_count: 0, failed_step_keys: [], blocking_failed_step_count: 0, blocking_failed_step_keys: [], retry_recovered_step_count: 0, retry_recovered_step_keys: [], skipped_step_count: 0, skipped_step_keys: [], skipped_reason_counts: {}, degraded: true, has_usable_artifact: false } })
       check(fake.includes('可用产物 0 个') && fake.includes('已降级') && fake.includes('提交资产 #999999'), '无可用产物反例按真实可用数 0 与已降级陈述')
       // 自愈再入交付同样写事实正文
       const t2 = Date.now()
@@ -475,7 +475,7 @@ await runSections({
         { id: 4, runId: null, deletedAt: null },
       ]
       const ownedRows = usableRunArtifactsOf(helperRows, 5)
-      check(ownedRows.length === 1 && ownedRows[0]?.id === 1 && outputAssetIdsOfSteps([{ stepKey: 's', actionKey: 'a', status: 'succeeded', output: JSON.stringify({ asset_ids: [1] }) }]).has(1) && summarizeStepHealth([{ stepKey: 's', actionKey: 'a', status: 'succeeded', output: JSON.stringify({ asset_ids: [1] }) }], true).degraded === false, 'F2/F8 单点谓词：跨 run/已删除/无主资产均不计入本 run 可用产物')
+      check(ownedRows.length === 1 && ownedRows[0]?.id === 1 && outputAssetIdsOfSteps([{ seq: 0, stepKey: 's', actionKey: 'a', status: 'succeeded', output: JSON.stringify({ asset_ids: [1] }) }]).has(1) && summarizeStepHealth([{ seq: 0, stepKey: 's', actionKey: 'a', status: 'succeeded', output: JSON.stringify({ asset_ids: [1] }) }], true).degraded === false, 'F2/F8 单点谓词：跨 run/已删除/无主资产均不计入本 run 可用产物')
       const planningSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/planning.ts'), 'utf8')
       check(planningSrc.includes('core.tool_events.length === 0') && planningSrc.includes("termination: 'empty_delivery'"), 'F2 零工具事件：delivered 不受理，走可见失败（不建 run/不写 completed+active+kind:run）')
 
