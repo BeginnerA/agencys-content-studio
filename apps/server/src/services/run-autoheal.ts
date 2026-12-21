@@ -252,6 +252,31 @@ export interface AutoHealDeps {
 }
 
 /**
+ * 只读快路径：run 存在且两级开关判为关闭时返回 true（此时收尾判定注定空手而归，不值得为它开写事务）。
+ * 判定与事务体共用同一真源 resolveAutoHealSwitch，全局值由调用方在进事务前取好的一次值传入，此处不再读 KV。
+ * run 不存在、或预判自身读失败一律返回 false 回落事务路径：快路径不改变任何判定口径，
+ * 认领 CAS 与并发正确性仍完全由事务体内的复核决定。
+ */
+async function isAutoHealDisabledForRun(runId: number, globalAutoHeal: boolean | null): Promise<boolean> {
+  try {
+    const [run] = await db
+      .select({ id: pipelineRuns.id, projectId: pipelineRuns.projectId })
+      .from(pipelineRuns)
+      .where(eq(pipelineRuns.id, runId))
+      .limit(1)
+    if (!run) return false
+    const [project] = await db
+      .select({ settings: projects.settings })
+      .from(projects)
+      .where(eq(projects.id, run.projectId))
+      .limit(1)
+    return !resolveAutoHealSwitch(project?.settings, globalAutoHeal).enabled
+  } catch {
+    return false
+  }
+}
+
+/**
  * 终态监听入口：fire-and-forget 调用方须自行吞掉异常。
  */
 export async function handleAutoHealSettled(runId: number, deps: AutoHealDeps = {}): Promise<void> {
@@ -271,6 +296,9 @@ export async function handleAutoHealSettled(runId: number, deps: AutoHealDeps = 
   }
   // 全局默认先取一次：事务内只做「项目显式值 > 全局 > 硬默认」合成，不在写事务里再读 KV
   const globalAutoHeal = await readGlobalSwitchEnabled(AUTO_HEAL_GLOBAL_KEY)
+  // 开关未生效时本次判定注定返回 null：先以只读语句判掉，别为它开写事务——握着写锁的只读判定会把
+  // 并发的失败收口 UPDATE 顶到忙等上限，UPDATE 失手污染连接后再让写事务在 COMMIT 撞墙。
+  if (await isAutoHealDisabledForRun(runId, globalAutoHeal)) return
   try {
     claimed = await resumeClaimWrite(() =>
       db.transaction(async (tx) => {

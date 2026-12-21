@@ -11,6 +11,8 @@
  *   ④ 写全局「记忆关」后未设键项目不注入、项目显式 true 仍注入；
  *   ⑤ 全局值经真实 PUT 端点读写、项目覆盖经真实 PATCH 端点清除后回到跟随全局（刷新后仍在）。
  *   全局与项目两侧配置全部走 HTTP 端点，不直插 settings/projects 表。
+ *   ⑥ 未启用态的收尾判定只在读侧定案，不开写事务（握着写锁的只读判定会顶死并发的失败收口写）；
+ *   同处配一枚「项目显式开启仍进认领写事务」的反向对照，防该判据恒真。
  *
  * 退出码：0 = 全部断言通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL/SKIP 词元。
  */
@@ -417,6 +419,52 @@ async function behaviorFace(): Promise<void> {
   check(ctx5 === null, '跟随全局后的规划按全局关不注入（界面态与生效态一致）')
   await seedMemory(p5)
   check((await buildProjectMemoryContext(p5)) === null, '跟随全局 + 项目有记忆行：全局关仍不注入（排除空记忆导致的假阴性）')
+
+  // ---- 未启用态的写锁占用面：判定只走读侧，不开写事务 ----
+  console.log('-- 未启用自愈：收尾判定不开写事务（附显式开启仍开写事务的反向对照）--')
+  check((await putSetting('auto_heal', null)) < 400, '清除全局自愈默认回到内置关（供只读预判判据）')
+  // 观察点：把 db.transaction 换成计数外壳——被测模块按 db.transaction(...) 属性调用，钩子即生效。
+  // 判据只看行为（这次收尾判定开没开写事务），不读内部队列长度之类实现细节。
+  const hookTarget = db as unknown as { transaction: (...args: unknown[]) => Promise<unknown> }
+  const nativeTransaction = hookTarget.transaction
+  let txCalls = 0
+  hookTarget.transaction = (...args: unknown[]): Promise<unknown> => {
+    txCalls += 1
+    return nativeTransaction.apply(hookTarget, args)
+  }
+  try {
+    // 静置：先让前面判据遗留的引擎重投尾巴落定，避免把无关事务算进本轮观测窗口
+    await sleep(2000)
+    const pNoTx = await mkProject('switch-未启用不开写事务')
+    const rNoTx = await seedFailedRun(db, pipelineRuns, pNoTx)
+    txCalls = 0
+    try {
+      await handleAutoHealSettled(rNoTx)
+    } catch {
+      /* 判定面只看有没开写事务，异常形态由既有分节覆盖 */
+    }
+    const txWhileDisabled = txCalls
+    check(txWhileDisabled === 0 && (await healLog(rNoTx)).length === 0, `自愈未启用的默认态下，对失败 run 调用收尾判定不开任何写事务（实开 ${txWhileDisabled} 笔、自愈留痕 ${(await healLog(rNoTx)).length} 条）`)
+    // 反向对照：同一枚钩子在开关显式开启的项目上必须计到写事务，否则上一条恒真（钩子没接上也会「通过」）
+    const pOnTx = await mkProject('switch-启用仍开写事务对照', { _auto_heal: true })
+    const rOnTx = await seedFailedRun(db, pipelineRuns, pOnTx)
+    txCalls = 0
+    try {
+      await handleAutoHealSettled(rOnTx)
+    } catch {
+      /* 重投发出后的模板缺失属夹具形态 */
+    }
+    const txWhileEnabled = txCalls
+    const logOnTx = await healLog(rOnTx)
+    if (logOnTx.some((e) => e.decision === 'dispatch' || e.decision === 'retry')) {
+      await retryWrite(() => db.update(pipelineRuns).set({ status: 'cancelled', updatedAt: Date.now() }).where(eq(pipelineRuns.id, rOnTx)))
+      await sleep(400)
+    }
+    check(txWhileEnabled >= 1 && logOnTx.some((e) => e.decision === 'dispatch' || e.decision === 'retry'), `反向对照：项目显式开启自愈时同一次收尾判定仍进认领路径并开启写事务（实开 ${txWhileEnabled} 笔、留痕 ${logOnTx.length} 条）——证明上一条不是恒真`)
+  } finally {
+    // 撤钩：db.transaction 回到模块原型实现，不给后续清理留包装
+    delete (hookTarget as Partial<typeof hookTarget>).transaction
+  }
 }
 
 async function main(): Promise<void> {
