@@ -16,11 +16,12 @@ import { getWorkflow, parseSegments, setWorkflowStatus } from '../workflow'
 import { activatePausedWorkflow, rebindCreationSession } from './run-link'
 
 /**
- * 创作对话写入闸：串行化短数据库操作（模型/媒体调用不占锁），数据库条件更新仍是最终仲裁。
- * 队列与忙等重试的实现真源在 db/write-gate.ts；本实例独立于续跑认领闸——两个出网域各持自己的 tail，
- * 合并会让无关写操作互等（有实测反证）。创作域此前只做串行不做重试，接入后与续跑域共享同一有界重试策略。
+ * 创作对话写入闸：把本域的短数据库写首尾相接串行化（模型/媒体调用不进队列），数据库条件更新仍是最终仲裁。
+ * 队列与重试的实现真源在 db/write-gate.ts；本实例独立于续跑认领闸——两个出网域各持自己的 tail，合并会让无关写互等。
+ * 本域只串行、不开应用层重试：跨连接抢锁交给连接层 busy_timeout（见 db/index.ts 真源注释）；创作路径的失败形态多是提交点
+ * cannot commit，重试只会把同一半提交状态反复重放、消不掉它，还会让有界退避的等待串行叠在整条 tail 上。串行只治同域自踩，不冒充能治锁本身。
  */
-const creationGate = createWriteGate({ name: 'creation', retry: true })
+const creationGate = createWriteGate({ name: 'creation', retry: false })
 export function creationWrite<T>(fn: () => Promise<T>): Promise<T> {
   return creationGate.run(fn)
 }
@@ -273,7 +274,7 @@ export async function listCreationSessions() {
 }
 
 export async function notifyCreationSettled(runId: number): Promise<void> {
-  await db.update(creationSessions).set({ updatedAt: Date.now() }).where(eq(creationSessions.runId, runId))
+  await creationWrite(() => db.update(creationSessions).set({ updatedAt: Date.now() }).where(eq(creationSessions.runId, runId)))
   await notifyChainSegmentAwaiting(runId)
 }
 
@@ -335,16 +336,18 @@ async function notifyChainSegmentAwaiting(runId: number): Promise<void> {
  *      但 error 明示「可能已计费，请核验」——不替用户假定安全。
  */
 export async function reconcileCreationSessions(): Promise<void> {
-  await db
-    .update(creationSessions)
-    .set({
-      status: 'draft',
-      runId: null,
-      error: '规划被服务重启中断，可能已计费。请核验后发送新消息重试',
-      preflight: null,
-      updatedAt: Date.now(),
-    })
-    .where(eq(creationSessions.status, 'planning'))
+  await creationWrite(() =>
+    db
+      .update(creationSessions)
+      .set({
+        status: 'draft',
+        runId: null,
+        error: '规划被服务重启中断，可能已计费。请核验后发送新消息重试',
+        preflight: null,
+        updatedAt: Date.now(),
+      })
+      .where(eq(creationSessions.status, 'planning')),
+  )
   const stuck = await db.select().from(creationSessions).where(eq(creationSessions.status, 'starting'))
   for (const s of stuck) {
     // 关联核对顺序：会话自带 runId 优先；否则取该链 seq 最小的段落 run（首段认领即恢复「制作中」真相）
@@ -353,16 +356,18 @@ export async function reconcileCreationSessions(): Promise<void> {
       adoptedRunId = (await db.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.workflowId, s.workflowId)).orderBy(asc(pipelineRuns.workflowSeq), asc(pipelineRuns.id)).limit(1))[0]?.id ?? null
     }
     if (adoptedRunId != null) {
-      const [owned] = await db
-        .update(creationSessions)
-        .set({
-          status: 'started',
-          runId: adoptedRunId,
-          error: null,
-          updatedAt: Date.now(),
-        })
-        .where(and(eq(creationSessions.id, s.id), eq(creationSessions.status, 'starting')))
-        .returning()
+      const [owned] = await creationWrite(() =>
+        db
+          .update(creationSessions)
+          .set({
+            status: 'started',
+            runId: adoptedRunId,
+            error: null,
+            updatedAt: Date.now(),
+          })
+          .where(and(eq(creationSessions.id, s.id), eq(creationSessions.status, 'starting')))
+          .returning(),
+      )
       if (!owned) continue // 已被别的路径落定（并发窗口）：不重复留痕
       await db.insert(creationMessages).values({
         sessionId: s.id,
@@ -381,18 +386,20 @@ export async function reconcileCreationSessions(): Promise<void> {
     const cancelledDraft = !!draftChain && draftChain.status === 'draft'
     if (cancelledDraft) await setWorkflowStatus(s.workflowId!, 'cancelled')
     const error = cancelledDraft ? '服务重启打断了启动动作，该编排链尚未起任何段落，已作废未启动的草稿链。请重新确认启动。' : '服务重启打断了启动动作，且无可核对的执行关联（可能已计费）。请先核验运行/编排链列表，再重新确认启动。'
-    const [released] = await db
-      .update(creationSessions)
-      .set({
-        status: (() => {
-          const parsed = storedAgentDecisionSchema.safeParse(parseJson<unknown>(s.decision, null))
-          return parsed.success && parsed.data.mode !== 'easy' ? 'ready' : 'draft'
-        })(),
-        error,
-        updatedAt: Date.now(),
-      })
-      .where(and(eq(creationSessions.id, s.id), eq(creationSessions.status, 'starting')))
-      .returning()
+    const [released] = await creationWrite(() =>
+      db
+        .update(creationSessions)
+        .set({
+          status: (() => {
+            const parsed = storedAgentDecisionSchema.safeParse(parseJson<unknown>(s.decision, null))
+            return parsed.success && parsed.data.mode !== 'easy' ? 'ready' : 'draft'
+          })(),
+          error,
+          updatedAt: Date.now(),
+        })
+        .where(and(eq(creationSessions.id, s.id), eq(creationSessions.status, 'starting')))
+        .returning(),
+    )
     if (!released) continue
     await db.insert(creationMessages).values({
       sessionId: s.id,

@@ -15,10 +15,12 @@ export const DIRECT_EXECUTION_SYSTEM_MESSAGE =
  * 仅规划中会话可绑定（失败/重置路径统一清 runId，不留悬空指向）。
  */
 export async function bindPlanningSessionRun(sessionId: number, runId: number): Promise<void> {
-  await db
-    .update(creationSessions)
-    .set({ runId, updatedAt: Date.now() })
-    .where(and(eq(creationSessions.id, sessionId), eq(creationSessions.status, 'planning'), or(isNull(creationSessions.runId), eq(creationSessions.runId, runId))))
+  await creationWrite(() =>
+    db
+      .update(creationSessions)
+      .set({ runId, updatedAt: Date.now() })
+      .where(and(eq(creationSessions.id, sessionId), eq(creationSessions.status, 'planning'), or(isNull(creationSessions.runId), eq(creationSessions.runId, runId)))),
+  )
 }
 
 export interface AgentPlanningDeliveryInput {

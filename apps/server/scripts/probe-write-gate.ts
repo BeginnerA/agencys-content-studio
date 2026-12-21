@@ -2,20 +2,19 @@
  * 写事务串行闸单实现门禁——手动执行：
  *   cd apps/server && npx tsx scripts/probe-write-gate.ts [--section=structure|behavior|ledger]
  *
- * 背景：写事务串行闸曾被复制成三份（creation-chat/store.ts 的 creationWrite、run-resume.ts 的
- * resumeClaimWrite、creation/gen/queue.ts 的 serializedResumeWrite），各持 isBusyError 本地件与
- * 「tail 队列 + 有界重试」循环。本轮收成 db/write-gate.ts 的 createWriteGate 唯一实现，三个消费方
- * 各持独立队列实例（不并 tail，有实测反证）复用同一工厂。本探针钉住「收成一份」真正兑现的契约，
- * 而非各文件各自实现。
+ * 背景：写事务串行闸（tail 队列 + 可选有界重试）的唯一实现是 db/write-gate.ts 的 createWriteGate。
+ * 两个出网域各持独立队列实例复用同一工厂——创作对话域 creationWrite（只串行、不开应用层重试）与续跑认领域
+ * resumeClaimWrite（串行 + 有界重试）；creation/gen/queue.ts 复用认领域实例、不自建第三条 tail。队列实例不合并
+ * （实测反证：跨出网域并一条会让无关写互等）。本探针钉住「收成一份」真正兑现的契约，而非各文件各自实现。
  *
  * 三枚针：
  *   structure：tail 队列串行习语（Promise.resolve() 种尾 + .then(x, x) 双回调）全仓只存在于 write-gate.ts；
  *               isBusyError 与 createWriteGate 各只定义一次且在 write-gate.ts；三个消费文件零本地复制件；
+ *               续跑认领闸回调体内对 runCanvasTask 的再派发必须 void（fire-and-forget，await 会整条 tail 自锁），附把 void 改 await 必判违例的内存样例自证；
  *               附「拼接一份重复必被计成 2」的植入自证（证明计数是活的，不是写死常量）。
- *   behavior ：走真实导出 creationWrite——先抛 SQLITE_BUSY 再成功的桩必须重试收敛；
- *               对照 retry:false 实例同样桩必抛（去掉重试即翻红，证明正例归因于重试、针有牙）；
- *               非 BUSY 错误原样透传且只调一次（证明只重试锁冲突、不无差别吞错）；
- *               并发 5 笔经同一闸时最大并发度=1（证明 tail 串行真实生效）。全程内存桩，零 DB 读写。
+ *   behavior ：认领域 resumeClaimWrite 对先抛 SQLITE_BUSY 再成功的桩重试收敛；创作域 creationWrite 吃同一 BUSY 桩必须立即抛出、只调一次
+ *               （钉住创作域只串行不重试）；对照 retry:false 实例同样桩必抛（去掉重试即翻红，证明收敛归因于重试、针有牙）；
+ *               非 BUSY 错误原样透传且只调一次（只重试锁冲突、不无差别吞错）；并发 5 笔经同一闸时最大并发度=1（tail 串行真实生效）。全程内存桩，零 DB 读写。
  *   ledger  ：递归枚举 src 全部 db.transaction 调用点，按「是否落在 creationWrite/resumeClaimWrite 的
  *               括号跨度（闸回调体）内」分类，未过闸清单钉成只减不增登记基线；新增裸根事务当场翻红。
  *
@@ -64,11 +63,11 @@ function matchParen(code: string, openIdx: number): number {
   return -1
 }
 
-/** 取一个文本里所有「闸调用参数跨度」[argStart, argEnd)（从 gate( 的开括号到其匹配闭括号）。 */
+/** 取一个文本里所有「闸调用参数跨度」[argStart, argEnd)（从 gate( 的开括号到其匹配闭括号）；容忍名字与括号间的泛型实参（如 gate<{ ok: true }>(…)）。 */
 function gateSpans(code: string, names: string[]): Array<{ name: string; start: number; end: number }> {
   const spans: Array<{ name: string; start: number; end: number }> = []
   for (const g of names) {
-    const re = new RegExp(String.raw`(?<![.\w$])${g}\s*\(`, 'g')
+    const re = new RegExp(String.raw`(?<![.\w$])${g}\s*(?:<[^<>]*>)?\s*\(`, 'g')
     let m: RegExpExecArray | null
     while ((m = re.exec(code))) {
       const openIdx = m.index + m[0].length - 1
@@ -78,6 +77,26 @@ function gateSpans(code: string, names: string[]): Array<{ name: string; start: 
     }
   }
   return spans
+}
+
+/** 统计闸跨度内对 runCanvasTask 的再派发中「非 void 前缀」的个数（await 直接计入）；供结构针与植入样例复用同一判定。 */
+function dispatchInGateSpans(code: string, gateNames: string[]): { total: number; voids: number; nonVoid: number } {
+  const spans = gateSpans(code, gateNames)
+  let total = 0
+  let voids = 0
+  let nonVoid = 0
+  const re = /(?<![.\w$])runCanvasTask\s*\(/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(code))) {
+    const callIdx = m.index
+    if (!spans.some((s) => callIdx > s.start && callIdx < s.end)) continue
+    total++
+    const before = code.slice(0, callIdx).replace(/\s+$/, '')
+    const prefix = (before.match(/([A-Za-z_$][\w$]*)$/) ?? ['', ''])[1]
+    if (prefix === 'void') voids++
+    else nonVoid++
+  }
+  return { total, voids, nonVoid }
 }
 
 // —— 结构指纹谓词（纯文本 → 计数）：抽成函数才能被植入/ benign 两组样例喂到，证明判据是活的 ——
@@ -153,6 +172,17 @@ async function main(): Promise<void> {
     check(!!resumeF?.code.includes('createWriteGate(') && !!resumeF.code.includes("from '../db/write-gate'"), 'run-resume.ts 从 write-gate 引 createWriteGate 建实例')
     check(!!queueF?.code.includes('resumeClaimWrite(') && !!queueF.code.includes("from '../../run-resume'"), 'queue.ts 改引 run-resume 的 resumeClaimWrite（不再自建第三实例）')
 
+    // D 结构针：续跑认领闸回调体内对 runCanvasTask 的再派发必须 fire-and-forget（void）——改 await 会让外层回调在 tail 上永不返回、整条续跑 tail 自锁
+    if (queueF) {
+      const d = dispatchInGateSpans(queueF.code, ['resumeClaimWrite'])
+      check(d.total > 0, `queue.ts 续跑认领闸跨度内枚举到 runCanvasTask 再派发（${d.total} 处，确认非空转）`)
+      check(d.nonVoid === 0, `闸体内 runCanvasTask 再派发全部 void（void ${d.voids}/${d.total}、非 void ${d.nonVoid}）——await 会使整条续跑 tail 自锁`)
+      const sample = (kw: string): string => `async function z(t: number){ return resumeClaimWrite(async () => { const o = await db.transaction(async (tx) => tx.run(1)); ${kw} runCanvasTask(t); return { ok: true } }) }`
+      const voidV = dispatchInGateSpans(lexSource(sample('void')).code, ['resumeClaimWrite'])
+      const awaitV = dispatchInGateSpans(lexSource(sample('await')).code, ['resumeClaimWrite'])
+      check(voidV.total === 1 && voidV.nonVoid === 0 && awaitV.total === 1 && awaitV.nonVoid === 1, `植入自证（内存样例，不改 src）：同一闸体 void 判 0 违例、await 判 1 违例（void 非void=${voidV.nonVoid}/${voidV.total}、await 非void=${awaitV.nonVoid}/${awaitV.total}）——把派发改成 await 会当场判红`)
+    }
+
     // 植入自证（针有牙）：把 write-gate 的习语复制一份拼进合成源，谓词必须计成 2——证明它按内容计数、不是写死 1
     const dup = gateFile!.code + '\n' + gateFile!.code
     check(tailSeedCount(dup) === 2 && doubleThenCount(dup) === 2 && isBusyDefCount(dup) === 2, `拼接一份重复后三个指纹计数翻为 2（tail ${tailSeedCount(dup)}／then ${doubleThenCount(dup)}／isBusy ${isBusyDefCount(dup)}）——重新引入复制件必判红`)
@@ -163,10 +193,11 @@ async function main(): Promise<void> {
   // ---- behavior ----
   const sectionBehavior: () => Promise<void> = async () => {
     const { creationWrite } = await import('../src/services/creation-chat/store')
+    const { resumeClaimWrite } = await import('../src/services/run-resume')
     const { createWriteGate } = await import('../src/db/write-gate')
     const busyErr = (): Error => Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' })
 
-    // 正例：真 creationWrite 对「先抛 N 次 SQLITE_BUSY 再成功」的桩必须重试收敛
+    // 桩：前 failures 次抛 SQLITE_BUSY，之后返回 ok；calls() 取实际调用次数
     const failThenOk = (failures: number): { fn: () => Promise<string>; calls: () => number } => {
       let n = 0
       return {
@@ -178,35 +209,45 @@ async function main(): Promise<void> {
         },
       }
     }
-    const stub = failThenOk(2)
-    const outcome = await creationWrite(stub.fn).then(
+
+    // 认领闸开重试：真 resumeClaimWrite 对「先抛两次 SQLITE_BUSY 再成功」的桩必须重试收敛（败者要看到赢家提交后重跑）
+    const rStub = failThenOk(2)
+    const rOutcome = await resumeClaimWrite(rStub.fn).then(
       (v) => v as string,
       (e) => `throw:${(e as { code?: string }).code ?? (e as Error).message}`,
     )
-    check(outcome === 'ok' && stub.calls() === 3, `真 creationWrite 对 BUSY 桩重试并收敛（结果 ${outcome}、调用 ${stub.calls()} 次，期望 3 次成功）`)
+    check(rOutcome === 'ok' && rStub.calls() === 3, `认领闸 resumeClaimWrite 对 BUSY 桩重试并收敛（结果 ${rOutcome}、调用 ${rStub.calls()} 次，期望 3 次成功）`)
 
-    // 对照（针有牙）：retry:false 实例吃同样的桩必须原样抛出、只调一次——证明上一条收敛来自重试
+    // 策略针（钉住创作域不开应用层重试）：真 creationWrite 吃同样 BUSY 桩必须立即原样抛出、只调一次——串行不冒充能治锁
+    const cStub = failThenOk(1)
+    const cOutcome = await creationWrite(cStub.fn).then(
+      (v) => v as string,
+      (e) => `throw:${(e as { code?: string }).code ?? (e as Error).message}`,
+    )
+    check(cOutcome === 'throw:SQLITE_BUSY' && cStub.calls() === 1, `创作闸 creationWrite 对同一 BUSY 桩直接抛出且只调一次（结果 ${cOutcome}、调用 ${cStub.calls()} 次）——钉住创作域只串行不重试`)
+
+    // 对照（证明上一条收敛来自重试、非恒成功）：显式 retry:false 实例吃 BUSY 桩必抛、只调一次
     const noRetry = createWriteGate({ name: 'probe-noretry', retry: false })
-    const stub2 = failThenOk(1)
-    const outcome2 = await noRetry.run(stub2.fn).then(
+    const nStub = failThenOk(1)
+    const nOutcome = await noRetry.run(nStub.fn).then(
       (v) => v as string,
       (e) => `throw:${(e as { code?: string }).code ?? 'x'}`,
     )
-    check(outcome2 === 'throw:SQLITE_BUSY' && stub2.calls() === 1, `无重试实例对同一 BUSY 桩直接抛出且只调一次（结果 ${outcome2}、调用 ${stub2.calls()} 次）——去掉重试即翻红`)
+    check(nOutcome === 'throw:SQLITE_BUSY' && nStub.calls() === 1, `无重试实例对 BUSY 桩直接抛出且只调一次（结果 ${nOutcome}、调用 ${nStub.calls()} 次）——去掉重试即翻红，佐证收敛归因于重试`)
 
-    // 判别对照：非 BUSY 错误经真 creationWrite 也只调一次、原样透传（只重试锁冲突，不无差别吞错）
+    // 判别：非 BUSY 错误经认领闸也只调一次、原样透传（只重试锁冲突，不无差别吞错）
     let plainCalls = 0
-    const plainOutcome = await creationWrite(async () => {
+    const plainOutcome = await resumeClaimWrite(async () => {
       plainCalls++
       throw new Error('boom-not-busy')
     }).then(
       () => 'resolved',
       (e) => (e as Error).message,
     )
-    check(plainOutcome === 'boom-not-busy' && plainCalls === 1, `非 BUSY 错误原样透传且只调一次（消息 ${plainOutcome}、调用 ${plainCalls} 次）——闸不无差别重试`)
+    check(plainOutcome === 'boom-not-busy' && plainCalls === 1, `非 BUSY 错误经认领闸原样透传且只调一次（消息 ${plainOutcome}、调用 ${plainCalls} 次）——闸不无差别吞错`)
 
-    // tail 串行真实生效：并发 5 笔经同一闸，最大并发度必须为 1
-    const gate = createWriteGate({ name: 'probe-serial', retry: true })
+    // tail 串行真实生效：无重试实例并发 5 笔最大并发度也必须为 1（串行与重试是两个独立契约）
+    const gate = createWriteGate({ name: 'probe-serial', retry: false })
     let active = 0
     let maxActive = 0
     const track = async (): Promise<void> => {

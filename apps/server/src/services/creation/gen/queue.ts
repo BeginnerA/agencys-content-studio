@@ -359,31 +359,37 @@ async function resumeCanvasTaskInner(taskId: number): Promise<{ ok: true }> {
   }
   const now = nowMs()
   const canvasNodeId: number = task.canvasNodeId
-  const outcome = await db.transaction(async (tx) => {
-    const busy = await tx
-      .select({ id: genTasks.id })
-      .from(genTasks)
-      .where(and(eq(genTasks.canvasNodeId, canvasNodeId), inArray(genTasks.status, ['pending', 'processing'])))
-      .limit(1)
-    if (busy.length > 0) return 'busy' as const
-    const updated = await tx
-      .update(genTasks)
-      .set({ status: 'pending', attempts: 0, errorMsg: null, completedAt: null, updatedAt: now })
-      .where(and(eq(genTasks.id, taskId), eq(genTasks.status, 'failed'), isNotNull(genTasks.taskId)))
-      .returning({ id: genTasks.id })
-    return updated.length > 0 ? ('ok' as const) : ('bad_status' as const)
+  // 认领写段单独过续跑认领闸：只把「failed→pending 条件认领 + 变更广播 + 再派发」串进 tail。
+  // 上面的校验读（多次 select 与可能触网的端点指纹解析）留在闸外，免得占住 tail 让无关认领互等。
+  return resumeClaimWrite<{ ok: true }>(async () => {
+    const outcome = await db.transaction(async (tx) => {
+      const busy = await tx
+        .select({ id: genTasks.id })
+        .from(genTasks)
+        .where(and(eq(genTasks.canvasNodeId, canvasNodeId), inArray(genTasks.status, ['pending', 'processing'])))
+        .limit(1)
+      if (busy.length > 0) return 'busy' as const
+      const updated = await tx
+        .update(genTasks)
+        .set({ status: 'pending', attempts: 0, errorMsg: null, completedAt: null, updatedAt: now })
+        .where(and(eq(genTasks.id, taskId), eq(genTasks.status, 'failed'), isNotNull(genTasks.taskId)))
+        .returning({ id: genTasks.id })
+      return updated.length > 0 ? ('ok' as const) : ('bad_status' as const)
+    })
+    if (outcome === 'busy') throw new WorkbenchError('node_busy', '节点已有进行中的任务（请等待完成或取消后再续跑）', 409)
+    if (outcome === 'bad_status') throw new WorkbenchError('bad_status', '任务状态已变化，无法续跑', 409)
+    emitCanvasChanged(canvas, node.id)
+    // ⚠ 只能 fire-and-forget：本行已在续跑认领闸的回调体内，runCanvasTask 内部对同一闸的认领写会排进这条 tail 之后；
+    //    一旦 await 它，外层回调永不返回 → 整条续跑 tail 自锁。派发语义本就不需要闸内拿到它的结果。
+    void runCanvasTask(taskId).catch((err) => log.error(`canvas task ${taskId} crashed: ${(err as Error).message}`))
+    return { ok: true }
   })
-  if (outcome === 'busy') throw new WorkbenchError('node_busy', '节点已有进行中的任务（请等待完成或取消后再续跑）', 409)
-  if (outcome === 'bad_status') throw new WorkbenchError('bad_status', '任务状态已变化，无法续跑', 409)
-  emitCanvasChanged(canvas, node.id)
-  void runCanvasTask(taskId).catch((err) => log.error(`canvas task ${taskId} crashed: ${(err as Error).message}`))
-  return { ok: true }
 }
 
 /**
- * 画布续跑入口：校验 + 认领整体走 run-resume 的续跑认领闸（resumeClaimWrite）——画布任务认领与运行续跑认领
- * 同为「短认领写入 + 单连接并发写」同形场景，共用同一串行实例与有界重试，不再在本文件另持一条 tail。
+ * 画布续跑入口：校验读在闸外执行，仅「失败→待处理」条件认领与派发进 run-resume 的续跑认领闸（resumeClaimWrite）——
+ * 画布任务认领与运行续跑认领同为「短认领写入 + 单连接并发写」同形场景，共用同一串行实例与有界重试，不再在本文件另持一条 tail。
  */
 export function resumeCanvasTask(taskId: number): Promise<{ ok: true }> {
-  return resumeClaimWrite(() => resumeCanvasTaskInner(taskId))
+  return resumeCanvasTaskInner(taskId)
 }
