@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNotNull, isNull } from 'drizzle-orm'
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { db } from '../../db'
 import { createWriteGate } from '../../db/write-gate'
 import { creationMessages, creationSessions, genTasks, pipelineRuns, pipelineSteps, projects, usageRecords, type CreationSession, type PipelineRun } from '../../db/schema'
@@ -49,6 +49,20 @@ export function readyStatusFromPreflight(hasExecutable: boolean, preflight: { re
   return hasExecutable && preflight?.ready === true ? 'ready' : 'draft'
 }
 
+/** 零 run 交付的类别：本轮只出反推提示词包，或只回文字不投产 */
+export type ZeroRunDelivery = 'reverse' | 'text_only' | 'declined_media'
+/**
+ * 会话状态列只描述「立项/制作走到哪一步」，反推与纯文本交付按契约回到 draft，不推进状态机。
+ * 于是「这一轮到底交付了什么」只能从最新一条 assistant 回复的 payload 读——本函数是该判定的唯一出口，
+ * 右侧反推成果卡与状态徽标共用同一份结论，避免两处各解一次 payload。
+ */
+export function zeroRunDeliveryOf(payload: { imageAnalysis?: unknown; refsAnalysis?: unknown; textDelivery?: unknown } | null): ZeroRunDelivery | null {
+  const nonEmpty = (v: unknown) => Array.isArray(v) && v.length > 0
+  if (nonEmpty(payload?.imageAnalysis) || nonEmpty(payload?.refsAnalysis)) return 'reverse'
+  return payload?.textDelivery === 'text_only' || payload?.textDelivery === 'declined_media' ? payload.textDelivery : null
+}
+type AssistantPayloadShape = { imageAnalysis?: unknown; refsAnalysis?: unknown; textDelivery?: unknown }
+
 /**
  * 诊断挂载点：详情读取时按同一份已加载事实重算（零额外查询、零写入）。
  * 列表只取 status、不计算诊断，避免列表页承担诊断开销。
@@ -96,15 +110,9 @@ export async function creationDetail(id: number) {
   const runStatus = projection?.progress?.status ?? null
   // 纯反推交付判定：最新一条 assistant 消息携非空 imageAnalysis 或 refsAnalysis（是否抬为右侧成果卡由 computeSideCards 统一按状态门控）
   const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
-  const lastAssistantPayload = parseJson<{
-    imageAnalysis?: unknown
-    refsAnalysis?: unknown
-    kind?: string
-    questions?: unknown
-  } | null>(lastAssistant?.payload ?? null, null)
-  const hasImageReverse = Array.isArray(lastAssistantPayload?.imageAnalysis) && (lastAssistantPayload!.imageAnalysis as unknown[]).length > 0
-  const hasVideoReverse = Array.isArray(lastAssistantPayload?.refsAnalysis) && (lastAssistantPayload!.refsAnalysis as unknown[]).length > 0
-  const hasReverseDeliverable = hasImageReverse || hasVideoReverse
+  const lastAssistantPayload = parseJson<AssistantPayloadShape & { kind?: string; questions?: unknown } | null>(lastAssistant?.payload ?? null, null)
+  const zeroRunKind = zeroRunDeliveryOf(lastAssistantPayload)
+  const hasReverseDeliverable = zeroRunKind === 'reverse'
   // 待你补充态：最新一条 assistant 为 clarify 且携追问（右侧下一步卡据此取代固定 guide）
   const awaitingClarify = lastAssistantPayload?.kind === 'clarify' && Array.isArray(lastAssistantPayload?.questions) && (lastAssistantPayload!.questions as unknown[]).length > 0
   // chain 段间待续跑投影：纯读派生——active 正常等待（既有口径逐字不变）或 paused 且明确 continuity input
@@ -172,6 +180,8 @@ export async function creationDetail(id: number) {
       preflight: parseJson(session.preflight, null),
       hasExecutable,
       confirmable,
+      // 零 run 交付标记：状态列说「立项走到哪」，本列说「本轮交付了什么」。起了 run 就以 run 真实态为准，此处归 null。
+      zeroRunDelivery: session.runId ? null : zeroRunKind,
       runId: session.runId,
       runHistory: parseJson(session.runHistory, []),
       error: session.error,
@@ -238,26 +248,78 @@ export async function creationDetail(id: number) {
   }
 }
 
-export async function listCreationSessions() {
+/** 列表与总数共用的存活项目连接条件：两处各写一遍迟早漂移成「共 N」和实际条数对不上 */
+const aliveProjectJoin = and(eq(projects.id, creationSessions.projectId), isNull(projects.deletedAt))
+
+/** 界面分页入参：两者都缺省时沿用旧的默认窗口，行为与不带参数的调用逐字一致 */
+export interface CreationListPage {
+  limit?: number
+  offset?: number
+}
+
+/**
+ * 未删除项目下的创作会话总数。
+ * 只在窗口读一行都没拿到、且 offset>0（跳到了区间外，无从带出总数）时兜底；正常路径不用它。
+ */
+async function countCreationSessions(): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(creationSessions)
+    .innerJoin(projects, aliveProjectJoin)
+  return Number(row?.n ?? 0)
+}
+
+/**
+ * 本页行 + 「共多少条」，两者来自同一条语句的同一个读快照。
+ * 总数用窗口函数取：count(*) over () 在 LIMIT 之前算完全量，所以它统计的是过滤后的全部行，
+ * 而返回的行数受 LIMIT/OFFSET 约束。分成「先 count 再 select」两条查询时，夹在两次读之间的
+ * 删除会让总数比本页条数多一，界面据此亮出的「还有更早的」就永远清不掉。
+ */
+export async function pageCreationSessions(page?: CreationListPage) {
   const rows = await db
     .select({
       session: creationSessions,
       name: projects.name,
       run: pipelineRuns,
+      totalRows: sql<number>`count(*) over ()`,
     })
     .from(creationSessions)
-    .innerJoin(projects, and(eq(projects.id, creationSessions.projectId), isNull(projects.deletedAt)))
+    .innerJoin(projects, aliveProjectJoin)
     // 会话 status 是控制态（started 后不回写）；带出 run 真实状态供列表派生「已完成/失败/取消」显示
     .leftJoin(pipelineRuns, eq(pipelineRuns.id, creationSessions.runId))
     .orderBy(desc(creationSessions.updatedAt))
-    .limit(100)
-  return Promise.all(
+    .limit(page?.limit ?? 100)
+    .offset(page?.offset ?? 0)
+  // 零 run 交付标记：只对「未起 run 且还没进制作」的行回查最新一轮 assistant 回复；其余行的真相在 run 态，不必读消息
+  const deliveryIds = rows.filter(({ session }) => !session.runId && (session.status === 'draft' || session.status === 'ready')).map(({ session }) => session.id)
+  const zeroRunBySession = new Map<number, ZeroRunDelivery>()
+  if (deliveryIds.length) {
+    const latest = await db
+      .select({ sessionId: creationMessages.sessionId, maxId: sql<number>`max(${creationMessages.id})` })
+      .from(creationMessages)
+      .where(and(inArray(creationMessages.sessionId, deliveryIds), eq(creationMessages.role, 'assistant')))
+      .groupBy(creationMessages.sessionId)
+    const maxIds = latest.map((l) => Number(l.maxId))
+    if (maxIds.length) {
+      const msgs = await db
+        .select({ sessionId: creationMessages.sessionId, payload: creationMessages.payload })
+        .from(creationMessages)
+        .where(inArray(creationMessages.id, maxIds))
+      for (const m of msgs) {
+        const kind = zeroRunDeliveryOf(parseJson<AssistantPayloadShape | null>(m.payload, null))
+        if (kind) zeroRunBySession.set(m.sessionId, kind)
+      }
+    }
+  }
+  const items = await Promise.all(
     rows.map(async ({ session, name, run }) => ({
       id: session.id,
       projectId: session.projectId,
       name,
       status: session.status,
       runId: session.runId,
+      // 与详情同源判定（zeroRunDeliveryOf）：列表徽标据此把「已出提示词包」和「还没开始」分开
+      zeroRunDelivery: zeroRunBySession.get(session.id) ?? null,
       updatedAt: session.updatedAt,
       runStatus: run?.projectId !== session.projectId ? null : run.status === 'completed' ? (await runProjection(session, run, false)).progress.status : run.status,
       // 「待确认」须真的可确认：status=ready 但预检未过（缺配置/超预算）或历史 easy 行时置 false
@@ -271,6 +333,15 @@ export async function listCreationSessions() {
       })(),
     })),
   )
+  // 窗口值逐行带回同一个数，读第一行即可；一行都没拿到时 offset=0 就是确实没有，跳到区间外才回查全量
+  const windowed = rows[0]?.totalRows
+  const total = windowed === undefined ? ((page?.offset ?? 0) > 0 ? await countCreationSessions() : 0) : Number(windowed)
+  return { items, total }
+}
+
+/** 只取本页行——既有调用方沿用数组契约，总数交给界面用 pageCreationSessions 同批读 */
+export async function listCreationSessions(page?: CreationListPage) {
+  return (await pageCreationSessions(page)).items
 }
 
 export async function notifyCreationSettled(runId: number): Promise<void> {

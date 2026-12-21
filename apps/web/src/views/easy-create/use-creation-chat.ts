@@ -28,10 +28,19 @@ export { parseTagsText } from './use-creation-confirm'
 
 // ===== 轻松创作状态机（模块级单例：列表页与详情页共享，切页不丢在途状态） =====
 
+/** 首页列表每批条数：折叠阈值与展开步长同一个常量，两处不分叉 */
+const SESSIONS_PAGE = 9
+
 const state = reactive({
   currentId: 0,
   detail: null as CreationDetail | null,
   sessions: [] as CreationSessionListItem[],
+  // 服务端总数（不是已加载条数）：界面据此说明「还有更早的没显示」
+  sessionsTotal: 0,
+  // 已展开的窗口大小（请求的服务端条数上界），与界面数组长度解耦
+  sessionsWindow: SESSIONS_PAGE,
+  // 单次响应体量闸把这一批截短了：窗口再怎么点也拿不到更多，界面不再许诺「还有 N 条」
+  sessionsCapped: false,
   loadingList: false,
   loadingDetail: false,
   busySend: false,
@@ -136,16 +145,39 @@ async function fetchDetail(id: number): Promise<void> {
 
 // ===== 公开动作 =====
 
+/**
+ * 拉取创作记录列表：只重读「最近 sessionsWindow 条」这一段前缀（offset 恒为 0）。
+ * 列表按 updatedAt 倒序，删除或更新都会让行在窗口里位移；按 offset 往后跳会漏掉被顶进
+ * 已读区间的那条——它既不在界面上也不在游标里，「显示更多」就永远清不掉（按钮一直亮着）。
+ * 前缀重读没有这个问题：每次都是服务端当前快照，条数与总数同批取回。
+ */
+// 序号闸而非布尔闸：展开请求在途时删掉一条，被吞掉的那次重读会把「共 N」留在删除前的值上，
+// 与已显示条数的差值从此对不上；改成后发优先，旧快照只作废、不覆盖界面。
+let sessionsSeq = 0
 async function loadSessions(): Promise<void> {
+  const seq = ++sessionsSeq
   state.loadingList = true
   state.error = ''
   try {
-    state.sessions = (await creationChatApi.list()).items
+    const asked = state.sessionsWindow
+    const res = await creationChatApi.list(`?limit=${asked}&offset=0`)
+    if (seq !== sessionsSeq) return
+    state.sessions = res.items
+    state.sessionsTotal = res.total
+    // 返回不足请求数、而总数又更大 = 被响应体量闸截短，不是到底了；此时停止许诺更多
+    state.sessionsCapped =
+      res.items.length < asked && res.total > res.items.length
   } catch (e) {
-    state.error = errText(e)
+    if (seq === sessionsSeq) state.error = errText(e)
   } finally {
-    state.loadingList = false
+    if (seq === sessionsSeq) state.loadingList = false
   }
+}
+
+/** 展开下一批：窗口变大后重读前缀，已显示的只增不减 */
+function moreSessions(): void {
+  state.sessionsWindow += SESSIONS_PAGE
+  void loadSessions()
 }
 
 async function open(id: number): Promise<void> {
@@ -717,7 +749,14 @@ async function removeSession(id: number): Promise<CreationDeleteResult | null> {
   try {
     const res = await creationChatApi.remove(id)
     first.clear(id)
+    // 先就地摘掉这张卡（即时反馈），再重读前缀取服务端快照的条数与总数——界面不自己做减法，
+    // 漏算一次「共 N」就永久对不上，而按钮的显隐正取决于这个差值
+    const shown = state.sessions.some((x) => x.id === id)
     state.sessions = state.sessions.filter((x) => x.id !== id)
+    // 摘掉的是当前窗口里的行就同批把总数减一：重读落地前（或重读失败时）这两个数不能互相矛盾，
+    // 否则「还有 1 条」会在差额上永久亮着。行本来不在窗口里（从详情页删）就不减，交给重读对齐。
+    if (shown) state.sessionsTotal = Math.max(0, state.sessionsTotal - 1)
+    await loadSessions()
     if (state.currentId === id) {
       stopPolling()
       state.currentId = 0
@@ -763,6 +802,7 @@ export function useEasyCreate() {
         (state.detail?.session.preflight?.estimate.unpriced.length ?? 0) > 0,
     ),
     loadSessions,
+    moreSessions,
     open,
     startIdea,
     send,

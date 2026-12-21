@@ -13,8 +13,8 @@ import { decideCreationGate } from '../services/creation-chat/gate'
 import { creationShotBoard, recomposeCreation, selectCreationShots } from '../services/creation-chat/candidates'
 import { applyRework, planRework } from '../services/creation-chat/rework'
 import { deleteCreationSession } from '../services/creation-chat/session-delete'
-import { creationDetail, listCreationSessions } from '../services/creation-chat/store'
-import { applyReversePack, listReversePacks, saveReversePack } from '../services/creation-chat/reverse-pack-store'
+import { creationDetail, pageCreationSessions } from '../services/creation-chat/store'
+import { applyReversePack, pageReversePacks, saveReversePack } from '../services/creation-chat/reverse-pack-store'
 import { InvalidRunInputError } from '../services/run-create'
 import { jsonError } from '../services/http-error'
 import { createAgentLoopRun } from '../services/creation-chat/agent-loop'
@@ -75,6 +75,19 @@ function route(fn: (c: Context) => Promise<Response>) {
     }
   }
 }
+// 列表分页：?limit=&offset=。两者都不传时返回 undefined，领域函数沿用旧的默认窗口——不带参数的调用方行为逐字不变。
+// limit 上界 50 是单次响应体量闸（列表行含逐行 run 投影），不是给用户设的内容上限：翻到底靠 offset。
+function pageQuery(c: Context): { limit: number; offset: number } | undefined {
+  const limitRaw = c.req.query('limit')
+  const offsetRaw = c.req.query('offset')
+  if (limitRaw === undefined && offsetRaw === undefined) return undefined
+  const limitNum = Number(limitRaw)
+  const offsetNum = Number(offsetRaw)
+  return {
+    limit: Number.isFinite(limitNum) && limitNum > 0 ? Math.min(Math.floor(limitNum), 50) : 9,
+    offset: Number.isFinite(offsetNum) && offsetNum > 0 ? Math.floor(offsetNum) : 0,
+  }
+}
 // 自主 Agent 循环：一句目标描述即交由模型在循环内选工具、观察真实返回并交付终态产物；归属戳沿用 X-Caller-Id。
 creationChatRoutes.post('/agent-loops', route(async (c) => {
   const req = (await body(c)) as { projectId?: unknown; goal?: unknown; maxSteps?: unknown }
@@ -93,9 +106,12 @@ creationChatRoutes.post('/agent-loops', route(async (c) => {
   const result = await createAgentLoopRun({ projectId: req.projectId, goal: req.goal, callerId, maxSteps })
   return c.json({ run: toRunView(result.run), summary: result.summary }, 201)
 }))
-creationChatRoutes.get(path, route(async (c) => c.json({ items: await listCreationSessions() })))
+// 会话列表（?limit=&offset=；返回 {items,total}，total 为未删除项目下的会话总数——界面据此区分「一共这些」与「还有更早的」）。
+// 一次领域调用即同一读快照里的本页 + 总数；这里不再分两条查询取，否则并发删除会让 total 比 items 多一，
+// 界面亮出的「还有更早的」永远清不掉。
+creationChatRoutes.get(path, route(async (c) => c.json(await pageCreationSessions(pageQuery(c)))))
 // 反推参考包：跨项目列出 / 从包开新创作（deferred，不自动规划、零计费）。声明在 /:id 之前，避免被会话编号路由吞掉。
-creationChatRoutes.get(`${path}/reverse-packs`, route(async (c) => c.json({ items: await listReversePacks() })))
+creationChatRoutes.get(`${path}/reverse-packs`, route(async (c) => c.json(await pageReversePacks(pageQuery(c)))))
 creationChatRoutes.post(`${path}/from-pack`, route(async (c) => {
   const callerId = readCallerId(c.req.header(CALLER_HEADER)) ?? undefined
   return c.json(await applyReversePack(await body(c), callerId), 201)

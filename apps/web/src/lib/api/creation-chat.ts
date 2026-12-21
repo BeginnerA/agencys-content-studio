@@ -66,7 +66,11 @@ function presetBody(
 }
 
 export const creationChatApi = {
-  list: () => api.get<Items<CreationSessionListItem>>(BASE),
+  /** 会话列表；params 透传 `?limit=&offset=`，total 为未删除项目下的会话总数（不随分页变化） */
+  list: (params = '') =>
+    api.get<Items<CreationSessionListItem> & { total: number }>(
+      `${BASE}${params}`,
+    ),
   /** 启动一条自主循环 run（goal 必填；maxSteps 缺省时不下发，由服务端默认步数上限兜底；接口同步等循环结束，使用长超时） */
   startAgentLoop: (body: AgentLoopStartBody) =>
     api.post<AgentLoopStartResult>(AGENT_LOOPS_PATH, body, LONG_TIMEOUT_MS),
@@ -183,9 +187,12 @@ export const creationChatApi = {
   /** 反推结果存为项目内参考包资产（同内容按 SHA 去重；零计费） */
   saveReversePack: (id: number) =>
     api.post<CreationReversePackSaved>(`${BASE}/${id}/reverse-pack`),
-  /** 跨项目列出参考包（含草稿项目、排除已删除），首页「反推参考包」区取此列表 */
-  listReversePacks: () =>
-    api.get<Items<CreationReversePackItem>>(`${BASE}/reverse-packs`),
+  /** 跨项目列出参考包（含草稿项目、排除已删除），首页「反推参考包」区取此列表；
+   *  params 透传 `?limit=&offset=`，total 为过滤条件下总数 */
+  listReversePacks: (params = '') =>
+    api.get<Items<CreationReversePackItem> & { total: number }>(
+      `${BASE}/reverse-packs${params}`,
+    ),
   /** 从参考包开新创作：建 deferred 草稿会话并带入参考/反推结构；不自动规划、不计费 */
   createFromPack: (body: CreationFromPackBody) =>
     api.post<CreationDetail>(`${BASE}/from-pack`, body),

@@ -234,6 +234,8 @@ await runSections({
       const noVisionDetail = await sendCreationMessage(noVisionId, { content: '反推这张图片生成提示词', requestKey: `first_novision_${Date.now()}`, attachments: [noVisionAsset.assetId] })
       const noVisionRuns = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, noVision.session.projectId))
       check(noVisionDetail.session.status === 'draft' && noVisionRuns.length === 0 && noVisionDetail.session.runId === null && String(noVisionDetail.session.error ?? '').includes('视觉'), '无视觉模型 + 只提示词诉求：不建 run、会话回 draft 并可见说明缺少视觉能力')
+      // 负例：本轮没有交付物时零 run 标记必须为空，徽标照实留在「草稿」，不得冒充已出提示词包
+      check(noVisionDetail.session.zeroRunDelivery === null, '无视觉模型反推失败：零 run 交付标记为 null（无产物不抬升徽标）')
       if (llm)
         await db
           .update(apiConfigs)
@@ -299,7 +301,7 @@ await runSections({
         const tasks = await db.select().from(genTasks).where(eq(genTasks.projectId, pid))
         return { runs: runs.length, tasks: tasks.length }
       }
-      const runCase = async (content: string, withImage: boolean): Promise<{ status: string; runId: number | null; runs: number; tasks: number; desc: unknown; outerTools: number; imageCalls: number; speechCalls: number; requests: number; mediaRequests: number }> => {
+      const runCase = async (content: string, withImage: boolean): Promise<{ status: string; runId: number | null; zeroRun: string | null; runs: number; tasks: number; desc: unknown; outerTools: number; imageCalls: number; speechCalls: number; requests: number; mediaRequests: number }> => {
         resetStub()
         const created = await createSession({ content, requestKey: `p0_${++sequence}_${Date.now()}`, deferPlanning: true })
         const sid = created.session.id
@@ -315,6 +317,7 @@ await runSections({
         return {
           status: detail.session.status,
           runId: detail.session.runId,
+          zeroRun: detail.session.zeroRunDelivery,
           runs: c.runs,
           tasks: c.tasks,
           desc: payload.textDelivery,
@@ -332,6 +335,8 @@ await runSections({
       // 否定式拼片（无参考 / 有参考 + 只要文案）
       const negNoRef = await runCase('别把这些照片做成相册视频', false)
       check(negNoRef.status === 'draft' && negNoRef.runs === 0 && negNoRef.tasks === 0 && negNoRef.requests === 0 && negNoRef.mediaRequests === 0 && negNoRef.desc === 'declined_media', '无参考否定式拼片：draft 无 run 无任务零模型/媒体请求（declined_media）')
+      // 零 run 交付标记与控制态分列：状态列仍是 draft（未立项），徽标改由本字段说明「本轮只回文字、等你补料」
+      check(noRefText.zeroRun === 'text_only' && negNoRef.zeroRun === 'declined_media', '纯文本诉求与否定式拼片：零 run 交付标记分别透出 text_only / declined_media')
       const negText = await runCase('别把这些照片做成相册视频，给我文字就行', true)
       check(negText.status === 'draft' && negText.runs === 0 && negText.tasks === 0 && negText.requests === 0 && negText.mediaRequests === 0 && negText.desc === 'text_only', '有参考「别做成相册视频，给我文字就行」：draft 无 run 无任务零模型/媒体请求（text_only）')
       const negOnlyCopy = await runCase('这些照片先别拼成视频，只要文案', true)
@@ -450,6 +455,7 @@ await runSections({
       const { createSession, sendCreationMessage } = await import('../src/services/creation-chat/planning')
       const { addAttachment } = await import('../src/services/creation-chat/attachments')
       const { readTextAsset } = await import('../src/services/storage')
+      const { listCreationSessions } = await import('../src/services/creation-chat/store')
       resetStub()
       const created = await createSession({ content: '反推这张图片生成提示词', requestKey: `rev_img_${++sequence}_${Date.now()}`, deferPlanning: true })
       const sid = created.session.id
@@ -477,6 +483,10 @@ await runSections({
       check(Number(payload.promptPackAssetId) === pack?.id && !!pack && pack.kind === 'text' && pack.runId === null, '只提示词（图片）：提示词包文本资产已交付且不挂 run')
       check(packContent.includes('orange cat') && packContent.includes('blurry, lowres') && packContent.includes('不生成视频'), '只提示词（图片）：提示词包内容确定性包含反推提示词与负向词并声明不出片')
       check(detail.sideCards.map((c) => c.key).join(',') === 'reverseAnalysis', '只提示词（图片）：右侧下发 reverseAnalysis 成果卡（不是成片结果卡）')
+      check(detail.session.zeroRunDelivery === 'reverse', '只提示词（图片）：详情透出零 run 交付标记 reverse（控制态仍 draft 未被改写）')
+      // 列表页与详情页共用同一判定：不同值会让两页徽标各说一套
+      const listed = (await listCreationSessions()).find((x) => x.id === sid)
+      check(listed?.zeroRunDelivery === 'reverse' && listed?.status === 'draft' && listed?.runId === null, '只提示词（图片）：列表项同源透出 reverse，控制态与 run 归属未变')
     },
 
     'prompt-video': async () => {
@@ -585,6 +595,8 @@ await runSections({
       const last = [...msgsR].reverse().find((m) => m.role === 'assistant')
       const payloadR = (last?.payload ?? {}) as Record<string, unknown>
       check(detail.session.status === 'started' && Number(detail.session.runId) > 0 && runs.length === 1 && runs[0]!.templateKey === 'agent-loop', '明确「反推并做成同款视频」→ 仍进入自主生产循环并建 run')
+      // 负例：一旦建了 run，零 run 标记必须归零，徽标继续按 run 真实态派生（不被上一轮反推产物顶掉）
+      check(detail.session.zeroRunDelivery === null, '明确成片档已建 run：零 run 交付标记为 null（run 态独占徽标）')
       check(outerCalls >= 2 && stub.imageCalls === 1 && tasks.some((t) => t.kind === 'image'), '明确成片档仍调用图像工具产出媒体任务（未被只反推分支截走）')
       check(payloadR.kind === 'run' && Number(payloadR.runId) === runs[0]?.id, '明确成片档交付消息仍为 kind=run 的成片交付')
     },

@@ -66,8 +66,12 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 101 = 102 − POST /projects/:id/schedules（删除级联探针的影子项目分节以真实请求补上覆盖：
  * 要断言「排产计划随项目整批归零」，就得先让影子项目真的按产品路径建出一条计划，端点顺带走通。
  * 差集只此一条，HEAD 快照同节跑出的余量清单逐条比对无掉回项）。
+ * 100 = 101 − GET /creation-sessions/reverse-packs（反推复用探针 probe-m76 的 list 分节以真实请求补上覆盖：
+ * 分页参数夹取与总数都发生在路由层，直调领域函数测不到 limit 上界夹取、也测不到 count 与列表是否共用同一
+ * 过滤条件，只能按产品路径打端点；同一分节顺带钉住「不带 limit 时 total 等于实际条数」与「软删一行 total 恰好减一」。
+ * 差集只此一条——会话列表那条 GET 早已在覆盖面内，本轮未变；HEAD 快照同节跑出的余量清单逐条比对无掉回项）。
  */
-const GAP_BASELINE = 101
+const GAP_BASELINE = 100
 /**
  * 声明面总数基线：covered + gap === total 在扫描面漏项时仍能自洽（两侧同时少计），
  * 故总数另钉一条，路由文件读不到或声明形态变化都会判红。

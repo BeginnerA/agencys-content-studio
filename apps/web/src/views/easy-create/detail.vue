@@ -59,6 +59,7 @@ const statusLabel = computed(() =>
         hasExecutable.value,
         confirmable.value,
         detail.value?.progress?.status ?? null,
+        session.value.zeroRunDelivery ?? null,
       )
     : '',
 )
@@ -69,6 +70,7 @@ const statusBadge = computed(() =>
         hasExecutable.value,
         confirmable.value,
         detail.value?.progress?.status ?? null,
+        session.value.zeroRunDelivery ?? null,
       )
     : 'pending',
 )

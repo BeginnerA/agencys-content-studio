@@ -260,6 +260,8 @@ export interface CreationGraduateResult {
 
 export type CreationSessionStatus =
   'draft' | 'planning' | 'ready' | 'starting' | 'started'
+/** 零 run 交付类别：本轮只出反推提示词包，或只回文字未投产。控制态按契约回到 draft，故徽标另读本字段说明本轮做了什么 */
+export type CreationZeroRunDelivery = 'reverse' | 'text_only' | 'declined_media'
 
 // ===== 立项信息：确认方案后才转正建项目，此前以 draft 影子态隐藏于项目列表 =====
 /** 将创建项目的 5 项信息（与服务端 project-meta 真源对齐；用户可逐项覆盖） */
@@ -301,6 +303,7 @@ export function creationStatusLabel(
   hasExecutable: boolean,
   confirmable: boolean,
   runStatus?: string | null,
+  zeroRunDelivery?: CreationZeroRunDelivery | null,
 ): string {
   if (isPendingConfiguration(status, hasExecutable, confirmable))
     return '待完善配置'
@@ -313,6 +316,9 @@ export function creationStatusLabel(
     if (runStatus === 'waiting_input') return '等待审阅'
     return '制作中'
   }
+  // 零 run 交付：本轮已出提示词包（或只回文字待补料），控制态却仍停在草稿档——别说草稿，那是「还没做完」的意思
+  if (!runStatus && zeroRunDelivery === 'reverse') return '已出提示词包'
+  if (!runStatus && zeroRunDelivery) return '等你补充'
   return CREATION_STATUS_LABELS[status]
 }
 /** 列表/详情共用：状态 → 徽标与强调条色调（全局 .badge 语义色同名类） */
@@ -321,6 +327,7 @@ export function creationStatusTone(
   hasExecutable: boolean,
   confirmable: boolean,
   runStatus?: string | null,
+  zeroRunDelivery?: CreationZeroRunDelivery | null,
 ): string {
   if (status === 'started' || status === 'starting') {
     if (runStatus === 'completed') return 'completed'
@@ -332,6 +339,8 @@ export function creationStatusTone(
   }
   if (isPendingConfiguration(status, hasExecutable, confirmable))
     return 'pending'
+  if (!runStatus && zeroRunDelivery)
+    return zeroRunDelivery === 'reverse' ? 'completed' : 'pending'
   return status === 'planning'
     ? 'running'
     : status === 'ready'
@@ -436,6 +445,8 @@ export interface CreationSessionView {
   hasExecutable: boolean
   /** 当前真的可点确认（仅预检通过且处于可确认态） */
   confirmable: boolean
+  /** 零 run 交付标记（服务端已按「未起 run」收窄）：有 run 恒 null */
+  zeroRunDelivery?: CreationZeroRunDelivery | null
   runId: number | null
   runHistory: unknown[]
   error: string | null
@@ -632,6 +643,7 @@ export interface CreationSessionListItem {
   hasExecutable: boolean
   /** 当前真的可确认（预检通过且处于可确认态）才为 true；有可执行方案但不可确认时列表显示「待完善配置」 */
   confirmable: boolean
+  zeroRunDelivery: CreationZeroRunDelivery | null
 }
 
 /** 反推参考包保存结果：created=false 表示同内容已存过（按 SHA 去重，复用既有资产） */

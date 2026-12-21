@@ -335,18 +335,44 @@ async function removeItem(c: CreationSessionListItem): Promise<void> {
 // ===== 反推参考包：反推结果归档成的可复用结构（图片提示词 / 视频分镜），从首页直接开新创作 =====
 // 列表包含尚未立项的草稿项目（草稿不进项目列表，不借这个出口就找不回来）；拉取失败静默，不挡首页主入口。
 const { busy: packBusy, error: packError, openFromPack } = useReverseReuse()
+/** 与创作记录同一折叠口径：首屏一批，其余靠「显示更多」展开，两区不各定一套数字 */
+const PACKS_PAGE = 9
 const packs = ref<CreationReversePackItem[]>([])
+const packsTotal = ref(0)
+// 已展开的窗口大小 / 是否被单次响应体量闸截短，语义与创作记录侧完全一致
+const packsWindow = ref(PACKS_PAGE)
+const packsCapped = ref(false)
+const packsLoading = ref(false)
 const PACK_KIND: Record<CreationReversePackItem['kind'], string> = {
   image: '图片反推',
   video: '视频反推',
   mixed: '图片+视频反推',
 }
+// 重读前缀（offset 恒为 0）而不是按 offset 往后跳：列表按 createdAt 倒序，翻页间隙新存的包会把旧行
+// 顶进已读区间，跳读会永久漏掉那一条，而「显示更多」的显隐正取决于已显示条数与总数的差值
+// 序号闸而非布尔闸：展开在途时另存/另删一个包，被吞掉的那次重读会让「共 N」停在旧值上
+let packsSeq = 0
 async function loadPacks(): Promise<void> {
+  const seq = ++packsSeq
+  packsLoading.value = true
   try {
-    packs.value = (await creationChatApi.listReversePacks()).items
+    const asked = packsWindow.value
+    const res = await creationChatApi.listReversePacks(
+      `?limit=${asked}&offset=0`,
+    )
+    if (seq !== packsSeq) return
+    packs.value = res.items
+    packsTotal.value = res.total
+    packsCapped.value = res.items.length < asked && res.total > res.items.length
   } catch {
     /* 参考包列表不是创作前置条件，失败时保持不渲染 */
+  } finally {
+    if (seq === packsSeq) packsLoading.value = false
   }
+}
+function morePacks(): void {
+  packsWindow.value += PACKS_PAGE
+  void loadPacks()
 }
 </script>
 
@@ -591,9 +617,13 @@ async function loadPacks(): Promise<void> {
     <section class="recent">
       <div class="rh">
         <h2 class="rt"><Icon name="film" :size="16" /> 我的创作</h2>
-        <span v-if="s.state.sessions.length" class="rcnt mono">{{
-          s.state.sessions.length
-        }}</span>
+        <span v-if="s.state.sessionsTotal" class="rcnt mono"
+          >共 {{ s.state.sessionsTotal
+          }}<template v-if="s.state.sessions.length < s.state.sessionsTotal">
+            · 已显示{{ s.state.sessionsCapped ? '最近' : '' }}
+            {{ s.state.sessions.length }}</template
+          ></span
+        >
       </div>
 
       <div v-if="s.state.loadingList" class="empty">加载中…</div>
@@ -626,6 +656,7 @@ async function loadPacks(): Promise<void> {
                 c.hasExecutable,
                 c.confirmable,
                 c.runStatus,
+                c.zeroRunDelivery,
               )
             "
             aria-hidden="true"
@@ -639,6 +670,7 @@ async function loadPacks(): Promise<void> {
                   c.hasExecutable,
                   c.confirmable,
                   c.runStatus,
+                  c.zeroRunDelivery,
                 )
               "
             >
@@ -648,6 +680,7 @@ async function loadPacks(): Promise<void> {
                   c.hasExecutable,
                   c.confirmable,
                   c.runStatus,
+                  c.zeroRunDelivery,
                 )
               }}
             </span>
@@ -674,6 +707,26 @@ async function loadPacks(): Promise<void> {
           </div>
         </RouterLink>
       </div>
+      <button
+        v-if="
+          s.state.sessions.length < s.state.sessionsTotal &&
+          !s.state.sessionsCapped
+        "
+        class="more"
+        type="button"
+        :disabled="s.state.loadingList"
+        @click="s.moreSessions()"
+      >
+        <Icon
+          :name="s.state.loadingList ? 'refresh' : 'chevron-down'"
+          :size="12"
+        />
+        {{
+          s.state.loadingList
+            ? '加载中…'
+            : `显示更多（还有 ${s.state.sessionsTotal - s.state.sessions.length} 条）`
+        }}
+      </button>
       <div v-if="delNotice" class="del-notice" role="status">
         <Icon name="check" :size="13" /> {{ delNotice }}
       </div>
@@ -686,7 +739,12 @@ async function loadPacks(): Promise<void> {
     <section v-if="packs.length" class="recent" aria-label="反推参考包">
       <div class="rh">
         <h2 class="rt"><Icon name="layers" :size="16" /> 反推参考包</h2>
-        <span class="rcnt mono">{{ packs.length }}</span>
+        <span class="rcnt mono"
+          >共 {{ packsTotal
+          }}<template v-if="packs.length < packsTotal">
+            · 已显示{{ packsCapped ? '最近' : '' }} {{ packs.length }}</template
+          ></span
+        >
       </div>
       <div class="grid">
         <div v-for="p in packs" :key="p.assetId" class="item panel pack">
@@ -709,6 +767,20 @@ async function loadPacks(): Promise<void> {
           </button>
         </div>
       </div>
+      <button
+        v-if="packs.length < packsTotal && !packsCapped"
+        class="more"
+        type="button"
+        :disabled="packsLoading"
+        @click="morePacks()"
+      >
+        <Icon :name="packsLoading ? 'refresh' : 'chevron-down'" :size="12" />
+        {{
+          packsLoading
+            ? '加载中…'
+            : `显示更多（还有 ${packsTotal - packs.length} 个）`
+        }}
+      </button>
       <div v-if="packError" class="del-notice err" role="alert">
         <Icon name="alert" :size="13" /> {{ packError }}
       </div>

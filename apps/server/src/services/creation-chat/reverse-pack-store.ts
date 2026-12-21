@@ -3,12 +3,13 @@
  *
  * saveReversePack：把会话已有反推结果（方案里的 refsAnalysis/imageAnalysis + 分镜，或纯图片反推消息）
  *   写成会话项目内的文本资产（purpose=reverse_pack）→ 素材库可找回、首页可列出；同内容按 sha256 去重。
- * listReversePacks：跨项目列出参考包（含未转正的草稿项目，排除已删除），摘要取自写入时 params。
+ * pageReversePacks：跨项目列出参考包（含未转正的草稿项目，排除已删除），摘要取自写入时 params，
+ *   并同批带出过滤条件下的总数；listReversePacks 是它的数组视图。
  * applyReversePack：从参考包建 deferred 会话（零规划零计费）→ 参考素材按字节复制并登记附件 →
  *   写 reverse_seed 种子消息（资产 id 已重映射），首个用户输入规划时直接消费；同一请求键幂等。
  * 源素材缺失时跳过并计数（种子消息明示），绝不拿旧解析冒充本次已解析、也不静默丢包。
  */
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
+import { and, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../../db'
 import { assets, creationMessages, projects } from '../../db/schema'
@@ -16,7 +17,7 @@ import { readTextAsset, sha256Hex, writeTextAsset } from '../storage'
 import { creationPlanSchema, CreationError, requestKeySchema, type CreationPlan, type CreationRef } from './contract'
 import { addAttachmentFromAsset, VALID_ROLES } from './attachments'
 import { createSession } from './planning'
-import { creationDetail, sessionRow } from './store'
+import { creationDetail, sessionRow, type CreationListPage } from './store'
 import {
   buildReversePack, loadReverseSeed, parseReversePack, planShotsToDraft, remapReversePack,
   serializeReversePack, reverseSeedSchema, REVERSE_PACK_FORMAT, REVERSE_PACK_PURPOSE,
@@ -142,17 +143,43 @@ export interface ReversePackListItem {
   sourceSessionId: number | null
 }
 
-/** 跨项目列出反推参考包（含草稿项目；项目或资产已删则不出现）。摘要取写入时 params，免读全文。 */
-export async function listReversePacks(): Promise<ReversePackListItem[]> {
+/** 列表与总数共用的过滤条件：两处各写一遍迟早漂移成「共 N」和实际条数对不上 */
+const reversePackVisible = and(
+  eq(assets.purpose, REVERSE_PACK_PURPOSE),
+  eq(assets.kind, 'text'),
+  isNull(assets.deletedAt),
+  isNull(projects.deletedAt),
+)
+
+/**
+ * 跨项目反推参考包总数（含草稿项目；项目或资产已删则不计）。
+ * 只在窗口读一行都没拿到、且 offset>0（跳到区间外，无从带出窗口值）时兜底；正常路径不用它。
+ */
+async function countReversePacks(): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(assets)
+    .innerJoin(projects, eq(assets.projectId, projects.id))
+    .where(reversePackVisible)
+  return Number(row?.n ?? 0)
+}
+
+/**
+ * 本页参考包 + 「共多少条」，两者来自同一条语句的同一个读快照（count(*) over () 在 LIMIT 前算完全量）。
+ * 分两次读时，夹在中间的删除会让总数比本页多一，界面的「还有更早的」就永远清不掉。
+ */
+export async function pageReversePacks(page?: CreationListPage): Promise<{ items: ReversePackListItem[]; total: number }> {
   const rows = await db.select({
     assetId: assets.id, projectId: assets.projectId, projectName: projects.name,
     name: assets.name, params: assets.params, createdAt: assets.createdAt,
+    totalRows: sql<number>`count(*) over ()`,
   }).from(assets)
     .innerJoin(projects, eq(assets.projectId, projects.id))
-    .where(and(eq(assets.purpose, REVERSE_PACK_PURPOSE), eq(assets.kind, 'text'), isNull(assets.deletedAt), isNull(projects.deletedAt)))
+    .where(reversePackVisible)
     .orderBy(desc(assets.createdAt))
-    .limit(100)
-  return rows.map((row) => {
+    .limit(page?.limit ?? 100)
+    .offset(page?.offset ?? 0)
+  const items: ReversePackListItem[] = rows.map((row) => {
     const p = jsonOf(row.params) ?? {}
     const kind = p['packKind'] === 'video' || p['packKind'] === 'mixed' ? p['packKind'] : 'image'
     return {
@@ -169,6 +196,15 @@ export async function listReversePacks(): Promise<ReversePackListItem[]> {
       sourceSessionId: typeof p['sourceSessionId'] === 'number' ? p['sourceSessionId'] : null,
     }
   })
+  // 窗口值逐行带回同一个数，读第一行即可；一行都没拿到时 offset=0 就是确实没有，跳到区间外才回查全量
+  const windowed = rows[0]?.totalRows
+  const total = windowed === undefined ? ((page?.offset ?? 0) > 0 ? await countReversePacks() : 0) : Number(windowed)
+  return { items, total }
+}
+
+/** 只取本页行——既有调用方沿用数组契约，总数交给界面用 pageReversePacks 同批读 */
+export async function listReversePacks(page?: CreationListPage): Promise<ReversePackListItem[]> {
+  return (await pageReversePacks(page)).items
 }
 
 const applyPackSchema = z.object({

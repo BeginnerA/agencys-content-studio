@@ -72,7 +72,7 @@ async function main(): Promise<void> {
   const check = checker.check
 
   const { db, initDb } = await import('../src/db')
-  const { assets, creationMessages, creationSessions } = await import('../src/db/schema')
+  const { assets, creationMessages, creationSessions, projects } = await import('../src/db/schema')
   const { and, eq, isNull } = await import('drizzle-orm')
   const { createSession } = await import('../src/services/creation-chat/planning')
   const {
@@ -253,6 +253,69 @@ async function main(): Promise<void> {
       const after = await listReversePacks()
       check(!after.some((i) => i.assetId === saved.assetId), '已删除参考包不出现在列表')
       check(after.every((i) => i.purpose === REVERSE_PACK_PURPOSE), '列表只收反推参考包 purpose（不混入普通文本资产）')
+
+      // ===== 列表端点的分页与总数（真实 HTTP）=====
+      // limit/offset 的解析与夹取在路由层，直调领域函数测不到；total 是界面区分「一共这些」与
+      // 「还有更早的没显示」的唯一依据——旧的硬上限会把第 101 条静默藏掉且计数无从分辨。
+      const { app } = await import('../src/app')
+      type PagedBody = { items?: { assetId?: number; id?: number; projectId?: number }[]; total?: number }
+      const getList = async (url: string): Promise<PagedBody> => {
+        const res = await app.request(url)
+        check(res.status === 200, `${url} → 200`)
+        return ((await res.json().catch(() => null)) ?? {}) as PagedBody
+      }
+      const keysOf = (b: PagedBody, key: 'assetId' | 'id'): number[] => (b?.items ?? []).map((x) => Number(x[key]))
+      // 内容相同的包按 sha256 去重，逐批改 style 才能拿到多行；请求键只允许 ASCII
+      const mkPack = async (key: string, label: string): Promise<number> => {
+        const { sessionId } = await seedDeferred(`分页参考包 ${label}`, key)
+        await setPlan(sessionId, { ...planFixture(), style: `水墨江南，低饱和雨雾 · ${label}` })
+        return (await saveReversePack(sessionId)).assetId as number
+      }
+      const packA = await mkPack('pgA', '甲')
+      await mkPack('pgB', '乙')
+
+      const packAll = await getList('/api/v1/creation-sessions/reverse-packs')
+      const packPage = await getList('/api/v1/creation-sessions/reverse-packs?limit=1&offset=0')
+      const packNext = await getList('/api/v1/creation-sessions/reverse-packs?limit=1&offset=1')
+      check((packAll?.total ?? 0) >= 2 && packAll?.total === keysOf(packAll, 'assetId').length, `不带 limit 时 total 与网格实际条数相等（count 与列表同源，「共 N」不会和列表对不上；实得 total=${packAll?.total} / items=${keysOf(packAll, 'assetId').length}）`)
+      check(keysOf(packPage, 'assetId').length === 1 && (packPage?.total ?? 0) === packAll?.total && (packPage?.total ?? 0) > keysOf(packPage, 'assetId').length, 'limit 截断后 total 仍是全量——界面据此能区分「一共这些」与「还有更早的」')
+      check(keysOf(packPage, 'assetId').every((k) => !keysOf(packNext, 'assetId').includes(k)), 'offset 相邻两段不重叠（分页不错位）')
+      // 软删一行后 total 恰好减一：这是 count 与列表共用同一过滤条件的直接证明，比"两者都非空"强得多
+      await db.update(assets).set({ deletedAt: Date.now() }).where(eq(assets.id, packA))
+      const packAfterDelete = await getList('/api/v1/creation-sessions/reverse-packs')
+      check((packAfterDelete?.total ?? 0) === (packAll?.total ?? 0) - 1 && !keysOf(packAfterDelete, 'assetId').includes(packA), `已删参考包既不出现也不计入 total（${packAll?.total} → ${packAfterDelete?.total}）`)
+      const sessAll = await getList('/api/v1/creation-sessions')
+      const sessPage = await getList('/api/v1/creation-sessions?limit=2&offset=0')
+      const sessNext = await getList('/api/v1/creation-sessions?limit=2&offset=2')
+      check((sessAll?.total ?? 0) >= 3 && sessAll?.total === keysOf(sessAll, 'id').length, `会话列表不带 limit 时 total 与实际条数相等（实得 total=${sessAll?.total} / items=${keysOf(sessAll, 'id').length}）`)
+      check(keysOf(sessPage, 'id').length === 2 && (sessPage?.total ?? 0) === sessAll?.total && (sessPage?.total ?? 0) > keysOf(sessPage, 'id').length, '会话列表 limit 截断后 total 仍是全量')
+      check(keysOf(sessPage, 'id').every((k) => !keysOf(sessNext, 'id').includes(k)), '会话列表 offset 相邻两段不重叠（分页不错位）')
+      for (let i = 0; i < 51 - (sessAll?.total ?? 0); i++) await seedDeferred(`分页铺量会话 ${i + 1}`, `pgS${i + 1}`)
+      const sessBig = await getList('/api/v1/creation-sessions')
+      const sessClamp = await getList('/api/v1/creation-sessions?limit=999')
+      check((sessBig?.total ?? 0) >= 51 && keysOf(sessBig, 'id').length === sessBig?.total, `补足到 51 条以上后不带参数仍拿到全量（total=${sessBig?.total} / items=${keysOf(sessBig, 'id').length}）`)
+      check(keysOf(sessClamp, 'id').length === 50 && sessClamp?.total === sessBig?.total, `limit 超上界被夹到 50 而 total 不受夹取（items=${keysOf(sessClamp, 'id').length} / total=${sessClamp?.total}）`)
+
+      // 界面折叠态吃的正是这条式子：同一次前缀读回来的条数恒等于 min(窗口, 单次响应上界, 总数)，
+      // total 独立于本页行数。上界从实测的夹取响应里取，不在探针重抄路由常量——改了上界探针要跟着走。
+      const CAP = keysOf(sessClamp, 'id').length
+      for (const asked of [9, 18, 50]) {
+        const b = await getList(`/api/v1/creation-sessions?limit=${asked}&offset=0`)
+        const want = Math.min(asked, CAP, sessBig?.total ?? 0)
+        check(keysOf(b, 'id').length === want && b?.total === sessBig?.total, `前缀读 limit=${asked} → items=${keysOf(b, 'id').length}（=min(窗口,${CAP},${sessBig?.total})）而 total=${b?.total} 恒为全量`)
+      }
+      // 跳到区间外：本页为空但 total 仍是全量——直接证明「共 N」不是数本页行数得来的
+      const over = await getList(`/api/v1/creation-sessions?limit=9&offset=${(sessBig?.total ?? 0) + 5}`)
+      check(keysOf(over, 'id').length === 0 && over?.total === sessBig?.total, `offset 越过末尾 → items 为空而 total 仍报全量 ${over?.total}（差额不会随翻页缩水成假到底）`)
+      // 用户的实际流程：展开到一半删掉一条，界面立刻重读同一段前缀。删除会挪动 updatedAt 排序后的行位，
+      // 按上一次的数组长度推 offset 就会永久漏掉被顶进已读区间的那条——重读前缀才对得上。
+      const beforeDel = await getList('/api/v1/creation-sessions?limit=18&offset=0')
+      const victimProject = Number(beforeDel.items?.[0]?.projectId)
+      check(Number.isInteger(victimProject) && victimProject > 0, `取到待删会话的归属项目 ${victimProject}`)
+      await db.update(projects).set({ deletedAt: Date.now() }).where(eq(projects.id, victimProject))
+      const afterDel = await getList('/api/v1/creation-sessions?limit=18&offset=0')
+      const wantAfter = Math.min(18, CAP, afterDel?.total ?? 0)
+      check((afterDel?.total ?? 0) === (beforeDel?.total ?? 0) - 1 && keysOf(afterDel, 'id').length === wantAfter && !keysOf(afterDel, 'id').includes(Number(beforeDel.items?.[0]?.id)), `删一条后前缀重读自洽：total ${beforeDel?.total}→${afterDel?.total}、items=${keysOf(afterDel, 'id').length}（界面据此不会留下清不掉的「还有 1 条」）`)
     },
   }
 

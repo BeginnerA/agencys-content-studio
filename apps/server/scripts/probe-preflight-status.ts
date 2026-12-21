@@ -288,6 +288,16 @@ await runSections({
       const detailSrc = readFileSync(web('views', 'easy-create', 'detail.vue'), 'utf8')
       const indexSrc = readFileSync(web('views', 'easy-create', 'index.vue'), 'utf8')
       check((detailSrc.match(/creationStatusLabel\(/g) ?? []).length === 1 && (detailSrc.match(/creationStatusTone\(/g) ?? []).length === 1 && /creationStatusLabel\([\s\S]{0,160}?hasExecutable\.value/.test(detailSrc) && /creationStatusTone\([\s\S]{0,160}?hasExecutable\.value/.test(detailSrc) && (indexSrc.match(/creationStatusTone\(/g) ?? []).length === 2 && (indexSrc.match(/creationStatusLabel\(/g) ?? []).length === 1 && (indexSrc.match(/creationStatusTone\([\s\S]{0,160}?c\.hasExecutable/g) ?? []).length === 2 && /creationStatusLabel\([\s\S]{0,160}?c\.hasExecutable/.test(indexSrc) && !/creationStatusLabel\([\s\S]{0,80}?status === 'ready'/.test(detailSrc), '徽标文案与色调全部调用点同批传入 hasExecutable/confirmable（无遗留旧签名调用）')
+      check(detailSrc.includes('session.value.zeroRunDelivery') && (indexSrc.match(/c\.zeroRunDelivery/g) ?? []).length === 3, '零 run 交付标记随徽标同批进入详情与列表的全部调用点（强调条 + 徽标色 + 文案）')
+
+      // 徽标语义分列：状态列说「立项/制作走到哪」，本轮只出文本产物时由 zeroRunDelivery 接管措辞，状态机本身不被改写
+      const badgeMod = (await import(pathToFileURL(web('lib', 'types', 'creation-chat.ts')).href)) as {
+        creationStatusLabel: (s: string, he: boolean, cf: boolean, rs: string | null, zd: string | null) => string
+        creationStatusTone: (s: string, he: boolean, cf: boolean, rs: string | null, zd: string | null) => string
+      }
+      check(badgeMod.creationStatusLabel('draft', false, false, null, 'reverse') === '已出提示词包' && badgeMod.creationStatusTone('draft', false, false, null, 'reverse') === 'completed', '反推交付：草稿态徽标改说「已出提示词包」并走完成色（会话控制态仍是 draft）')
+      check(badgeMod.creationStatusLabel('draft', false, false, null, 'text_only') === '等你补充' && badgeMod.creationStatusLabel('draft', false, false, null, 'declined_media') === '等你补充' && badgeMod.creationStatusTone('draft', false, false, null, 'text_only') === 'pending', '纯文本/否定式交付：徽标「等你补充」走待办色，与右侧「等你补充一下」卡同一措辞')
+      check(badgeMod.creationStatusLabel('draft', false, false, null, null) === '草稿' && badgeMod.creationStatusLabel('started', false, false, 'completed', 'reverse') === '已完成' && badgeMod.creationStatusLabel('draft', true, false, null, 'reverse') === '待完善配置', '零 run 标记不越权：无标记仍显草稿、已起 run 仍按 run 态派生、「待完善配置」优先级更高')
     },
   },
 })
