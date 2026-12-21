@@ -23,8 +23,8 @@ import { RESTART_INTERRUPTED_MSG, requeueStaleFailedSteps } from './step-reconci
 import { rejectGateStep, type StepOutputDoc } from './gate-reject'
 import { templateForRun } from './loader'
 import { evaluateWhen, interpolate, loadStepOutputs, resolveInputs } from './refs'
-import type { Template, TemplateStepDef, StepResult } from './types'
-import { RunCancelledError, RunGoneError, StepError } from './types'
+import { RunCancelledError, RunGoneError, StepError, type Template, type TemplateStepDef, type StepResult } from './types'
+import { stepDisplayTitle } from '../services/creation-chat/agent-tool-schemas'
 
 // 全局并发上限的解析 / 缓存 / 刷新已拆到 ./concurrency；再导出以保持既有对外可导入名不变。
 export { currentGlobalMax, refreshGlobalConcurrency, resolveConcurrencyMax } from './concurrency'
@@ -168,7 +168,7 @@ class PipelineEngine {
     }
     const step = await this.requireStep(runId, stepKey)
     if (step.status !== 'waiting_input') {
-      throw new Error(`步骤 ${stepKey} 不在等待状态（当前 ${step.status}）`)
+      throw new Error(`步骤 ${stepDisplayTitle(null, stepKey)} 不在等待状态（当前 ${step.status}）`)
     }
     const doc = this.parseOutput(step.output)
     let assetIds = doc.asset_ids
@@ -208,7 +208,7 @@ class PipelineEngine {
     }
     const step = await this.requireStep(runId, stepKey)
     if (step.status !== 'waiting_input') {
-      throw new Error(`步骤 ${stepKey} 不在等待状态（当前 ${step.status}）`)
+      throw new Error(`步骤 ${stepDisplayTitle(null, stepKey)} 不在等待状态（当前 ${step.status}）`)
     }
     await rejectGateStep(
       run,
@@ -228,7 +228,7 @@ class PipelineEngine {
     }
     const step = await this.requireStep(runId, stepKey)
     if (step.status !== 'waiting_input') {
-      throw new Error(`步骤 ${stepKey} 不在等待状态（当前 ${step.status}）`)
+      throw new Error(`步骤 ${stepDisplayTitle(null, stepKey)} 不在等待状态（当前 ${step.status}）`)
     }
     if (templateForRun(run).steps.find((s) => s.key === stepKey)?.gate?.reject === 'stop') throw new Error('本轮审阅必须人工接受，不能免审跳过')
     const doc = this.parseOutput(step.output)
@@ -371,7 +371,7 @@ class PipelineEngine {
         // ② 失败收敛：任一模板步骤 failed → run failed（并行兄弟步产物保留，resume 时跳过）
         const failedRow = [...rowsByKey.values()].find((r) => r.status === 'failed' && orderByKey.has(r.stepKey))
         if (failedRow) {
-          const msg = `步骤 ${failedRow.stepKey} 失败: ${failedRow.error ?? '未知错误'}`
+          const msg = `步骤 ${stepDisplayTitle(null, failedRow.stepKey)} 失败: ${failedRow.error ?? '未知错误'}`
           await db
             .update(pipelineRuns)
             .set({ status: 'failed', currentStepKey: failedRow.stepKey, error: msg, completedAt: now(), updatedAt: now() })
@@ -702,7 +702,7 @@ class PipelineEngine {
       .where(and(eq(pipelineSteps.runId, runId), eq(pipelineSteps.stepKey, stepKey)))
       .limit(1)
     const step = rows[0]
-    if (!step) throw new Error(`run ${runId} 无步骤 ${stepKey}`)
+    if (!step) throw new Error(`run ${runId} 无步骤 ${stepDisplayTitle(null, stepKey)}`)
     return step
   }
 }

@@ -1,6 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, pipelineRuns, pipelineSteps, type Asset, type PipelineRun, type PipelineStep } from '../../db/schema'
+import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 
 /** 工作台领域错误（路由层转 HTTP；status 默认 400，run/step 不存在用 404） */
 export class WorkbenchError extends Error {
@@ -66,7 +67,7 @@ export async function getStepOrThrow(runId: number, stepKey: string): Promise<Pi
     .where(and(eq(pipelineSteps.runId, runId), eq(pipelineSteps.stepKey, stepKey)))
     .limit(1)
   const step = rows[0]
-  if (!step) throw new WorkbenchError('not_found', `步骤 ${stepKey} 不存在`, 404)
+  if (!step) throw new WorkbenchError('not_found', `步骤 ${stepDisplayTitle(null, stepKey)} 不存在`, 404, [stepKey])
   return step
 }
 

@@ -81,7 +81,12 @@ const ACTION_DESC: Record<string, string> = {
 }
 
 export function actionText(a: string): string {
-  return ACTION_TEXT[a] ?? a
+  return ACTION_TEXT[a] ?? TAG_TEXT[a] ?? a
+}
+
+/** 系统自写标签键（非 action 键，来自服务端 tag 生产者）：未命中的自由标签由 actionText 原样返回 */
+export const TAG_TEXT: Record<string, string> = {
+  compose: '合成成片',
 }
 
 /** 输入字段类型：中文名 + 说明（说明书视图与速查表共用；键须与服务端 loader inputs kind 合法集同步维护） */

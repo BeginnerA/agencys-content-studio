@@ -549,10 +549,10 @@ runsRoutes.post('/runs/:id/steps/:stepKey/rerun', h(async (c) => {
   const result = await wb(() => resetStepForRerun(runId, stepKey, { resetTasks }))
   engine.startRun(runId)
   const note = !result.hasTasks
-    ? `已重置「${result.stepKey}」并重新入队（该步骤无子任务，将整体重新执行；下游产物不变，如需生效请重跑下游或重新合成）`
+    ? `已重置「${stepDisplayTitle(null, result.stepKey)}」并重新入队（该步骤无子任务，将整体重新执行；下游产物不变，如需生效请重跑下游或重新合成）`
     : resetTasks
-      ? `已重置「${result.stepKey}」及全部 ${result.tasksTotal} 个子任务并重新入队（将全量重新执行）`
-      : `已重置「${result.stepKey}」并重新入队；成功子任务将复用（${result.tasksSucceeded} 个），预计执行 ${result.tasksReset} 个`
+      ? `已重置「${stepDisplayTitle(null, result.stepKey)}」及全部 ${result.tasksTotal} 个子任务并重新入队（将全量重新执行）`
+      : `已重置「${stepDisplayTitle(null, result.stepKey)}」并重新入队；成功子任务将复用（${result.tasksSucceeded} 个），预计执行 ${result.tasksReset} 个`
   return c.json({
     ok: true,
     run_id: runId,
@@ -620,7 +620,7 @@ runsRoutes.get('/runs/:id/steps/:stepKey/revisions', h(async (c) => {
     .where(and(eq(pipelineSteps.runId, runId), eq(pipelineSteps.stepKey, stepKey)))
     .limit(1)
   const step = stepRows[0]
-  if (!step) return notFound(c, `步骤 ${stepKey}`)
+  if (!step) return notFound(c, `步骤 ${stepDisplayTitle(null, stepKey)}`)
   const rows = await db
     .select()
     .from(assets)

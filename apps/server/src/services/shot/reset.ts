@@ -113,7 +113,7 @@ export async function resetShotsForRework(
   const byKey = new Map(rows.map((r) => [r.stepKey, r] as const))
   for (const target of steps) {
     const row = byKey.get(target.stepKey)
-    if (!row) throw new WorkbenchError('not_found', `步骤 ${target.stepKey} 不存在`, 404)
+    if (!row) throw new WorkbenchError('not_found', `步骤 ${stepDisplayTitle(null, target.stepKey)} 不存在`, 404, [target.stepKey])
     // 对白转写失效只认 dialogue_subtitle 步，且必须显式登记 asrInvalid；不借道通用白名单
     if (target.asrInvalid && row.actionKey !== 'dialogue_subtitle') {
       throw new WorkbenchError('bad_action', `步骤「${stepDisplayTitle(row.title, target.stepKey)}」不是严格转写步，不能按对白失效处理`)
@@ -376,7 +376,7 @@ async function assertStepRow(runId: number, stepKey: string): Promise<PipelineSt
     .where(and(eq(pipelineSteps.runId, runId), eq(pipelineSteps.stepKey, stepKey)))
     .limit(1)
   const step = rows[0]
-  if (!step) throw new WorkbenchError('not_found', `步骤 ${stepKey} 不存在`, 404)
+  if (!step) throw new WorkbenchError('not_found', `步骤 ${stepDisplayTitle(null, stepKey)} 不存在`, 404, [stepKey])
   return step
 }
 

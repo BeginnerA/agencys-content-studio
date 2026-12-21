@@ -23,6 +23,7 @@ import { db } from '../db'
 import { pipelineRuns, projects, publications } from '../db/schema'
 import { loadTemplate, listTemplates } from '../pipeline/loader'
 import type { TemplateMeta } from '../pipeline/types'
+import { stepDisplayTitle } from './creation-chat/agent-tool-schemas'
 
 export type NextStepKind = 'run' | 'publish' | 'next_tpl' | 'progress' | 'workbench'
 export interface NextStep {
@@ -82,7 +83,7 @@ export async function resolveNextSteps(projectId: number): Promise<NextStep[]> {
       key: `progress-${inFlight.id}`,
       kind: 'progress',
       title: `进行中：#${inFlight.id} · ${name}`,
-      hint: inFlight.currentStepKey ? `当前步「${inFlight.currentStepKey}」` : '排队中',
+      hint: inFlight.currentStepKey ? `当前步「${stepDisplayTitle(null, inFlight.currentStepKey)}」` : '排队中',
       auto: true,
     })
   }

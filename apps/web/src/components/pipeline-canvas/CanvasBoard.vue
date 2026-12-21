@@ -12,6 +12,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import type { CanvasBoardNode, CanvasEdge } from '../../lib/types'
 import { fmtMs } from '../../lib/format'
+import { actionText } from '../../lib/template-dict'
 import Icon from '../common/Icon.vue'
 import CanvasLegend from './CanvasLegend.vue'
 import {
@@ -390,7 +391,9 @@ watch(
         </span>
         <span class="cn-meta">
           <span class="mono">#{{ n.seq + 1 }}</span>
-          <span class="mono cn-act">{{ n.action }}</span>
+          <span class="mono cn-act" :title="n.action">{{
+            actionText(n.action)
+          }}</span>
           <span v-if="n.durationMs != null">{{ fmtMs(n.durationMs) }}</span>
           <span v-if="(n.attempts ?? 0) > 1">尝试 {{ n.attempts }}</span>
           <span v-if="n.whenText" :title="n.whenText">条件</span>

@@ -30,7 +30,7 @@ export async function decideCreationGate(id: number, raw: unknown): Promise<void
     const [step] = await db.select().from(pipelineSteps)
       .where(and(eq(pipelineSteps.runId, run.id), eq(pipelineSteps.stepKey, request.stepKey)))
     if (run.status !== 'waiting_input' || step?.status !== 'waiting_input') {
-      throw new CreationError('not_waiting', `步骤「${request.stepKey}」不在等待审阅状态（当前 ${run.status}），请刷新核对最新进度`, 409)
+      throw new CreationError('not_waiting', `步骤「${stepDisplayTitle(null, request.stepKey)}」不在等待审阅状态（当前 ${run.status}），请刷新核对最新进度`, 409)
     }
     const recipe = recipeOf(run)
     const finalDialogue = recipe?.plan.performance === 'dialogue' && step.stepKey === 'compose'

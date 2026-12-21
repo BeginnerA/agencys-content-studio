@@ -232,6 +232,131 @@ await runSections({
       const chainSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/chain-preflight.ts'), 'utf8')
       const chainOk = /步骤 \$\{stepDisplayTitle\(null,\s*i\.stepKey\)\}/.test(chainSrc) && !/步骤 \$\{i\.stepKey\}/.test(chainSrc) && chainSrc.includes("from './creation-chat/agent-tool-schemas'")
       check(chainOk, 'chain-preflight formatChainIssues 逐点：可见步骤名经 stepDisplayTitle(null, i.stepKey) 真源、无裸键直拼')
+
+      const serverSrcRoot = join(REPO_ROOT, 'apps/server/src')
+      const collectServerFiles = (dir: string): string[] =>
+        readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+          const full = join(dir, entry.name)
+          return entry.isDirectory() ? collectServerFiles(full) : entry.name.endsWith('.ts') ? [full] : []
+        })
+      const serverFiles = collectServerFiles(serverSrcRoot).sort()
+      const serverSources = serverFiles.map((file) => ({ rel: relative(REPO_ROOT, file).replace(/\\/g, '/'), src: readFileSync(file, 'utf8') }))
+      const serverSource = (rel: string): string => serverSources.find((item) => item.rel === rel)?.src ?? ''
+      const offendingFiles = (re: RegExp): string[] => serverSources.filter((item) => re.test(item.src)).map((item) => item.rel)
+
+      const canvasBoardSrc = webRead('components/pipeline-canvas/CanvasBoard.vue')
+      const canvasBoardTpl = templateOf(canvasBoardSrc)
+      const rawAliasActionFiles = vueFiles.filter((file) => visibleInterpolations(templateOf(readFileSync(file, 'utf8'))).some((expr) => /^\{\{\s*n\.action\s*\}\}$/.test(expr))).map((file) => relative(REPO_ROOT, file).replace(/\\/g, '/'))
+      const canvasBoardOk = canvasBoardSrc.includes("from '../../lib/template-dict'") && canvasBoardTpl.includes('actionText(n.action)') && /:title="n\.action"/.test(canvasBoardTpl) && rawAliasActionFiles.length === 0
+      check(canvasBoardOk, `CanvasBoard 画布节点动作芯片逐点：可见 actionText(n.action)、裸键退 :title、无 {{ n.action }} 原形（违规：${rawAliasActionFiles.join('、') || '无'}）`)
+
+      const drawerSrc = webRead('components/pipeline-canvas/drawer/index.vue')
+      const drawerTpl = templateOf(drawerSrc)
+      const rawAliasDrawerFiles = vueFiles.filter((file) => visibleInterpolations(templateOf(readFileSync(file, 'utf8'))).some((expr) => /^\{\{\s*sel\.node\.(?:key|action)\s*\}\}$/.test(expr))).map((file) => relative(REPO_ROOT, file).replace(/\\/g, '/'))
+      const drawerOk = drawerSrc.includes("from '../../../lib/template-dict'") && drawerTpl.includes('actionText(sel.node.action)') && /:title="[^"]*sel\.node\.key[^"]*sel\.node\.action[^"]*"/.test(drawerTpl) && /按「\{\{\s*sel\.node\.title\s*\}\}」过滤/.test(drawerTpl) && rawAliasDrawerFiles.length === 0
+      check(drawerOk, `抽屉头部/日志过滤逐点：可见 actionText(sel.node.action)、键退 :title、无 sel.node.key/action 原形（违规：${rawAliasDrawerFiles.join('、') || '无'}）`)
+
+      const routesRunsSrc = serverSource('apps/server/src/routes/runs.ts')
+      const resetRawOff = offendingFiles(/已重置「\$\{(?!stepDisplayTitle)[^}]*stepKey[^}]*\}」/)
+      const resetNotesOk = (routesRunsSrc.match(/已重置「\$\{stepDisplayTitle\(null,\s*result\.stepKey\)\}」/g)?.length ?? 0) === 3 && routesRunsSrc.includes('step_key: result.stepKey') && !routesRunsSrc.includes('已重置「${result.stepKey}」') && resetRawOff.length === 0
+      check(resetNotesOk, `routes/runs 重跑 note 逐点：3 条经 stepDisplayTitle、step_key 留痕仍在、无裸键（违规：${resetRawOff.join('、') || '无'}）`)
+      const revisionRawOff = offendingFiles(/notFound\(c,\s*`步骤 \$\{(?!stepDisplayTitle)[^}]*stepKey[^}]*\}`\)/)
+      const revisionOk = routesRunsSrc.includes('notFound(c, `步骤 ${stepDisplayTitle(null, stepKey)}`)') && !routesRunsSrc.includes('notFound(c, `步骤 ${stepKey}`)') && revisionRawOff.length === 0
+      check(revisionOk, `routes/runs 修订 404 逐点：步骤名经 stepDisplayTitle、无裸键（违规：${revisionRawOff.join('、') || '无'}）`)
+
+      const shotResetSrc = serverSource('apps/server/src/services/shot/reset.ts')
+      const resetTargetRawOff = offendingFiles(/步骤 \$\{target\.stepKey\} 不存在/)
+      const shotResetNfOk = shotResetSrc.includes('步骤 ${stepDisplayTitle(null, target.stepKey)} 不存在') && shotResetSrc.includes('步骤 ${stepDisplayTitle(null, stepKey)} 不存在') && shotResetSrc.includes('404, [target.stepKey])') && shotResetSrc.includes('404, [stepKey])') && !shotResetSrc.includes('步骤 ${target.stepKey} 不存在') && !shotResetSrc.includes('步骤 ${stepKey} 不存在') && resetTargetRawOff.length === 0
+      check(shotResetNfOk, `shot/reset 步骤 404 逐点：两处经 stepDisplayTitle、WorkbenchError.keys 保留、无裸键（违规：${resetTargetRawOff.join('、') || '无'}）`)
+
+      const shotHelpersSrc = serverSource('apps/server/src/services/shot/helpers.ts')
+      const helpersRawOff = offendingFiles(/步骤 \$\{stepKey\} 不存在/)
+      const helpersOk = shotHelpersSrc.includes('步骤 ${stepDisplayTitle(null, stepKey)} 不存在') && shotHelpersSrc.includes('404, [stepKey])') && shotHelpersSrc.includes("from '../creation-chat/agent-tool-schemas'") && !shotHelpersSrc.includes('步骤 ${stepKey} 不存在') && helpersRawOff.length === 0
+      check(helpersOk, `shot/helpers 步骤 404 逐点：经 stepDisplayTitle、keys 保留、无裸键（违规：${helpersRawOff.join('、') || '无'}）`)
+
+      const gateSrc = serverSource('apps/server/src/services/creation-chat/gate.ts')
+      const gateRawOff = offendingFiles(/步骤「\$\{request\.stepKey\}」/)
+      const gateOk = gateSrc.includes('步骤「${stepDisplayTitle(null, request.stepKey)}」不在等待审阅状态') && !gateSrc.includes('步骤「${request.stepKey}」') && gateRawOff.length === 0
+      check(gateOk, `creation-chat/gate 等待审阅步骤句逐点：经 stepDisplayTitle、无裸键（违规：${gateRawOff.join('、') || '无'}）`)
+
+      const reviewSrc = serverSource('apps/server/src/services/review/service.ts')
+      const reviewRawOff = offendingFiles(/步骤 \$\{(?:stepKey|row\.stepKey)\} 当前没有成片/)
+      const reviewMismatchRawOff = offendingFiles(/返修请求属于步骤 \$\{req\.stepKey\}，与问题单步骤 \$\{row\.stepKey\} 不一致/)
+      const reviewOk = reviewSrc.includes('步骤 ${stepDisplayTitle(null, stepKey)} 当前没有成片') && reviewSrc.includes('步骤 ${stepDisplayTitle(null, row.stepKey)} 当前没有成片') && reviewSrc.includes('返修请求属于步骤 ${stepDisplayTitle(null, req.stepKey)}，与问题单步骤 ${stepDisplayTitle(null, row.stepKey)} 不一致') && reviewSrc.includes("from '../creation-chat/agent-tool-schemas'") && reviewRawOff.length === 0 && reviewMismatchRawOff.length === 0
+      check(reviewOk, `review/service 三句步骤名逐点：经 stepDisplayTitle、无裸键（违规：${[...new Set([...reviewRawOff, ...reviewMismatchRawOff])].join('、') || '无'}）`)
+
+      const nextStepsSrc = serverSource('apps/server/src/services/next-steps.ts')
+      const nextStepsRawOff = offendingFiles(/当前步「\$\{inFlight\.currentStepKey\}」/)
+      const nextStepsOk = nextStepsSrc.includes('当前步「${stepDisplayTitle(null, inFlight.currentStepKey)}」') && nextStepsSrc.includes("from './creation-chat/agent-tool-schemas'") && nextStepsRawOff.length === 0
+      check(nextStepsOk, `next-steps 当前步提示逐点：经 stepDisplayTitle、无裸键（违规：${nextStepsRawOff.join('、') || '无'}）`)
+
+      const engineSrc = serverSource('apps/server/src/pipeline/engine.ts')
+      const engineRawOff = offendingFiles(/步骤 \$\{stepKey\} 不在等待状态|步骤 \$\{failedRow\.stepKey\} 失败|无步骤 \$\{stepKey\}/)
+      const engineOk = (engineSrc.match(/步骤 \$\{stepDisplayTitle\(null, stepKey\)\} 不在等待状态/g)?.length ?? 0) === 3 && engineSrc.includes('步骤 ${stepDisplayTitle(null, failedRow.stepKey)} 失败') && engineSrc.includes('无步骤 ${stepDisplayTitle(null, stepKey)}') && engineSrc.includes("from '../services/creation-chat/agent-tool-schemas'") && engineRawOff.length === 0
+      check(engineOk, `pipeline/engine 5 处步骤句逐点：经 stepDisplayTitle、无裸键（违规：${engineRawOff.join('、') || '无'}）`)
+
+      const rawAliasOff = vueFiles.flatMap((file) =>
+        visibleInterpolations(templateOf(readFileSync(file, 'utf8')))
+          .filter((expr) => /^\{\{\s*(?:n\.action|sel\.node\.key|sel\.node\.action)\s*\}\}$/.test(expr))
+          .map((expr) => `${relative(REPO_ROOT, file).replace(/\\/g, '/')}:${expr.replace(/\s+/g, ' ')}`),
+      )
+      check(rawAliasOff.length === 0, `别名域可见插值零命中（CanvasBoard/drawer 原形，递归 ${vueFiles.length} 枚 .vue）：${rawAliasOff.join(' | ') || '零命中'}`)
+
+      const tagLiteralsByFile = new Map<string, Set<string>>()
+      for (const { rel, src } of serverSources) {
+        const tagRe = /\btags\s*:\s*/g
+        let m: RegExpExecArray | null
+        while ((m = tagRe.exec(src))) {
+          let i = m.index + m[0].length
+          while (i < src.length && /\s/.test(src[i] ?? '')) i += 1
+          let expr = ''
+          if (src[i] === '[') {
+            let depth = 0
+            for (let j = i; j < src.length; j += 1) {
+              const ch = src[j]
+              if (ch === '[') depth += 1
+              else if (ch === ']') {
+                depth -= 1
+                if (depth === 0) {
+                  expr = src.slice(i, j + 1)
+                  break
+                }
+              }
+            }
+          } else {
+            const nl = src.indexOf('\n', i)
+            expr = src.slice(i, nl < 0 ? src.length : nl)
+          }
+          for (const sm of expr.matchAll(/(['"])([^'"]+)\1/g)) {
+            const lit = sm[2] ?? ''
+            if (!lit) continue
+            const set = tagLiteralsByFile.get(rel) ?? new Set<string>()
+            set.add(lit)
+            tagLiteralsByFile.set(rel, set)
+          }
+        }
+      }
+      const { AGENT_TOOL_TITLES } = await import('../src/services/creation-chat/agent-tool-schemas')
+      const { actionText, ACTION_TEXT, TAG_TEXT } = await import('../../web/src/lib/template-dict')
+      const systemTagFiles = new Map<string, string[]>()
+      for (const [rel, lits] of tagLiteralsByFile) {
+        for (const lit of lits) {
+          if (Object.prototype.hasOwnProperty.call(ACTION_TEXT, lit) || Object.prototype.hasOwnProperty.call(AGENT_TOOL_TITLES, lit)) {
+            const files = systemTagFiles.get(lit) ?? []
+            files.push(rel)
+            systemTagFiles.set(lit, files)
+          }
+        }
+      }
+      const systemTagIssues = [...systemTagFiles.entries()]
+        .filter(([key]) => {
+          const mapped = ACTION_TEXT[key] ?? TAG_TEXT[key] ?? key
+          return mapped === key || !/[\u4e00-\u9fff]/.test(mapped) || actionText(key) !== mapped
+        })
+        .map(([key, files]) => `${key}@${files.join(',')}`)
+      const freeTags = ['auto', 'link', 'aigc', 'voice']
+      const freePreserved = freeTags.every((tag) => actionText(tag) === tag)
+      check(systemTagFiles.size >= 1 && systemTagIssues.length === 0 && freePreserved, `标签转写封闭集：生产者字面量∩(ACTION_TEXT∪AGENT_TOOL_TITLES) 共 ${systemTagFiles.size} 键全部经 actionText 出人话，自由标签原样透传（未映射：${systemTagIssues.join(' | ') || '无'}；自由标签透传=${freePreserved}）`)
     },
   },
 })

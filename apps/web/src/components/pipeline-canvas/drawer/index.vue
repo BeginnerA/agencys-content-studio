@@ -20,6 +20,7 @@ import {
   stepStatus,
   taskStatus,
 } from '../../../lib/format'
+import { actionText } from '../../../lib/template-dict'
 import type { EditNodeState, StepOverride } from '../../../lib/types'
 import AssetPreviewer from '../../asset/previewer/index.vue'
 import CanvasTargetModal from '../../creation/CanvasTargetModal.vue'
@@ -95,8 +96,8 @@ const {
     <div class="dr-head">
       <div class="tt-wrap">
         <div class="tt" :title="sel.node.title">{{ sel.node.title }}</div>
-        <div class="sub mono">
-          #{{ sel.node.seq + 1 }} · {{ sel.node.key }} · {{ sel.node.action }}
+        <div class="sub mono" :title="`${sel.node.key} · ${sel.node.action}`">
+          #{{ sel.node.seq + 1 }} · {{ actionText(sel.node.action) }}
         </div>
       </div>
       <button
@@ -385,8 +386,8 @@ const {
 
     <!-- ===== run 态：日志（按 [stepKey] 过滤） ===== -->
     <section v-if="rn" class="sec">
-      <div class="sec-h">
-        日志（{{ logLines.length }} 行 · 按 [{{ sel.node.key }}] 过滤）
+      <div class="sec-h" :title="sel.node.key">
+        日志（{{ logLines.length }} 行 · 按「{{ sel.node.title }}」过滤）
       </div>
       <pre ref="logEl" class="log mono">{{ logText || '暂无该步骤日志' }}</pre>
     </section>

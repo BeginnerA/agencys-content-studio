@@ -36,6 +36,7 @@ import {
 } from './snapshot'
 import { recheckScope, type RecheckState } from './recheck'
 import { resolveBgmSourceRef } from '../compose-config'
+import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 
 export class ReviewError extends Error {
   constructor(readonly code: string, message: string) {
@@ -441,7 +442,7 @@ export async function createReviewFinding(
   const ctx = await loadContext(runId, stepKey)
   if (ctx.code === 'run_cancelled') throw new ReviewError('run_cancelled', '运行已取消，不能新增问题单')
   if (ctx.code === 'run_active') throw new ReviewError('run_active', '运行执行中不能新增问题单，请等待完成或取消')
-  if (!ctx.final) throw new ReviewError('no_final', `步骤 ${stepKey} 当前没有成片`)
+  if (!ctx.final) throw new ReviewError('no_final', `步骤 ${stepDisplayTitle(null, stepKey)} 当前没有成片`)
 
   const category = parseCategory(body['category'])
   const severity = parseSeverity(body['severity'])
@@ -583,7 +584,7 @@ export async function linkFinding(
   const req = (await db.select().from(reworkRequests).where(eq(reworkRequests.id, requestId)).limit(1))[0]
   if (!req) throw new ReviewError('request_not_found', `返修请求 ${requestId} 不存在`)
   if (req.runId !== runId) throw new ReviewError('request_run_mismatch', '返修请求不属于该运行')
-  if (req.stepKey !== row.stepKey) throw new ReviewError('bad_transition', `返修请求属于步骤 ${req.stepKey}，与问题单步骤 ${row.stepKey} 不一致`)
+  if (req.stepKey !== row.stepKey) throw new ReviewError('bad_transition', `返修请求属于步骤 ${stepDisplayTitle(null, req.stepKey)}，与问题单步骤 ${stepDisplayTitle(null, row.stepKey)} 不一致`)
   if (req.state !== 'applied') throw new ReviewError('request_not_applied', `返修请求尚未应用（${req.state}）`)
   const updated = await save(fid, { status: 'in_rework', reworkRequestId: requestId })
   return toView(updated, ctx)
@@ -613,7 +614,7 @@ export async function recheckFinding(runId: number, fid: number): Promise<Findin
   const ctx = await loadContext(runId, row.stepKey)
   if (ctx.code === 'run_cancelled') throw new ReviewError('run_cancelled', '运行已取消，不能复检')
   if (ctx.code === 'run_active') throw new ReviewError('run_active', '运行执行中，待新成片产出后再复检')
-  if (!ctx.final) throw new ReviewError('no_final', `步骤 ${row.stepKey} 当前没有成片`)
+  if (!ctx.final) throw new ReviewError('no_final', `步骤 ${stepDisplayTitle(null, row.stepKey)} 当前没有成片`)
   if (!['open', 'in_rework', 'pending_recheck'].includes(row.status)) {
     throw new ReviewError('bad_transition', `状态 ${row.status} 不能复检`)
   }
