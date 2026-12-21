@@ -35,6 +35,7 @@ type Step = typeof pipelineSteps.$inferSelect
 type Task = typeof genTasks.$inferSelect
 
 export interface StepHealthStep {
+  seq: number
   stepKey: string
   actionKey: string
   status: string
@@ -51,6 +52,11 @@ export interface AgentStepHealth {
   /** 设计内择优重试：失败步骤所在工具族已有成功产物，不计「需处理」 */
   retry_recovered_step_count: number
   retry_recovered_step_keys: string[]
+  /** 本 run status=skipped 的步骤枚数与去重后的步骤键（按首次出现顺序） */
+  skipped_step_count: number
+  skipped_step_keys: string[]
+  /** 跳过原因码计数：仅记录实际出现过的原因码，不预置零值 */
+  skipped_reason_counts: Record<string, number>
   degraded: boolean
   has_usable_artifact: boolean
 }
@@ -109,13 +115,51 @@ function stepFamily(step: { stepKey: string; actionKey: string }): string {
   return idx > 0 ? step.stepKey.slice(0, idx) : step.actionKey
 }
 
+function skippedReasonOf(raw: string | null): string | null {
+  try {
+    const data = JSON.parse(raw ?? '{}') as { skipped?: { reason?: unknown } }
+    return typeof data.skipped?.reason === 'string' && data.skipped.reason ? data.skipped.reason : null
+  } catch {
+    return null
+  }
+}
+
+interface SkippedFacts {
+  skipped_step_count: number
+  skipped_step_keys: string[]
+  skipped_reason_counts: Record<string, number>
+  delivery_step_skipped: boolean
+}
+
+/** 跳过事实的唯一回算口径（live 与历史快照共用）：交付步＝seq 最大步（空集合不判交付步） */
+function skippedFactsOf(steps: readonly StepHealthStep[]): SkippedFacts {
+  const skipped = steps.filter((s) => s.status === 'skipped')
+  const reasonCounts: Record<string, number> = {}
+  for (const s of skipped) {
+    const reason = skippedReasonOf(s.output)
+    if (reason) reasonCounts[reason] = (reasonCounts[reason] ?? 0) + 1
+  }
+  const deliveryStep = steps.length ? steps.reduce((latest, s) => (s.seq > latest.seq ? s : latest)) : null
+  return {
+    skipped_step_count: skipped.length,
+    skipped_step_keys: [...new Set(skipped.map((s) => s.stepKey))],
+    skipped_reason_counts: reasonCounts,
+    delivery_step_skipped: deliveryStep?.status === 'skipped',
+  }
+}
+
+function degradedOf(blockingCount: number, hasUsableArtifact: boolean, deliveryStepSkipped: boolean): boolean {
+  return blockingCount > 0 || !hasUsableArtifact || deliveryStepSkipped
+}
+
 /**
  * 交付终态的步骤健康摘要（纯函数，供交付落库与历史 run 投影共用）：
  * 失败步骤按工具族是否已有成功产物分为「设计内择优重试」与「真实阻塞（需处理）」；
- * 存在阻塞失败或终态无可用产物即 degraded=true，降级事实随 summary 结构化落库。
+ * 存在阻塞失败、终态无可用产物或交付步被跳过即 degraded=true，降级事实随 summary 结构化落库。
  */
 export function summarizeStepHealth(steps: readonly StepHealthStep[], hasUsableArtifact: boolean): AgentStepHealth {
   const failed = failedStepsOf(steps)
+  const skipped = skippedFactsOf(steps)
   const succeededFamilies = new Set(
     steps
       .filter((s) => s.status === 'succeeded' && outputAssetCount(s.output) > 0)
@@ -130,7 +174,10 @@ export function summarizeStepHealth(steps: readonly StepHealthStep[], hasUsableA
     blocking_failed_step_keys: [...new Set(blocking.map((s) => s.stepKey))],
     retry_recovered_step_count: retryRecovered.length,
     retry_recovered_step_keys: [...new Set(retryRecovered.map((s) => s.stepKey))],
-    degraded: blocking.length > 0 || !hasUsableArtifact,
+    skipped_step_count: skipped.skipped_step_count,
+    skipped_step_keys: skipped.skipped_step_keys,
+    skipped_reason_counts: skipped.skipped_reason_counts,
+    degraded: degradedOf(blocking.length, hasUsableArtifact, skipped.delivery_step_skipped),
     has_usable_artifact: hasUsableArtifact,
   }
 }
@@ -166,9 +213,17 @@ export function runStepHealthOf(
 ): AgentStepHealth | null {
   if (!TERMINAL_RUN_STATUSES.includes(run.status)) return null
   const hasUsableArtifact = usableRunArtifactsOf(assets, run.id, [...outputAssetIdsOfSteps(steps)]).length > 0
+  const skipped = skippedFactsOf(steps)
   const stored = storedStepHealth(run.summary)
   if (stored) {
-    return { ...stored, has_usable_artifact: hasUsableArtifact, degraded: stored.blocking_failed_step_count > 0 || !hasUsableArtifact }
+    return {
+      ...stored,
+      skipped_step_count: skipped.skipped_step_count,
+      skipped_step_keys: skipped.skipped_step_keys,
+      skipped_reason_counts: skipped.skipped_reason_counts,
+      has_usable_artifact: hasUsableArtifact,
+      degraded: degradedOf(stored.blocking_failed_step_count, hasUsableArtifact, skipped.delivery_step_skipped),
+    }
   }
   return summarizeStepHealth(steps, hasUsableArtifact)
 }

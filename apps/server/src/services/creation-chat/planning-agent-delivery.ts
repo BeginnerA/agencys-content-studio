@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, or } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, creationMessages, creationSessions, pipelineRuns, pipelineSteps, projects, type CreationSession, type PipelineRun } from '../../db/schema'
 import { CreationError } from './contract'
@@ -40,9 +40,10 @@ type DeliveryTx = Parameters<Parameters<typeof db.transaction>[0]>[0]
  */
 async function stepHealthOf(tx: DeliveryTx, runId: number, projectId: number, deliveredAssetIds: number[]): Promise<{ health: AgentStepHealth; usableCount: number; referencedCount: number }> {
   const steps = await tx
-    .select({ stepKey: pipelineSteps.stepKey, actionKey: pipelineSteps.actionKey, status: pipelineSteps.status, output: pipelineSteps.output })
+    .select({ seq: pipelineSteps.seq, stepKey: pipelineSteps.stepKey, actionKey: pipelineSteps.actionKey, status: pipelineSteps.status, output: pipelineSteps.output })
     .from(pipelineSteps)
     .where(eq(pipelineSteps.runId, runId))
+    .orderBy(asc(pipelineSteps.seq))
   const deliveredRows =
     deliveredAssetIds.length > 0
       ? await tx

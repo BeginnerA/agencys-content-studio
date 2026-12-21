@@ -46,6 +46,10 @@ export interface AgentStepHealth {
   blocking_failed_step_keys: string[]
   retry_recovered_step_count: number
   retry_recovered_step_keys: string[]
+  /** 历史快照可能缺以下跳过字段（旧 summary 未落 skipped 维度），读取侧按缺省态处理 */
+  skipped_step_count?: number
+  skipped_step_keys?: string[]
+  skipped_reason_counts?: Record<string, number>
   degraded: boolean
   has_usable_artifact: boolean
 }

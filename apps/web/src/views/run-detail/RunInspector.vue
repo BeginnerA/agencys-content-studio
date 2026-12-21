@@ -20,7 +20,7 @@ import RunParamsPanel from './RunParamsPanel.vue'
 import RunPubsPanel from './RunPubsPanel.vue'
 import RunStepRow from './RunStepRow.vue'
 import { planQualityCards } from './quality-plan'
-import { fmtCost, stepHealthLabel } from '../../lib/format'
+import { fmtCost, skipReasonText, stepHealthLabel } from '../../lib/format'
 import { fmtSpan } from './internals'
 import type { RunTabKey } from './internals'
 import type { RunDetailApi } from './use-run-detail'
@@ -53,6 +53,21 @@ const done = computed(
 )
 const stepHealth = computed(() => run.value?.summary?.step_health ?? null)
 const degradedLabel = computed(() => stepHealthLabel(stepHealth.value))
+const skipHealth = computed(() => {
+  const h = stepHealth.value
+  if (!h) return null
+  if (typeof h.skipped_step_count !== 'number')
+    return { text: '跳过情况未评估', title: '' }
+  if (h.skipped_step_count === 0) return { text: '无跳过', title: '' }
+  const counts = h.skipped_reason_counts ?? {}
+  const parts = Object.entries(counts).map(
+    ([code, n]) => `${skipReasonText(code)} ${n} 步`,
+  )
+  return {
+    text: `跳过 ${h.skipped_step_count} 步${parts.length ? ` · ${parts.join('、')}` : ''}`,
+    title: `跳过原因码：${Object.keys(counts).join('、')}`,
+  }
+})
 const actionableFailed = computed(
   () => stepHealth.value?.blocking_failed_step_count ?? 0,
 )
@@ -133,8 +148,16 @@ const hiddenCardLabels = computed(() =>
 
 <template>
   <aside class="insp">
-    <div v-if="degradedLabel" class="degraded-bar" role="status">
-      <span class="badge partial_failed">{{ degradedLabel }}</span>
+    <div v-if="degradedLabel || skipHealth" class="degraded-bar" role="status">
+      <span v-if="degradedLabel" class="badge partial_failed">{{
+        degradedLabel
+      }}</span>
+      <span
+        v-if="skipHealth"
+        class="skip-health"
+        :title="skipHealth.title || undefined"
+        >{{ skipHealth.text }}</span
+      >
     </div>
     <div class="kpis">
       <div class="kpi">
@@ -323,7 +346,14 @@ const hiddenCardLabels = computed(() =>
 .degraded-bar {
   display: flex;
   flex: none;
+  gap: 8px;
+  align-items: center;
   padding: 9px 11px 0;
+}
+
+.skip-health {
+  font-size: 11.5px;
+  color: var(--text-2);
 }
 
 .kpis {

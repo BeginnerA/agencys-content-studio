@@ -85,12 +85,16 @@ export function stepStatus(s: StepStatus): StatusMeta {
   return { text: STEP_TEXT[s] ?? s, cls: s }
 }
 
-/** skipped 原因（step.output.skipped.reason）展示文案 */
+const SKIP_REASON_TEXT: Record<string, string> = {
+  user_skip: '免审放行',
+  upstream_skipped: '上游依赖已跳过',
+  when_condition: '条件不满足',
+  action_skip: '动作自行跳过',
+}
+
+/** skipped 原因（step.output.skipped.reason）展示文案；未识别码回落通用「已跳过」 */
 export function skipReasonText(reason: string | undefined): string {
-  if (reason === 'user_skip') return '免审放行'
-  if (reason === 'upstream_skipped') return '上游依赖已跳过'
-  if (reason === 'when_condition') return '条件不满足'
-  return '已跳过'
+  return (reason ? SKIP_REASON_TEXT[reason] : undefined) ?? '已跳过'
 }
 
 const TASK_TEXT: Record<TaskStatus, string> = {
