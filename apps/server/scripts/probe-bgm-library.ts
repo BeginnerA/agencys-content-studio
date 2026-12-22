@@ -9,10 +9,9 @@
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
+import { createProbeScratchDir, isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 
 const { cleanup } = isolatedEnv('bgmlib')
 
@@ -94,10 +93,11 @@ await runSections({
 
       // 禁网桩：入库/选曲链绝不经外网（embedding 未就绪时 computeMoodEmbedding 直接返回 null）
       const fetchBak = globalThis.fetch
+      const libScratch = createProbeScratchDir('bgmlib-dir')
       globalThis.fetch = (async () => { throw new Error('BGM 入库链禁网（零付费红线）') }) as typeof fetch
       try {
         // 临时曲库目录 + MONTAGE_BGM_DIR
-        const libDir = mkdtempSync(join(tmpdir(), 'acs-bgmlib-dir-'))
+        const libDir = libScratch.dir
         const writeTrack = (fileName: string, sidecar?: string): string => {
           const abs = join(libDir, fileName)
           writeFileSync(abs, Buffer.from([0x49, 0x44, 0x33, 0x00])) // 伪 mp3 头（时长探测失败 → null，宽容）
@@ -167,6 +167,7 @@ await runSections({
       } finally {
         globalThis.fetch = fetchBak
         delete process.env.MONTAGE_BGM_DIR
+        libScratch.release()
       }
     },
   },

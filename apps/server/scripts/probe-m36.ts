@@ -14,10 +14,9 @@
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
+import { createProbeScratchDir, isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 
 const { cleanup: envCleanup } = isolatedEnv('m36', { bridge: ['templates', 'prompts'] })
 
@@ -167,13 +166,15 @@ async function main(): Promise<void> {
       const { loadRules, BASE_RULES } = await import('../src/services/compliance')
 
       // 空目录 → builtin 兜底（修复静默空转）
-      const emptyDir = mkdtempSync(join(tmpdir(), 'acs-m36-empty-'))
+      const emptyScratch = createProbeScratchDir('m36-empty')
+      const emptyDir = emptyScratch.dir
       const missing = loadRules(emptyDir)
       check(missing.source === 'builtin' && missing.rules.length === BASE_RULES.length && missing.rules.length > 0, '文件缺失 → source=builtin + 非空基准地板（不再静默空转）')
       check(BASE_RULES.some((r) => r.word === '最好' && r.level === 'block'), 'BASE_RULES 含《广告法》绝对化词（最好=block）')
 
       // 有文件 → source=file 且**不并入** BASE_RULES（回归关键：现网命中集零变化）
-      const fileDir = mkdtempSync(join(tmpdir(), 'acs-m36-file-'))
+      const fileScratch = createProbeScratchDir('m36-file')
+      const fileDir = fileScratch.dir
       writeFileSync(join(fileDir, 'words.txt'), '广告|自定义词A|block\n医疗|自定义词B|warn\n', 'utf8')
       const loaded = loadRules(fileDir)
       check(loaded.source === 'file' && loaded.rules.length === 2, '文件在位 → source=file + 仅文件 2 条')
@@ -185,6 +186,8 @@ async function main(): Promise<void> {
       check(rv.status === 200 && typeof rv.body?.total === 'number' && rv.body.total > 0, 'GET /compliance/rules 200 → total>0（缺失也非空）')
       check(rv.body?.source === 'file' || rv.body?.source === 'builtin', `source ∈ {file,builtin}（实际 ${rv.body?.source}）`)
       check(typeof rv.body?.byCategory === 'object' && Object.keys(rv.body.byCategory ?? {}).length > 0, 'byCategory 非空')
+      emptyScratch.release()
+      fileScratch.release()
     },
 
     // ================= G12.3：合规词库补充建议 + 采纳写入 =================

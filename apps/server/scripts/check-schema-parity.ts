@@ -1,5 +1,3 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClient } from '@libsql/client'
 import { drizzle } from 'drizzle-orm/libsql'
@@ -7,6 +5,7 @@ import { migrate } from 'drizzle-orm/libsql/migrator'
 import { getTableConfig, SQLiteTable } from 'drizzle-orm/sqlite-core'
 import { is } from 'drizzle-orm'
 import * as schema from '../src/db/schema'
+import { createProbeScratchDir } from './probe-lib'
 
 interface ColumnShape {
   name: string
@@ -126,7 +125,8 @@ async function main(): Promise<void> {
   if (target) {
     url = `file:${target}`
   } else {
-    const temp = mkdtempSync(join(tmpdir(), 'acs-schema-parity-'))
+    const scratch = createProbeScratchDir('schema-parity', { maxRetries: 10, retryDelay: 100 })
+    const temp = scratch.dir
     const file = join(temp, 'fresh.db')
     const client = createClient({ url: `file:${file}` })
     try {
@@ -135,13 +135,7 @@ async function main(): Promise<void> {
       client.close()
     }
     url = `file:${file}`
-    cleanup = () => {
-      try {
-        rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
-      } catch {
-        // Windows libsql 句柄可能延迟释放；临时目录不影响判定
-      }
-    }
+    cleanup = () => scratch.release()
   }
   try {
     const issues = compareColumns(expectedTables(), await actualTables(url))

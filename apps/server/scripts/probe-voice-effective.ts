@@ -34,6 +34,7 @@ import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { isolatedEnv, makeChecker, runSections } from './probe-lib'
 import { REAL_TEMPLATES_DIR, VOICE_TPL } from './voice-chain-fixtures'
+import { pinTempSweepBehaviour } from './temp-sweep-pins'
 
 const { cleanup: envCleanup } = isolatedEnv('voice-effective', { bridge: ['templates'] })
 // chain 节经真实入口把自建模板写进 junction 桥接的真实模板目录；隔离目录的清理只删 junction
@@ -60,7 +61,10 @@ await runSections({
   cleanup,
   sections: ['pure', 'catalog', 'http', 'batch', 'chain'],
   runners: {
-    pure: async () => (await import('./probes/voice-effective/pure')).runPure(checker),
+    pure: async () => {
+      await (await import('./probes/voice-effective/pure')).runPure(checker)
+      pinTempSweepBehaviour(checker.check)
+    },
     catalog: async () => (await import('./probes/voice-effective/catalog')).runCatalog(checker),
     http: async () => (await import('./probes/voice-effective/http')).runHttp(checker),
     batch: async () => (await import('./probes/voice-effective/batch')).runBatch(checker),

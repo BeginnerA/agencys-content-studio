@@ -75,7 +75,8 @@ export interface IsolatedEnvResult {
   cleanup: () => void
 }
 
-const PID_SENTINEL = '.acs-probe.pid'
+export const PROBE_PID_SENTINEL = '.acs-probe.pid'
+const PID_SENTINEL = PROBE_PID_SENTINEL
 
 /** 在本探针临时根目录写入 PID 哨兵，供并行扫描判定「该目录是否属于存活探针进程」。写失败不致命（退化为 mtime 保护）。 */
 export function writeProbePidSentinel(dir: string): void {
@@ -83,6 +84,36 @@ export function writeProbePidSentinel(dir: string): void {
     writeFileSync(join(dir, PID_SENTINEL), String(process.pid), 'utf8')
   } catch {
     /* 哨兵写失败 → 由 probeDirIsLive 的 mtime 宽限兜底 */
+  }
+}
+
+export interface ProbeScratchDir {
+  dir: string
+  release: () => void
+}
+
+/**
+ * 探针二级 scratch 目录工厂：目录名复用 PROBE_TMP_PREFIX 落入既有 sweep 命名空间，
+ * 建后立即写 PID 哨兵（并行清扫据此判活，不依赖 mtime 宽限）；release 失败静默留待既有 sweep 收敛。
+ */
+export function createProbeScratchDir(tag: string, opts?: { maxRetries?: number; retryDelay?: number }): ProbeScratchDir {
+  const safeTag = tag.trim().replace(/[^A-Za-z0-9_-]+/g, '-') || 'scratch'
+  const dir = mkdtempSync(join(tmpdir(), `${PROBE_TMP_PREFIX}scratch-${safeTag}-`))
+  writeProbePidSentinel(dir)
+  return {
+    dir,
+    release: () => {
+      try {
+        rmSync(dir, {
+          recursive: true,
+          force: true,
+          ...(opts?.maxRetries !== undefined ? { maxRetries: opts.maxRetries } : {}),
+          ...(opts?.retryDelay !== undefined ? { retryDelay: opts.retryDelay } : {}),
+        })
+      } catch {
+        /* 句柄占用（Windows）→ 留在探针命名空间，下次 sweep 自动收敛 */
+      }
+    },
   }
 }
 
@@ -134,7 +165,7 @@ export function localMigrationPaths(): string[] {
 }
 
 /** 全部探针临时目录共用的命名空间前缀；isolatedEnv 在其后追加本次运行的标签。 */
-const PROBE_TMP_PREFIX = 'acs-probe-'
+export const PROBE_TMP_PREFIX = 'acs-probe-'
 
 /**
  * 清理历史残留的探针临时目录：扫描范围是整个 `acs-probe-` 命名空间，而不是调用方自己的标签前缀。

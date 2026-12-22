@@ -19,10 +19,9 @@
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
+import { createProbeScratchDir, isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 
 const { cleanup } = isolatedEnv('m54', { bridge: ['templates'] })
 
@@ -115,13 +114,15 @@ await runSections({
       check(pickBgm([c(1, 12, 100), c(2, 12, 200)], 10)!.id === 2, '同长 tie → updated_at desc')
 
       // —— scanBgmLibrary ——
-      const libDir = mkdtempSync(join(tmpdir(), 'acs-m54-lib-'))
+      const libScratch = createProbeScratchDir('m54-lib')
+      const libDir = libScratch.dir
       writeFileSync(join(libDir, 'b-track.mp3'), 'x')
       writeFileSync(join(libDir, 'a-track.m4a'), 'x')
       writeFileSync(join(libDir, 'notes.txt'), 'x')
       const scanned = scanBgmLibrary(libDir)
       check(scanned.length === 2 && scanned[0]!.name === 'a-track.m4a' && scanned[1]!.name === 'b-track.mp3', '曲库扫描 mp3/m4a/wav 扩展名过滤 + 稳定排序')
       check(scanBgmLibrary(undefined).length === 0 && scanBgmLibrary(join(libDir, 'nope')).length === 0, 'env 未设/目录不存在 → 空数组不抛错')
+      libScratch.release()
     },
 
     // ================= args：collage phase-1 形状 + 锚点表达式 + 零 diff =================
