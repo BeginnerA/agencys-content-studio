@@ -367,8 +367,8 @@ await runSections({
       check(runsPanelOk, 'RunsPanel 停在文案逐点：可见文本走人话映射、currentStepKey 只在 :title')
       const assetGridSrc = webRead('components/asset/AssetGrid.vue')
       const assetGridTpl = templateOf(assetGridSrc)
-      const assetGridOk = assetGridSrc.includes("from '../../lib/template-dict'") && assetGridSrc.includes('actionText') && !/\{\{\s*a\.tags\[0\]\s*\}\}/.test(assetGridTpl) && !/\{\{\s*a\.tags\[1\]\s*\}\}/.test(assetGridTpl) && /tagText\(\s*a\.tags\[0\]\s*\)/.test(assetGridTpl) && /tagText\(\s*a\.tags\[1\]\s*\)/.test(assetGridTpl) && /:title="a\.tags\.join\('、'\)"/.test(assetGridTpl)
-      check(assetGridOk, 'AssetGrid 标签胶囊逐点：可见文本走 actionText 映射、:title 保留原值数组')
+      const assetGridOk = assetGridSrc.includes("from '../../lib/format'") && assetGridSrc.includes('tagText') && !/\{\{\s*a\.tags\[0\]\s*\}\}/.test(assetGridTpl) && !/\{\{\s*a\.tags\[1\]\s*\}\}/.test(assetGridTpl) && /tagText\(\s*a\.tags\[0\]\s*\)/.test(assetGridTpl) && /tagText\(\s*a\.tags\[1\]\s*\)/.test(assetGridTpl) && /:title="a\.tags\.join\('、'\)"/.test(assetGridTpl)
+      check(assetGridOk, 'AssetGrid 标签胶囊逐点：可见文本走统一 tagText 链、:title 保留原值数组')
       const chainSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/chain-preflight.ts'), 'utf8')
       const chainOk = /步骤 \$\{stepDisplayTitle\(null,\s*i\.stepKey\)\}/.test(chainSrc) && !/步骤 \$\{i\.stepKey\}/.test(chainSrc) && chainSrc.includes("from './creation-chat/agent-tool-schemas'")
       check(chainOk, 'chain-preflight formatChainIssues 逐点：可见步骤名经 stepDisplayTitle(null, i.stepKey) 真源、无裸键直拼')
@@ -442,61 +442,205 @@ await runSections({
       )
       check(rawAliasOff.length === 0, `别名域可见插值零命中（CanvasBoard/drawer 原形，递归 ${vueFiles.length} 枚 .vue）：${rawAliasOff.join(' | ') || '零命中'}`)
 
-      const tagLiteralsByFile = new Map<string, Set<string>>()
+      const tagCandidates = new Map<string, Set<string>>()
+      const purposeCandidates = new Map<string, Set<string>>()
+      const addCandidate = (map: Map<string, Set<string>>, key: string, rel: string): void => {
+        if (!key) return
+        const files = map.get(key) ?? new Set<string>()
+        files.add(rel)
+        map.set(key, files)
+      }
+      const literalFromExpr = (expr: string): string[] => [...expr.matchAll(/(['"])([^'"]+)\1/g)].map((m) => m[2] ?? '').filter((lit) => lit && lit !== '[]' && lit !== ':' && lit !== 'x' && lit !== 'tags')
+      const balancedAt = (src: string, start: number, open: string, close: string): string => {
+        let depth = 0
+        for (let j = start; j < src.length; j += 1) {
+          if (src[j] === open) depth += 1
+          else if (src[j] === close) {
+            depth -= 1
+            if (depth === 0) return src.slice(start, j + 1)
+          }
+        }
+        return ''
+      }
       for (const { rel, src } of serverSources) {
-        const tagRe = /\btags\s*:\s*/g
-        let m: RegExpExecArray | null
-        while ((m = tagRe.exec(src))) {
+        for (const m of src.matchAll(/\btags\s*:\s*/g)) {
           let i = m.index + m[0].length
           while (i < src.length && /\s/.test(src[i] ?? '')) i += 1
           let expr = ''
-          if (src[i] === '[') {
-            let depth = 0
-            for (let j = i; j < src.length; j += 1) {
-              const ch = src[j]
-              if (ch === '[') depth += 1
-              else if (ch === ']') {
-                depth -= 1
-                if (depth === 0) {
-                  expr = src.slice(i, j + 1)
-                  break
-                }
-              }
-            }
-          } else {
+          if (src[i] === '[') expr = balancedAt(src, i, '[', ']')
+          else if (src.startsWith('JSON.stringify(', i)) expr = balancedAt(src, i, '(', ')')
+          else {
             const nl = src.indexOf('\n', i)
             expr = src.slice(i, nl < 0 ? src.length : nl)
           }
-          for (const sm of expr.matchAll(/(['"])([^'"]+)\1/g)) {
-            const lit = sm[2] ?? ''
-            if (!lit) continue
-            const set = tagLiteralsByFile.get(rel) ?? new Set<string>()
-            set.add(lit)
-            tagLiteralsByFile.set(rel, set)
+          for (const lit of literalFromExpr(expr)) addCandidate(tagCandidates, lit, rel)
+        }
+        for (const m of src.matchAll(/\bconst\s+tags\b[^=\n]*=\s*\[/g)) {
+          const idx = src.indexOf('[', m.index + m[0].length - 1)
+          for (const lit of literalFromExpr(balancedAt(src, idx, '[', ']'))) addCandidate(tagCandidates, lit, rel)
+        }
+        for (const m of src.matchAll(/\btags\.(?:push|unshift)\(/g)) {
+          const idx = src.indexOf('(', m.index)
+          for (const lit of literalFromExpr(balancedAt(src, idx, '(', ')'))) addCandidate(tagCandidates, lit, rel)
+        }
+      }
+      const aiTextSrc = serverSource('apps/server/src/pipeline/actions/ai-text.ts')
+      const tagOfFormatBody = aiTextSrc.match(/function tagOfFormat[\s\S]*?\n\}/)?.[0] ?? ''
+      for (const m of tagOfFormatBody.matchAll(/return '([^']+)'/g)) {
+        addCandidate(tagCandidates, m[1]!, 'apps/server/src/pipeline/actions/ai-text.ts:tagOfFormat')
+        addCandidate(purposeCandidates, m[1]!, 'apps/server/src/pipeline/actions/ai-text.ts:tagOfFormat')
+      }
+      const literalSrc = serverSource('apps/server/src/pipeline/actions/literal.ts')
+      const literalAsList = literalSrc.match(/if \(!\[([^\]]+)\]\.includes\(as\)\)/)?.[1] ?? ''
+      for (const m of literalAsList.matchAll(/'([^']+)'/g)) addCandidate(tagCandidates, m[1]!, 'apps/server/src/pipeline/actions/literal.ts:as')
+      const composeCfgSrc = serverSource('apps/server/src/services/compose-config.ts')
+      const aspectsList = composeCfgSrc.match(/export const ASPECTS = \[([^\]]+)\]/)?.[1] ?? ''
+      for (const m of aspectsList.matchAll(/'([^']+)'/g)) addCandidate(tagCandidates, m[1]!.replace(':', 'x'), 'apps/server/src/services/compose-config.ts:ASPECTS')
+      const reversePackSrc = serverSource('apps/server/src/services/creation-chat/reverse-pack.ts')
+      const packKinds = reversePackSrc.match(/z\.enum\(\[([^\]]*'mixed'[^\]]*)\]\)/)?.[1] ?? ''
+      for (const m of packKinds.matchAll(/'([^']+)'/g)) addCandidate(tagCandidates, m[1]!, 'apps/server/src/services/creation-chat/reverse-pack.ts:pack.kind')
+      const storageSrc = serverSource('apps/server/src/services/storage.ts')
+      const purposeSubDirBody = storageSrc.match(/export function purposeSubDir[\s\S]*?\n\}/)?.[0] ?? ''
+      for (const m of purposeSubDirBody.matchAll(/case '([^']+)'/g)) addCandidate(purposeCandidates, m[1]!, 'apps/server/src/services/storage.ts:purposeSubDir')
+      for (const { rel, src } of serverSources) {
+        for (const m of src.matchAll(/\bpurpose\s*:\s*'([A-Za-z0-9_-]+)'/g)) addCandidate(purposeCandidates, m[1]!, rel)
+        for (const m of src.matchAll(/\bpurpose\s*=\s*'([A-Za-z0-9_-]+)'/g)) addCandidate(purposeCandidates, m[1]!, rel)
+      }
+      const continuitySrc = serverSource('apps/server/src/services/continuity/store.ts')
+      const continuityMap = continuitySrc.match(/const purposes = \{([^}]+)\}/)?.[1] ?? ''
+      for (const m of continuityMap.matchAll(/'([^']+)'/g)) addCandidate(purposeCandidates, m[1]!, 'apps/server/src/services/continuity/store.ts:purposes')
+      if (aiTextSrc.includes("'text'")) addCandidate(purposeCandidates, 'text', 'apps/server/src/pipeline/actions/ai-text.ts:default')
+
+      // 候选域补两类形状——它们不写成 purpose: '…' 字面量，只按前四种形状枚举会结构性看不见，漏填不红：
+      // 一是 helper 按形参位次接收 purpose（写侧传字面量或常量），二是模板 YAML 用 output_purpose 声明、
+      // 由 loader 直接落进 assets.purpose，服务端根本不存在对应的 purpose 字面量。
+      const splitArgs = (inner: string): string[] => {
+        const out: string[] = []
+        let depth = 0
+        let cur = ''
+        for (const ch of inner) {
+          if ('<([{'.includes(ch)) depth += 1
+          else if ('>)]}'.includes(ch)) depth -= 1
+          if (ch === ',' && depth === 0) {
+            out.push(cur)
+            cur = ''
+          } else cur += ch
+        }
+        if (cur.trim()) out.push(cur)
+        return out
+      }
+      const constStringLiterals = new Map<string, string>()
+      for (const { src } of serverSources) {
+        for (const m of src.matchAll(/\bconst\s+([A-Z][A-Z0-9_]*)\s*(?::[^=\n]+)?=\s*'([A-Za-z0-9_-]+)'/g)) {
+          if (!constStringLiterals.has(m[1]!)) constStringLiterals.set(m[1]!, m[2]!)
+        }
+      }
+      const ASSET_WRITE_MARKS = ['writeTextAsset(', 'registerAsset(', 'insert(assets)', 'update(assets)']
+      const purposeWriterParams = new Map<string, { index: number; rel: string }>()
+      for (let round = 0; round < 4; round += 1) {
+        let grown = false
+        for (const { rel, src } of serverSources) {
+          for (const m of src.matchAll(/\b(?:async\s+)?function\s+([A-Za-z0-9_]+)\s*\(/g)) {
+            const open = src.indexOf('(', m.index + m[0].length - 1)
+            const sig = open < 0 ? '' : balancedAt(src, open, '(', ')')
+            if (!sig) continue
+            const index = splitArgs(sig.slice(1, -1)).findIndex((p) => /^\s*purpose\b/.test(p))
+            if (index < 0) continue
+            const brace = src.indexOf('{', open + sig.length)
+            const body = brace < 0 ? '' : balancedAt(src, brace, '{', '}')
+            if (!/\bpurpose\b/.test(body)) continue
+            const reachesSink = ASSET_WRITE_MARKS.some((mark) => body.includes(mark))
+            const reachesKnownWriter = [...purposeWriterParams.keys()].some((w) => new RegExp(`\\b${w}\\s*\\(`).test(body))
+            if ((reachesSink || reachesKnownWriter) && !purposeWriterParams.has(m[1]!)) {
+              purposeWriterParams.set(m[1]!, { index, rel })
+              grown = true
+            }
+          }
+        }
+        if (!grown) break
+      }
+      for (const [name, meta] of purposeWriterParams) {
+        for (const { rel, src } of serverSources) {
+          for (const m of src.matchAll(new RegExp(`\\b${name}\\s*\\(`, 'g'))) {
+            const open = src.indexOf('(', m.index + m[0].length - 1)
+            const call = open < 0 ? '' : balancedAt(src, open, '(', ')')
+            if (!call) continue
+            const arg = (splitArgs(call.slice(1, -1))[meta.index] ?? '').trim()
+            const quoted = /^'([^']+)'$/.exec(arg) ?? /^"([^"]+)"$/.exec(arg)
+            const lit = quoted ? quoted[1]! : /^[A-Z][A-Z0-9_]*$/.test(arg) ? (constStringLiterals.get(arg) ?? '') : ''
+            if (lit) addCandidate(purposeCandidates, lit, `${rel}:${name}(位置参数${quoted ? '' : '←常量解引用'})`)
           }
         }
       }
-      const { AGENT_TOOL_TITLES } = await import('../src/services/creation-chat/agent-tool-schemas')
-      const { actionText, ACTION_TEXT, TAG_TEXT } = await import('../../web/src/lib/template-dict')
-      const systemTagFiles = new Map<string, string[]>()
-      for (const [rel, lits] of tagLiteralsByFile) {
-        for (const lit of lits) {
-          if (Object.prototype.hasOwnProperty.call(ACTION_TEXT, lit) || Object.prototype.hasOwnProperty.call(AGENT_TOOL_TITLES, lit)) {
-            const files = systemTagFiles.get(lit) ?? []
-            files.push(rel)
-            systemTagFiles.set(lit, files)
+      const positionalPurposes = new Set([...purposeCandidates.entries()].filter(([, files]) => [...files].some((f) => f.includes('(位置参数'))).map(([k]) => k))
+      const { parse: parseYaml } = await import('yaml')
+      const templateDir = join(REPO_ROOT, 'workspace', 'templates')
+      const collectTemplatePurposes = (node: unknown, bucket: string[]): void => {
+        if (Array.isArray(node)) {
+          for (const item of node) collectTemplatePurposes(item, bucket)
+          return
+        }
+        if (node && typeof node === 'object') {
+          for (const [key, value] of Object.entries(node)) {
+            if ((key === 'purpose' || key === 'output_purpose') && typeof value === 'string') bucket.push(value)
+            else if (key === 'output_purpose_by_category' && value && typeof value === 'object') {
+              for (const v of Object.values(value)) if (typeof v === 'string') bucket.push(v)
+            }
+            collectTemplatePurposes(value, bucket)
           }
         }
       }
-      const systemTagIssues = [...systemTagFiles.entries()]
-        .filter(([key]) => {
-          const mapped = ACTION_TEXT[key] ?? TAG_TEXT[key] ?? key
-          return mapped === key || !/[\u4e00-\u9fff]/.test(mapped) || actionText(key) !== mapped
+      const templatePurposeFiles: string[] = []
+      for (const entry of readdirSync(templateDir)
+        .filter((n) => n.endsWith('.yaml'))
+        .sort()) {
+        let doc: unknown
+        try {
+          doc = parseYaml(readFileSync(join(templateDir, entry), 'utf8'))
+        } catch {
+          continue
+        }
+        const bucket: string[] = []
+        collectTemplatePurposes(doc, bucket)
+        for (const key of new Set(bucket)) {
+          addCandidate(purposeCandidates, key, `workspace/templates/${entry}(output_purpose 声明)`)
+          templatePurposeFiles.push(`workspace/templates/${entry}`)
+        }
+      }
+      const templatePurposes = new Set([...purposeCandidates.entries()].filter(([, files]) => [...files].some((f) => f.includes('(output_purpose 声明)'))).map(([k]) => k))
+      const { tagText } = await import('../../web/src/lib/format')
+      const FREE_TAG_WHITELIST: Array<{ tag: string; reasonCode: string; basis: string }> = []
+      const producerKeys = new Set([...tagCandidates.keys(), ...purposeCandidates.keys()])
+      const freeWhitelistIssues = FREE_TAG_WHITELIST.filter((item) => !item.reasonCode || producerKeys.has(item.tag)).map((item) => item.tag)
+      const knownFreeTags = ['auto', 'link', 'aigc', 'voice']
+      const freeWhitelistOk = freeWhitelistIssues.length === 0 && knownFreeTags.every((tag) => !FREE_TAG_WHITELIST.some((item) => item.tag === tag))
+      const allLabelKeys = [...producerKeys].sort()
+      const isHumanLabel = (key: string, out: string): boolean => {
+        if (!out || !/[\u4e00-\u9fff]/.test(out)) return false
+        if (/^[\x00-\x7F]+$/.test(key) && out === key) return false
+        if (/^[\x00-\x7F]+$/.test(key) && (out.includes(`（${key}）`) || out.includes(`(${key})`))) return false
+        return true
+      }
+      const labelRenderIssues = allLabelKeys
+        .filter((key) => !isHumanLabel(key, tagText(key)))
+        .map((key) => {
+          const files = [...(tagCandidates.get(key) ?? []), ...(purposeCandidates.get(key) ?? [])]
+          return `${key}=${tagText(key)}@${[...new Set(files)].join(',')}`
         })
-        .map(([key, files]) => `${key}@${files.join(',')}`)
-      const freeTags = ['auto', 'link', 'aigc', 'voice']
-      const freePreserved = freeTags.every((tag) => actionText(tag) === tag)
-      check(systemTagFiles.size >= 1 && systemTagIssues.length === 0 && freePreserved, `标签转写封闭集：生产者字面量∩(ACTION_TEXT∪AGENT_TOOL_TITLES) 共 ${systemTagFiles.size} 键全部经 actionText 出人话，自由标签原样透传（未映射：${systemTagIssues.join(' | ') || '无'}；自由标签透传=${freePreserved}）`)
+      const externalFreePreserved = tagText('__unknown_free_tag__') === '__unknown_free_tag__'
+      check(allLabelKeys.length >= 1 && labelRenderIssues.length === 0 && freeWhitelistOk && externalFreePreserved, `标签/用途转写链：候选域形状 tags 侧 ${tagCandidates.size}／用途侧 ${purposeCandidates.size}（其中代码位置参数 ${positionalPurposes.size}、模板 output_purpose 声明 ${templatePurposes.size}）并集 ${allLabelKeys.length} 全部经 tagText(actionText→purposeText→原样) 出中文人话名；白名单 ${FREE_TAG_WHITELIST.length} 枚（仅无生产者且带理由码）；未映射：${labelRenderIssues.join(' | ') || '无'}；白名单违规：${freeWhitelistIssues.join('、') || '无'}；外部自由标签原样=${externalFreePreserved}；模板扫描 ${new Set(templatePurposeFiles).size} 份`)
+      // 候选域形状哨兵：新补的两类形状必须真的在供料。只盯并集总数会被「采集器被删、字典里恰好还留着词」
+      // 蒙过去，所以按关键来源逐项点名：agent_* 只能从写入入口的位置参数采到，overlay/title_card_bg 只在模板声明里出现。
+      const shapeEvidence = [
+        { key: 'agent_plan_draft', must: '位置参数' },
+        { key: 'agent_plan_shots', must: '位置参数' },
+        { key: 'agent_shots', must: '位置参数' },
+        { key: 'agent_lines', must: '位置参数' },
+        { key: 'overlay', must: 'output_purpose 声明' },
+        { key: 'title_card_bg', must: 'output_purpose 声明' },
+      ]
+      const shapeMisses = shapeEvidence.filter((e) => ![...(purposeCandidates.get(e.key) ?? [])].some((f) => f.includes(e.must))).map((e) => `${e.key} 未从「${e.must}」采到（实际来源：${[...(purposeCandidates.get(e.key) ?? [])].join('、') || '无'}）`)
+      check(positionalPurposes.size >= 4 && templatePurposes.size >= 21 && shapeMisses.length === 0, `候选域形状哨兵：位置参数入口 ${purposeWriterParams.size} 个函数（${[...purposeWriterParams.keys()].join('/')}）采到 ${positionalPurposes.size} 枚、模板 output_purpose 声明采到 ${templatePurposes.size} 枚；逐枚来源证据：${shapeMisses.length === 0 ? 'agent_plan_draft/agent_plan_shots/agent_shots/agent_lines 来自写入入口的位置参数字面量，overlay/title_card_bg 来自模板声明' : shapeMisses.join('；')}`)
 
       const reworkBaselineSrc = serverSource('apps/server/src/services/rework/baseline.ts')
       const reworkCapabilitySrc = serverSource('apps/server/src/services/rework/capability.ts')
@@ -509,8 +653,8 @@ await runSections({
 
       const assetsPanelSrc = webRead('views/project-detail/AssetsPanel.vue')
       const assetsPanelTpl = templateOf(assetsPanelSrc)
-      const assetsPanelTagSelectOk = assetsPanelSrc.includes("from '../../lib/template-dict'") && assetsPanelTpl.includes('actionText(t)') && /<option\b[^>]*v-for="t in allTags"[^>]*:key="t"[^>]*:value="t"[^>]*:title="t"[^>]*>\s*\{\{\s*actionText\(t\)\s*\}\}\s*<\/option>/.test(assetsPanelTpl)
-      check(assetsPanelTagSelectOk, `AssetsPanel 标签筛选下拉逐点：可见 actionText(t)、:key/:value 仍原键、:title 留原键（文件：${assetsPanelTagSelectOk ? 'apps/web/src/views/project-detail/AssetsPanel.vue 命中' : 'apps/web/src/views/project-detail/AssetsPanel.vue'}）`)
+      const assetsPanelTagSelectOk = assetsPanelSrc.includes("from '../../lib/format'") && assetsPanelSrc.includes('tagText') && assetsPanelTpl.includes('tagText(t)') && assetsPanelTpl.includes('tagText(p)') && /<option\b[^>]*v-for="t in allTags"[^>]*:key="t"[^>]*:value="t"[^>]*:title="t"[^>]*>\s*\{\{\s*tagText\(t\)\s*\}\}\s*<\/option>/.test(assetsPanelTpl) && /<option\b[^>]*:value="p"[^>]*>\s*\{\{\s*tagText\(p\)\s*\}\}\s*<\/option>/.test(assetsPanelTpl)
+      check(assetsPanelTagSelectOk, `AssetsPanel 标签/用途筛选下拉逐点：可见 tagText(t)/tagText(p)、:key/:value 仍原键、:title 留原键（文件：${assetsPanelTagSelectOk ? 'apps/web/src/views/project-detail/AssetsPanel.vue 命中' : 'apps/web/src/views/project-detail/AssetsPanel.vue'}）`)
 
       const TAG_COLLECTION_EXEMPTIONS: Array<{ file: string; code: string; reason: string }> = [
         {
@@ -575,8 +719,8 @@ await runSections({
 
       const previewerSrc = webRead('components/asset/previewer/index.vue')
       const previewerTpl = templateOf(previewerSrc)
-      const previewerChipOk = previewerSrc.includes("from '../../../lib/template-dict'") && /<span\b(?=[^>]*v-for="t in curTags")(?=[^>]*:key="t")(?=[^>]*:title="t")[^>]*>\s*\{\{\s*actionText\(t\)\s*\}\}/.test(previewerTpl) && previewerTpl.includes(':aria-label="`删除标签 ${t}`"') && previewerTpl.includes('@click="removeTag(t)"') && previewerTpl.includes('v-model="tagDraft"') && previewerTpl.includes('@keydown.enter.prevent="addTag"') && tagSiteViolations.length === 0
-      check(previewerChipOk, `previewer 标签胶囊逐点：可见 actionText(t)、:key/removeTag 入参仍原键、:title 留原键、无裸 *Tags 站点（违规：${tagSiteViolationSummary || '无'}）`)
+      const previewerChipOk = previewerSrc.includes("from '../../../lib/format'") && /<span\b(?=[^>]*v-for="t in curTags")(?=[^>]*:key="t")(?=[^>]*:title="t")[^>]*>\s*\{\{\s*tagText\(t\)\s*\}\}/.test(previewerTpl) && previewerTpl.includes(':aria-label="`删除标签 ${t}`"') && previewerTpl.includes('@click="removeTag(t)"') && previewerTpl.includes('v-model="tagDraft"') && previewerTpl.includes('@keydown.enter.prevent="addTag"') && tagSiteViolations.length === 0
+      check(previewerChipOk, `previewer 标签胶囊逐点：可见 tagText(t)、:key/removeTag 入参仍原键、:title 留原键、无裸 *Tags 站点（违规：${tagSiteViolationSummary || '无'}）`)
 
       const collectWebSources = (dir: string): string[] =>
         readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -608,6 +752,76 @@ await runSections({
       )
       const runInspectorSkipOk = runInspectorSkipSrc.includes("from '../../lib/format'") && /\bskipReasonText\(\s*code\s*\)/.test(runInspectorSkipSrc) && runInspectorSkipSrc.includes('skipped_step_count') && runInspectorSkipSrc.includes('skipped_reason_counts') && runInspectorSkipSrc.includes('未评估') && runInspectorSkipSrc.includes('无跳过') && runInspectorSkipTpl.includes('degraded-bar') && runInspectorSkipTpl.includes('skipHealth') && /\{\{\s*skipHealth\.text\s*\}\}/.test(runInspectorSkipTpl) && /:title="skipHealth\.title/.test(runInspectorSkipTpl) && rawSkipVisibleOff.length === 0
       check(baseSkipFieldsOk && runInspectorSkipOk, `D-6 前端健康行跳过读数与三态（类型字段可选=${baseSkipFieldsOk}；健康行=${runInspectorSkipOk}；可见裸跳过字段违规：${rawSkipVisibleOff.join('、') || '无'}）`)
+
+      const { runErrorText } = await import('../../web/src/lib/format')
+      // 同一可见文本可能有多个生产者：判定式不再是「有没有直显 {{ run.error }}」，而是
+      // 「任何产出 run 失败原因可见文本的函数体必须经 runErrorText（本函数或其调用的真源），
+      // 且任何引用 .error 的可见插值要么走已转写的摘要函数、要么落在非 run 域分类表里带理由码」。
+      const webAllSources = webSourceFiles.map((file) => ({
+        rel: relative(REPO_ROOT, file).replace(/\\/g, '/'),
+        src: readFileSync(file, 'utf8'),
+      }))
+      const bodyOfFn = (src: string, declIndex: number): string => {
+        const close = src.indexOf(')', declIndex)
+        const brace = close < 0 ? -1 : src.indexOf('{', close)
+        if (brace < 0) return ''
+        let depth = 0
+        for (let i = brace; i < src.length; i += 1) {
+          if (src[i] === '{') depth += 1
+          else if (src[i] === '}') {
+            depth -= 1
+            if (depth === 0) return src.slice(brace, i + 1)
+          }
+        }
+        return ''
+      }
+      const errSummaryFns = webAllSources.flatMap((item) =>
+        [...item.src.matchAll(/\bfunction\s+(errOf)\s*\(/g)].map((m) => ({
+          rel: item.rel,
+          name: m[1]!,
+          line: item.src.slice(0, m.index).split('\n').length,
+          through: bodyOfFn(item.src, m.index!).includes('runErrorText'),
+        })),
+      )
+      const untranslatedFns = errSummaryFns.filter((fn) => !fn.through).map((fn) => `${fn.rel}:${fn.line}#${fn.name}`)
+      const translatedNames = new Set(errSummaryFns.filter((fn) => fn.through).map((fn) => fn.name))
+      const NON_RUN_ERROR_DOMAINS: Array<{ file: string; expr: string; code: string }> = [
+        { file: 'apps/web/src/components/pipeline-canvas/drawer/index.vue', expr: '{{ rn.error }}', code: 'step-error-no-prefix：画布步骤抽屉的 rn 是步骤行（同屏有 attempts/skippedReason/gateTrace/重跑步骤），引擎步骤失败写 pipelineSteps.error 为不带步骤键前缀的原 msg，非运行记录同形文本' },
+        { file: 'apps/web/src/views/run-detail/RunStepCard.vue', expr: '{{ s.error }}', code: 'step-error-no-prefix：步骤卡片读 pipelineSteps.error，写侧无前缀' },
+        { file: 'apps/web/src/views/run-detail/ComplianceBlockPanel.vue', expr: "{{ failedStep?.error ?? '' }}", code: 'step-error-no-prefix：合规块读步骤行 error，写侧无前缀' },
+        { file: 'apps/web/src/components/project/OneLinerPanel.vue', expr: "{{ res.llm.error ? '模型补全未成功' : '用了一次模型补全' }}", code: 'ternary-emits-human-text：三元两臂都是人话字面量，原值不进可见文本' },
+        { file: 'apps/web/src/views/easy-create/AgentDecisionCard.vue', expr: '{{ routeCx.state.error.value }}', code: 'agent-session-state：轻松创作自主循环的会话态错误，不来自运行记录' },
+        { file: 'apps/web/src/views/easy-create/AttachmentTray.vue', expr: '{{ a.error }}', code: 'upload-attachment-state：附件上传失败原因，不来自运行记录' },
+        { file: 'apps/web/src/views/easy-create/ConversationPanel.vue', expr: '{{ s.state.error || s.state.detail?.session.error }}', code: 'agent-session-state：会话态/反推会话错误，不来自运行记录' },
+        { file: 'apps/web/src/views/easy-create/CreationRework.vue', expr: '{{ state.error }}', code: 'rework-session-state：返修会话态错误，不来自运行记录' },
+        { file: 'apps/web/src/views/easy-create/index.vue', expr: '{{ s.state.error }}', code: 'agent-session-state：自主循环会话态错误，不来自运行记录' },
+      ]
+      const errorVisibleSites = vueFiles.flatMap((file) => {
+        const relPath = relative(REPO_ROOT, file).replace(/\\/g, '/')
+        return visibleInterpolations(templateOf(readFileSync(file, 'utf8')))
+          .filter((expr) => /\.error\b/.test(expr))
+          .map((expr) => ({ rel: relPath, expr: expr.replace(/\s+/g, ' ').trim() }))
+      })
+      const rawRunErrorVisibleOff = errorVisibleSites
+        .filter((site) => ![...translatedNames, 'runErrorText'].some((n) => site.expr.includes(n)))
+        .filter((site) => !NON_RUN_ERROR_DOMAINS.some((d) => d.file === site.rel && d.expr === site.expr))
+        .map((site) => `${site.rel}:${site.expr}`)
+      const errOfSitesOk = errSummaryFns.length === 3 && untranslatedFns.length === 0
+      const engineFailureNoKey = !/\$\{\s*def\.key\s*\}:\s*\$\{\s*msg\s*\}/.test(engineSrc) && /status:\s*'failed',\s*currentStepKey:\s*def\.key,\s*error:\s*msg/.test(engineSrc)
+      const runDetailSrc = webRead('views/run-detail/index.vue')
+      const runDetailTpl = templateOf(runDetailSrc)
+      const runDetailTranslated = runDetailSrc.includes('runErrorText') && runDetailSrc.includes('runErrorLabel') && /<span v-else class="eb-x">\{\{\s*runErrorLabel\s*\}\}<\/span>/.test(runDetailTpl)
+      const producerLedger = errSummaryFns.map((fn) => `${fn.rel}:${fn.line}#${fn.name}=${fn.through ? '经真源' : '裸截断'}`).concat(['apps/web/src/views/run-detail/index.vue#runErrorLabel=经真源'])
+      check(engineFailureNoKey && runDetailTranslated && errOfSitesOk && rawRunErrorVisibleOff.length === 0, `F4 运行失败原因静态针：engine 失败 error 不再拼 def.key 前缀、全站点具名摘要函数体必过 runErrorText、引用 .error 的可见插值非转写即须归类（生产者枚举 ${producerLedger.join(' | ')}；.error 可见插值 ${errorVisibleSites.length} 处 / 非 run 域已归类 ${NON_RUN_ERROR_DOMAINS.length} 处；未转写函数：${untranslatedFns.join('、') || '无'}；未归类直显：${rawRunErrorVisibleOff.join(' | ') || '无'}；engine=${engineFailureNoKey}；runDetail=${runDetailTranslated}）`)
+
+      const historicalRaw = 'motion: 执行异常: 产物与镜头数不符（6/9），请重试'
+      const historicalMsg = '执行异常: 产物与镜头数不符（6/9），请重试'
+      const historicalOut = runErrorText(historicalRaw, (key) => (key === 'motion' ? '逐镜图生视频（时长跟随配音实测）' : undefined))
+      const unknownRaw = 'zzz_unknown: 原始消息逐字保留'
+      const unknownOut = runErrorText(unknownRaw, () => undefined)
+      const fallbackOut = runErrorText('subtitle: 出错了')
+      const runErrorBehaviorOk = historicalOut === `逐镜图生视频（时长跟随配音实测）: ${historicalMsg}` && !historicalOut.includes('motion:') && historicalOut.includes(historicalMsg) && unknownOut === unknownRaw && fallbackOut === '字幕生成: 出错了' && runErrorText(null) === ''
+      check(runErrorBehaviorOk, `F4 运行失败原因转写行为针：历史 motion 前缀经人话名链转写且 msg 逐字保留、未知前缀原样返回（历史输出=${historicalOut}；未知输出=${unknownOut}；标签链兜底=${fallbackOut}）`)
     },
   },
 })
