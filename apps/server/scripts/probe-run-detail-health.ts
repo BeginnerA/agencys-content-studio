@@ -7,42 +7,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isolatedEnv, makeChecker, runSections, REPO_ROOT } from './probe-lib'
-import {
-  createRunDetailSeedKit,
-  getJson,
-  skipOutput,
-  OLD_STORED_SUMMARY,
-  SKIP_ORDER_POSITIVE,
-  SKIP_ORDER_NEGATIVE,
-  orderPerms,
-  skipReadingOf,
-  walkFiles,
-  toSources,
-  sourceOf,
-  offendingFilesIn,
-  webRead,
-  templateOf,
-  visibleInterpolations,
-  scanVisibleVueExprs,
-  filesWithVisibleVueExpr,
-  addCandidate,
-  harvestTagCandidates,
-  collectPurposeWriterParams,
-  harvestPositionalPurposes,
-  collectConstStringLiterals,
-  harvestTemplatePurposes,
-  candidateKeysOf,
-  isHumanLabel,
-  KNOWN_FREE_TAGS,
-  FREE_TAG_WHITELIST,
-  SHAPE_EVIDENCE,
-  TAG_COLLECTION_EXEMPTIONS,
-  collectTagCollectionSites,
-  bodyOfFn,
-  collectErrorVisibleSites,
-  NON_RUN_ERROR_DOMAINS,
-  RUN_ERROR_SUMMARY_LEDGER,
-} from './run-detail-health-seed'
+import { createRunDetailSeedKit, getJson, skipOutput, OLD_STORED_SUMMARY, SKIP_ORDER_POSITIVE, SKIP_ORDER_NEGATIVE, orderPerms, skipReadingOf, walkFiles, toSources, sourceOf, offendingFilesIn, webRead, templateOf, visibleInterpolations, scanVisibleVueExprs, filesWithVisibleVueExpr, addCandidate, harvestTagCandidates, collectPurposeWriterParams, harvestPositionalPurposes, collectConstStringLiterals, harvestTemplatePurposes, candidateKeysOf, isHumanLabel, KNOWN_FREE_TAGS, FREE_TAG_WHITELIST, SHAPE_EVIDENCE, TAG_COLLECTION_EXEMPTIONS, collectTagCollectionSites, bodyOfFn, collectErrorVisibleSites, NON_RUN_ERROR_DOMAINS, RUN_ERROR_SUMMARY_LEDGER } from './run-detail-health-seed'
 
 const { cleanup } = isolatedEnv('run-detail-health', { bridge: ['templates', 'prompts'] })
 const SECTIONS = ['two-sides-same', 'frontend-no-raw-fallback'] as const

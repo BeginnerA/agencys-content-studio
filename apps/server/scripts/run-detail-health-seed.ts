@@ -173,13 +173,10 @@ export function scanVisibleVueExprs(vueFiles: string[], pred: (expr: string) => 
 
 /** 模板可见插值命中谓词的文件清单（只到 rel 粒度，用于违规文件点名文案） */
 export function filesWithVisibleVueExpr(vueFiles: string[], pred: (expr: string) => boolean): string[] {
-  return vueFiles
-    .filter((file) => visibleInterpolations(templateOf(readFileSync(file, 'utf8'))).some(pred))
-    .map((file) => relPosix(file))
+  return vueFiles.filter((file) => visibleInterpolations(templateOf(readFileSync(file, 'utf8'))).some(pred)).map((file) => relPosix(file))
 }
 
-export const candidateKeysOf = (map: Map<string, Set<string>>, mark: string): Set<string> =>
-  new Set([...map.entries()].filter(([, files]) => [...files].some((f) => f.includes(mark))).map(([k]) => k))
+export const candidateKeysOf = (map: Map<string, Set<string>>, mark: string): Set<string> => new Set([...map.entries()].filter(([, files]) => [...files].some((f) => f.includes(mark))).map(([k]) => k))
 
 /** 候选域采集：key → 命中文件集合。采集顺序即输出文案里的来源顺序，不得重排。 */
 export function addCandidate(map: Map<string, Set<string>>, key: string, rel: string): void {
@@ -286,12 +283,7 @@ export function collectPurposeWriterParams(sources: Source[]): Map<string, { ind
 }
 
 /** 位置参数 purpose 采集：对每个已知写入器逐调用点解引用字面量（或 UPPER_SNAKE 常量），写进候选域 */
-export function harvestPositionalPurposes(
-  sources: Source[],
-  purposeCandidates: Map<string, Set<string>>,
-  purposeWriterParams: Map<string, { index: number; rel: string }>,
-  constStringLiterals: Map<string, string>,
-): void {
+export function harvestPositionalPurposes(sources: Source[], purposeCandidates: Map<string, Set<string>>, purposeWriterParams: Map<string, { index: number; rel: string }>, constStringLiterals: Map<string, string>): void {
   for (const [name, meta] of purposeWriterParams) {
     for (const { rel, src } of sources) {
       for (const m of src.matchAll(new RegExp(`\\b${name}\\s*\\(`, 'g'))) {
