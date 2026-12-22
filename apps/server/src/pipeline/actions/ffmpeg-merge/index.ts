@@ -567,10 +567,9 @@ export async function runFfmpegMerge(
   }
 
   // 组装 filter_complex 与编码参数（提炼 buildComposeArgs 纯函数；无水印/片头尾→ 与既有实现逐字节一致）
-  const hasAudio = voicePaths.length > 0 || !!dialogueClips || (montageOn && params['keep_clip_audio'] === true)
   // 合规标识：隐式元数据恒写（不可关）；显式角标默认开、enabled:false 逐级关闭；无 CJK 字体 → 跳过角标（warn）——实装 ./compliance.ts
   const { aigc, complianceArg, compose } = resolveMergeCompliance(brand, (msg) => ctx.log(msg))
-  const { args, cwd, totalAll, derived } = buildComposeArgs({
+  const { args, cwd, totalAll, derived, audio } = buildComposeArgs({
     strictDelivery: strict,
     ...(dialogueClips ? { nativeAudio: dialogueClips.map((clip) => clip.timing) } : {}),
     segments: montageOn ? montageSegments : segments,
@@ -594,7 +593,8 @@ export async function runFfmpegMerge(
     sfx: sfxList,
     sfxVolume,
     montage: montageOn,
-    clipAudio: montageOn && params['keep_clip_audio'] === true,
+    clipAudio: params['keep_clip_audio'] === true,
+    liveAudio: composeCfg.live_audio,
     multiAspect:
       multiAspect && maTargets.length > 0
         ? { strategy: multiAspect.strategy, targets: maTargets, subtitleCfg: styleCfg }
@@ -603,6 +603,8 @@ export async function runFfmpegMerge(
     overlayPlan,
     outAbs,
   })
+  // 音频策略结论取自 buildComposeArgs（同一判定不在合成侧复述）
+  const hasMainAudio = audio.hasMainAudio
   // 封面抽取点：params.cover_at 优先（成片内绝对秒，钳进片长），未给则跳过片头与字卡取正片首帧之后 0.2 秒
   const coverPlan = resolveCoverPlan({ coverAtParam: params['cover_at'], introSec: introShift, cardSec: m61CardOk ? m61CardDurSec : 0, totalSec: totalAll })
   const coverAt = coverPlan.atSec
@@ -615,9 +617,9 @@ export async function runFfmpegMerge(
   }
 
   // 无烧录快速路径（步骤 5）：仅改显示字幕 → 逐字节复制基准成片/派生画幅零编码；
-  // 任一其他依赖不一致 → 返回 null 继续下方正常重合成（台词/音频位置不变红线由不进入编码路径保证）
+  // 任一其他依赖不一致 → 返回 null 继续下方正常重合成（台词/音频位置不变红线由不进入编码路径保证）；现场轨并入时基准成片不含该轨，复制等于丢弃改动 → 同样排除
   const fastIds = await tryNoBurnManualRecompose({
-    ctx, manual, eligible: !strict && !!manual && !subtitleBurn && !dialogueClips && !montageOn,
+    ctx, manual, eligible: !strict && !!manual && !subtitleBurn && !dialogueClips && !montageOn && !audio.live,
     outName, outRel, outAbs, coverAt, wantCover, ffmpeg, runFfmpeg, derived,
     cur: { fps, resolution, width, height, totalAll, imageCount: segments.filter((s) => s.kind === 'image').length, motionCount: segments.filter((s) => s.kind === 'video').length, voiceCount: voicePaths.length, style, srtRelPath, subtitleAssetId: subtitleIds[0] ?? null, inputs: { images: mode === 'images' ? imageIds : null, motion_clips: mode === 'clips' ? clipIds : null, shots_source: shotsIds[0] ?? null }, skipped, alignPlan, alignReason, xfade: xfadePlan, bgm: bgmPath && bgmAsset ? { asset_id: bgmAsset.id, volume: bgmVolume, fade: bgmFade } : null, watermark: watermarkArg, intro: introArg ? { source: brand.intro!.source, duration: round3(introArg.durSec) } : null, outro: outroArg ? { source: brand.outro!.source, duration: round3(outroArg.durSec) } : null, sfxCount: sfxList.length, sfxVolume },
     recordProvenance: () => recordMergeProvenance(ctx, { rows, usedSegments: segments, skipped, voiceIds: voiceMetas.map((v) => v.assetId), subtitleIds, bgmAssetId: bgmAsset?.id ?? null, shotsAssetId: shotsIds[0] ?? null }),
@@ -625,7 +627,7 @@ export async function runFfmpegMerge(
   if (fastIds) return { assetIds: fastIds }
 
   ctx.log(
-    `ffmpeg 开始合成（${segments.length} 段${hasAudio ? ' + 音频轨' : ''}${subtitleBurned ? ' + 字幕' : ''}${bgmPath ? ' + BGM' : ''}${xfadePlan.enabled ? ' + 转场' : ''}${watermarkArg ? ' + 水印' : ''}${introArg ? ' + 片头' : ''}${outroArg ? ' + 片尾' : ''}${sfxList.length > 0 ? ` + 音效×${sfxList.length}` : ''}）…`,
+    `ffmpeg 开始合成（${segments.length} 段${hasMainAudio ? ' + 音频轨' : ''}${audio.live?.shape === 'per_shot_ducked' ? ' + 现场轨(压低)' : !audio.live && audio.liveRequested && audio.mode !== 'dialogue_native' ? ' + 现场轨未取(镜无原声)' : ''}${subtitleBurned ? ' + 字幕' : ''}${bgmPath ? ' + BGM' : ''}${xfadePlan.enabled ? ' + 转场' : ''}${watermarkArg ? ' + 水印' : ''}${introArg ? ' + 片头' : ''}${outroArg ? ' + 片尾' : ''}${sfxList.length > 0 ? ` + 音效×${sfxList.length}` : ''}）…`,
   )
   try {
     await runFfmpeg(ctx, ffmpeg, args, cwd)
@@ -658,7 +660,7 @@ export async function runFfmpegMerge(
   }
 
   const tags = ['final']
-  if (hasAudio) tags.push('with_audio')
+  if (hasMainAudio) tags.push('with_audio')
   if (subtitleBurned) tags.push('with_subtitle')
   const videoAsset = await registerAsset(ctx.run.projectId, {
     runId: ctx.run.id,
@@ -723,7 +725,7 @@ export async function runFfmpegMerge(
     tags,
     stepId: ctx.step.id,
   })
-  ctx.log(`成片落盘 asset#${videoAsset.id} → ${outRel}（${Math.round(size / 1024 / 1024)} MB${hasAudio ? '，含音轨' : ''}${subtitleBurned ? '，含字幕' : ''}${introArg || outroArg ? '，含片头尾' : ''}）`)
+  ctx.log(`成片落盘 asset#${videoAsset.id} → ${outRel}（${Math.round(size / 1024 / 1024)} MB${hasMainAudio ? '，含音轨' : ''}${subtitleBurned ? '，含字幕' : ''}${introArg || outroArg ? '，含片头尾' : ''}）`)
 
   const assetIds = [videoAsset.id]
   if (wantCover) {

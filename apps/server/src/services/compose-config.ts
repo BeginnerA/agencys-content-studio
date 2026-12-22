@@ -40,6 +40,21 @@ export const ASPECTS = ['9:16', '1:1', '4:5', '16:9'] as const
 /** 画幅适配策略：crop 居中裁切（不留边）| pad 等比缩放补黑边 */
 export const ASPECT_STRATEGIES = ['crop', 'pad'] as const
 
+/** 分镜原生音轨并入形态：off 丢弃（现行为）| mix 与配音混音（压低作底）。整段替换形态不提供——原声与人声同字同句会互压，需先有逐镜时间对齐能力。 */
+export const LIVE_AUDIO_MODES = ['off', 'mix'] as const
+export type LiveAudioMode = (typeof LIVE_AUDIO_MODES)[number]
+
+/**
+ * live_audio 入参规范化（写入入口共用）：非法值响亮拒绝并回显可用档位，
+ * 不静默回落 off（回落会让用户以为已生效，实际出货面没变）。
+ */
+export function normalizeLiveAudioMode(raw: unknown): LiveAudioMode {
+  if (typeof raw !== 'string' || !(LIVE_AUDIO_MODES as readonly string[]).includes(raw)) {
+    throw new WorkbenchError('bad_field', `live_audio 需为 ${LIVE_AUDIO_MODES.join('|')}`, 422)
+  }
+  return raw as LiveAudioMode
+}
+
 /** 多画幅原生渲染配置（_compose.multi_aspect；aspects 去重后 1–3 项） */
 export interface MultiAspectConfig {
   enabled: boolean
@@ -65,6 +80,9 @@ export interface ComposeConfig {
   subtitleBurn?: boolean
   /** 多画幅原生渲染（合成内多路输出） */
   multi_aspect?: MultiAspectConfig
+  /** 分镜原生音轨并入成片：缺省/off = 丢弃（出货面不变）；mix = 逐镜原声压低并入配音轨。
+   *  改后需「重新合成」进入成片（只影响合成期 filter，不动台词与镜头时序）。 */
+  live_audio?: LiveAudioMode
   /** 镜头时长本地返修覆盖：shotId → 显示时长秒；仅经 compose-input 返修闸写入（草稿直写排除本键，Q1）。
    *  有效段长仍受音频对齐下限约束（短于该镜对齐语音 Σ → 合成期 planVoiceAlignedSegments 回落 Σ，不音画脱节）。 */
   shot_durations?: Record<string, number>
@@ -219,6 +237,10 @@ export function normalizeComposeConfigPatch(base: ComposeConfig, patch: Record<s
     }
     if (key === 'multi_aspect') {
       next.multi_aspect = normalizeMultiAspect(value)
+      continue
+    }
+    if (key === 'live_audio') {
+      next.live_audio = normalizeLiveAudioMode(value)
       continue
     }
     if (key === 'brand') {

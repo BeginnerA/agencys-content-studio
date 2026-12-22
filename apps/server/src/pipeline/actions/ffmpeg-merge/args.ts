@@ -5,7 +5,9 @@ import { watermarkOverlayXY } from './watermark'
 import { round3 } from './util'
 import { complianceDrawtextFilter } from './compliance'
 import { buildOverlayFilters, type OverlaySpec } from './overlay'
+import { buildMergeLiveTrackFilters, resolveMergeAudioPolicy, type MergeAudioPolicy } from './audio-policy'
 import { AIGC_META_KEY } from '../../../services/compliance-label'
+import type { LiveAudioMode } from '../../../services/compose-config'
 import type { Segment } from './segments'
 import type { AlignPlan } from './align'
 import type { TransitionPlan } from './transition'
@@ -70,9 +72,12 @@ export interface ComposeArgsInput {
    *  per-seg 输入不再 -loop/-t，链仅 trim/setpts/兜底 tpad+fps/settb（尺寸sar已归一）；
    *  缺省 false → args 与既有实现逐字节一致。 */
   montage?: boolean
-  /** 混剪原声保留（keep_clip_audio）：per-seg [i:a] 拼连续现场轨入 [outa] 槽（voices 并存时 amix 叠加）；
-   *  仅 montage=true 生效；false → 现场轨丢弃（行为同 legacy clips 态）。 */
+  /** 分镜原声保留请求（混剪态用户键 keep_clip_audio）：是否成轨、取哪些镜由合成音频策略单点判定；
+   *  缺省 false → 现场轨丢弃（行为同 legacy clips 态）。 */
   clipAudio?: boolean
+  /** 旁白链并入分镜原生音轨（run 级合成配置，缺省 off = 出货面逐字节不变）：
+   *  mix → 逐镜取原声压过低底，图片镜与循环补齐镜不取材（前者无 a 流、后者原声短于画面）。 */
+  liveAudio?: LiveAudioMode
   /** 合规角标（null/缺省 = 关闭 → args 逐字节不变） */
   compliance?: { text: string; position: WatermarkPosition; margin_px: number; fontAbs: string } | null
   /** 隐式标识元数据 JSON（非空 → 每输出组追加 -metadata AIGC=<json>；null/缺省 → 逐字节不变） */
@@ -97,6 +102,8 @@ export interface ComposeArgsResult {
   totalAll: number
   /** 派生路输出（与 args 中的额外输出组同序；无派生 → []） */
   derived: ComposeDerivedOutput[]
+  /** 合成音频策略结论（主轨/现场轨/时长归属/BGM 叠放的单一真源，供日志与溯源直接引用） */
+  audio: MergeAudioPolicy
 }
 
 /**
@@ -107,6 +114,7 @@ export interface ComposeArgsResult {
  * - 字幕烧录于拼接后（时间轴含片头位移）；水印 overlay 在字幕之后（最顶层）→ [outv]；
  * - 配音轨 adelay（片头时长）→ apad 到 totalAll；BGM atrim/afade 末端锚定 totalAll；
  * - SFX：逐条 adelay 注入（起点含片头位移）→ 终混并入 [aout]；无 SFX → 音频链逐字节不变。
+ * - 音频链形状由合成音频策略单点判定（是否有主轨/现场轨、谁定时长、BGM 叠在哪），本函数只按结论组装 filter 串。
  * - 多画幅：拼接结果 split → 主路照旧 + 派生路各自几何/字幕/水印 → 每路独立输出组；未启用 → 逐字节不变。
  */
 export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
@@ -115,16 +123,26 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
     srtAbs, style, bgmPath, bgmVolume, bgmFade, watermark, intro, outro, compliance: complianceArg, metadataJson, outAbs,
   } = input
   const nativeAudio = input.nativeAudio
-  if (nativeAudio && (!input.strictDelivery || nativeAudio.length !== segments.length || !segments.length ||
-    segments.some((s) => s.kind !== 'video') || voicePaths.length || alignPlan || xfadePlan.enabled || intro || outro ||
-    nativeAudio.some((t) => !Number.isFinite(t.audioStart) || !Number.isFinite(t.videoStart)))) {
-    throw new Error('原生对白合成输入不合法，不能混入旁白、转场或片头尾')
-  }
   const sfxList = input.sfx ?? []
   const sfxCount = sfxList.length
   const sfxVolume = input.sfxVolume ?? 1
   const montage = input.montage === true
-  const clipAudio = montage && input.clipAudio === true && !nativeAudio
+  // 合成音频策略单点判定：主轨有无/槽位、现场轨取材范围、BGM 叠放、最终映射标签全在此定，链上不再各自推导
+  const policy = resolveMergeAudioPolicy({
+    segments,
+    nativeAudio: nativeAudio ?? null,
+    voiceCount: voicePaths.length,
+    hasAlignPlan: !!alignPlan,
+    xfadeEnabled: xfadePlan.enabled,
+    hasIntro: !!intro,
+    hasOutro: !!outro,
+    strictDelivery: input.strictDelivery === true,
+    montage,
+    clipAudioRequested: input.clipAudio === true,
+    liveAudio: input.liveAudio,
+    hasBgm: !!bgmPath,
+    sfxCount,
+  })
   const maTargets = input.multiAspect?.targets ?? []
   const maStrategy = input.multiAspect?.strategy ?? 'crop'
   const maSubCfg = input.multiAspect?.subtitleCfg ?? null
@@ -157,7 +175,7 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
       if (seg.loopFill) inputArgs.push('-stream_loop', '-1')
       inputArgs.push('-i', seg.path)
     }
-    const strictTiming = nativeAudio
+    const strictTiming = policy.mode === 'dialogue_native'
       ? `setpts=PTS-STARTPTS,trim=duration=${seg.durSec},`
       : input.strictDelivery
       ? `${seg.kind === 'video' ? 'tpad=stop_mode=clone:stop_duration=0.5,' : ''}trim=duration=${seg.durSec},setpts=PTS-STARTPTS,`
@@ -169,16 +187,15 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
     )
   })
   const segIn = segments.map((_, i) => `[v${i}]`).join('')
-  const hasAudio = voicePaths.length > 0 || !!nativeAudio || clipAudio
-  if (nativeAudio) {
-    nativeAudio.forEach((timing, i) => {
+  if (policy.mode === 'dialogue_native') {
+    nativeAudio!.forEach((timing, i) => {
       const offset = timing.audioStart - timing.videoStart
       // 与视频归零轴共用实测偏移；只裁掉经核验无对白的头尾，绝不拉伸人声。
       const trim = offset < 0 ? `atrim=start=${-offset},` : ''
       const delay = offset > 0 ? `adelay=${Math.round(offset * 44100)}S:all=1,` : ''
       fcParts.push(`[${i}:a]${trim}asetpts=PTS-STARTPTS,aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,${delay}apad=whole_dur=${segments[i]!.durSec},atrim=duration=${segments[i]!.durSec}[native${i}]`)
     })
-  } else if (voicePaths.length > 0) {
+  } else if (policy.voiceTrack) {
     voicePaths.forEach((p, i) => {
       inputArgs.push('-i', p)
       const srcIdx = segments.length + i
@@ -209,15 +226,8 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
       fcParts.push(`${aIn}concat=n=${voicePaths.length}:v=0:a=1${introDelay},apad=whole_dur=${totalAllStr}[outa]`)
     }
   }
-  // 混剪现场轨（keep_clip_audio）：per-seg [i:a] 按镜序 concat 为连续轨占 [outa] 槽；
-  // 与配音并存 → amix(normalize=0) 叠加（xfade 重叠 T 由末尾 atrim 收敛）
-  if (clipAudio) {
-    const caIn = segments.map((_, i) => `[${i}:a]`).join('')
-    fcParts.push(`${caIn}concat=n=${segments.length}:v=0:a=1${introDelay},apad=whole_dur=${totalAllStr}[clipa]`)
-    if (voicePaths.length > 0) {
-      fcParts.push(`[clipa][outa]amix=inputs=2:duration=longest:normalize=0,atrim=0:${totalAllStr}[outa2]`)
-    }
-  }
+  // 现场轨（分镜原生音）：链形状由策略给出的取材槽决定，与配音并存时 amix 叠加收口到 [outa2]
+  if (policy.live) fcParts.push(...buildMergeLiveTrackFilters(policy, { introDelay, totalAllStr }))
   // BGM 混音链：有主音轨 → amix 以主轨定长；无主音轨 → bgm 直接 [aout]
   if (bgmPath) {
     const bgmIdx = segments.length + voicePaths.length
@@ -233,9 +243,9 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
     }
     fcParts.push(`${chain}[bgm]`)
     // 有 SFX 时主混先出 [amain]，由 SFX 终混统一产出 [aout]；无 SFX → 现行为逐字节不变
-    const mainTag = clipAudio ? (voicePaths.length > 0 ? '[outa2]' : '[clipa]') : '[outa]'
-    if (hasAudio) fcParts.push(`${mainTag}[bgm]amix=inputs=2:duration=first:normalize=0[${sfxCount > 0 ? 'amain' : 'aout'}]`)
-    else if (sfxCount === 0) fcParts.push('[bgm]anull[aout]')
+    const bgmMix = policy.bgm!
+    if (bgmMix.mix === 'over_main') fcParts.push(`[${policy.mainLabel}][bgm]amix=inputs=2:duration=first:normalize=0[${bgmMix.outLabel}]`)
+    else if (bgmMix.mix === 'standalone') fcParts.push('[bgm]anull[aout]')
   }
   // 品牌素材输入（水印 → 片头 → 片尾；索引递推；归一链先于 [basev] 拼接定义）
   let auxIdx = segments.length + voicePaths.length + (bgmPath ? 1 : 0)
@@ -289,9 +299,8 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
   // 仅 SFX（无配音无 BGM）→ 组内 amix(longest) + apad 到 totalAll
   if (sfxCount > 0) {
     const sfxIns = sfxList.map((_, i) => `[sfx${i}]`).join('')
-    if (hasAudio || bgmPath) {
-      const mainIn = hasAudio && bgmPath ? '[amain]' : hasAudio ? (clipAudio ? (voicePaths.length > 0 ? '[outa2]' : '[clipa]') : '[outa]') : '[bgm]'
-      fcParts.push(`${mainIn}${sfxIns}amix=inputs=${1 + sfxCount}:duration=first:normalize=0[aout]`)
+    if (policy.sfxMainLabel) {
+      fcParts.push(`[${policy.sfxMainLabel}]${sfxIns}amix=inputs=${1 + sfxCount}:duration=first:normalize=0[aout]`)
     } else {
       fcParts.push(`${sfxIns}amix=inputs=${sfxCount}:duration=longest:normalize=0,apad=whole_dur=${totalAllStr}[aout]`)
     }
@@ -307,7 +316,7 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
       )
       prev = outLabel
     }
-  } else if (nativeAudio) {
+  } else if (policy.mode === 'dialogue_native') {
     fcParts.push(`${segments.map((_, i) => `[v${i}][native${i}]`).join('')}concat=n=${segments.length}:v=1:a=1[basev][outa]`)
   } else {
     // 混剪态：现场轨已占 [outa]/[outa2]，concat 仍纯视频（a=0）与 legacy 图链同构
@@ -395,9 +404,8 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
     derived.push({ aspect: t.aspect, width: w, height: h, outAbs: t.outAbs })
   })
 
-  // 音频终标签（有 BGM/SFX → [aout]；混剪现场轨单独 → [clipa]；仅配音 → [outa]；无音频 → null）
-  const mainFinal = clipAudio ? (voicePaths.length > 0 ? 'outa2' : 'clipa') : 'outa'
-  const audioTail = bgmPath || sfxCount > 0 ? 'aout' : hasAudio ? mainFinal : null
+  // 音频终标签（有 BGM/SFX → [aout]；现场轨单独 → [clipa]；仅配音 → [outa]；无音频 → null）
+  const audioTail = policy.outputAudioLabel
   const encAudio: string[] = []
   // 多路输出时同一音频 pad 不得被两个输出重复 -map（ffmpeg：Output with label ... already used elsewhere
   // → Error opening output files: Invalid argument）→ asplit=1+k 分流，每路映射唯一标签；单路 → 原标签不变
@@ -434,5 +442,5 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
   const args = ['-y', ...inputArgs, '-filter_complex', fcParts.join(';'), ...outGroups]
   // subtitles filter 以相对路径（文件名）引用 SRT → cwd 指向其所在目录（对齐平移副本与输出同目录）
   const cwd = srtAbs ? dirname(srtAbs) : undefined
-  return { args, cwd, totalAll, derived }
+  return { args, cwd, totalAll, derived, audio: policy }
 }
