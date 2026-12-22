@@ -606,6 +606,65 @@ export async function probeLedgerWindow(): Promise<void> {
     }）`,
   )
   check(stopRoles.filter(keyTruth.isAutoHealReentryPending).length === 1 && keyTruth.isAutoHealReentryPending(stopRoles[1]) === false, `尾部侧不把任何停止痕读成未收口（尾部侧命中 ${stopRoles.filter(keyTruth.isAutoHealReentryPending).length} 条，回滚痕判 ${String(keyTruth.isAutoHealReentryPending(stopRoles[1]))}）`)
+  // 额度痕不再被窗口裁掉之后，未钳制的错误原文就成了这个键的体积上界（引擎与自主循环执行器写 run.error
+  // 时都不截断，供应商返回的错误体可达数 KB，而每轮收尾都要多留一条）。钳制跟着条数窗口一起落在唯一落点，
+  // 所以这里既验裁剪函数本身，也验真实写入口落库后的读数。
+  const longError = 'E'.repeat(keyTruth.AUTO_HEAL_TEXT_LIMIT + 400)
+  const clampedOnce = keyTruth.trimAutoHealLog([{ at: base + 40_000, actor: 'auto_heal', decision: 'retry', reason: 'provider_rejected', detail: '', attempt: 1, previousError: longError }])[0]
+  const shortEntry = { at: base + 40_001, actor: 'auto_heal', decision: 'skip', reason: 'probe_clamp_contract', detail: '', attempt: 0, previousError: '短错误原文' }
+  const untouched = keyTruth.trimAutoHealLog([shortEntry])
+  check(typeof clampedOnce?.previousError === 'string' && clampedOnce.previousError.length === keyTruth.AUTO_HEAL_TEXT_LIMIT + 1 && clampedOnce.previousError.endsWith('…') && untouched[0] === shortEntry && untouched[0]?.previousError === '短错误原文', `超长错误原文钳到预算内并留省略号、未超长的条目原对象透传不改写（${longError.length} → ${String(clampedOnce?.previousError?.length)} 字符，预算 ${keyTruth.AUTO_HEAL_TEXT_LIMIT}）`)
+  const seededForClamp = await readRunRow(runId)
+  const clampInput = mod.withAutoHealEntry(JSON.parse(String(seededForClamp?.input ?? '{}')), {
+    at: base + 50_000,
+    actor: 'auto_heal',
+    decision: 'stop',
+    reason: 'retry_exhausted',
+    detail: '探针注入：超长错误原文的体积钳制',
+    attempt: 1,
+    previousError: longError,
+  })
+  await db
+    .update(schema.pipelineRuns)
+    .set({ input: JSON.stringify(clampInput), updatedAt: base + 50_000 })
+    .where(eq(schema.pipelineRuns.id, runId))
+  const clampLog = await autoHealLog(runId)
+  const clampTail = clampLog[clampLog.length - 1]
+  const longestStored = Math.max(0, ...clampLog.map((entry: any) => (typeof entry?.previousError === 'string' ? entry.previousError.length : 0)))
+  check(clampTail?.decision === 'stop' && typeof clampTail?.previousError === 'string' && clampTail.previousError.length === keyTruth.AUTO_HEAL_TEXT_LIMIT + 1 && longestStored === keyTruth.AUTO_HEAL_TEXT_LIMIT + 1, `真实写入口落库后超长错误原文同样被钳制（写后末条 ${String(clampTail?.previousError?.length)} 字符、留痕内最长 ${longestStored} 字符、上限为预算＋省略号 ${keyTruth.AUTO_HEAL_TEXT_LIMIT + 1}）`)
+  check(clampLog.filter(isQuotaEntry).length === afterRevert.filter(isQuotaEntry).length, `体积钳制不改变额度类留痕计数（写入前后同为 ${clampLog.filter(isQuotaEntry).length} 条，与回滚后账本一致）`)
+  // 变异对照（内存、不落盘）：把同一枚条目不经唯一落点直接放回账本，再跑上面那条判据的谓词，读数必须越界——
+  // 证明该针钉的是钳制本身，而不是「留痕里有一条长字符串」这种恒真/恒红的形状。
+  const unclampedLedger = [...clampLog.slice(0, -1), { ...clampTail, previousError: longError }]
+  const unclampedLongest = Math.max(0, ...unclampedLedger.map((entry: any) => (typeof entry?.previousError === 'string' ? entry.previousError.length : 0)))
+  check(unclampedLongest > keyTruth.AUTO_HEAL_TEXT_LIMIT + 1 && longestStored <= keyTruth.AUTO_HEAL_TEXT_LIMIT + 1, `负例：同一账本不经唯一落点即越界（未钳制最长 ${unclampedLongest} 字符 > 上限 ${keyTruth.AUTO_HEAL_TEXT_LIMIT + 1}，落库实测最长 ${longestStored} 字符）`)
+  // 交回用的量具读数（非断言，不进 passed/failed 计数）：窗口不变量由硬变软后，实际分布要能被读出来。
+  // 只吃本分节自带的夹具与真实写入口留下的账本，无供应商请求、无真实库数据。
+  const ledgerReads: [string, any[]][] = [
+    [
+      '新序列：一次重投后收口',
+      [
+        { at: base + 60_000, actor: 'auto_heal', decision: 'retry', reason: 'provider_rejected', detail: '', attempt: 1 },
+        { at: base + 60_001, actor: 'auto_heal', decision: 'stop', reason: 'retry_exhausted', detail: '', attempt: 1 },
+      ],
+    ],
+    [
+      '新序列：派发被回滚',
+      [
+        { at: base + 60_010, actor: 'auto_heal', decision: 'retry', reason: 'provider_rejected', detail: '', attempt: 1 },
+        { at: base + 60_011, actor: 'auto_heal', decision: 'stop', reason: 'retry_blocked', detail: '', attempt: 1 },
+      ],
+    ],
+    ['证据撑破窗口', heavy],
+    ['回滚痕加展示类尾巴', heavyBlocked],
+  ]
+  for (const [name, list] of ledgerReads) {
+    const kept = keyTruth.trimAutoHealLog(list)
+    const quota = kept.filter((entry: any) => keyTruth.usesAutoHealReentryQuota(entry)).length
+    console.log(`LEDGER  ${name}: 写入 ${list.length} 条 → 留痕 ${kept.length} 条（额度类 ${quota} 条，窗口预算 ${keyTruth.AUTO_HEAL_LOG_WINDOW}）`)
+  }
+  const storedQuota = clampLog.filter((entry: any) => keyTruth.usesAutoHealReentryQuota(entry)).length
+  console.log(`LEDGER  真实写入口累计: 留痕 ${clampLog.length} 条（额度类 ${storedQuota} 条），最长错误原文 ${longestStored} 字符`)
   check(state.externalFetchAttempts === 0, '留痕窗口支路零外部网络请求')
 }
 

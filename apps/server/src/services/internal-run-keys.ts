@@ -8,8 +8,9 @@
  * 新增同类键时登记到这里，并同步到 services/continuity/targets 的排除清单；
  * 静态门禁会核对两侧集合相等，差集非空即判红。
  *
- * 自愈留痕的窗口规则与判定谓词也登记在这里：重投计数的判定读的是全量历史，裁剪只作用于非额度类条目，
- * 所以裁剪必须有一个所有写点共用的唯一落点，额度判定与尾部收口判定也必须是同一处导出的具名谓词
+ * 自愈留痕的窗口规则、单条文本体积预算与判定谓词都登记在这里：重投计数的判定读的是全量历史，裁剪只作用于非额度类条目，
+ * 所以裁剪必须有一个所有写点共用的唯一落点，体积钳制与条数窗口并进同一个函数（分两处就会各写各的），
+ * 额度判定与尾部收口判定也必须是同一处导出的具名谓词
  * （各消费方内联复刻一份同形比较，就会随读取范围不同而悄悄分叉成两个语义）。放在键真源旁边
  * （本文件不 import 任何模块）是因为写这个键的服务分属自愈环与自主循环执行器两条链，
  * 从任一条链导出函数给另一条用都会新增一条跨模块依赖边。
@@ -24,6 +25,16 @@ export const AUTO_HEAL_LOG_KEY = '_autoHeal'
 export const PARAMS_LOG_KEY = '_params_log'
 
 export const NON_EXECUTION_INPUT_KEYS = [CALLER_KEY, RESUME_LOG_KEY, AUTO_HEAL_LOG_KEY, PARAMS_LOG_KEY] as const
+
+/**
+ * 自愈留痕里单条文本的体积预算（`detail` 与 `previousError` 同档，两侧共用这一个数字）。
+ *
+ * 额度类条目改为全量保留后，带大段错误原文的那几条不再被窗口滑掉，未钳制的 `previousError`
+ * 就成了 `run.input` 的体积上界：引擎与自主循环执行器写 `run.error` 时不截断，供应商返回的
+ * 错误体可达数 KB，而留痕窗口每写一次就多留一条。判定与排障读的是错误的**头部**（状态码、
+ * 失败原因都在前几百字符内），所以钳制只保头部并留下省略号标记，不改判据形状。
+ */
+export const AUTO_HEAL_TEXT_LIMIT = 300
 
 /** 自愈留痕窗口预算：只约束未占用额度的条目（skip/result 与不计额度的 stop）保留的最近条数，不作为重投计数的依据。 */
 export const AUTO_HEAL_LOG_WINDOW = 20
@@ -55,10 +66,22 @@ export function isAutoHealReentryPending(entry: { decision?: unknown } | undefin
 }
 
 /**
+ * 单条留痕的错误原文钳制：只在确实超长时浅拷贝该条，其余条目原样透传（保持对象身份不变，
+ * 让「写点把自己刚构造的对象再读回来」的调用方照旧读到同一引用）。
+ */
+function clampEntryEvidence<T>(entry: T): T {
+  const row = entry as T & { previousError?: unknown }
+  if (!row || typeof row !== 'object') return entry
+  const value = row.previousError
+  if (typeof value !== 'string' || value.length <= AUTO_HEAL_TEXT_LIMIT) return entry
+  return { ...row, previousError: `${value.slice(0, AUTO_HEAL_TEXT_LIMIT)}…` }
+}
+
+/**
  * 自愈留痕裁剪的唯一落点（该键的每一处写入都必须经此）：占用重投额度的条目全量保留，剩余预算给
- * 展示类条目的最近若干条。相对顺序不变；额度类条目数已超过窗口预算时仍保留最新一条展示类条目，
- * 让「同一失败面已留痕就不再重复写」的尾部判定照常读到尾巴。
- * 条目形状取最小面（只读 decision/reason），自愈环与自主循环两侧各自的留痕结构都能直接传入。
+ * 展示类条目的最近若干条；留下的每一条再按体积预算钳制错误原文。相对顺序不变；额度类条目数已超过
+ * 窗口预算时仍保留最新一条展示类条目，让「同一失败面已留痕就不再重复写」的尾部判定照常读到尾巴。
+ * 条目形状取最小面（只读 decision/reason/previousError），自愈环与自主循环两侧各自的留痕结构都能直接传入。
  */
 export function trimAutoHealLog<T extends { decision?: unknown; reason?: unknown }>(entries: T[]): T[] {
   const evidence = entries.filter(usesAutoHealReentryQuota)
@@ -66,12 +89,14 @@ export function trimAutoHealLog<T extends { decision?: unknown; reason?: unknown
   const rest = entries.filter((entry) => !usesAutoHealReentryQuota(entry))
   const dropCount = Math.max(0, rest.length - tailBudget)
   let dropped = 0
-  return entries.filter((entry) => {
-    if (usesAutoHealReentryQuota(entry)) return true
-    if (dropped < dropCount) {
-      dropped += 1
-      return false
-    }
-    return true
-  })
+  return entries
+    .filter((entry) => {
+      if (usesAutoHealReentryQuota(entry)) return true
+      if (dropped < dropCount) {
+        dropped += 1
+        return false
+      }
+      return true
+    })
+    .map(clampEntryEvidence)
 }

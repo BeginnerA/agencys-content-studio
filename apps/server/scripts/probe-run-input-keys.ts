@@ -101,8 +101,28 @@ function walk(dir: string): string[] {
 
 const rel = (file: string): string => relative(REPO_ROOT, file).replace(/\\/g, '/')
 
-/** 具名常量键的写入落点扫描式（`[KEY]:` 与 `[KEY] =`）；源码侧写入面与自愈留痕写点门禁共用同一条。 */
-const NAMED_KEY_WRITE = String.raw`\[\s*(AUTO_HEAL_LOG_KEY|RESUME_LOG_KEY|CALLER_KEY)\s*\]\s*[:=]`
+/** 正则字面量转义：登记表取值理论上只有下划线与字母，仍按元字符处理，免得将来改名时把扫描式拆坏。 */
+const esc = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * 内部键写入落点的扫描式：具名常量写法（`[AUTO_HEAL_LOG_KEY]:` / `[KEY] =`）与登记表取值的字面量写法
+ * （`['_autoHeal']:` / `['_autoHeal'] =`）各一条，键名与取值都从键真源现读现拼——把某枚键名字符串硬编进
+ * 扫描式，改名本身就成了新的静默盲区。`==` 与箭头函数不算写入；三元里的读取（`c ? a['_k'] : b`）会被当成
+ * 落点，方向是响亮误报而非静默漏检，现测该形状在 `src` 面为 0 处。
+ */
+function keyWriteProbes(registryText: string): { re: RegExp; nameOf: (token: string) => string }[] {
+  const pairs = [...exportedStringKeys(registryText)]
+  if (!pairs.length) return []
+  const valueToName = new Map<string, string>()
+  for (const [name, value] of pairs) valueToName.set(value, name)
+  const names = pairs.map(([name]) => name)
+  const values = [...new Set(pairs.map(([, value]) => value))]
+  const assign = String.raw`\s*(?::|=(?!=))`
+  return [
+    { re: new RegExp(String.raw`\[\s*(${names.map(esc).join('|')})\s*\]${assign}`, 'g'), nameOf: (token) => token },
+    { re: new RegExp(String.raw`\[\s*['"\`](${values.map(esc).join('|')})['"\`]\s*\]${assign}`, 'g'), nameOf: (token) => valueToName.get(token) ?? token },
+  ]
+}
 
 /** 尾部裁剪：`.slice(-N)` / `.slice(-常量)`，即「只留最近若干条」的窗口写法。`slice(0, -1)` 是去尾不算。 */
 const TAIL_SLICE = /\.slice\(\s*-/
@@ -147,14 +167,16 @@ function valueExprRange(text: string, from: number): { start: number; end: numbe
   return { start, end: i, expr: text.slice(start, i) }
 }
 
-/** 该键的全部写入落点（文件内），带值表达式区间，供判定与变异对照复用。 */
-function autoHealWriteSites(text: string): { line: number; expr: string; exprEnd: number }[] {
+/** 该键的全部写入落点（文件内），带值表达式区间，供判定与变异对照复用；两种键写法都算落点。 */
+function autoHealWriteSites(text: string, probes: { re: RegExp; nameOf: (token: string) => string }[]): { line: number; expr: string; exprEnd: number }[] {
   const out: { line: number; expr: string; exprEnd: number }[] = []
-  for (const m of text.matchAll(new RegExp(NAMED_KEY_WRITE, 'g'))) {
-    if (m[1] !== 'AUTO_HEAL_LOG_KEY') continue
-    const at = m.index! + m[0]!.length
-    const { expr, end } = valueExprRange(text, at)
-    out.push({ line: text.slice(0, m.index!).split('\n').length, expr, exprEnd: end })
+  for (const { re, nameOf } of probes) {
+    for (const m of text.matchAll(new RegExp(re.source, 'g'))) {
+      if (nameOf(m[1]!) !== 'AUTO_HEAL_LOG_KEY') continue
+      const at = m.index! + m[0]!.length
+      const { expr, end } = valueExprRange(text, at)
+      out.push({ line: text.slice(0, m.index!).split('\n').length, expr, exprEnd: end })
+    }
   }
   return out
 }
@@ -167,12 +189,21 @@ function autoHealWriteSites(text: string): { line: number; expr: string; exprEnd
  * 该判定在仓内有两种读法：额度侧读全量历史、尾部侧读最后一条。语义不同却长得一样，
  * 消费方各抄一份内联比较就会抄错读取范围——把停止痕漏计会重新放行付费再入，把停止痕算进尾部
  * 会把回滚痕标成重投成功——所以只许真源一处出现这个形状。
+ *
+ * 量具分工边界（刻意不穷举同义写法，那是无底洞）：本式认「同行 `===` 组合」与「集合字面量
+ * `includes` / `Set.has`」两族形状；把两条比较拆成两个 `if`／两次 `return`、或把 `||` 落在行尾的写法
+ * 扫不出来，那类改法由运行时额度针兜（`autoheal-agent-loop.ts` 的 `agent-loop-ledger` 与
+ * `agent-loop-revert-quota` 分节直接调真源谓词复算条数，抄错语义就会判红）。
  */
 function inlineReentryCombos(text: string): { line: number; snippet: string }[] {
   const code = lexSource(text).code
   // 属性访问两种写法都要认：点号（含可选链）与下标字面量，本仓自愈留痕的读取两侧都在用。
-  const access = `(?:\\?\\s*\\.\\s*)?(?:\\.\\s*decision\\s*|\\[\\s*${quotedSource('decision')}\\s*\\])\\s*===`
-  const patterns = [new RegExp(`${access}\\s*${quotedSource('retry')}\\s*\\|\\|[^\\n]*?${access}\\s*${quotedSource('dispatch')}`, 'g'), new RegExp(`${access}\\s*${quotedSource('dispatch')}\\s*\\|\\|[^\\n]*?${access}\\s*${quotedSource('retry')}`, 'g')]
+  const member = `(?:\\?\\s*\\.\\s*)?(?:\\.\\s*decision\\s*|\\[\\s*${quotedSource('decision')}\\s*\\])`
+  const access = `${member}\\s*===`
+  // 集合字面量写法：['retry','dispatch'].includes(x.decision) 与 new Set([...]).has(x['decision'])，元素顺序两种都算；
+  // 三元素以上（把 stop 等一并列进去）问的已不是「派发与重投同计」，不算该形状。
+  const setShape = (first: string, second: string): RegExp => new RegExp(`(?:new\\s+Set\\(\\s*)?\\[\\s*${quotedSource(first)}\\s*,\\s*${quotedSource(second)}\\s*\\]\\s*(?:\\)\\s*)?\\.\\s*(?:includes|has)\\s*\\([^)]{0,48}${member}`, 'g')
+  const patterns = [new RegExp(`${access}\\s*${quotedSource('retry')}\\s*\\|\\|[^\\n]*?${access}\\s*${quotedSource('dispatch')}`, 'g'), new RegExp(`${access}\\s*${quotedSource('dispatch')}\\s*\\|\\|[^\\n]*?${access}\\s*${quotedSource('retry')}`, 'g'), setShape('retry', 'dispatch'), setShape('dispatch', 'retry')]
   const byLine = new Map<number, string>()
   for (const pattern of patterns) {
     for (const m of code.matchAll(pattern)) {
@@ -213,20 +244,23 @@ function main(): void {
   const deleted = [...body.matchAll(new RegExp(String.raw`delete input(?:\[\s*${quotedSource('_[A-Za-z0-9_]+')}\s*\]|\[[^\]]*\])`, 'g'))]
   check(deleted.length > 0, 'effectiveInput 确实执行删除（未找到任何 delete input）')
 
-  // 源码侧写入面：直接下标写法 + 具名常量键写法（均指向 run.input/settings 内部键）
-  const writePatterns = [new RegExp(String.raw`\[\s*${quotedSource('_[A-Za-z][A-Za-z0-9_]*')}\s*\]\s*=`, 'g'), new RegExp(NAMED_KEY_WRITE, 'g')]
+  // 源码侧写入面：登记表具名常量与取值字面量两种写法（含 `:` 与 `=`）+ 未登记的 `_` 键字面量赋值。
+  // 具名常量清单同样取自真源，新登记一枚键就自动进入扫描面。
+  const probes = keyWriteProbes(registryText)
+  const writePatterns = [{ re: new RegExp(String.raw`\[\s*${quotedSource('_[A-Za-z][A-Za-z0-9_]*')}\s*\]\s*=`, 'g'), nameOf: (token: string) => token }, ...probes]
   const written = new Set<string>()
   const constantToKey = new Map<string, string>()
   for (const [name, key] of exportedStringKeys(registryText)) constantToKey.set(name, key)
   for (const file of walk(SERVER_SRC)) {
     const text = readFileSync(file, 'utf8')
-    for (const pattern of writePatterns) {
-      for (const m of text.matchAll(pattern)) {
+    for (const { re } of writePatterns) {
+      for (const m of text.matchAll(re)) {
         const token = m[1]!
         written.add(token.startsWith('_') ? token : (constantToKey.get(token) ?? token))
       }
     }
   }
+  check(probes.length === 2, `内部键写入扫描式含具名常量与字面量两族（实际 ${probes.length} 条，登记表 ${new Set([...exportedStringKeys(registryText)].map(([n]) => n)).size} 个常量名）`)
   check(written.size > 0, `源码写入面非空（实际 ${JSON.stringify([...written])}）`)
   const allowed = new Set([...listed, ...EXECUTION_INPUT_KEYS.keys(), ...STEP_INPUT_ONLY_KEYS.keys()])
   const offenders = [...written].filter((key) => !allowed.has(key))
@@ -271,21 +305,44 @@ function main(): void {
   check(trimDefs.length === 1 && trimDefs[0] === REGISTRY, `留痕裁剪实现仓内唯一且落在键真源（定义处：${trimDefs.map(rel).join('、') || '无'}）`)
   const sites: { file: string; line: number; expr: string; exprEnd: number }[] = []
   for (const file of walk(SERVER_SRC)) {
-    for (const site of autoHealWriteSites(readFileSync(file, 'utf8'))) sites.push({ file, ...site })
+    for (const site of autoHealWriteSites(readFileSync(file, 'utf8'), probes)) sites.push({ file, ...site })
   }
   check(sites.length > 0, `枚举到该键的写入落点（${sites.length} 处：${sites.map((s) => `${rel(s.file)}:${s.line}`).join('、')}）`)
   const emptyExpr = sites.filter((s) => !s.expr.trim())
   check(emptyExpr.length === 0, `每个落点都取到非空值表达式（空表达式：${emptyExpr.map((s) => `${rel(s.file)}:${s.line}`).join('、') || '无'}）`)
   const bypass = sites.filter((s) => !s.expr.includes('trimAutoHealLog(') && !s.expr.includes('withAutoHealEntry('))
   check(bypass.length === 0, `写点全部经裁剪唯一落点（绕过：${bypass.map((s) => `${rel(s.file)}:${s.line} ${s.expr.trim().slice(0, 48)}`).join('、') || '无'}）`)
+  // 放行 withAutoHealEntry 这条间接通道，就必须证明它自己落到唯一落点：条数窗口与错误原文体积钳制
+  // 都只在 trimAutoHealLog 里做，间接通道一旦改道，两条钳制会同时静默失效。
+  const helperStart = autoHealText.indexOf('export function withAutoHealEntry')
+  const helperBody = helperStart >= 0 ? autoHealText.slice(helperStart, autoHealText.indexOf('\n}', helperStart)) : ''
+  check(!!helperBody && helperBody.includes('trimAutoHealLog('), `自愈环的写入口 withAutoHealEntry 自身经裁剪唯一落点（函数体${helperBody ? '已定位' : '定位失败'}）`)
+  const helperMutated = autoHealText.replace('trimAutoHealLog([...parseAutoHealLog(input), entry])', '[...parseAutoHealLog(input), entry]')
+  const mutatedHelperBody = helperMutated.slice(helperMutated.indexOf('export function withAutoHealEntry'), helperMutated.indexOf('\n}', helperMutated.indexOf('export function withAutoHealEntry')))
+  check(helperMutated !== autoHealText && !mutatedHelperBody.includes('trimAutoHealLog('), `负例：该写入口一旦改道即判红（变异后仍命中＝${String(mutatedHelperBody.includes('trimAutoHealLog('))}，锚点替换生效＝${String(helperMutated !== autoHealText)}）`)
   const selfTrim = sites.filter((s) => TAIL_SLICE.test(s.expr))
   check(selfTrim.length === 0, `写点表达式内无自带尾部裁剪（自带：${selfTrim.map((s) => `${rel(s.file)}:${s.line} ${s.expr.trim().slice(0, 48)}`).join('、') || '无'}）`)
   // 负例（内存变异、不落盘）：在真实写点的值表达式尾部插一段窗口裁剪，重扫必须恰好点名这一处。
   const target = sites.find((s) => s.expr.includes('trimAutoHealLog('))
   const targetText = target ? readFileSync(target.file, 'utf8') : ''
   const mutatedText = target ? targetText.slice(0, target.exprEnd) + '.slice(-20)' + targetText.slice(target.exprEnd) : ''
-  const mutatedHits = target ? autoHealWriteSites(mutatedText).filter((s) => TAIL_SLICE.test(s.expr)).length : 0
+  const mutatedHits = target ? autoHealWriteSites(mutatedText, probes).filter((s) => TAIL_SLICE.test(s.expr)).length : 0
   check(mutatedHits === 1, `负例：写点一旦自带窗口裁剪本判据即点名该处（变异后红点数 ${mutatedHits}，目标 ${target ? `${rel(target.file)}:${target.line}` : '未定位'}）`)
+  // 负例：字面量键写法（`legacy['_autoHeal'] = ….slice(-2)`）也必须被当成写点扫出来——
+  // 只认具名常量的扫描式对这种写法恒绿，绕过上面两条判据。两种引号各注入一行，重扫各恰好点名一处。
+  const literalProbes = [`legacy['_autoHeal'] = [1, 2, 3, 4, 5].slice(-2)`, `legacy["_autoHeal"] = [1, 2, 3, 4, 5].slice(-2)`]
+  const literalBaseline = autoHealWriteSites(targetText, probes).length
+  const literalHits = literalProbes.map((line) => {
+    const injected = `${targetText}\nconst legacy: any = {}\n${line}\n`
+    const found = autoHealWriteSites(injected, probes)
+    return { sites: found.length - literalBaseline, trimmed: found.filter((s) => TAIL_SLICE.test(s.expr)).length }
+  })
+  check(literalBaseline > 0 && literalHits.every((h) => h.sites === 1 && h.trimmed === 1), `负例：字面量键写法的落点与自带裁剪同样被点名（单/双引号注入后各新增落点 ${literalHits.map((h) => h.sites).join('/')} 处、点名自带裁剪 ${literalHits.map((h) => h.trimmed).join('/')} 处）`)
+  // 留痕文本体积预算只许真源一处数字：两处各写一份，钳制档位就会随改版分叉。
+  const limitDefs = walk(SERVER_SRC)
+    .filter((file) => file !== REGISTRY)
+    .filter((file) => new RegExp(String.raw`\b(?:DETAIL_LIMIT|AUTO_HEAL_TEXT_LIMIT)\s*=\s*\d`).test(readFileSync(file, 'utf8')))
+  check(limitDefs.length === 0, `留痕文本体积预算只在键真源取数字（另写数字处：${limitDefs.map(rel).join('、') || '无'}）`)
 
   // ---- 判定谓词本身也只许真源一处 ----
   // 额度侧（读全量历史）与尾部侧（读最后一条）长得一样、语义不同。消费方内联复刻一份比较，
@@ -297,26 +354,58 @@ function main(): void {
     for (const hit of inlineReentryCombos(readFileSync(file, 'utf8'))) comboSites.push({ file, ...hit })
   }
   check(comboSites.length === 0, `派发/重投同计的内联组合判定只在键真源出现（真源之外：${comboSites.map((s) => `${rel(s.file)}:${s.line} ${s.snippet.slice(0, 56)}`).join('、') || '无'}）`)
-  // 有牙自证（内存注入、不落盘）：两种书写顺序各插一行，重扫必须各恰好点名一处；同时确认消费方确实在调用真源谓词。
-  // 下面两枚内联字面量是**量具的注入载荷**，不是本仓的记账判定：它们必须保持复刻形状，
+  // 有牙自证（内存注入、不落盘）：每族形状各插一行，重扫必须恰好点名一处。
+  // 下面这些内联字面量是**量具的注入载荷**，不是本仓的记账判定：它们必须保持复刻形状，
   // 换成调用真源谓词就等于把负例撤掉，扫描式坏掉时再没有东西会判红。
   const consumerText = readFileSync(AUTO_HEAL_SERVICE, 'utf8')
-  const injectedShapes = [String.raw`if (entry.decision === 'retry' || entry?.decision === 'dispatch') return null`, String.raw`const used = rows.filter((row) => row['decision'] === "dispatch" || row.decision === "retry").length`]
-  const injectedCounts = injectedShapes.map((shape) => inlineReentryCombos(`${consumerText}\n${shape}\n`).length)
+  const injectedShapes = [
+    ['同行 || 组合、点号访问', String.raw`if (entry.decision === 'retry' || entry?.decision === 'dispatch') return null`],
+    ['同行 || 组合、反序加下标与双引号', String.raw`const used = rows.filter((row) => row['decision'] === "dispatch" || row.decision === "retry").length`],
+    ['集合字面量 includes', String.raw`if (['retry', 'dispatch'].includes(entry.decision)) return null`],
+    ['集合字面量 includes、反序加双引号', String.raw`const used = rows.filter((row) => ["dispatch", 'retry'].includes(row['decision'])).length`],
+    ['Set.has 集合字面量', String.raw`const blocked = new Set(['dispatch', 'retry']).has(entry?.decision)`],
+  ] as const
+  const injectedCounts = injectedShapes.map(([, shape]) => inlineReentryCombos(`${consumerText}\n${shape}\n`).length)
   check(
     injectedCounts.every((n) => n === 1),
-    `负例：内联组合判定换书写顺序或换双引号后仍逐条点名（注入后命中 ${injectedCounts.join('/')} 处）`,
+    `负例：组合判定的每族写法（换顺序／换引号／换下标／集合字面量）都逐条点名（注入后命中 ${injectedCounts.join('/')} 处）`,
   )
+  // 注入载荷的负例也要负例：只列一枚决策值的集合写法问的不是「派发与重投同计」，不得被当成违规形状。
+  const singleMember = inlineReentryCombos(`${consumerText}\n${String.raw`const pending = ['retry'].includes(entry.decision)`}\n`).length
+  check(singleMember === 0, `负例的负例：单元素集合写法不误伤（命中 ${singleMember} 处）`)
   const truthSourceHits = inlineReentryCombos(registryText).length
   check(truthSourceHits > 0, `扫描式确实咬得住该形状（键真源自身命中 ${truthSourceHits} 处，仅作量具自证）`)
-  const consumerCalls = [
-    ['usesAutoHealReentryQuota', (consumerText.match(/usesAutoHealReentryQuota/g) ?? []).length],
-    ['isAutoHealReentryPending', (consumerText.match(/isAutoHealReentryPending/g) ?? []).length],
-  ] as const
+
+  // ---- 消费方必须真的**用上**真源谓词，而不是在注释里提一句 ----
+  // 判据走注释抹平的代码视图，并把导入语句本身剔掉后再数引用：只数原文出现次数的写法会被
+  // 「导入行 1 次 + 一行提及该名的注释 1 次」撑满——把实际使用换回内联判定、留一行注释，计数式判据仍读成绿。
+  // 引用形态两种都算：直接调用 `NAME(...)` 与按引用传参 `.filter(NAME)`（自愈环就是后者）。
+  // 绑定形态也认两种：`import { … } from '…/internal-run-keys'` 与 `const { … } = await import('…/internal-run-keys')`，
+  // 只认静态那一种会把合法的动态装载重构判红。
+  const consumerCode = lexSource(consumerText).code
+  const consumerCodeNoImport = consumerCode.replace(/import\s*\{[\s\S]*?\}\s*from\s*['"`][^'"`]*internal-run-keys['"`]/g, '')
+  const consumerNames = ['usesAutoHealReentryQuota', 'isAutoHealReentryPending'] as const
+  const consumerCalls = consumerNames.map((name) => ({
+    name,
+    uses: (consumerCodeNoImport.match(new RegExp(String.raw`\b${name}\b`, 'g')) ?? []).length,
+    mentions: (consumerText.match(new RegExp(String.raw`\b${name}\b`, 'g')) ?? []).length,
+    bound: new RegExp(String.raw`import\s*\{[^}]*\b${name}\b[^}]*\}\s*from\s*${quotedSource('[^\'"`]*internal-run-keys')}`).test(consumerText) || new RegExp(String.raw`\{\s*[^}]*\b${name}\b[^}]*\}\s*=\s*await\s+import\s*\(\s*${quotedSource('[^\'"`]*internal-run-keys')}`).test(consumerText),
+  }))
   check(
-    consumerCalls.every(([name, count]) => count >= 2 && new RegExp(String.raw`import\s*\{[^}]*\b${name}\b[^}]*\}\s*from\s*${quotedSource('./internal-run-keys')}`).test(consumerText)),
-    `自愈环消费方从键真源导入并调用两侧谓词（${consumerCalls.map(([name, count]) => `${name} ${count} 次`).join('／')}）`,
+    consumerCalls.every((c) => c.uses >= 1 && c.bound),
+    `自愈环消费方从键真源绑定并在代码视图里用上两侧谓词（${consumerCalls.map((c) => `${c.name} 使用 ${c.uses} 处／绑定 ${c.bound ? '认得' : '认不出'}`).join('／')}）`,
   )
+  // 变异对照：把额度侧谓词的实际使用换回内联判定、保留导入行、再补一行提到谓词名的注释——
+  // 代码视图引用数必须归零（判红），而旧的原文计数式在这种情况下仍被撑满（证明旧判据确实假绿）。
+  const swappedBack = consumerText.replace('entries.filter(usesAutoHealReentryQuota)', "/* 语义见 usesAutoHealReentryQuota */ entries.filter((entry) => entry.decision === 'retry' || entry.decision === 'dispatch')")
+  const swappedNoImport = lexSource(swappedBack).code.replace(/import\s*\{[\s\S]*?\}\s*from\s*['"`][^'"`]*internal-run-keys['"`]/g, '')
+  const swappedUses = (swappedNoImport.match(/\busesAutoHealReentryQuota\b/g) ?? []).length
+  const swappedMentions = (swappedBack.match(/\busesAutoHealReentryQuota\b/g) ?? []).length
+  check(swappedBack !== consumerText && swappedUses === 0 && swappedMentions >= 2, `负例：换回内联判定后代码视图引用归零、原文计数式仍被撑满（代码视图 ${swappedUses} 处／原文提及 ${swappedMentions} 次，锚点替换生效＝${String(swappedBack !== consumerText)}）`)
+  // 动态装载形态自证：把静态导入换成 await import 解构，绑定判据必须仍认得（否则误伤合法重构）。
+  const dynamicBound = consumerText.replace(new RegExp(String.raw`import\s*\{([^}]*)\}\s*from\s*${quotedSource('./internal-run-keys')}`), "const { $1 } = await import('./internal-run-keys')")
+  const dynamicCalls = consumerNames.filter((name) => new RegExp(String.raw`\{\s*[^}]*\b${name}\b[^}]*\}\s*=\s*await\s+import\s*\(\s*${quotedSource('[^\'"`]*internal-run-keys')}`).test(dynamicBound))
+  check(dynamicBound !== consumerText && dynamicCalls.length === consumerNames.length, `负例的负例：绑定判据同时认静态导入与 await import（改写后仍认得 ${dynamicCalls.length}/${consumerNames.length} 枚）`)
 
   console.log(`\n合计：passed=${passed} failed=${failed}`)
   console.log(`排除清单：${listed.join('、')}；执行参数白名单：${[...EXECUTION_INPUT_KEYS.keys()].join('、')}；步骤输入键：${[...STEP_INPUT_ONLY_KEYS.keys()].join('、')}`)

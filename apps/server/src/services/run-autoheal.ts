@@ -7,7 +7,7 @@
  */
 import { and, eq } from 'drizzle-orm'
 import { db } from '../db'
-import { AUTO_HEAL_LOG_KEY, isAutoHealReentryPending, trimAutoHealLog, usesAutoHealReentryQuota } from './internal-run-keys'
+import { AUTO_HEAL_LOG_KEY, AUTO_HEAL_TEXT_LIMIT, isAutoHealReentryPending, trimAutoHealLog, usesAutoHealReentryQuota } from './internal-run-keys'
 import {
   genTasks,
   pipelineRuns,
@@ -50,7 +50,8 @@ export const AUTO_HEAL_SETTING_KEY = '_auto_heal'
 /** run.input 内的决策留痕键（真源在 internal-run-keys，与连续性哈希排除清单同源）。 */
 export { AUTO_HEAL_LOG_KEY } from './internal-run-keys'
 
-const DETAIL_LIMIT = 300
+/** 留痕文本体积预算取键真源：`detail` 与 `previousError` 必须同档，各写一份数字迟早分叉。 */
+const DETAIL_LIMIT = AUTO_HEAL_TEXT_LIMIT
 const EASY_RETIRED_DETAIL = '轻松创作链路正在退场，历史运行不再自动续跑；仅可查看历史产物，后续制作请使用自主循环'
 
 /** dispatch = 已登记重投但尚未发出；发出成功后才改写为 retry。 */
@@ -99,7 +100,9 @@ export function parseAutoHealLog(input: Record<string, unknown>): AutoHealEntry[
 
 /**
  * 留痕裁剪的唯一落点在内部键真源（internal-run-keys 的 trimAutoHealLog）：占用重投额度的留痕全量保留，
- * 窗口预算只作用于其余展示类条目。自愈环与自主循环执行器两条写入链共用同一份，故此处只引用不实现。
+ * 窗口预算只作用于其余展示类条目，留下的每条再按同一预算钳制错误原文——额度痕不再被窗口滑掉后，
+ * 未钳制的 previousError 就是这个键的体积上界（引擎侧写 run.error 不截断）。
+ * 自愈环与自主循环执行器两条写入链共用同一份，故此处只引用不实现。
  */
 export function withAutoHealEntry(
   input: Record<string, unknown>,
