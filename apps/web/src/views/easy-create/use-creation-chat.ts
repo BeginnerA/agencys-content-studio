@@ -11,6 +11,7 @@ import { ApiError } from '../../lib/api/core'
 import { createCreationConfirm } from './use-creation-confirm'
 import { createPolling, RUNNING_STATUSES } from './use-creation-polling'
 import { useRouteContinuity } from './use-creation-continuity'
+import { createMessageSend } from './use-creation-send'
 import { confirmRoute as confirmRouteEntry } from '../../lib/continuity-entry'
 import type {
   CreationCandidateStep,
@@ -72,25 +73,16 @@ const syncDecisionKey = confirmState.syncDecisionKey
 const syncProjectDraft = confirmState.syncProjectDraft
 const projectOverrides = confirmState.projectOverrides
 
-// ===== 乐观上屏（行业 AI 对话标准：发送即上屏，不等模型回复）=====
-// 幂等键即唯一 id：同一次提交（含重试复用同键）只占一个气泡；服务端确认后经 dropPending 摘除
-function addPending(id: string, content: string): void {
-  if (!state.pendingMessages.some((p) => p.id === id))
-    state.pendingMessages.push({ id, content })
-}
-function dropPending(id: string): void {
-  state.pendingMessages = state.pendingMessages.filter((p) => p.id !== id)
-}
-function clearPending(): void {
-  state.pendingMessages = []
-}
-
+// 乐观上屏（行业 AI 对话标准：发送即上屏，不等模型回复）与 send/msg 幂等键票据外抽至 use-creation-send（≤800 行红线切分，行为逐字不变）
 // 附件域抽为 composable：与主状态机共享同一 reactive state；uploadItem 经此反向注入 first-input 的上传钩子（闭包惰性取 attachments，构造后恒可解析）
 const first = createFirstInput(state, {
   commit,
   upload: (item) => attachments.uploadItem(item),
   polling: ensurePolling,
-  optimistic: { add: addPending, drop: dropPending },
+  optimistic: {
+    add: (id, content) => message.addPending(id, content),
+    drop: (id) => message.dropPending(id),
+  },
 })
 // 局部返修独立成 composable（不继续膨胀本文件）：解析预览 / 确认闸 / 幂等键全在其内，切会话与离开时 reset
 const rework = createRework(state, { commit, polling: ensurePolling })
@@ -105,10 +97,19 @@ const attachments = createAttachments(state, {
   first,
   errText,
 })
+// 发送域在 first 之后构造（send 需 first.active/submit 经 deps 注入）；票据与气泡队列经此转发，语义与外抽前逐字一致
+const message = createMessageSend(state, {
+  first,
+  commit,
+  fetchDetail,
+  ensurePolling,
+  errText,
+  viewEpoch: () => viewEpoch,
+})
+const { send, addPending, dropPending, clearPending, resetSendTicket } = message
 let viewEpoch = 0
 let autoFirstId = 0
 let retryTicket = { signature: '', key: '' }
-let sendTicket = { signature: '', key: '' }
 let gateTicket = { signature: '', key: '' }
 let selectionTicket = { signature: '', key: '' }
 let recomposeTicket = { signature: '', key: '' }
@@ -202,7 +203,7 @@ async function open(id: number): Promise<void> {
     confirmKey.hash = ''
     decisionKey.hash = ''
     retryTicket = { signature: '', key: '' }
-    sendTicket = { signature: '', key: '' }
+    resetSendTicket()
     gateTicket = { signature: '', key: '' }
     selectionTicket = { signature: '', key: '' }
     recomposeTicket = { signature: '', key: '' }
@@ -242,78 +243,6 @@ function enterHome(): void {
   state.detail = null
   state.error = ''
   state.notice = ''
-}
-
-async function send(content: string, replan = false): Promise<boolean> {
-  if (first.active.value) return first.submit(content, replan)
-  const id = state.currentId
-  const token = viewEpoch
-  if (!id || state.busySend) return false
-  if (
-    !state.detail?.session.runId &&
-    state.attachments.some((a) => a.uploading || a.error || !a.assetId)
-  ) {
-    state.error = '请先重试失败的参考项，或明确移除后再发送。'
-    return false
-  }
-  state.busySend = true
-  state.error = ''
-  // 本条消息采纳已上传成功的参考附件（上传中/失败的项保留，不静默丢参考）
-  const sentAssetIds = state.detail?.session.runId
-    ? []
-    : [
-        ...new Set(
-          state.attachments
-            .filter((a) => a.assetId && !a.error)
-            .map((a) => a.assetId!),
-        ),
-      ]
-  const signature = JSON.stringify([id, content.trim(), sentAssetIds])
-  if (signature !== sendTicket.signature)
-    sendTicket = { signature, key: newRequestKey('msg') }
-  // 发送即上屏；规划在途（错误提示「请更新状态」）时保留气泡——消息确已被服务端接收，轮询确认后自然摘除
-  addPending(sendTicket.key, content.trim())
-  // 规划在途回读轮询：同步 send 动辄数十秒，期间定期 fetchDetail → ①阶段进度实时推进（不再卡「接收请求中」）；
-  // ②服务端首事务落库用户消息后由轮询确认（同 requestKey 真消息进列表 → 占位气泡自然摘除，不再误显「发送中」）。
-  // fetchDetail 的 commit 有 token/prior/first.busy 三重守卫，POST 返回的终态 detail 不会被在途旧值覆盖。
-  const inflight = setInterval(() => {
-    void fetchDetail(id)
-  }, 3000)
-  try {
-    const detail = await creationChatApi.send(
-      id,
-      content,
-      sendTicket.key,
-      sentAssetIds,
-      {
-        stylePresetIds: state.stylePresetIds,
-        characterPresetIds: state.characterPresetIds,
-      },
-    )
-    if (token !== viewEpoch || id !== state.currentId) return false
-    commit(id, detail)
-    ensurePolling()
-    if (detail.session.error || detail.session.status === 'planning') {
-      if (detail.session.error && id === state.currentId)
-        dropPending(sendTicket.key)
-      if (id === state.currentId)
-        state.error =
-          detail.session.error ||
-          '请求已接收，正在规划；请更新状态，不要重复发送。'
-      return false
-    }
-    if (id === state.currentId && (detail.session.plan || detail.session.runId))
-      state.attachments = []
-    sendTicket = { signature: '', key: '' }
-    return true
-  } catch (e) {
-    dropPending(sendTicket.key)
-    if (id === state.currentId) state.error = errText(e)
-    return false
-  } finally {
-    clearInterval(inflight)
-    if (token === viewEpoch) state.busySend = false
-  }
 }
 
 /** 单发动作：同一时刻只允许一个；失败把错误落回发起它的会话（切走后不污染新会话）。 */
@@ -726,7 +655,7 @@ function leave(): void {
   state.busySend = false
   state.busyAction = false
   retryTicket = { signature: '', key: '' }
-  sendTicket = { signature: '', key: '' }
+  resetSendTicket()
   gateTicket = { signature: '', key: '' }
   selectionTicket = { signature: '', key: '' }
   recomposeTicket = { signature: '', key: '' }

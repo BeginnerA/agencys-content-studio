@@ -2,10 +2,47 @@
  * run 级步骤健康同源探针——聊天投影（creationDetail）与专业 run 详情读侧（GET /api/v1/runs/:id）
  * 必须对同一 run 给出相同 blocking_failed_step_count / degraded，并钉住前端不再回退数原始 failed 行。
  * 手动执行：cd apps/server && npx tsx scripts/probe-run-detail-health.ts
+ * 夹具构造 / 种子写入 / 源码扫描与候选域采集辅助 / 判定数据常量另拆 ./run-detail-health-seed（守住本文件 ≤800 行红线，行为逐字不变）。
  */
-import { readFileSync, readdirSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { isolatedEnv, makeChecker, runSections, REPO_ROOT } from './probe-lib'
+import {
+  createRunDetailSeedKit,
+  getJson,
+  skipOutput,
+  OLD_STORED_SUMMARY,
+  SKIP_ORDER_POSITIVE,
+  SKIP_ORDER_NEGATIVE,
+  orderPerms,
+  skipReadingOf,
+  walkFiles,
+  toSources,
+  sourceOf,
+  offendingFilesIn,
+  webRead,
+  templateOf,
+  visibleInterpolations,
+  scanVisibleVueExprs,
+  filesWithVisibleVueExpr,
+  addCandidate,
+  harvestTagCandidates,
+  collectPurposeWriterParams,
+  harvestPositionalPurposes,
+  collectConstStringLiterals,
+  harvestTemplatePurposes,
+  candidateKeysOf,
+  isHumanLabel,
+  KNOWN_FREE_TAGS,
+  FREE_TAG_WHITELIST,
+  SHAPE_EVIDENCE,
+  TAG_COLLECTION_EXEMPTIONS,
+  collectTagCollectionSites,
+  bodyOfFn,
+  collectErrorVisibleSites,
+  NON_RUN_ERROR_DOMAINS,
+  RUN_ERROR_SUMMARY_LEDGER,
+} from './run-detail-health-seed'
 
 const { cleanup } = isolatedEnv('run-detail-health', { bridge: ['templates', 'prompts'] })
 const SECTIONS = ['two-sides-same', 'frontend-no-raw-fallback'] as const
@@ -14,28 +51,6 @@ const { createLogger } = await import('../src/logger')
 const log = createLogger('probe-run-detail-health')
 const checker = makeChecker(log)
 const check = checker.check
-
-let sequence = 0
-
-type Health = {
-  failed_step_count: number
-  blocking_failed_step_count: number
-  retry_recovered_step_count: number
-  degraded: boolean
-  has_usable_artifact: boolean
-}
-
-async function getJson(path: string): Promise<{ status: number; body: any }> {
-  const { app } = await import('../src/app')
-  const res = await app.request(path)
-  let body: any = null
-  try {
-    body = await res.json()
-  } catch {
-    /* 非 JSON */
-  }
-  return { status: res.status, body }
-}
 
 await runSections({
   log,
@@ -53,35 +68,7 @@ await runSections({
       const { creationSessions, pipelineRuns, pipelineSteps, projects } = await import('../src/db/schema')
       const { creationDetail } = await import('../src/services/creation-chat/store')
       const { writeTextAsset } = await import('../src/services/storage')
-      const t = Date.now()
-      const mkProject = async (tag: string): Promise<number> =>
-        (
-          await db
-            .insert(projects)
-            .values({ name: `rdh-${tag}-${++sequence}`, genre: 'other', templateKey: 'easy-video', status: 'draft', brief: 'b', tags: '[]', settings: '{}', createdAt: t, updatedAt: t })
-            .returning()
-        )[0]!.id
-      const mkRun = async (projectId: number, status: string, summary: string | null): Promise<number> => (await db.insert(pipelineRuns).values({ projectId, templateKey: 'agent-loop', chainKind: 'route', status, input: '{}', summary, templateSnapshot: '{}', createdAt: t, updatedAt: t }).returning())[0]!.id
-      const mkSession = async (projectId: number, runId: number): Promise<number> =>
-        (
-          await db
-            .insert(creationSessions)
-            .values({ projectId, requestKey: `rdh-${++sequence}-${t}`, status: 'started', agentMode: 1, planRevision: 1, runHistory: '[]', runId, createdAt: t, updatedAt: t })
-            .returning()
-        )[0]!.id
-      const addStep = async (runId: number, seq: number, stepKey: string, actionKey: string, title: string, status: string, output: string | null = null): Promise<void> => {
-        await db.insert(pipelineSteps).values({ runId, seq, stepKey, actionKey, title, status, output, error: status === 'failed' ? 'boom' : null, createdAt: t, updatedAt: t })
-      }
-      const compare = async (label: string, runId: number, sessionId: number, expected: { blocking: number; degraded: boolean; failed: number; retry: number; usable: boolean }) => {
-        const api = await getJson(`/api/v1/runs/${runId}`)
-        const detail = await creationDetail(sessionId)
-        const apiHealth = api.body?.run?.summary?.step_health as Health | undefined
-        const chatHealth = detail.progress?.stepHealth as Health | null | undefined
-        check(api.status === 200 && !!apiHealth && !!chatHealth, `${label}：run 详情响应与聊天投影都带出 step_health 结构`)
-        check(JSON.stringify(apiHealth) === JSON.stringify(chatHealth), `${label}：两读侧 step_health 整对象同值（同为 blocking=${expected.blocking} / degraded=${expected.degraded}）`)
-        check(apiHealth?.blocking_failed_step_count === expected.blocking && apiHealth?.degraded === expected.degraded && apiHealth?.failed_step_count === expected.failed && apiHealth?.retry_recovered_step_count === expected.retry && apiHealth?.has_usable_artifact === expected.usable && chatHealth?.blocking_failed_step_count === expected.blocking && chatHealth?.degraded === expected.degraded, `${label}：blocking=${expected.blocking}、degraded=${expected.degraded}、failed=${expected.failed}、retry=${expected.retry}、usable=${expected.usable} 双面一致`)
-        return { api, detail }
-      }
+      const { mkProject, mkRun, mkSession, addStep, compare } = createRunDetailSeedKit({ db, projects, pipelineRuns, pipelineSteps, creationSessions, check, creationDetail })
 
       // 正例：有 stored 快照（旧快照把 degraded 写成 false），读侧必须用本 run 产物归一化，且两界面同数。
       const pPos = await mkProject('stored')
@@ -143,12 +130,11 @@ await runSections({
       check(runApi.status === 200 && runApi.body?.run?.summary?.step_health === undefined && (runDetail.progress?.stepHealth ?? null) === null, '在途反例：running + 失败步骤 → 两读侧都不下发 step_health（降级只在终态可见）')
 
       const { summarizeStepHealth } = await import('../src/services/creation-chat/diagnosis')
-      const skipOut = (reason: string) => JSON.stringify({ asset_ids: [], skipped: { reason, at: Date.now() } })
       const pSkip = await mkProject('delivery-skip')
       const rSkip = await mkRun(pSkip, 'completed', null)
       const aSkip = await writeTextAsset(pSkip, { name: 'p25-delivery.txt', content: 'ok', purpose: 'text', runId: rSkip })
       await addStep(rSkip, 0, 'generate_text:ok', 'ai_text', 'generate_text', 'succeeded', JSON.stringify({ asset_ids: [aSkip.id] }))
-      await addStep(rSkip, 1, 'compose:final', 'ffmpeg_merge', 'compose', 'skipped', skipOut('action_skip'))
+      await addStep(rSkip, 1, 'compose:final', 'ffmpeg_merge', 'compose', 'skipped', skipOutput('action_skip'))
       const sSkip = await mkSession(pSkip, rSkip)
       const apiSkip = await getJson(`/api/v1/runs/${rSkip}`)
       const detailSkip = await creationDetail(sSkip)
@@ -160,7 +146,7 @@ await runSections({
       const rMid = await mkRun(pMid, 'completed', null)
       const aMid = await writeTextAsset(pMid, { name: 'p25-middle.txt', content: 'ok', purpose: 'text', runId: rMid })
       await addStep(rMid, 0, 'generate_text:ok', 'ai_text', 'generate_text', 'succeeded', JSON.stringify({ asset_ids: [aMid.id] }))
-      await addStep(rMid, 1, 'generate_text:variant', 'ai_text', 'generate_text', 'skipped', skipOut('when_condition'))
+      await addStep(rMid, 1, 'generate_text:variant', 'ai_text', 'generate_text', 'skipped', skipOutput('when_condition'))
       await addStep(rMid, 2, 'compose:final', 'ffmpeg_merge', 'compose', 'succeeded', JSON.stringify({ asset_ids: [] }))
       const sMid = await mkSession(pMid, rMid)
       const apiMid = await getJson(`/api/v1/runs/${rMid}`)
@@ -169,23 +155,11 @@ await runSections({
       const cMid = detailMid.progress?.stepHealth
       const middleSkippedOk = apiMid.status === 200 && JSON.stringify(hMid) === JSON.stringify(cMid) && hMid?.skipped_step_count === 1 && Array.isArray(hMid?.skipped_step_keys) && hMid.skipped_step_keys.join(',') === 'generate_text:variant' && hMid?.skipped_reason_counts?.when_condition === 1 && Object.keys(hMid?.skipped_reason_counts ?? {}).length === 1 && hMid?.degraded === false && hMid?.has_usable_artifact === true
 
-      const oldStored = JSON.stringify({
-        step_health: {
-          failed_step_count: 0,
-          failed_step_keys: [],
-          blocking_failed_step_count: 0,
-          blocking_failed_step_keys: [],
-          retry_recovered_step_count: 0,
-          retry_recovered_step_keys: [],
-          degraded: false,
-          has_usable_artifact: true,
-        },
-      })
       const pStoredSkip = await mkProject('stored-skip')
-      const rStoredSkip = await mkRun(pStoredSkip, 'completed', oldStored)
+      const rStoredSkip = await mkRun(pStoredSkip, 'completed', OLD_STORED_SUMMARY)
       const aStoredSkip = await writeTextAsset(pStoredSkip, { name: 'p25-stored.txt', content: 'ok', purpose: 'text', runId: rStoredSkip })
       await addStep(rStoredSkip, 0, 'generate_text:ok', 'ai_text', 'generate_text', 'succeeded', JSON.stringify({ asset_ids: [aStoredSkip.id] }))
-      await addStep(rStoredSkip, 1, 'compose:stored', 'ffmpeg_merge', 'compose', 'skipped', skipOut('upstream_skipped'))
+      await addStep(rStoredSkip, 1, 'compose:stored', 'ffmpeg_merge', 'compose', 'skipped', skipOutput('upstream_skipped'))
       const sStoredSkip = await mkSession(pStoredSkip, rStoredSkip)
       const apiStoredSkip = await getJson(`/api/v1/runs/${rStoredSkip}`)
       const detailStoredSkip = await creationDetail(sStoredSkip)
@@ -202,21 +176,13 @@ await runSections({
         true,
       )
       const pureSkipOk = pureSkip.skipped_step_count === 2 && pureSkip.skipped_step_keys.join(',') === 'generate_text:a' && pureSkip.skipped_reason_counts.upstream_skipped === 1 && pureSkip.skipped_reason_counts.when_condition === 1 && Object.keys(pureSkip.skipped_reason_counts).length === 2 && pureSkip.degraded === false
-      const collectServerTs = (dir: string): string[] =>
-        readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-          const full = join(dir, entry.name)
-          return entry.isDirectory() ? collectServerTs(full) : entry.name.endsWith('.ts') ? [full] : []
-        })
-      const serverTsSources = collectServerTs(join(REPO_ROOT, 'apps/server/src')).map((file) => ({
-        rel: relative(REPO_ROOT, file).replace(/\\/g, '/'),
-        src: readFileSync(file, 'utf8'),
-      }))
-      const diagnosisSrc = serverTsSources.find((item) => item.rel === 'apps/server/src/services/creation-chat/diagnosis.ts')?.src ?? ''
+      const serverTsSources = toSources(walkFiles(join(REPO_ROOT, 'apps/server/src'), ['.ts']))
+      const diagnosisSrc = sourceOf(serverTsSources, 'apps/server/src/services/creation-chat/diagnosis.ts')
       const duplicateSkipFactsFiles = serverTsSources.filter((item) => item.rel !== 'apps/server/src/services/creation-chat/diagnosis.ts' && /\b(?:function|const|let|var)\s+(?:skippedFactsOf|summarizeStepHealth)\b/.test(item.src)).map((item) => item.rel)
       check(deliverySkippedOk && middleSkippedOk && storedSkippedOk && pureSkipOk && diagnosisSrc.includes('function skippedFactsOf') && diagnosisSrc.includes('delivery_step_skipped') && duplicateSkipFactsFiles.length === 0, `D-6 服务端 skipped 事实与降级判定：交付步 skipped→degraded、中间 skipped 不误降、历史快照补算（delivery=${deliverySkippedOk} / middle=${middleSkippedOk} / stored=${storedSkippedOk} / pure=${pureSkipOk}；重复定义违规：${duplicateSkipFactsFiles.join('、') || '无'}）`)
 
       const planningRel = 'apps/server/src/services/creation-chat/planning-agent-delivery.ts'
-      const planningSrc = serverTsSources.find((item) => item.rel === planningRel)?.src ?? ''
+      const planningSrc = sourceOf(serverTsSources, planningRel)
       const fallbackPattern = /steps\s*\[\s*steps\.length\s*-\s*1\s*\]/
       const fallbackOffenders = serverTsSources.filter((item) => fallbackPattern.test(item.src)).map((item) => item.rel)
       const contractIssues: string[] = []
@@ -249,34 +215,13 @@ await runSections({
       const reasonlessFixtureOk = reasonlessFixture.skipped_step_count === 1 && Object.keys(reasonlessFixture.skipped_reason_counts).length === 0 && reasonlessFixture.skipped_step_count >= 0
       check(skippedCount >= 0 && skippedCount >= reasonSum && reasonlessFixtureOk && skippedStatusSites.length >= 1 && unexpectedSkippedWriteFiles.length === 0, `D-6 skipped 差额与写点枚举针：同一夹具 skipped_step_count=${skippedCount} >= Σreason_counts=${reasonSum}；置 skipped 写点=${skippedStatusSummary || '无'}；未写 output.skipped.reason 站点=${reasonlessSkippedSites.join('、') || '无'}；域外写点违规=${unexpectedSkippedWriteFiles.join('、') || '无'}`)
 
-      const skipOrderPositive = [
-        { seq: 1, stepKey: 'generate_text:ok', actionKey: 'ai_text', status: 'succeeded', output: JSON.stringify({ asset_ids: [1] }) },
-        { seq: 2, stepKey: 'generate_audio:ok', actionKey: 'tts', status: 'succeeded', output: JSON.stringify({ asset_ids: [] }) },
-        { seq: 3, stepKey: 'compose:final', actionKey: 'ffmpeg_merge', status: 'skipped', output: JSON.stringify({ asset_ids: [], skipped: { reason: 'when_condition' } }) },
-      ]
-      const skipOrderNegative = [
-        { seq: 1, stepKey: 'generate_text:ok', actionKey: 'ai_text', status: 'succeeded', output: JSON.stringify({ asset_ids: [1] }) },
-        { seq: 2, stepKey: 'generate_audio:variant', actionKey: 'tts', status: 'skipped', output: JSON.stringify({ asset_ids: [], skipped: { reason: 'when_condition' } }) },
-        { seq: 3, stepKey: 'compose:final', actionKey: 'ffmpeg_merge', status: 'succeeded', output: JSON.stringify({ asset_ids: [] }) },
-      ]
-      const orderPerms = (steps: typeof skipOrderPositive) => [
-        [steps[0]!, steps[1]!, steps[2]!],
-        [steps[2]!, steps[1]!, steps[0]!],
-        [steps[1]!, steps[0]!, steps[2]!],
-      ]
-      const skipReadingOf = (h: ReturnType<typeof summarizeStepHealth>) => ({
-        delivery_step_skipped: h.degraded && h.failed_step_count === 0 && h.blocking_failed_step_count === 0 && h.has_usable_artifact === true,
-        degraded: h.degraded,
-        skipped_step_count: h.skipped_step_count,
-        skipped_reason_counts: JSON.stringify(h.skipped_reason_counts),
-      })
-      const posOrderReadings = orderPerms(skipOrderPositive).map((p) => skipReadingOf(summarizeStepHealth(p, true)))
+      const posOrderReadings = orderPerms(SKIP_ORDER_POSITIVE).map((p) => skipReadingOf(summarizeStepHealth(p, true)))
       const posOrderSignature = JSON.stringify(posOrderReadings[0])
       const posOrderAllSame = posOrderReadings.every((r) => JSON.stringify(r) === posOrderSignature)
       const posOrderOk = posOrderAllSame && posOrderReadings.every((r) => r.delivery_step_skipped === true && r.degraded === true && r.skipped_step_count === 1 && r.skipped_reason_counts === JSON.stringify({ when_condition: 1 }))
       check(posOrderOk, `D-6 交付步顺序无关行为针（正例）：升序/降序/乱序三排列的 delivery_step_skipped/degraded/skipped_step_count/skipped_reason_counts 全等且交付步被跳过（全等=${posOrderAllSame} delivery_step_skipped=${posOrderReadings.map((r) => r.delivery_step_skipped).join('/')} degraded=${posOrderReadings.map((r) => r.degraded).join('/')} count=${posOrderReadings.map((r) => r.skipped_step_count).join('/')} reasons=${posOrderReadings.map((r) => r.skipped_reason_counts).join('/')}）`)
 
-      const negOrderReadings = orderPerms(skipOrderNegative).map((p) => skipReadingOf(summarizeStepHealth(p, true)))
+      const negOrderReadings = orderPerms(SKIP_ORDER_NEGATIVE).map((p) => skipReadingOf(summarizeStepHealth(p, true)))
       const negOrderSignature = JSON.stringify(negOrderReadings[0])
       const negOrderAllSame = negOrderReadings.every((r) => JSON.stringify(r) === negOrderSignature)
       const negOrderOk = negOrderAllSame && negOrderReadings.every((r) => r.delivery_step_skipped === false && r.degraded === false && r.skipped_step_count === 1 && r.skipped_reason_counts === JSON.stringify({ when_condition: 1 }))
@@ -293,35 +238,14 @@ await runSections({
       const diagnosis = readFileSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/diagnosis.ts'), 'utf8')
       check(!projection.includes('function stepHealthFor(') && projection.includes('runStepHealthOf(run, steps, media)') && runsRoute.includes("from '../services/creation-chat/diagnosis'") && runsRoute.includes('withRunStepHealth(toRunView(run), run, steps, runAssets)') && diagnosis.includes('runStepHealthOf(run, steps, assets)') && diagnosis.includes('step_health: health'), '服务端归一化单点：聊天投影与 GET /runs/:id 共同消费 diagnosis.runStepHealthOf/withRunStepHealth')
 
-      const webRead = (rel: string): string => readFileSync(join(REPO_ROOT, 'apps/web/src', rel), 'utf8')
-      const templateOf = (src: string): string => {
-        const start = src.indexOf('<template>')
-        const end = src.lastIndexOf('</template>')
-        return start >= 0 && end > start ? src.slice(start, end) : ''
-      }
-      const visibleInterpolations = (tpl: string): string[] => {
-        const cleaned = tpl.replace(/<!--[\s\S]*?-->/g, '')
-        const mustache = [...cleaned.matchAll(/{{[\s\S]*?}}/g)].map((m) => m[0])
-        const attrs = [...cleaned.matchAll(/\bv-(?:text|html)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)].map((m) => m[1] ?? m[2] ?? m[3] ?? '')
-        return [...mustache, ...attrs]
-      }
       const webTargets = {
         RunStepRow: webRead('views/run-detail/RunStepRow.vue'),
         RunStepCard: webRead('views/run-detail/RunStepCard.vue'),
         RerunModal: webRead('components/run/RerunModal.vue'),
         notify: webRead('lib/notify.ts'),
       }
-      const collectVueFiles = (dir: string): string[] =>
-        readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-          const full = join(dir, entry.name)
-          return entry.isDirectory() ? collectVueFiles(full) : entry.name.endsWith('.vue') ? [full] : []
-        })
-      const vueFiles = collectVueFiles(join(REPO_ROOT, 'apps/web/src')).sort()
-      const visibleKeyExprs = vueFiles.flatMap((file) =>
-        visibleInterpolations(templateOf(readFileSync(file, 'utf8')))
-          .filter((expr) => /stepkey|actionkey/i.test(expr))
-          .map((expr) => `${relative(REPO_ROOT, file).replace(/\\/g, '/')}:${expr.replace(/\s+/g, ' ')}`),
-      )
+      const vueFiles = walkFiles(join(REPO_ROOT, 'apps/web/src'), ['.vue']).sort()
+      const visibleKeyExprs = scanVisibleVueExprs(vueFiles, (expr) => /stepkey|actionkey/i.test(expr))
       check(vueFiles.length > 0 && visibleKeyExprs.length === 0, `界面可见文本不含内部键插值（递归枚举 apps/web/src/**/*.vue 共 ${vueFiles.length} 枚；含跨行/任意空白/v-text/v-html）：${visibleKeyExprs.length ? visibleKeyExprs.join(' | ') : '零命中'}`)
 
       const rowTitle = /\[props\.s\.title,\s*props\.s\.actionKey,\s*tail\.value\]/.test(webTargets.RunStepRow) && /<button[^>]*:title="full"/.test(templateOf(webTargets.RunStepRow))
@@ -373,26 +297,19 @@ await runSections({
       const chainOk = /步骤 \$\{stepDisplayTitle\(null,\s*i\.stepKey\)\}/.test(chainSrc) && !/步骤 \$\{i\.stepKey\}/.test(chainSrc) && chainSrc.includes("from './creation-chat/agent-tool-schemas'")
       check(chainOk, 'chain-preflight formatChainIssues 逐点：可见步骤名经 stepDisplayTitle(null, i.stepKey) 真源、无裸键直拼')
 
-      const serverSrcRoot = join(REPO_ROOT, 'apps/server/src')
-      const collectServerFiles = (dir: string): string[] =>
-        readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-          const full = join(dir, entry.name)
-          return entry.isDirectory() ? collectServerFiles(full) : entry.name.endsWith('.ts') ? [full] : []
-        })
-      const serverFiles = collectServerFiles(serverSrcRoot).sort()
-      const serverSources = serverFiles.map((file) => ({ rel: relative(REPO_ROOT, file).replace(/\\/g, '/'), src: readFileSync(file, 'utf8') }))
-      const serverSource = (rel: string): string => serverSources.find((item) => item.rel === rel)?.src ?? ''
-      const offendingFiles = (re: RegExp): string[] => serverSources.filter((item) => re.test(item.src)).map((item) => item.rel)
+      const serverSources = toSources(walkFiles(join(REPO_ROOT, 'apps/server/src'), ['.ts']).sort())
+      const serverSource = (rel: string): string => sourceOf(serverSources, rel)
+      const offendingFiles = (re: RegExp): string[] => offendingFilesIn(serverSources, re)
 
       const canvasBoardSrc = webRead('components/pipeline-canvas/CanvasBoard.vue')
       const canvasBoardTpl = templateOf(canvasBoardSrc)
-      const rawAliasActionFiles = vueFiles.filter((file) => visibleInterpolations(templateOf(readFileSync(file, 'utf8'))).some((expr) => /^\{\{\s*n\.action\s*\}\}$/.test(expr))).map((file) => relative(REPO_ROOT, file).replace(/\\/g, '/'))
+      const rawAliasActionFiles = filesWithVisibleVueExpr(vueFiles, (expr) => /^\{\{\s*n\.action\s*\}\}$/.test(expr))
       const canvasBoardOk = canvasBoardSrc.includes("from '../../lib/template-dict'") && canvasBoardTpl.includes('actionText(n.action)') && /:title="n\.action"/.test(canvasBoardTpl) && rawAliasActionFiles.length === 0
       check(canvasBoardOk, `CanvasBoard 画布节点动作芯片逐点：可见 actionText(n.action)、裸键退 :title、无 {{ n.action }} 原形（违规：${rawAliasActionFiles.join('、') || '无'}）`)
 
       const drawerSrc = webRead('components/pipeline-canvas/drawer/index.vue')
       const drawerTpl = templateOf(drawerSrc)
-      const rawAliasDrawerFiles = vueFiles.filter((file) => visibleInterpolations(templateOf(readFileSync(file, 'utf8'))).some((expr) => /^\{\{\s*sel\.node\.(?:key|action)\s*\}\}$/.test(expr))).map((file) => relative(REPO_ROOT, file).replace(/\\/g, '/'))
+      const rawAliasDrawerFiles = filesWithVisibleVueExpr(vueFiles, (expr) => /^\{\{\s*sel\.node\.(?:key|action)\s*\}\}$/.test(expr))
       const drawerOk = drawerSrc.includes("from '../../../lib/template-dict'") && drawerTpl.includes('actionText(sel.node.action)') && /:title="[^"]*sel\.node\.key[^"]*sel\.node\.action[^"]*"/.test(drawerTpl) && /按「\{\{\s*sel\.node\.title\s*\}\}」过滤/.test(drawerTpl) && rawAliasDrawerFiles.length === 0
       check(drawerOk, `抽屉头部/日志过滤逐点：可见 actionText(sel.node.action)、键退 :title、无 sel.node.key/action 原形（违规：${rawAliasDrawerFiles.join('、') || '无'}）`)
 
@@ -435,55 +352,12 @@ await runSections({
       const engineOk = (engineSrc.match(/步骤 \$\{stepDisplayTitle\(null, stepKey\)\} 不在等待状态/g)?.length ?? 0) === 3 && engineSrc.includes('步骤 ${stepDisplayTitle(null, failedRow.stepKey)} 失败') && engineSrc.includes('无步骤 ${stepDisplayTitle(null, stepKey)}') && engineSrc.includes("from '../services/creation-chat/agent-tool-schemas'") && engineRawOff.length === 0
       check(engineOk, `pipeline/engine 5 处步骤句逐点：经 stepDisplayTitle、无裸键（违规：${engineRawOff.join('、') || '无'}）`)
 
-      const rawAliasOff = vueFiles.flatMap((file) =>
-        visibleInterpolations(templateOf(readFileSync(file, 'utf8')))
-          .filter((expr) => /^\{\{\s*(?:n\.action|sel\.node\.key|sel\.node\.action)\s*\}\}$/.test(expr))
-          .map((expr) => `${relative(REPO_ROOT, file).replace(/\\/g, '/')}:${expr.replace(/\s+/g, ' ')}`),
-      )
+      const rawAliasOff = scanVisibleVueExprs(vueFiles, (expr) => /^\{\{\s*(?:n\.action|sel\.node\.key|sel\.node\.action)\s*\}\}$/.test(expr))
       check(rawAliasOff.length === 0, `别名域可见插值零命中（CanvasBoard/drawer 原形，递归 ${vueFiles.length} 枚 .vue）：${rawAliasOff.join(' | ') || '零命中'}`)
 
       const tagCandidates = new Map<string, Set<string>>()
       const purposeCandidates = new Map<string, Set<string>>()
-      const addCandidate = (map: Map<string, Set<string>>, key: string, rel: string): void => {
-        if (!key) return
-        const files = map.get(key) ?? new Set<string>()
-        files.add(rel)
-        map.set(key, files)
-      }
-      const literalFromExpr = (expr: string): string[] => [...expr.matchAll(/(['"])([^'"]+)\1/g)].map((m) => m[2] ?? '').filter((lit) => lit && lit !== '[]' && lit !== ':' && lit !== 'x' && lit !== 'tags')
-      const balancedAt = (src: string, start: number, open: string, close: string): string => {
-        let depth = 0
-        for (let j = start; j < src.length; j += 1) {
-          if (src[j] === open) depth += 1
-          else if (src[j] === close) {
-            depth -= 1
-            if (depth === 0) return src.slice(start, j + 1)
-          }
-        }
-        return ''
-      }
-      for (const { rel, src } of serverSources) {
-        for (const m of src.matchAll(/\btags\s*:\s*/g)) {
-          let i = m.index + m[0].length
-          while (i < src.length && /\s/.test(src[i] ?? '')) i += 1
-          let expr = ''
-          if (src[i] === '[') expr = balancedAt(src, i, '[', ']')
-          else if (src.startsWith('JSON.stringify(', i)) expr = balancedAt(src, i, '(', ')')
-          else {
-            const nl = src.indexOf('\n', i)
-            expr = src.slice(i, nl < 0 ? src.length : nl)
-          }
-          for (const lit of literalFromExpr(expr)) addCandidate(tagCandidates, lit, rel)
-        }
-        for (const m of src.matchAll(/\bconst\s+tags\b[^=\n]*=\s*\[/g)) {
-          const idx = src.indexOf('[', m.index + m[0].length - 1)
-          for (const lit of literalFromExpr(balancedAt(src, idx, '[', ']'))) addCandidate(tagCandidates, lit, rel)
-        }
-        for (const m of src.matchAll(/\btags\.(?:push|unshift)\(/g)) {
-          const idx = src.indexOf('(', m.index)
-          for (const lit of literalFromExpr(balancedAt(src, idx, '(', ')'))) addCandidate(tagCandidates, lit, rel)
-        }
-      }
+      harvestTagCandidates(serverSources, tagCandidates)
       const aiTextSrc = serverSource('apps/server/src/pipeline/actions/ai-text.ts')
       const tagOfFormatBody = aiTextSrc.match(/function tagOfFormat[\s\S]*?\n\}/)?.[0] ?? ''
       for (const m of tagOfFormatBody.matchAll(/return '([^']+)'/g)) {
@@ -514,113 +388,16 @@ await runSections({
       // 候选域补两类形状——它们不写成 purpose: '…' 字面量，只按前四种形状枚举会结构性看不见，漏填不红：
       // 一是 helper 按形参位次接收 purpose（写侧传字面量或常量），二是模板 YAML 用 output_purpose 声明、
       // 由 loader 直接落进 assets.purpose，服务端根本不存在对应的 purpose 字面量。
-      const splitArgs = (inner: string): string[] => {
-        const out: string[] = []
-        let depth = 0
-        let cur = ''
-        for (const ch of inner) {
-          if ('<([{'.includes(ch)) depth += 1
-          else if ('>)]}'.includes(ch)) depth -= 1
-          if (ch === ',' && depth === 0) {
-            out.push(cur)
-            cur = ''
-          } else cur += ch
-        }
-        if (cur.trim()) out.push(cur)
-        return out
-      }
-      const constStringLiterals = new Map<string, string>()
-      for (const { src } of serverSources) {
-        for (const m of src.matchAll(/\bconst\s+([A-Z][A-Z0-9_]*)\s*(?::[^=\n]+)?=\s*'([A-Za-z0-9_-]+)'/g)) {
-          if (!constStringLiterals.has(m[1]!)) constStringLiterals.set(m[1]!, m[2]!)
-        }
-      }
-      const ASSET_WRITE_MARKS = ['writeTextAsset(', 'registerAsset(', 'insert(assets)', 'update(assets)']
-      const purposeWriterParams = new Map<string, { index: number; rel: string }>()
-      for (let round = 0; round < 4; round += 1) {
-        let grown = false
-        for (const { rel, src } of serverSources) {
-          for (const m of src.matchAll(/\b(?:async\s+)?function\s+([A-Za-z0-9_]+)\s*\(/g)) {
-            const open = src.indexOf('(', m.index + m[0].length - 1)
-            const sig = open < 0 ? '' : balancedAt(src, open, '(', ')')
-            if (!sig) continue
-            const index = splitArgs(sig.slice(1, -1)).findIndex((p) => /^\s*purpose\b/.test(p))
-            if (index < 0) continue
-            const brace = src.indexOf('{', open + sig.length)
-            const body = brace < 0 ? '' : balancedAt(src, brace, '{', '}')
-            if (!/\bpurpose\b/.test(body)) continue
-            const reachesSink = ASSET_WRITE_MARKS.some((mark) => body.includes(mark))
-            const reachesKnownWriter = [...purposeWriterParams.keys()].some((w) => new RegExp(`\\b${w}\\s*\\(`).test(body))
-            if ((reachesSink || reachesKnownWriter) && !purposeWriterParams.has(m[1]!)) {
-              purposeWriterParams.set(m[1]!, { index, rel })
-              grown = true
-            }
-          }
-        }
-        if (!grown) break
-      }
-      for (const [name, meta] of purposeWriterParams) {
-        for (const { rel, src } of serverSources) {
-          for (const m of src.matchAll(new RegExp(`\\b${name}\\s*\\(`, 'g'))) {
-            const open = src.indexOf('(', m.index + m[0].length - 1)
-            const call = open < 0 ? '' : balancedAt(src, open, '(', ')')
-            if (!call) continue
-            const arg = (splitArgs(call.slice(1, -1))[meta.index] ?? '').trim()
-            const quoted = /^'([^']+)'$/.exec(arg) ?? /^"([^"]+)"$/.exec(arg)
-            const lit = quoted ? quoted[1]! : /^[A-Z][A-Z0-9_]*$/.test(arg) ? (constStringLiterals.get(arg) ?? '') : ''
-            if (lit) addCandidate(purposeCandidates, lit, `${rel}:${name}(位置参数${quoted ? '' : '←常量解引用'})`)
-          }
-        }
-      }
-      const positionalPurposes = new Set([...purposeCandidates.entries()].filter(([, files]) => [...files].some((f) => f.includes('(位置参数'))).map(([k]) => k))
-      const { parse: parseYaml } = await import('yaml')
-      const templateDir = join(REPO_ROOT, 'workspace', 'templates')
-      const collectTemplatePurposes = (node: unknown, bucket: string[]): void => {
-        if (Array.isArray(node)) {
-          for (const item of node) collectTemplatePurposes(item, bucket)
-          return
-        }
-        if (node && typeof node === 'object') {
-          for (const [key, value] of Object.entries(node)) {
-            if ((key === 'purpose' || key === 'output_purpose') && typeof value === 'string') bucket.push(value)
-            else if (key === 'output_purpose_by_category' && value && typeof value === 'object') {
-              for (const v of Object.values(value)) if (typeof v === 'string') bucket.push(v)
-            }
-            collectTemplatePurposes(value, bucket)
-          }
-        }
-      }
-      const templatePurposeFiles: string[] = []
-      for (const entry of readdirSync(templateDir)
-        .filter((n) => n.endsWith('.yaml'))
-        .sort()) {
-        let doc: unknown
-        try {
-          doc = parseYaml(readFileSync(join(templateDir, entry), 'utf8'))
-        } catch {
-          continue
-        }
-        const bucket: string[] = []
-        collectTemplatePurposes(doc, bucket)
-        for (const key of new Set(bucket)) {
-          addCandidate(purposeCandidates, key, `workspace/templates/${entry}(output_purpose 声明)`)
-          templatePurposeFiles.push(`workspace/templates/${entry}`)
-        }
-      }
-      const templatePurposes = new Set([...purposeCandidates.entries()].filter(([, files]) => [...files].some((f) => f.includes('(output_purpose 声明)'))).map(([k]) => k))
+      const purposeWriterParams = collectPurposeWriterParams(serverSources)
+      harvestPositionalPurposes(serverSources, purposeCandidates, purposeWriterParams, collectConstStringLiterals(serverSources))
+      const positionalPurposes = candidateKeysOf(purposeCandidates, '(位置参数')
+      const templatePurposeFiles = await harvestTemplatePurposes(purposeCandidates)
+      const templatePurposes = candidateKeysOf(purposeCandidates, '(output_purpose 声明)')
       const { tagText } = await import('../../web/src/lib/format')
-      const FREE_TAG_WHITELIST: Array<{ tag: string; reasonCode: string; basis: string }> = []
       const producerKeys = new Set([...tagCandidates.keys(), ...purposeCandidates.keys()])
       const freeWhitelistIssues = FREE_TAG_WHITELIST.filter((item) => !item.reasonCode || producerKeys.has(item.tag)).map((item) => item.tag)
-      const knownFreeTags = ['auto', 'link', 'aigc', 'voice']
-      const freeWhitelistOk = freeWhitelistIssues.length === 0 && knownFreeTags.every((tag) => !FREE_TAG_WHITELIST.some((item) => item.tag === tag))
+      const freeWhitelistOk = freeWhitelistIssues.length === 0 && KNOWN_FREE_TAGS.every((tag) => !FREE_TAG_WHITELIST.some((item) => item.tag === tag))
       const allLabelKeys = [...producerKeys].sort()
-      const isHumanLabel = (key: string, out: string): boolean => {
-        if (!out || !/[\u4e00-\u9fff]/.test(out)) return false
-        if (/^[\x00-\x7F]+$/.test(key) && out === key) return false
-        if (/^[\x00-\x7F]+$/.test(key) && (out.includes(`（${key}）`) || out.includes(`(${key})`))) return false
-        return true
-      }
       const labelRenderIssues = allLabelKeys
         .filter((key) => !isHumanLabel(key, tagText(key)))
         .map((key) => {
@@ -629,17 +406,8 @@ await runSections({
         })
       const externalFreePreserved = tagText('__unknown_free_tag__') === '__unknown_free_tag__'
       check(allLabelKeys.length >= 1 && labelRenderIssues.length === 0 && freeWhitelistOk && externalFreePreserved, `标签/用途转写链：候选域形状 tags 侧 ${tagCandidates.size}／用途侧 ${purposeCandidates.size}（其中代码位置参数 ${positionalPurposes.size}、模板 output_purpose 声明 ${templatePurposes.size}）并集 ${allLabelKeys.length} 全部经 tagText(actionText→purposeText→原样) 出中文人话名；白名单 ${FREE_TAG_WHITELIST.length} 枚（仅无生产者且带理由码）；未映射：${labelRenderIssues.join(' | ') || '无'}；白名单违规：${freeWhitelistIssues.join('、') || '无'}；外部自由标签原样=${externalFreePreserved}；模板扫描 ${new Set(templatePurposeFiles).size} 份`)
-      // 候选域形状哨兵：新补的两类形状必须真的在供料。只盯并集总数会被「采集器被删、字典里恰好还留着词」
-      // 蒙过去，所以按关键来源逐项点名：agent_* 只能从写入入口的位置参数采到，overlay/title_card_bg 只在模板声明里出现。
-      const shapeEvidence = [
-        { key: 'agent_plan_draft', must: '位置参数' },
-        { key: 'agent_plan_shots', must: '位置参数' },
-        { key: 'agent_shots', must: '位置参数' },
-        { key: 'agent_lines', must: '位置参数' },
-        { key: 'overlay', must: 'output_purpose 声明' },
-        { key: 'title_card_bg', must: 'output_purpose 声明' },
-      ]
-      const shapeMisses = shapeEvidence.filter((e) => ![...(purposeCandidates.get(e.key) ?? [])].some((f) => f.includes(e.must))).map((e) => `${e.key} 未从「${e.must}」采到（实际来源：${[...(purposeCandidates.get(e.key) ?? [])].join('、') || '无'}）`)
+      // 候选域形状哨兵按来源逐项点名（清单见 seed 模块）：agent_* 只能从写入入口的位置参数采到，overlay/title_card_bg 只在模板声明里出现。
+      const shapeMisses = SHAPE_EVIDENCE.filter((e) => ![...(purposeCandidates.get(e.key) ?? [])].some((f) => f.includes(e.must))).map((e) => `${e.key} 未从「${e.must}」采到（实际来源：${[...(purposeCandidates.get(e.key) ?? [])].join('、') || '无'}）`)
       check(positionalPurposes.size >= 4 && templatePurposes.size >= 21 && shapeMisses.length === 0, `候选域形状哨兵：位置参数入口 ${purposeWriterParams.size} 个函数（${[...purposeWriterParams.keys()].join('/')}）采到 ${positionalPurposes.size} 枚、模板 output_purpose 声明采到 ${templatePurposes.size} 枚；逐枚来源证据：${shapeMisses.length === 0 ? 'agent_plan_draft/agent_plan_shots/agent_shots/agent_lines 来自写入入口的位置参数字面量，overlay/title_card_bg 来自模板声明' : shapeMisses.join('；')}`)
 
       const reworkBaselineSrc = serverSource('apps/server/src/services/rework/baseline.ts')
@@ -656,61 +424,8 @@ await runSections({
       const assetsPanelTagSelectOk = assetsPanelSrc.includes("from '../../lib/format'") && assetsPanelSrc.includes('tagText') && assetsPanelTpl.includes('tagText(t)') && assetsPanelTpl.includes('tagText(p)') && /<option\b[^>]*v-for="t in allTags"[^>]*:key="t"[^>]*:value="t"[^>]*:title="t"[^>]*>\s*\{\{\s*tagText\(t\)\s*\}\}\s*<\/option>/.test(assetsPanelTpl) && /<option\b[^>]*:value="p"[^>]*>\s*\{\{\s*tagText\(p\)\s*\}\}\s*<\/option>/.test(assetsPanelTpl)
       check(assetsPanelTagSelectOk, `AssetsPanel 标签/用途筛选下拉逐点：可见 tagText(t)/tagText(p)、:key/:value 仍原键、:title 留原键（文件：${assetsPanelTagSelectOk ? 'apps/web/src/views/project-detail/AssetsPanel.vue 命中' : 'apps/web/src/views/project-detail/AssetsPanel.vue'}）`)
 
-      const TAG_COLLECTION_EXEMPTIONS: Array<{ file: string; code: string; reason: string }> = [
-        {
-          file: 'apps/web/src/views/projects/index.vue',
-          code: 'project-tags-are-human-edited-labels',
-          reason: 'project-tags-are-human-edited-labels：项目标签不承载 step/action 键——真库只读副本 13 个项目的 projects.tags 全为中文人话标签（如「轻松创作」「赛事」「预测」）；系统侧生产者 services/creation-chat/project-meta.ts:79 写「轻松创作」/projectGenreLabel(genre)/「动态视频」｜「图文配音」/「竖屏」；用户侧入口 components/project/ProjectFormModal.vue:293 自由文本 tagsInput；属「键本身就是被编辑的对象」，原样显示合法',
-        },
-      ]
       const exemptTagFiles = new Set(TAG_COLLECTION_EXEMPTIONS.map((item) => item.file))
-      const tagCollectionSites = vueFiles.flatMap((file) => {
-        const rel = relative(REPO_ROOT, file).replace(/\\/g, '/')
-        const src = readFileSync(file, 'utf8')
-        const tpl = templateOf(src)
-        const tplStart = src.indexOf('<template>')
-        const sites: Array<{ rel: string; line: number; coll: string; domain: string; visible: string[]; throughDict: boolean }> = []
-        for (const m of tpl.matchAll(/\bv-for\s*=\s*(?:"([^"]+)"|'([^']+)')/g)) {
-          const expr = m[1] ?? m[2] ?? ''
-          const inMatch = /^\s*\(?\s*[A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)?\s*\)?\s+(?:in|of)\s+([\s\S]+?)\s*$/.exec(expr)
-          const coll = inMatch?.[1]?.trim() ?? ''
-          if (!/[A-Za-z]*Tags\b/.test(coll)) continue
-          const idx = m.index ?? 0
-          const openStart = tpl.lastIndexOf('<', idx)
-          if (openStart < 0) continue
-          const tagName = /^<([A-Za-z][\w-]*)/.exec(tpl.slice(openStart))?.[1]
-          if (!tagName) continue
-          let cursor = openStart + 1
-          let quote: string | null = null
-          for (; cursor < tpl.length; cursor += 1) {
-            const ch = tpl[cursor]
-            if (quote) {
-              if (ch === quote) quote = null
-            } else if (ch === '"' || ch === "'") quote = ch
-            else if (ch === '>') break
-          }
-          const openEnd = cursor + 1
-          let depth = 1
-          let content = ''
-          const tagRe = new RegExp(`<\\/?${tagName}\\b[^>]*>`, 'g')
-          tagRe.lastIndex = openEnd
-          let tm: RegExpExecArray | null
-          while ((tm = tagRe.exec(tpl))) {
-            if (tm[0].startsWith('</')) {
-              depth -= 1
-              if (depth === 0) {
-                content = tpl.slice(openEnd, tm.index)
-                break
-              }
-            } else if (!tm[0].endsWith('/>')) depth += 1
-          }
-          const visible = visibleInterpolations(content)
-          const throughDict = visible.length > 0 && visible.every((item) => /\b(?:actionText|tagText)\s*\(/.test(item))
-          const domain = rel.startsWith('apps/web/src/views/projects/') ? 'project' : rel.includes('/components/asset/') || rel.includes('/views/project-detail/') ? 'asset' : 'other'
-          sites.push({ rel, line: src.slice(0, tplStart + idx).split('\n').length, coll, domain, visible, throughDict })
-        }
-        return sites
-      })
+      const tagCollectionSites = collectTagCollectionSites(vueFiles)
       const tagSiteViolations = tagCollectionSites.filter((site) => !site.throughDict && !exemptTagFiles.has(site.rel))
       const tagSiteViolationSummary = tagSiteViolations.map((site) => `${site.rel}:${site.line}`).join('、')
       const tagSiteSummary = tagCollectionSites.map((site) => `${site.rel}:${site.line}[${site.domain}/${site.coll}]`).join('、')
@@ -722,12 +437,7 @@ await runSections({
       const previewerChipOk = previewerSrc.includes("from '../../../lib/format'") && /<span\b(?=[^>]*v-for="t in curTags")(?=[^>]*:key="t")(?=[^>]*:title="t")[^>]*>\s*\{\{\s*tagText\(t\)\s*\}\}/.test(previewerTpl) && previewerTpl.includes(':aria-label="`删除标签 ${t}`"') && previewerTpl.includes('@click="removeTag(t)"') && previewerTpl.includes('v-model="tagDraft"') && previewerTpl.includes('@keydown.enter.prevent="addTag"') && tagSiteViolations.length === 0
       check(previewerChipOk, `previewer 标签胶囊逐点：可见 tagText(t)、:key/removeTag 入参仍原键、:title 留原键、无裸 *Tags 站点（违规：${tagSiteViolationSummary || '无'}）`)
 
-      const collectWebSources = (dir: string): string[] =>
-        readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-          const full = join(dir, entry.name)
-          return entry.isDirectory() ? collectWebSources(full) : entry.name.endsWith('.ts') || entry.name.endsWith('.vue') ? [full] : []
-        })
-      const webSourceFiles = collectWebSources(join(REPO_ROOT, 'apps/web/src')).sort()
+      const webSourceFiles = walkFiles(join(REPO_ROOT, 'apps/web/src'), ['.ts', '.vue']).sort()
       const engineSkipCodes = [...new Set([...[...engineSrc.matchAll(/markStepSkipped\(\s*[^,]+,\s*'([^']+)'/g)].map((m) => m[1] ?? ''), ...[...engineSrc.matchAll(/skipped:\s*\{\s*reason:\s*'([^']+)'/g)].map((m) => m[1] ?? '')].filter(Boolean))].sort()
       const { skipReasonText } = await import('../../web/src/lib/format')
       const fallbackSkipText = skipReasonText('__p25_unknown_skip_reason__')
@@ -735,8 +445,7 @@ await runSections({
         const text = skipReasonText(code)
         return !text || text === fallbackSkipText
       })
-      const duplicateSkipReasonFiles = webSourceFiles
-        .map((file) => ({ rel: relative(REPO_ROOT, file).replace(/\\/g, '/'), src: readFileSync(file, 'utf8') }))
+      const duplicateSkipReasonFiles = toSources(webSourceFiles)
         .filter((item) => item.rel !== 'apps/web/src/lib/format.ts' && /\b(?:function|const|let|var)\s+skipReasonText\b/.test(item.src))
         .map((item) => item.rel)
       check(engineSkipCodes.length >= 4 && missingSkipReasons.length === 0 && duplicateSkipReasonFiles.length === 0, `skipReasonText 映射表覆盖写侧跳过原因码（引擎 ${engineSkipCodes.join('/')}）：缺失：${missingSkipReasons.length ? `${missingSkipReasons.join('、')}@apps/web/src/lib/format.ts` : '无'}；重复定义：${duplicateSkipReasonFiles.join('、') || '无'}；未知码兜底=${fallbackSkipText}`)
@@ -745,11 +454,7 @@ await runSections({
       const baseSkipFieldsOk = baseSrc.includes('skipped_step_count?: number') && baseSrc.includes('skipped_step_keys?: string[]') && baseSrc.includes('skipped_reason_counts?: Record<string, number>') && baseSrc.includes('历史快照')
       const runInspectorSkipSrc = webRead('views/run-detail/RunInspector.vue')
       const runInspectorSkipTpl = templateOf(runInspectorSkipSrc)
-      const rawSkipVisibleOff = vueFiles.flatMap((file) =>
-        visibleInterpolations(templateOf(readFileSync(file, 'utf8')))
-          .filter((expr) => /\bskipped_(?:step_count|step_keys|reason_counts)\b/.test(expr))
-          .map((expr) => `${relative(REPO_ROOT, file).replace(/\\/g, '/')}:${expr.replace(/\s+/g, ' ')}`),
-      )
+      const rawSkipVisibleOff = scanVisibleVueExprs(vueFiles, (expr) => /\bskipped_(?:step_count|step_keys|reason_counts)\b/.test(expr))
       const runInspectorSkipOk = runInspectorSkipSrc.includes("from '../../lib/format'") && /\bskipReasonText\(\s*code\s*\)/.test(runInspectorSkipSrc) && runInspectorSkipSrc.includes('skipped_step_count') && runInspectorSkipSrc.includes('skipped_reason_counts') && runInspectorSkipSrc.includes('未评估') && runInspectorSkipSrc.includes('无跳过') && runInspectorSkipTpl.includes('degraded-bar') && runInspectorSkipTpl.includes('skipHealth') && /\{\{\s*skipHealth\.text\s*\}\}/.test(runInspectorSkipTpl) && /:title="skipHealth\.title/.test(runInspectorSkipTpl) && rawSkipVisibleOff.length === 0
       check(baseSkipFieldsOk && runInspectorSkipOk, `D-6 前端健康行跳过读数与三态（类型字段可选=${baseSkipFieldsOk}；健康行=${runInspectorSkipOk}；可见裸跳过字段违规：${rawSkipVisibleOff.join('、') || '无'}）`)
 
@@ -757,24 +462,7 @@ await runSections({
       // 同一可见文本可能有多个生产者：判定式不再是「有没有直显 {{ run.error }}」，而是
       // 「任何产出 run 失败原因可见文本的函数体必须经 runErrorText（本函数或其调用的真源），
       // 且任何引用 .error 的可见插值要么走已转写的摘要函数、要么落在非 run 域分类表里带理由码」。
-      const webAllSources = webSourceFiles.map((file) => ({
-        rel: relative(REPO_ROOT, file).replace(/\\/g, '/'),
-        src: readFileSync(file, 'utf8'),
-      }))
-      const bodyOfFn = (src: string, declIndex: number): string => {
-        const close = src.indexOf(')', declIndex)
-        const brace = close < 0 ? -1 : src.indexOf('{', close)
-        if (brace < 0) return ''
-        let depth = 0
-        for (let i = brace; i < src.length; i += 1) {
-          if (src[i] === '{') depth += 1
-          else if (src[i] === '}') {
-            depth -= 1
-            if (depth === 0) return src.slice(brace, i + 1)
-          }
-        }
-        return ''
-      }
+      const webAllSources = toSources(webSourceFiles)
       const errSummaryFns = webAllSources.flatMap((item) =>
         [...item.src.matchAll(/\bfunction\s+(errOf)\s*\(/g)].map((m) => ({
           rel: item.rel,
@@ -785,23 +473,7 @@ await runSections({
       )
       const untranslatedFns = errSummaryFns.filter((fn) => !fn.through).map((fn) => `${fn.rel}:${fn.line}#${fn.name}`)
       const translatedNames = new Set(errSummaryFns.filter((fn) => fn.through).map((fn) => fn.name))
-      const NON_RUN_ERROR_DOMAINS: Array<{ file: string; expr: string; code: string }> = [
-        { file: 'apps/web/src/components/pipeline-canvas/drawer/index.vue', expr: '{{ rn.error }}', code: 'step-error-no-prefix：画布步骤抽屉的 rn 是步骤行（同屏有 attempts/skippedReason/gateTrace/重跑步骤），引擎步骤失败写 pipelineSteps.error 为不带步骤键前缀的原 msg，非运行记录同形文本' },
-        { file: 'apps/web/src/views/run-detail/RunStepCard.vue', expr: '{{ s.error }}', code: 'step-error-no-prefix：步骤卡片读 pipelineSteps.error，写侧无前缀' },
-        { file: 'apps/web/src/views/run-detail/ComplianceBlockPanel.vue', expr: "{{ failedStep?.error ?? '' }}", code: 'step-error-no-prefix：合规块读步骤行 error，写侧无前缀' },
-        { file: 'apps/web/src/components/project/OneLinerPanel.vue', expr: "{{ res.llm.error ? '模型补全未成功' : '用了一次模型补全' }}", code: 'ternary-emits-human-text：三元两臂都是人话字面量，原值不进可见文本' },
-        { file: 'apps/web/src/views/easy-create/AgentDecisionCard.vue', expr: '{{ routeCx.state.error.value }}', code: 'agent-session-state：轻松创作自主循环的会话态错误，不来自运行记录' },
-        { file: 'apps/web/src/views/easy-create/AttachmentTray.vue', expr: '{{ a.error }}', code: 'upload-attachment-state：附件上传失败原因，不来自运行记录' },
-        { file: 'apps/web/src/views/easy-create/ConversationPanel.vue', expr: '{{ s.state.error || s.state.detail?.session.error }}', code: 'agent-session-state：会话态/反推会话错误，不来自运行记录' },
-        { file: 'apps/web/src/views/easy-create/CreationRework.vue', expr: '{{ state.error }}', code: 'rework-session-state：返修会话态错误，不来自运行记录' },
-        { file: 'apps/web/src/views/easy-create/index.vue', expr: '{{ s.state.error }}', code: 'agent-session-state：自主循环会话态错误，不来自运行记录' },
-      ]
-      const errorVisibleSites = vueFiles.flatMap((file) => {
-        const relPath = relative(REPO_ROOT, file).replace(/\\/g, '/')
-        return visibleInterpolations(templateOf(readFileSync(file, 'utf8')))
-          .filter((expr) => /\.error\b/.test(expr))
-          .map((expr) => ({ rel: relPath, expr: expr.replace(/\s+/g, ' ').trim() }))
-      })
+      const errorVisibleSites = collectErrorVisibleSites(vueFiles)
       const rawRunErrorVisibleOff = errorVisibleSites
         .filter((site) => ![...translatedNames, 'runErrorText'].some((n) => site.expr.includes(n)))
         .filter((site) => !NON_RUN_ERROR_DOMAINS.some((d) => d.file === site.rel && d.expr === site.expr))
@@ -811,11 +483,6 @@ await runSections({
       const runDetailSrc = webRead('views/run-detail/index.vue')
       const runDetailTpl = templateOf(runDetailSrc)
       const runDetailTranslated = runDetailSrc.includes('runErrorText') && runDetailSrc.includes('runErrorLabel') && runDetailSrc.includes('failedStepBadgeOf') && runDetailSrc.includes('failedStepIdentity') && runDetailSrc.includes('failedStepTitle') && /<span\b(?=[^>]*class="eb-step")(?=[^>]*v-if="!complianceBlocked && failedStepIdentity")[^>]*>\s*\{\{\s*failedStepIdentity\s*\}\}/.test(runDetailTpl) && /<span v-else class="eb-x">\{\{\s*runErrorLabel\s*\}\}<\/span>/.test(runDetailTpl)
-      const RUN_ERROR_SUMMARY_LEDGER = [
-        { file: 'apps/web/src/components/pipeline-canvas/overview/run-card.vue', fn: 'errOf', cap: 72 },
-        { file: 'apps/web/src/views/batch-detail/index.vue', fn: 'errOf', cap: 64 },
-        { file: 'apps/web/src/views/project-detail/use-project-detail.ts', fn: 'errOf', cap: 90 },
-      ] as const
       const ledgerIssues: string[] = []
       for (const item of RUN_ERROR_SUMMARY_LEDGER) {
         const src = webAllSources.find((s) => s.rel === item.file)?.src ?? ''
