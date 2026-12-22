@@ -5,10 +5,12 @@
  * - golden：改前抓取的 13 个音频形态场景出货面指纹（args/cwd/totalAll/derived）。live_audio 未开启时
  *   旁白/对白/混剪/静音各形态必须逐字节零漂移——金样红了说明改动顺手改了出货面，不是改金样；
  * - mix：旁白链并入分镜原生音轨的图形状（逐镜取材、图片镜与循环补齐镜走静音槽不映射 [i:a]、固定音量压低、
- *   与配音 amix 后上映射），并含反证（关掉开关现场轨必须消失），避免断言恒真；
- * - route：合成配置写入入口对 live_audio 的枚举校验——非法值 422 响亮拒绝并回显可用档位，不静默回落 off；
+ *   与配音 amix 后上映射），并含两条缺流感知负例（实测无 a 流的镜降为静音槽、全镜无流时整轨落空不抛）
+ *   与画面锚定负例（开启态视频裁到声明镜长、关闭态不裁），避免断言恒真；
+ * - route：合成配置写入入口对 live_audio 的枚举校验——非法值 400 响亮拒绝并回显可用档位，不静默回落 off；
  * - ffmpeg：本机有二进制时用 lavfi 生成的极小素材真跑 off 与 mix 两条命令，验证新图可执行、时长对齐、
- *   现场轨确实进入成片；缺二进制显式 SKIP。
+ *   现场轨确实进入成片；另含 -an 无音轨素材的真机对照与「声明镜长 ≠ 素材实长」的音画等长漂移对照；
+ *   缺二进制显式 SKIP。
  */
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -483,6 +485,42 @@ await runSections({
       const imageOnly = buildComposeArgs({ ...SCENARIOS.silent_images, liveAudio: 'mix' } as never)
       check(imageOnly.audio.live === null && imageOnly.audio.mode === 'silent' && imageOnly.audio.outputAudioLabel === null, '全照片场景开启现场轨 → 无轨可取不报错也不凭空造音轨')
 
+      // 缺流感知负例（策略入料直测，不依赖本机二进制）：实测无 a 流的镜降为静音槽，槽长仍按声明镜长
+      const policyOf = (segHasAudio?: Array<boolean | null>) =>
+        resolveMergeAudioPolicy({
+          segments: [
+            { id: 1, path: 'c1.mp4', kind: 'video', durSec: 4 },
+            { id: 2, path: 'c2.mp4', kind: 'video', durSec: 5 },
+          ] as never,
+          nativeAudio: null,
+          voiceCount: 1,
+          hasAlignPlan: false,
+          xfadeEnabled: false,
+          hasIntro: false,
+          hasOutro: false,
+          strictDelivery: false,
+          montage: false,
+          clipAudioRequested: false,
+          liveAudio: 'mix',
+          segHasAudio,
+          hasBgm: false,
+          sfxCount: 0,
+        })
+      const slotShape = (p: ReturnType<typeof resolveMergeAudioPolicy>): string => p.live?.slots.map((s) => `${s.source}:${s.durSec}`).join(',') ?? 'no-track'
+      check(slotShape(policyOf([false, true])) === 'silence:4,stream:5', '实测缺 a 流的镜降为静音槽、同批有声镜仍取材（槽长不退化为 0）')
+      check(slotShape(policyOf([true, false])) === 'stream:4,silence:5', '缺流判定按镜位与入料同序（错位即整条现场轨前移）')
+      check(slotShape(policyOf([null, null])) === 'stream:4,stream:5' && slotShape(policyOf(undefined)) === 'stream:4,stream:5', '探测不可用（null）与未探测（整段缺省）都按有流宽容，交给链上兜底')
+      let allMissingErr = ''
+      let allMissingShape = ''
+      try {
+        const allMissing = policyOf([false, false])
+        allMissingShape = slotShape(allMissing)
+        check(allMissing.mode === 'narration' && allMissing.mainLabel === 'outa' && allMissing.outputAudioLabel === 'outa', '全镜缺流后配音轨仍独立成立（不是把整条合成判成无音频）')
+      } catch (e) {
+        allMissingErr = e instanceof Error ? e.message : String(e)
+      }
+      check(allMissingErr === '' && allMissingShape === 'no-track', `全镜缺 a 流 → 现场轨整轨落空走既有未取分支且不抛错（实际 ${allMissingErr || allMissingShape}）`)
+
       // 对白链已以逐镜原声为主轨：现场轨开关不得再造第二条原声轨
       const dialogueMix = buildComposeArgs({ ...SCENARIOS.dialogue_native, liveAudio: 'mix' } as never)
       check(dialogueMix.audio.mode === 'dialogue_native' && dialogueMix.audio.live === null && fcOf(dialogueMix) === fcOf(buildComposeArgs(SCENARIOS.dialogue_native as never)), '对白链不受现场轨开关影响（原声已占主轨）')
@@ -505,6 +543,13 @@ await runSections({
       // 反证：策略开关关掉后上述现场轨断言必须变红（针非恒真）
       const offNarration = fcOf(built({ liveAudio: 'off' }))
       check(!offNarration.includes('[live0]') && !offNarration.includes('[clipa]') && !offNarration.includes('[outa2]'), '显式 off 时现场轨链整条消失（关掉开关则上方开启态断言必红）')
+
+      // 画面与音频同锚声明镜长：实长比声明长的素材不再把后续镜的原声整体推前
+      check(fc.includes('[0:v]trim=duration=4,setpts=PTS-STARTPTS,scale=') && fc.includes('[1:v]trim=duration=5,setpts=PTS-STARTPTS,scale='), '开启态视频链也裁到声明镜长（与现场轨槽位共用同一时间锚）')
+      check(!offNarration.includes('[0:v]trim=duration') && !offNarration.includes('[1:v]trim=duration'), '关闭态视频链不因该判据多出裁剪（不裁即零漂移，出货面逐字节不变）')
+      check(gapFc.includes('[0:v]trim=duration=4,') && gapFc.includes('[1:v]scale=') && !gapFc.includes('[1:v]trim='), '只裁视频镜；照片镜输入侧 -t 已定长不重复裁')
+      const xfadeNarr = fcOf(buildComposeArgs({ ...SCENARIOS.narration, xfadePlan: { enabled: true, type: 'fade', durSec: 0.5, videoLens: [4.5, 5.5], offsets: [4], totalDur: 9 }, liveAudio: 'mix' } as never))
+      check(xfadeNarr.includes('[0:v]scale=') && !xfadeNarr.includes('[0:v]trim=duration=4,'), '转场链按 videoLens 喂更长入料，声明镜长裁剪不得插手（否则叠化窗口被裁短）')
       const badNative = () => buildComposeArgs({ ...SCENARIOS.narration, nativeAudio: [{ videoStart: 0, audioStart: 0 }], strictDelivery: true } as never)
       let msg = ''
       try {
@@ -537,13 +582,13 @@ await runSections({
         return { status: res.status, text: await res.text() }
       }
       const bad = await put({ live_audio: 'replace' })
-      check(bad.status === 422, `非法 live_audio 返回 422（实际 ${bad.status}）`)
+      check(bad.status === 400, `非法 live_audio 返回 400（实际 ${bad.status}）`)
       check(bad.text.includes('live_audio') && bad.text.includes('off') && bad.text.includes('mix'), '拒绝原因回显键名与可用档位（不是裸 500/静默）')
       check(!bad.text.includes('replace'), '非法值不落库（响应里不出现被拒的档位名）')
       const num = await put({ live_audio: 1 })
-      check(num.status === 422, '非字符串 live_audio 同样 422')
+      check(num.status === 400, '非字符串 live_audio 同样 400')
       const upper = await put({ live_audio: 'MIX' })
-      check(upper.status === 422, '大小写不匹配的档位拒绝（不做静默归一）')
+      check(upper.status === 400, '大小写不匹配的档位拒绝（不做静默归一）')
       const on = await put({ live_audio: 'mix' })
       check(on.status === 200 && on.text.includes('"live_audio":"mix"'), '合法档位写入并回显')
       const off = await put({ live_audio: 'off' })
@@ -571,6 +616,7 @@ await runSections({
         const media = {
           c1: join(scratch.dir, 'c1.mp4'),
           c2: join(scratch.dir, 'c2.mp4'),
+          c3: join(scratch.dir, 'c3.mp4'),
           p1: join(scratch.dir, 'p1.jpg'),
           v1: join(scratch.dir, 'v1.mp3'),
           v2: join(scratch.dir, 'v2.mp3'),
@@ -578,6 +624,7 @@ await runSections({
         const gen = [
           ['视频镜一', render(media.c1, 'testsrc=size=96x96:rate=10:duration=4', 'sine=frequency=440:duration=4', ['-c:v', 'libx264', '-preset', 'ultrafast', '-shortest'])],
           ['视频镜二', render(media.c2, 'testsrc=size=96x96:rate=10:duration=5', 'sine=frequency=660:duration=5', ['-c:v', 'libx264', '-preset', 'ultrafast', '-shortest'])],
+          ['无 a 流视频镜', render(media.c3, 'testsrc=size=96x96:rate=10:duration=4', null, ['-an', '-c:v', 'libx264', '-preset', 'ultrafast'])],
           ['照片镜', render(media.p1, 'color=c=navy:size=96x96:duration=0.1', null, ['-frames:v', '1'])],
           ['配音一', render(media.v1, 'sine=frequency=880:duration=2', null, ['-c:a', 'libmp3lame'])],
           ['配音二', render(media.v2, 'sine=frequency=990:duration=2', null, ['-c:a', 'libmp3lame'])],
@@ -604,6 +651,15 @@ await runSections({
           const r = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', file], { encoding: 'utf8', windowsHide: true })
           return r.stdout.trim().replace(/\s/g, '')
         }
+        const streamDurs = (file: string): Record<string, number> => {
+          const r = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'stream=codec_type:stream=duration', '-of', 'csv=p=0', file], { encoding: 'utf8', windowsHide: true })
+          const out: Record<string, number> = {}
+          for (const line of r.stdout.split('\n')) {
+            const [type, dur] = line.trim().split(',')
+            if (type && dur) out[type] = Number(dur)
+          }
+          return out
+        }
         const offOut = join(scratch.dir, 'off.mp4')
         const offRes = run(buildComposeArgs({ ...base, outAbs: offOut } as never).args)
         const mixOut = join(scratch.dir, 'mix.mp4')
@@ -620,6 +676,54 @@ await runSections({
         const imgOnlyOut = join(scratch.dir, 'imgonly.mp4')
         const imgOnlyRes = run(buildComposeArgs({ ...base, segments: [{ id: 1, path: media.p1, kind: 'image', durSec: 2 }], voicePaths: [], lineIds: [], total: 2, xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [2], offsets: [], totalDur: 2 }, liveAudio: 'mix', outAbs: imgOnlyOut } as never).args)
         check(imgOnlyRes.status === 0 && !codecKinds(imgOnlyOut).includes('audio'), '全照片 + 开启现场轨 → 不报错也不产出静音假音轨')
+
+        // 真机 -an 对照：无 a 流的镜过去直接发 [0:a]，ffmpeg 在 graph 初始化即报 Stream specifier ':a' matches no streams 且不落盘
+        const noaudioOut = join(scratch.dir, 'noaudio.mp4')
+        const noaudioBuilt = buildComposeArgs({
+          ...base,
+          segments: [
+            { id: 1, path: media.c3, kind: 'video', durSec: 4 },
+            { id: 2, path: media.c1, kind: 'video', durSec: 4 },
+          ],
+          total: 8,
+          xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [4, 4], offsets: [], totalDur: 8 },
+          liveAudio: 'mix',
+          outAbs: noaudioOut,
+        } as never)
+        const noaudioFc = fcOf(noaudioBuilt)
+        check(!noaudioFc.includes('[0:a]') && noaudioFc.includes('[1:a]'), '真机探测到无 a 流的镜不映射原声，同批有声镜照常取材')
+        const noaudioRes = run(noaudioBuilt.args)
+        check(noaudioRes.status === 0 && Math.abs(durationOf(noaudioOut) - 8) < 0.2, `混入无 a 流镜不再整链失败，成片按声明镜长闭合（stderr ${noaudioRes.stderr.slice(0, 200)}）`)
+        const allNoaudioOut = join(scratch.dir, 'all-noaudio.mp4')
+        const allNoaudioBuilt = buildComposeArgs({
+          ...base,
+          segments: [{ id: 1, path: media.c3, kind: 'video', durSec: 4 }],
+          voicePaths: [media.v1],
+          lineIds: ['l1'],
+          total: 4,
+          xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [4], offsets: [], totalDur: 4 },
+          liveAudio: 'mix',
+          outAbs: allNoaudioOut,
+        } as never)
+        check(allNoaudioBuilt.audio.live === null && !fcOf(allNoaudioBuilt).includes('[live') && run(allNoaudioBuilt.args).status === 0, '全镜无 a 流 → 现场轨落空走既有未取分支，配音轨照常合成')
+
+        // 声明镜长 ≠ 素材实长（供应商会静默归一时长）：画面与音频必须同锚声明值，否则原声整体推前
+        const driftOut = join(scratch.dir, 'drift.mp4')
+        const driftBuilt = buildComposeArgs({
+          ...base,
+          segments: [
+            { id: 1, path: media.c1, kind: 'video', durSec: 3 },
+            { id: 2, path: media.c2, kind: 'video', durSec: 3 },
+          ],
+          total: 6,
+          xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [3, 3], offsets: [], totalDur: 6 },
+          liveAudio: 'mix',
+          outAbs: driftOut,
+        } as never)
+        const driftRes = run(driftBuilt.args)
+        const driftDurs = streamDurs(driftOut)
+        check(driftRes.status === 0 && Number.isFinite(driftDurs.video) && Number.isFinite(driftDurs.audio), `实长 4/5 秒而声明 3 秒的素材合成成功且双流时长可读（video ${driftDurs.video} / audio ${driftDurs.audio}）`)
+        check(Math.abs(driftDurs.video! - driftDurs.audio!) < 0.06 && Math.abs(driftDurs.video! - 6) < 0.15, `漂移素材下视频流与音频流等长且收口到声明总长（video ${driftDurs.video} vs audio ${driftDurs.audio}）`)
       } finally {
         scratch.release()
       }

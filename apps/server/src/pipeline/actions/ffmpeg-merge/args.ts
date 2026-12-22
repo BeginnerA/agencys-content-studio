@@ -6,6 +6,7 @@ import { round3 } from './util'
 import { complianceDrawtextFilter } from './compliance'
 import { buildOverlayFilters, type OverlaySpec } from './overlay'
 import { buildMergeLiveTrackFilters, resolveMergeAudioPolicy, type MergeAudioPolicy } from './audio-policy'
+import { probeHasAudioStream } from './montage'
 import { AIGC_META_KEY } from '../../../services/compliance-label'
 import type { LiveAudioMode } from '../../../services/compose-config'
 import type { Segment } from './segments'
@@ -127,6 +128,9 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
   const sfxCount = sfxList.length
   const sfxVolume = input.sfxVolume ?? 1
   const montage = input.montage === true
+  // 旁白链要并入现场轨时逐镜实测 a 流（图片镜不探；混剪态归一段必带 a 流也不探；关闭态零额外探测）。
+  // 探测结论只是入料，取不取材仍由下面的策略单点判定。
+  const segHasAudio = input.liveAudio === 'mix' && !montage ? segments.map((s) => (s.kind === 'video' ? probeHasAudioStream(s.path) : null)) : undefined
   // 合成音频策略单点判定：主轨有无/槽位、现场轨取材范围、BGM 叠放、最终映射标签全在此定，链上不再各自推导
   const policy = resolveMergeAudioPolicy({
     segments,
@@ -140,6 +144,7 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
     montage,
     clipAudioRequested: input.clipAudio === true,
     liveAudio: input.liveAudio,
+    segHasAudio,
     hasBgm: !!bgmPath,
     sfxCount,
   })
@@ -181,6 +186,9 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
       ? `${seg.kind === 'video' ? 'tpad=stop_mode=clone:stop_duration=0.5,' : ''}trim=duration=${seg.durSec},setpts=PTS-STARTPTS,`
       : seg.loopFill
       ? `trim=duration=${segLen},setpts=PTS-STARTPTS,`
+      : policy.live?.shape === 'per_shot_ducked' && seg.kind === 'video' && !xfadePlan.enabled
+      ? // 现场轨槽长按声明镜长锚定 → 画面也裁到声明值，否则实长比声明长的素材会把后镜原声整体推前
+        `trim=duration=${seg.durSec},setpts=PTS-STARTPTS,`
       : ''
     fcParts.push(
       `[${i}:v]${strictTiming}scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,fps=${fps},format=yuv420p${xfadePlan.enabled ? ',settb=AVTB' : ''}[v${i}]`,

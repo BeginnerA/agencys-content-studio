@@ -5,6 +5,8 @@ import type { Segment } from './segments'
 /**
  * 合成音频策略（唯一判断点）：把「有没有主轨、有没有现场轨（分镜原生音）、谁定时长、BGM 叠在哪」
  * 收敛成一个结论对象，供 args.ts / index.ts 只消费不再各自推导。
+ * 适用面只覆盖 run 侧合成（ffmpeg-merge）：画布侧 services/creation/gen/compose-args.ts 另有一套
+ * 只混外部 audioPaths 的音频链，不读这里的结论。
  *
  * mode 与时长归属（决定链上哪一路是定长轨）：
  * - dialogue_native：逐镜原声经视频/音频双路 concat 直接占 [outa]，音画同轴由该 concat 保证；
@@ -32,8 +34,8 @@ export type MergeLiveSlot =
 /**
  * 现场轨形态：
  * - montage_all：混剪态 phase-1 归一段必带 a 流且长度已定，全镜直接 concat（不加 volume，保持既有出货面）；
- * - per_shot_ducked：旁白链按需取材——仅 kind==='video' 且非循环补齐镜取原声，其余走静音槽补位，
- *   整轨再按固定系数压低（不用 sidechain 压缩滤镜，本机可用性未核）。
+ * - per_shot_ducked：旁白链按需取材——仅 kind==='video'、非循环补齐镜且实测有 a 流才取原声，
+ *   其余走静音槽补位，整轨再按固定系数压低（不用 sidechain 压缩滤镜，本机可用性未核）。
  */
 export interface MergeLiveTrackSpec {
   shape: 'montage_all' | 'per_shot_ducked'
@@ -83,6 +85,11 @@ export interface MergeAudioPolicyInput {
   clipAudioRequested: boolean
   /** 旁白链现场轨并入意图（真源在合成配置，默认关闭） */
   liveAudio: LiveAudioMode | undefined
+  /**
+   * 逐镜是否含音频流（与 segments 同序）：判缺口径与混剪归一化共用——false 才判缺，
+   * null/缺项 = 探测不可用，按有流宽容交给链上兜底。未探测（整段缺省）等同于全宽容。
+   */
+  segHasAudio?: Array<boolean | null>
   hasBgm: boolean
   sfxCount: number
 }
@@ -99,15 +106,16 @@ export function resolveMergeAudioPolicy(input: MergeAudioPolicyInput): MergeAudi
     throw new Error('原生对白合成输入不合法，不能混入旁白、转场或片头尾')
   }
   // 现场轨取材范围：混剪态取全部归一镜（归一段必带 a 流）；旁白态只取有原声可依赖的视频镜
-  // （图片镜无 a 流，循环补齐镜原声短于画面）。混剪态的分镜原声键沿用既有语义，只在混剪态生效。
+  // （图片镜无 a 流，循环补齐镜原声短于画面，实测无 a 流的镜会让整条合成在 graph 初始化即失败）。
+  // 混剪态的分镜原声键沿用既有语义，只在混剪态生效；旁白态的并入键只在非混剪态生效。
   const liveRequested = (montage && input.clipAudioRequested === true) || input.liveAudio === 'mix'
   let live: MergeLiveTrackSpec | null = null
   if (liveRequested && !nativeAudio) {
     if (montage) {
       live = { shape: 'montage_all', slots: segments.map((s, i) => ({ source: 'stream', segIndex: i, durSec: s.durSec })), volume: null }
     } else {
-      const slots: MergeLiveSlot[] = segments.map((s) =>
-        s.kind === 'video' && !s.loopFill ? { source: 'stream', segIndex: -1, durSec: s.durSec } : { source: 'silence', durSec: s.durSec },
+      const slots: MergeLiveSlot[] = segments.map((s, i) =>
+        s.kind === 'video' && !s.loopFill && input.segHasAudio?.[i] !== false ? { source: 'stream', segIndex: -1, durSec: s.durSec } : { source: 'silence', durSec: s.durSec },
       )
       slots.forEach((slot, i) => {
         if (slot.source === 'stream') slot.segIndex = i

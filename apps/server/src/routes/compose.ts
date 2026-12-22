@@ -31,7 +31,7 @@ composeRoutes.get('/runs/:id/compose/config', h(async (c) => {
   return c.json({ config, easyChain })
 }))
 
-// PUT /runs/:id/compose/config —— 更新（transition/duration/bgm_volume/bgm_fade/live_audio；白名单+枚举+clamp，非法枚举 422 回显可用档位）
+// PUT /runs/:id/compose/config —— 更新（transition/duration/bgm_volume/bgm_fade/live_audio；白名单+枚举+clamp，非法枚举 400 回显可用档位）
 composeRoutes.put('/runs/:id/compose/config', h(async (c) => {
   const runId = idParam(c)
   const body = await bodyJson(c)
