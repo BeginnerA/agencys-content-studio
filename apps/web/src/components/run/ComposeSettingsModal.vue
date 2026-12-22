@@ -9,6 +9,7 @@
  * - 镜头音效（SFX）：汇总条数 + 全局音量（绑定入口在工作台镜头卡片）
  * - 字幕样式节拆至 SubtitleStyleSection.vue（提交经共享 wrap）
  * - 多画幅原生渲染（B 路径）：勾选启用 + 画幅多选（≤3）+ 策略；关闭 = 清除配置（合成链逐字节不变）
+ * - 镜头原声档位节拆至 ComposeLiveAudioSection.vue（提交经共享 wrap）
  * - 全部操作不触发执行：提示「重新合成后生效」；操作成功 emit changed
  */
 import { computed, onMounted, ref } from 'vue'
@@ -30,11 +31,14 @@ import type {
   AspectStrategy,
   AspectValue,
   SubtitleStyleConfig,
+  LiveAudioMode,
 } from '../../lib/types'
 import BrandSettings from '../brand/BrandSettings.vue'
 import Icon from '../common/Icon.vue'
 import Modal from '../common/Modal.vue'
 import SubtitleStyleSection from './SubtitleStyleSection.vue'
+import { pickLiveAudio } from './compose-live-audio'
+import ComposeLiveAudioSection from './ComposeLiveAudioSection.vue'
 import SubtitleBurnToggle from './SubtitleBurnToggle.vue'
 import ComposeInputReworkEntry from './compose-input-rework/ComposeInputReworkEntry.vue'
 
@@ -70,6 +74,9 @@ const maPersisted = ref(false)
 /** 字幕样式节初值（状态真源已拆至 SubtitleStyleSection，此处仅下发 config 拉取结果） */
 const brandSub = ref<SubtitleStyleConfig | null | undefined>(undefined)
 
+/** 镜头原声节初值（档位状态真源已拆至 ComposeLiveAudioSection，此处仅下发 config 拉取结果） */
+const liveAudioCfg = ref<LiveAudioMode | undefined>(undefined)
+
 onMounted(async () => {
   try {
     const b = await composeApi.getBgm(props.runId)
@@ -90,6 +97,7 @@ onMounted(async () => {
       ? ma.aspects.filter(isKnownAspect).slice(0, 3)
       : []
     maStrategy.value = ma?.strategy === 'pad' ? 'pad' : 'crop'
+    liveAudioCfg.value = pickLiveAudio(c.config)
     if (props.projectId > 0) {
       const r = await projectApi.assets(props.projectId, '?kind=audio&limit=50')
       const filtered = filterAudioCandidates(r.items)
@@ -514,6 +522,16 @@ function fmtDur(sec: number | null): string {
             </span>
           </div>
         </div>
+
+        <div class="bg-sep" />
+
+        <!-- ===== 镜头原声档位（默认档与未声明同效；清除声明即回落） ===== -->
+        <ComposeLiveAudioSection
+          :run-id="runId"
+          :busy="busy"
+          :wrap="wrap"
+          :live-audio="liveAudioCfg"
+        />
 
         <div v-if="err" class="err-text">{{ err }}</div>
         <div v-if="notice" class="bg-notice">

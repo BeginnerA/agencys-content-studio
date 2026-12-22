@@ -62,6 +62,42 @@ export interface BrandConfig {
 export type ComposeTransition =
   'none' | 'fade' | 'fadeblack' | 'slideleft' | 'slideright' | 'dissolve'
 
+/** 镜头原声档位（与服务端 compose-config.ts 导出的 LIVE_AUDIO_MODES 同值）：off 成片不含镜头原声 | mix 逐镜原声压低后并入配音轨 */
+export type LiveAudioMode = 'off' | 'mix'
+
+/**
+ * 镜头原声档位枚举：按服务端 compose-config.ts 导出的 LIVE_AUDIO_MODES 镜像。
+ * 两侧档位集合、默认档与下方文案表由合成音频策略探针的界面声明分节逐字段双向对账，任一侧漂移即判红。
+ */
+export const LIVE_AUDIO_MODES = ['off', 'mix'] as const
+
+/**
+ * 未显式声明时的档位：与服务端「未设置」的出货命令逐字节同形（探针按值对账，不抄字面量）。
+ * 默认档同时是界面上的一个可选档位，不写成看不见的隐式值。
+ */
+export const LIVE_AUDIO_DEFAULT_MODE: LiveAudioMode = 'off'
+
+/**
+ * 镜头原声档位的界面文案（中文档位名与后果说明在全仓只此一处，弹窗与新探针都 import 这里）。
+ * label 用使用者语言而非 off/mix；hint 说明这一档对成片音频做了什么。
+ */
+export const LIVE_AUDIO_OPTIONS: Array<{
+  value: LiveAudioMode
+  label: string
+  hint: string
+}> = [
+  {
+    value: 'off',
+    label: '只用配音',
+    hint: '成片音轨只有配音与背景音乐，镜头录到的环境声丢弃（默认，与不设置时一致）',
+  },
+  {
+    value: 'mix',
+    label: '混入镜头原声',
+    hint: '逐镜原声压低到配音之下并入音轨：说话时被压低，停顿处原声抬起（人声更实、保留现场氛围）',
+  },
+]
+
 /** run 级合成配置（run.input._compose；空对象 = 未设置，走模板 params / 代码默认） */
 export interface ComposeConfig {
   /** 回显宽松（服务端枚举校验；UI 对未知值降级 none） */
@@ -78,6 +114,8 @@ export interface ComposeConfig {
   sfx_volume?: number
   /** 多画幅原生渲染（B 路径：合成内多路；PUT null = 清除 = 不启用） */
   multi_aspect?: MultiAspectConfig | null
+  /** 镜头原声档位（缺省/off = 成片不含原声；mix = 逐镜原声压低并入配音轨）；PUT null = 清除回落缺省，需重新合成后生效 */
+  live_audio?: LiveAudioMode | null
   /** 成片是否烧录硬字幕（缺省/true = 烧录；false = 画面不含字幕，字幕文件仍生成可下载）；
    *  与轻松创作确认卡同一 _compose 键、同一 ffmpeg-merge 烧录门；PUT null = 清除回落缺省（烧录） */
   subtitleBurn?: boolean

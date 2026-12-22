@@ -1,13 +1,17 @@
 /**
  * 合成音频策略探针 —— 手动执行：npx tsx scripts/probe-merge-audio-policy.ts
  *
- * 覆盖四组判据：
+ * 覆盖五组判据：
  * - golden：改前抓取的 13 个音频形态场景出货面指纹（args/cwd/totalAll/derived）。live_audio 未开启时
  *   旁白/对白/混剪/静音各形态必须逐字节零漂移——金样红了说明改动顺手改了出货面，不是改金样；
  * - mix：旁白链并入分镜原生音轨的图形状（逐镜取材、图片镜与循环补齐镜走静音槽不映射 [i:a]、固定音量压低、
  *   与配音 amix 后上映射），并含两条缺流感知负例（实测无 a 流的镜降为静音槽、全镜无流时整轨落空不抛）
  *   与画面锚定负例（开启态视频裁到声明镜长、关闭态不裁），避免断言恒真；
  * - route：合成配置写入入口对 live_audio 的枚举校验——非法值 400 响亮拒绝并回显可用档位，不静默回落 off；
+ * - declare：使用者在合成设置里声明的档位是否真接到出货面——前端档位镜像（枚举集合 / 默认档 / 中文文案表）与服务端
+ *   compose-config 逐字段双向对账，两侧各注入一枚内存幽灵档位当方向针（漏改的一侧必须被指向另一侧文件，还原后回到零差集，
+ *   全程不落盘）；再按产品路径把界面 payload 真打进 PUT 端点，读回 run.input 走合成动作的解析路径拼出货命令，
+ *   并钉住「显式默认档 / 未声明 / 清除声明」三条路径的出货命令与金样逐字节同形（补声明面不改出货默认）；
  * - ffmpeg：本机有二进制时用 lavfi 生成的极小素材真跑 off 与 mix 两条命令，验证新图可执行、时长对齐、
  *   现场轨确实进入成片；另含 -an 无音轨素材的真机对照与「声明镜长 ≠ 素材实长」的音画等长漂移对照；
  *   缺二进制显式 SKIP。
@@ -19,7 +23,7 @@ import { createProbeScratchDir, isolatedEnv, makeChecker, runSections, type Chec
 
 const { cleanup } = isolatedEnv('mergeaudio')
 
-const SECTIONS = ['golden', 'mix', 'route', 'ffmpeg'] as const
+const SECTIONS = ['golden', 'mix', 'route', 'declare', 'ffmpeg'] as const
 
 const { createLogger } = await import('../src/logger')
 const log = createLogger('probe-merge-audio-policy')
@@ -598,6 +602,9 @@ await runSections({
       const { LIVE_AUDIO_MODES } = await import('../src/services/compose-config')
       check(LIVE_AUDIO_MODES.join('|') === 'off|mix', '对外档位只有 off|mix（整段替换形态未实现，不留死参数）')
     },
+
+    // ===== 界面声明面（跨包镜像对账 + 声明到达出货命令）：断言体住在 probes/merge-audio/live-audio-declare.ts =====
+    declare: async () => (await import('./probes/merge-audio/live-audio-declare')).runLiveAudioDeclare(checker, { SCENARIOS, GOLDEN_ARGS_SHA, argsSha, fcOf }),
 
     // ================= 真机 ffmpeg 冒烟（缺二进制显式跳过） =================
     ffmpeg: async () => {
