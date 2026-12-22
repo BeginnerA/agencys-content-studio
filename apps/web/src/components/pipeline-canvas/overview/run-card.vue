@@ -7,8 +7,8 @@ import {
   fmtCost,
   fmtMs,
   fmtTime,
-  runErrorText,
   runStatus,
+  summarizeRunError,
 } from '../../../lib/format'
 import type { OverviewRunLite } from '../../../lib/types'
 
@@ -25,8 +25,7 @@ function durOf(): string {
 /** 行内错误摘要：历史 `<stepKey>: <msg>` 前缀先经统一真源转写再截断——此站点没有该 run 的步骤标题，
  *  靠 runErrorText 内置标签链兜底；转写不到时原串整段返回，不吞信息、不产生空串。:title 仍留原始值 */
 function errOf(s: string): string {
-  const t = runErrorText(s)
-  return t.length > 72 ? `${t.slice(0, 72)}…` : t
+  return summarizeRunError(s, 72)
 }
 </script>
 

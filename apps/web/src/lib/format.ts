@@ -264,6 +264,28 @@ export function runErrorText(
   return human ? `${human}: ${msg}` : raw
 }
 
+/** 失败步骤身份徽标：空标题不渲染；错误正文已含同名步骤标题时不重复显示（标题来自已加载步骤，不另建字典） */
+export function failedStepBadgeOf(
+  errorText: string,
+  stepTitle: string | undefined | null,
+): string {
+  const title = stepTitle?.trim()
+  if (!title) return ''
+  if (errorText.includes(title)) return ''
+  return `失败步骤：${title}`
+}
+
+/** 运行失败原因摘要：先经 runErrorText 人话转写，再按站点档位截断并加省略号；空值返回空串 */
+export function summarizeRunError(
+  raw: string | null | undefined,
+  cap: number,
+  labelOf?: (key: string) => string | undefined,
+): string {
+  const text = runErrorText(raw, labelOf)
+  if (!text) return ''
+  return text.length > cap ? `${text.slice(0, cap)}…` : text
+}
+
 export const KIND_TEXT: Record<string, string> = {
   text: '文本',
   image: '图片',

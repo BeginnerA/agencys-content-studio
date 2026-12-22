@@ -11,7 +11,7 @@ import {
 import type { BatchDetail, TemplateMeta } from '../../lib/types'
 import {
   runStatus,
-  runErrorText,
+  summarizeRunError,
   fmtTime,
   fmtCost,
   batchStatus,
@@ -193,9 +193,7 @@ async function deleteBatch() {
 /** 行内错误摘要：历史 `<stepKey>: <msg>` 前缀先经统一真源转写再截断——批次表只有 run 行、没有该 run 的
  *  步骤标题，靠 runErrorText 内置标签链兜底；转写不到时原串整段返回，不吞信息、不产生空串。:title 仍留原始值 */
 function errOf(s: string | null): string {
-  if (!s) return ''
-  const t = runErrorText(s)
-  return t.length > 64 ? t.slice(0, 64) + '…' : t
+  return summarizeRunError(s, 64)
 }
 </script>
 

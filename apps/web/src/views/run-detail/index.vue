@@ -10,7 +10,13 @@ import ExportWizardModal from '../../components/run/ExportWizardModal.vue'
 import PublishModal from '../../components/run/PublishModal.vue'
 import RunFormModal from '../../components/run/RunFormModal.vue'
 import RerunModal from '../../components/run/RerunModal.vue'
-import { fmtCost, fmtTime, runErrorText, runStatus } from '../../lib/format'
+import {
+  failedStepBadgeOf,
+  fmtCost,
+  fmtTime,
+  runErrorText,
+  runStatus,
+} from '../../lib/format'
 import RunAssetWall from './RunAssetWall.vue'
 import RunGantt from './RunGantt.vue'
 import RunInspector from './RunInspector.vue'
@@ -191,6 +197,16 @@ function goComplianceWordbook() {
  * 判定由面板按实证给出（这一步确实跑过且留下了合规结论），横幅与面板共用一个口径。
  */
 const complianceBlocked = ref(false)
+const failedStepTitle = computed(() => {
+  const key = run.value?.currentStepKey
+  if (!key) return ''
+  return steps.value.find((s) => s.stepKey === key)?.title ?? ''
+})
+const failedStepIdentity = computed(() =>
+  complianceBlocked.value
+    ? ''
+    : failedStepBadgeOf(runErrorLabel.value, failedStepTitle.value),
+)
 
 // ===== 顶栏摘要（全部来自 run 实态，无值不占位） =====
 const headDuration = computed(() => {
@@ -321,6 +337,9 @@ const waitingCount = computed(
     </div>
     <div v-if="run?.error" class="errbar">
       <span class="eb-t"><Icon name="alert" :size="12" /> 失败原因</span>
+      <span v-if="!complianceBlocked && failedStepIdentity" class="eb-step">{{
+        failedStepIdentity
+      }}</span>
       <span v-if="complianceBlocked" class="eb-x"
         >内容合规检查未通过，本次运行已停在这一步。命中的词语、出现次数与整改入口见下方「合规拦截详情」。</span
       >
@@ -682,6 +701,11 @@ const waitingCount = computed(
   font-size: 11.5px;
   line-height: 1.6;
   opacity: 0.92;
+}
+
+.eb-step {
+  flex: none;
+  font-weight: 600;
 }
 
 .notice-box {
