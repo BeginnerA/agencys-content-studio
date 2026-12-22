@@ -6,7 +6,7 @@
 import { eq } from 'drizzle-orm'
 import { db } from '../../db'
 import { pipelineRuns, type PipelineRun } from '../../db/schema'
-import { AUTO_HEAL_LOG_KEY } from '../internal-run-keys'
+import { AUTO_HEAL_LOG_KEY, trimAutoHealLog } from '../internal-run-keys'
 import { resumeClaimWrite } from '../run-resume'
 import { emitStudioEvent } from '../events'
 import {
@@ -118,7 +118,9 @@ export async function revertAgentLoopReentry(claimed: PipelineRun, err: unknown)
         .set({
           input: JSON.stringify({
             ...input,
-            [AUTO_HEAL_LOG_KEY]: [...entries.slice(0, -1), stop].slice(-20),
+            // 裁剪走内部键真源的唯一落点：本处只把尾部 dispatch 换成本次停止留痕，
+            // 更早的 retry/dispatch 重投证据不得被窗口丢掉，否则「至多自动重投一次」的闸会从这条路重现。
+            [AUTO_HEAL_LOG_KEY]: trimAutoHealLog([...entries.slice(0, -1), stop]),
           }),
           ...(run.status === 'running'
             ? { status: 'failed', error: `自愈再入失败：${message}`, completedAt: now }

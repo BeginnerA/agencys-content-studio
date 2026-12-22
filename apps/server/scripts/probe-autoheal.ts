@@ -5,6 +5,8 @@
  *   - 项目开关默认关闭时，失败 run 与既有行为一致（零重投、零新调用、零审计）；
  *   - 开关开启且供应商明确未受理 → 恰好一次原地重投，成功则继续到 completed；
  *   - 重投后仍失败 → 停止并留下可读原因，不投第三次；
+ *   - 跳过留痕把窗口推到溢出后 → 仍读到窗口外的重投证据，不再投第二次；
+ *   - 再入执行器异常回滚（尾部派发登记换成停止留痕）→ 同样只裁展示类尾巴，不丢掉更早的重投证据；
  *   - 受理状态不明（已取得外部 task_id）→ 零重投，只留跳过判定；
  *   - 网络侧失败（错误文本无供应商拒绝码）→ 受理不可确认，同样零重投；
  *   - 编排链分段失败 → 零重投、留 chain_segment 跳过痕，链推进仍由 workflow 服务接管（失败即暂停）；
@@ -23,14 +25,14 @@ import { runSections } from './probe-lib'
 import { checker, cleanup, ensureFixtureTemplates, ensureLlmConfig, ensureMediaConfigs, log } from './autoheal-harness'
 import { probeBudgetGate, probeDisabled, probeHumanGate, probePublicationsSurface, probeRetryExhausted, probeRetryOnce, probeSubmissionAmbiguous, probeTimeoutNoRetry } from './autoheal-core'
 import { probeAssetToken, probeBatchMember, probeChainSegment, probeContinuity, probeEasyBranch } from './autoheal-branches'
-import { probeAgentLoopDelivery, probeAgentLoopEnter, probeAgentLoopReconcile, probeAgentLoopSkips, probeAgentLoopStatic } from './autoheal-agent-loop'
+import { probeAgentLoopDelivery, probeAgentLoopEnter, probeAgentLoopReconcile, probeAgentLoopSkips, probeAgentLoopStatic, probeLedgerWindow } from './autoheal-agent-loop'
 
 await runSections({
   log,
   title: 'AUTOHEAL',
   checker,
   cleanup,
-  sections: ['agent-loop-static', 'agent-loop-enter', 'agent-loop-skips', 'agent-loop-delivery', 'agent-loop-reconcile', 'disabled', 'retry-once', 'retry-exhausted', 'submission-ambiguous', 'timeout-no-retry', 'budget-gate', 'human-gate', 'chain-segment', 'batch-member', 'continuity', 'easy-branch', 'publications', 'asset-token'],
+  sections: ['agent-loop-static', 'agent-loop-enter', 'agent-loop-skips', 'agent-loop-delivery', 'agent-loop-reconcile', 'agent-loop-ledger', 'disabled', 'retry-once', 'retry-exhausted', 'submission-ambiguous', 'timeout-no-retry', 'budget-gate', 'human-gate', 'chain-segment', 'batch-member', 'continuity', 'easy-branch', 'publications', 'asset-token'],
   registry: async () => {
     await ensureFixtureTemplates()
     await ensureLlmConfig()
@@ -55,5 +57,6 @@ await runSections({
     'agent-loop-skips': probeAgentLoopSkips,
     'agent-loop-delivery': probeAgentLoopDelivery,
     'agent-loop-reconcile': probeAgentLoopReconcile,
+    'agent-loop-ledger': probeLedgerWindow,
   },
 })

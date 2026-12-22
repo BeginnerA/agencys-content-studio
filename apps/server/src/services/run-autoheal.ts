@@ -7,7 +7,7 @@
  */
 import { and, eq } from 'drizzle-orm'
 import { db } from '../db'
-import { AUTO_HEAL_LOG_KEY } from './internal-run-keys'
+import { AUTO_HEAL_LOG_KEY, trimAutoHealLog } from './internal-run-keys'
 import {
   genTasks,
   pipelineRuns,
@@ -50,7 +50,6 @@ export const AUTO_HEAL_SETTING_KEY = '_auto_heal'
 /** run.input 内的决策留痕键（真源在 internal-run-keys，与连续性哈希排除清单同源）。 */
 export { AUTO_HEAL_LOG_KEY } from './internal-run-keys'
 
-const MAX_LOG_ENTRIES = 20
 const DETAIL_LIMIT = 300
 const EASY_RETIRED_DETAIL = '轻松创作链路正在退场，历史运行不再自动续跑；仅可查看历史产物，后续制作请使用自主循环'
 
@@ -98,11 +97,15 @@ export function parseAutoHealLog(input: Record<string, unknown>): AutoHealEntry[
   })
 }
 
+/**
+ * 留痕裁剪的唯一落点在内部键真源（internal-run-keys 的 trimAutoHealLog）：重投证据全量保留，
+ * 窗口预算只作用于展示类条目。自愈环与自主循环执行器两条写入链共用同一份，故此处只引用不实现。
+ */
 export function withAutoHealEntry(
   input: Record<string, unknown>,
   entry: AutoHealEntry,
 ): Record<string, unknown> {
-  return { ...input, [AUTO_HEAL_LOG_KEY]: [...parseAutoHealLog(input), entry].slice(-MAX_LOG_ENTRIES) }
+  return { ...input, [AUTO_HEAL_LOG_KEY]: trimAutoHealLog([...parseAutoHealLog(input), entry]) }
 }
 
 function truncate(text: string | null | undefined): string {
@@ -551,7 +554,7 @@ async function markRetryDispatched(runId: number, failedAt: number): Promise<voi
       const retry: AutoHealEntry = { ...last, decision: 'retry' }
       await writeInput(tx, run.id, {
         ...input,
-        [AUTO_HEAL_LOG_KEY]: [...entries.slice(0, -1), retry].slice(-MAX_LOG_ENTRIES),
+        [AUTO_HEAL_LOG_KEY]: trimAutoHealLog([...entries.slice(0, -1), retry]),
       })
     }),
   )
@@ -573,7 +576,7 @@ export async function reconcileAutoHealDispatches(): Promise<number> {
     if (last?.decision !== 'dispatch' || (!isAgentLoopDispatch && last.failedAt !== failedAt)) continue
     await writeInput(db, run.id, {
       ...input,
-      [AUTO_HEAL_LOG_KEY]: [
+      [AUTO_HEAL_LOG_KEY]: trimAutoHealLog([
         ...entries,
         {
           at: Date.now(),
@@ -585,7 +588,7 @@ export async function reconcileAutoHealDispatches(): Promise<number> {
           failedAt,
           previousError: run.error,
         },
-      ].slice(-MAX_LOG_ENTRIES),
+      ]),
     })
     emitAutoHealUpdated(run.id, run.projectId, 'stop', 'dispatcher_interrupted')
     fixed += 1

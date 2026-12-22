@@ -1,5 +1,5 @@
 /**
- * 自愈环探针的自主循环分节：进环再入、四类终态与既有跳过判据、规划轮交付幂等、启动对账与反向静态哨兵。
+ * 自愈环探针的自主循环分节：进环再入、四类终态与既有跳过判据、规划轮交付幂等、启动对账、留痕窗口与重投计数、回滚写点的裁剪一致性、反向静态哨兵。
  * 全部模型调用走离线 fetch 桩；判定结果经真实 HTTP 入口与终态监听链路产生。
  */
 import { readFileSync } from 'node:fs'
@@ -446,6 +446,131 @@ export async function probeAgentLoopReconcile(): Promise<void> {
   const entriesAgain = await autoHealLog(runId)
   check(entriesAgain.length === entries.length && fixedAgain <= fixed, '重复对账幂等不重复追加')
   check(state.externalFetchAttempts === 0, '对账支路零外部网络请求')
+}
+
+/**
+ * 留痕滑窗不丢重投证据：「同一 run 至多自动再入一次」的计数依据是 dispatch/retry 证据条目，
+ * 窗口预算只该裁掉展示类留痕（skip/result/stop）。这里先真实派发一次取得证据，再经产品写入口
+ * 累积跳过留痕把窗口推到溢出，最后换一个带 HTTP 拒绝码的新失败面复判：判定必须仍读到历史证据而不再投。
+ * 末尾再对账回滚写点：再入执行器异常时把尾部派发换成停止留痕，同样只许裁展示类尾巴。
+ */
+export async function probeLedgerWindow(): Promise<void> {
+  if (!autoheal?.handleAutoHealSettled) {
+    check(false, '自愈模块缺失：无法验证留痕窗口不丢重投证据')
+    return
+  }
+  state.externalFetchAttempts = 0
+  resetAgentLoopStub()
+  const pid = await mkProject('探针自愈-留痕窗口不丢证据')
+  const runId = await createRejectedAgentLoopRun(pid, '留痕滑窗后不再二次再入')
+  await enableAutoHeal(pid)
+
+  const isEvidence = (entry: any): boolean => entry?.decision === 'retry' || entry?.decision === 'dispatch'
+  // 再入通道换成计数桩：零付费也能分辨「有没有真的又投了一次」
+  let reentries = 0
+  const deps = {
+    reentryAgentLoop: async () => {
+      reentries += 1
+    },
+  }
+  await autoheal.handleAutoHealSettled(runId, deps)
+  await sleep(120)
+  const afterDispatch = await autoHealLog(runId)
+  check(reentries === 1 && afterDispatch.filter(isEvidence).length === 1, `首轮真实派发恰好留下一条重投证据（再入 ${reentries} 次，证据 ${afterDispatch.filter(isEvidence).length} 条）`)
+
+  // 逐轮把窗口推到溢出：每轮改一次完成时刻，令同一 run 经收尾判定再追加一条展示类留痕
+  const base = Date.now()
+  for (let i = 0; i < 22; i += 1) {
+    const at = base + (i + 1) * 1000
+    await db.update(schema.pipelineRuns).set({ status: 'completed', completedAt: at, updatedAt: at }).where(eq(schema.pipelineRuns.id, runId))
+    await autoheal.handleAutoHealSettled(runId, deps)
+  }
+  await sleep(150)
+  const filled = await autoHealLog(runId)
+  check(filled.filter(isEvidence).length === 1 && filled[0]?.decision === 'retry', `累积 ${filled.length} 条留痕把窗口推到溢出后，最早那条重投证据仍在（证据 ${filled.filter(isEvidence).length} 条，首条为 ${String(filled[0]?.decision)}）`)
+  check(filled.length <= 20, `证据之外的展示类留痕仍受窗口约束（${filled.length} 条）`)
+  check(filled[filled.length - 1]?.decision === 'skip' && filled[filled.length - 1]?.reason === 'delivered', `窗口保留的是最近的跳过尾巴（末条 ${String(filled[filled.length - 1]?.decision)}/${String(filled[filled.length - 1]?.reason)}）`)
+
+  // 换一个带 HTTP 拒绝码的新失败面复判：先确认失败面本身仍可判定为重投，再断言不再投
+  const failedAt = base + 60_000
+  await db
+    .update(schema.pipelineRuns)
+    .set({
+      status: 'failed',
+      error: '模型请求失败（HTTP 500）：probe injected provider rejection',
+      completedAt: failedAt,
+      updatedAt: failedAt,
+    })
+    .where(eq(schema.pipelineRuns.id, runId))
+  const mod = await imp('services/run-autoheal.ts')
+  const row = await readRunRow(runId)
+  const verdict = mod.classifyAutoHeal({ run: row, input: JSON.parse(String(row?.input ?? '{}')), tasks: [] })
+  check(verdict.decision === 'retry' && verdict.reason === 'provider_rejected', `复判用的失败面本身仍可判为供应商拒绝（实际 ${verdict.decision}/${verdict.reason}）`)
+  const reentriesBefore = reentries
+  const callsBefore = state.agentLoopCalls
+  await autoheal.handleAutoHealSettled(runId, deps)
+  await sleep(150)
+  const afterLog = await autoHealLog(runId)
+  const rowAfter = await readRunRow(runId)
+  check(reentries === reentriesBefore, `窗口滑过后不再发起第二次付费再入（新增再入 ${reentries - reentriesBefore} 次）`)
+  check(afterLog.length === filled.length && afterLog.filter(isEvidence).length === 1, `复判不再登记派发或重投（留痕 ${filled.length} → ${afterLog.length} 条，证据 ${afterLog.filter(isEvidence).length} 条）`)
+  const evidenceAts = (list: any[]): string =>
+    list
+      .filter(isEvidence)
+      .map((e) => String(e?.at))
+      .join(',')
+  check(evidenceAts(afterLog) === evidenceAts(filled) && !afterLog.some((e) => e.decision === 'dispatch'), `复判读到的仍是窗口外那条历史证据，没有被新的派发登记顶替（复判前 ${evidenceAts(filled) || '无'}，复判后 ${evidenceAts(afterLog) || '无'}）`)
+  check(rowAfter?.status === 'failed' && state.agentLoopCalls === callsBefore, `复判保持失败终态且零模型调用（实际 ${String(rowAfter?.status)}）`)
+
+  // 回滚写点（再入执行器异常时把尾部 dispatch 换成停止留痕）此前零运行时覆盖，这里经真实函数走一遍：
+  // 派发登记用产品自己的追加函数造，断言替换只吃掉展示类尾巴、窗口规则与自愈环一致。
+  // 说明：该形状下留痕总长仍不超过窗口预算，所以旧实现（自带 `.slice(-20)`）在此是空操作；
+  // 自带窗口真正咬人的条件是证据把留痕撑过预算，那一支的可证伪性由下方契约针与写点静态门禁承担。
+  const dispatchAt = failedAt + 1_000
+  const seededRow = await readRunRow(runId)
+  const seeded = mod.withAutoHealEntry(JSON.parse(String(seededRow?.input ?? '{}')), {
+    at: dispatchAt,
+    actor: 'auto_heal',
+    decision: 'dispatch',
+    reason: 'provider_rejected',
+    detail: '探针注入：模拟一次已登记但未送达的派发',
+    attempt: 1,
+    failedAt,
+    previousError: seededRow?.error ?? null,
+  })
+  await db
+    .update(schema.pipelineRuns)
+    .set({ input: JSON.stringify(seeded), updatedAt: dispatchAt })
+    .where(eq(schema.pipelineRuns.id, runId))
+  const claimed = await readRunRow(runId)
+  const beforeRevert = await autoHealLog(runId)
+  const reverter = await imp('services/creation-chat/agent-loop-autoheal.ts')
+  await reverter.revertAgentLoopReentry(claimed, new Error('探针注入：自主循环再入执行器启动失败'))
+  await sleep(120)
+  const afterRevert = await autoHealLog(runId)
+  const rowReverted = await readRunRow(runId)
+  const revertTail = afterRevert[afterRevert.length - 1]
+  check(revertTail?.decision === 'stop' && revertTail?.reason === 'retry_blocked', `回滚把尾部派发登记换成停止留痕（回滚前 ${beforeRevert.length} 条含尾部派发，末条 ${String(revertTail?.decision)}/${String(revertTail?.reason)}）`)
+  check(afterRevert.filter(isEvidence).length === 1 && evidenceAts(afterRevert) === evidenceAts(filled), `回滚写没有把更早的重投证据一起裁掉（回滚后证据 ${afterRevert.filter(isEvidence).length} 条：${evidenceAts(afterRevert) || '无'}）`)
+  check(afterRevert.length <= 20 && afterRevert[0]?.decision === 'retry', `回滚后展示类留痕仍受窗口约束且证据排在最前（总 ${afterRevert.length} 条，首条 ${String(afterRevert[0]?.decision)}）`)
+  check(rowReverted?.status === 'failed' && state.agentLoopCalls === callsBefore, `回滚保持失败终态且零模型调用（实际 ${String(rowReverted?.status)}）`)
+
+  // 裁剪规则的边界契约：重投证据不参与裁剪，所以证据足够多时留痕总长可以超过窗口预算。
+  // 此时任何写点自带的 `.slice(-20)` 会从头部吃掉证据条目，所以「只有一处裁剪」不是风格问题而是判定前提。
+  const keyTruth = await imp('services/internal-run-keys.ts')
+  const heavy = Array.from({ length: 22 }, (_, i) => ({
+    at: base + 10_000 + i,
+    actor: 'auto_heal',
+    decision: i % 2 ? 'retry' : 'skip',
+    reason: 'probe_window_contract',
+    detail: '',
+    attempt: 0,
+  }))
+  const trimmedHeavy = keyTruth.trimAutoHealLog(heavy)
+  const staleWindow = heavy.slice(-keyTruth.AUTO_HEAL_LOG_WINDOW)
+  check(trimmedHeavy.filter(isEvidence).length === heavy.filter(isEvidence).length && trimmedHeavy.length < heavy.length, `证据撑破窗口时裁剪仍全量保留重投证据（${heavy.length} 条 → ${trimmedHeavy.length} 条，证据 ${trimmedHeavy.filter(isEvidence).length}/${heavy.filter(isEvidence).length} 条）`)
+  check(staleWindow.filter(isEvidence).length < trimmedHeavy.filter(isEvidence).length, `负例：同一留痕若经自带的 ${keyTruth.AUTO_HEAL_LOG_WINDOW} 条窗口裁剪会丢掉 ${trimmedHeavy.filter(isEvidence).length - staleWindow.filter(isEvidence).length} 条重投证据（自带窗口剩 ${staleWindow.filter(isEvidence).length} 条）`)
+  check(state.externalFetchAttempts === 0, '留痕窗口支路零外部网络请求')
 }
 
 /** 反向静态哨兵：不得再存在对自主循环类型无条件早退的分支 */

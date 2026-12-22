@@ -5,7 +5,8 @@
  * 污染成来源漂移（continuity_context_changed）。
  *
  * 断言：登记清单与排除清单同源；源码里实际写入的内部键不超出「排除清单 + 执行参数白名单」；
- * 清单中的键确实有写入方（防止登记表变成死配置）。
+ * 清单中的键确实有写入方（防止登记表变成死配置）；自愈留痕的每一处写入都经同一个裁剪落点
+ * 且不自带窗口裁剪（否则被裁掉的重投证据会让「至多自动重投一次」的付费闸重现）。
  *
  * 退出码：0 = 全部断言通过；1 = 有 FAIL。
  */
@@ -99,6 +100,64 @@ function walk(dir: string): string[] {
 
 const rel = (file: string): string => relative(REPO_ROOT, file).replace(/\\/g, '/')
 
+/** 具名常量键的写入落点扫描式（`[KEY]:` 与 `[KEY] =`）；源码侧写入面与自愈留痕写点门禁共用同一条。 */
+const NAMED_KEY_WRITE = String.raw`\[\s*(AUTO_HEAL_LOG_KEY|RESUME_LOG_KEY|CALLER_KEY)\s*\]\s*[:=]`
+
+/** 尾部裁剪：`.slice(-N)` / `.slice(-常量)`，即「只留最近若干条」的窗口写法。`slice(0, -1)` 是去尾不算。 */
+const TAIL_SLICE = /\.slice\(\s*-/
+
+/** 跳到未转义的同类引号之后；模板串里的 `${}` 不当嵌套处理——写点表达式里出现时值区间会提前收尾，由下方清单输出可见。 */
+function skipQuoted(text: string, at: number): number {
+  const quote = text[at]!
+  let i = at + 1
+  while (i < text.length) {
+    if (text[i] === '\\') {
+      i += 2
+      continue
+    }
+    if (text[i] === quote) return i + 1
+    i += 1
+  }
+  return i
+}
+
+/**
+ * 写点的值表达式区间：从冒号/等号后第一个非空白起，到成员结束（嵌套括号归零后遇到 `,` `;` 或闭合括号）。
+ * 自愈留痕的写入是多行对象字面量，只按整行取值会漏掉续行里的裁剪。
+ */
+function valueExprRange(text: string, from: number): { start: number; end: number; expr: string } {
+  let i = from
+  while (i < text.length && /\s/.test(text[i]!)) i += 1
+  const start = i
+  let depth = 0
+  while (i < text.length) {
+    const ch = text[i]!
+    if (ch === "'" || ch === '"' || ch === '`') {
+      i = skipQuoted(text, i)
+      continue
+    }
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      if (depth === 0) break
+      depth -= 1
+    } else if (depth === 0 && (ch === ',' || ch === ';')) break
+    i += 1
+  }
+  return { start, end: i, expr: text.slice(start, i) }
+}
+
+/** 该键的全部写入落点（文件内），带值表达式区间，供判定与变异对照复用。 */
+function autoHealWriteSites(text: string): { line: number; expr: string; exprEnd: number }[] {
+  const out: { line: number; expr: string; exprEnd: number }[] = []
+  for (const m of text.matchAll(new RegExp(NAMED_KEY_WRITE, 'g'))) {
+    if (m[1] !== 'AUTO_HEAL_LOG_KEY') continue
+    const at = m.index! + m[0]!.length
+    const { expr, end } = valueExprRange(text, at)
+    out.push({ line: text.slice(0, m.index!).split('\n').length, expr, exprEnd: end })
+  }
+  return out
+}
+
 function main(): void {
   const registryText = readFileSync(REGISTRY, 'utf8')
   const listed = listedKeys(registryText)
@@ -130,7 +189,7 @@ function main(): void {
   check(deleted.length > 0, 'effectiveInput 确实执行删除（未找到任何 delete input）')
 
   // 源码侧写入面：直接下标写法 + 具名常量键写法（均指向 run.input/settings 内部键）
-  const writePatterns = [new RegExp(String.raw`\[\s*${quotedSource('_[A-Za-z][A-Za-z0-9_]*')}\s*\]\s*=`, 'g'), /\[\s*(AUTO_HEAL_LOG_KEY|RESUME_LOG_KEY|CALLER_KEY)\s*\]\s*[:=]/g]
+  const writePatterns = [new RegExp(String.raw`\[\s*${quotedSource('_[A-Za-z][A-Za-z0-9_]*')}\s*\]\s*=`, 'g'), new RegExp(NAMED_KEY_WRITE, 'g')]
   const written = new Set<string>()
   const constantToKey = new Map<string, string>()
   for (const [name, key] of exportedStringKeys(registryText)) constantToKey.set(name, key)
@@ -179,6 +238,29 @@ function main(): void {
   const brokenWeb = webAutoHealText.replace(/^\s*dispatch:\s*[^\n]*\n/m, '')
   const brokenIssues = autoHealDecisionIssues(autoHealText, brokenWeb)
   check(brokenWeb !== webAutoHealText && brokenIssues.some((issue) => issue.includes('dispatch')), `负例：删掉 dispatch 标签后对账判红（${brokenIssues.join('；') || '未判红'}）`)
+
+  // ---- 自愈留痕写点：裁剪唯一落点，写点不得自带窗口 ----
+  // 重投次数判定读的是全量 dispatch/retry 证据；任何写点在表达式里自己 `.slice(-N)` 都会把早期证据丢掉，
+  // 让「同一 run 至多自动重投一次」只在窗口内成立（付费再入闸门从这条路重现），故按写点逐个钉。
+  const trimDefs = walk(SERVER_SRC).filter((file) => /(?:^|\n)\s*(?:export\s+)?function\s+trimAutoHealLog\b/.test(readFileSync(file, 'utf8')))
+  check(trimDefs.length === 1 && trimDefs[0] === REGISTRY, `留痕裁剪实现仓内唯一且落在键真源（定义处：${trimDefs.map(rel).join('、') || '无'}）`)
+  const sites: { file: string; line: number; expr: string; exprEnd: number }[] = []
+  for (const file of walk(SERVER_SRC)) {
+    for (const site of autoHealWriteSites(readFileSync(file, 'utf8'))) sites.push({ file, ...site })
+  }
+  check(sites.length > 0, `枚举到该键的写入落点（${sites.length} 处：${sites.map((s) => `${rel(s.file)}:${s.line}`).join('、')}）`)
+  const emptyExpr = sites.filter((s) => !s.expr.trim())
+  check(emptyExpr.length === 0, `每个落点都取到非空值表达式（空表达式：${emptyExpr.map((s) => `${rel(s.file)}:${s.line}`).join('、') || '无'}）`)
+  const bypass = sites.filter((s) => !s.expr.includes('trimAutoHealLog(') && !s.expr.includes('withAutoHealEntry('))
+  check(bypass.length === 0, `写点全部经裁剪唯一落点（绕过：${bypass.map((s) => `${rel(s.file)}:${s.line} ${s.expr.trim().slice(0, 48)}`).join('、') || '无'}）`)
+  const selfTrim = sites.filter((s) => TAIL_SLICE.test(s.expr))
+  check(selfTrim.length === 0, `写点表达式内无自带尾部裁剪（自带：${selfTrim.map((s) => `${rel(s.file)}:${s.line} ${s.expr.trim().slice(0, 48)}`).join('、') || '无'}）`)
+  // 负例（内存变异、不落盘）：在真实写点的值表达式尾部插一段窗口裁剪，重扫必须恰好点名这一处。
+  const target = sites.find((s) => s.expr.includes('trimAutoHealLog('))
+  const targetText = target ? readFileSync(target.file, 'utf8') : ''
+  const mutatedText = target ? targetText.slice(0, target.exprEnd) + '.slice(-20)' + targetText.slice(target.exprEnd) : ''
+  const mutatedHits = target ? autoHealWriteSites(mutatedText).filter((s) => TAIL_SLICE.test(s.expr)).length : 0
+  check(mutatedHits === 1, `负例：写点一旦自带窗口裁剪本判据即点名该处（变异后红点数 ${mutatedHits}，目标 ${target ? `${rel(target.file)}:${target.line}` : '未定位'}）`)
 
   console.log(`\n合计：passed=${passed} failed=${failed}`)
   console.log(`排除清单：${listed.join('、')}；执行参数白名单：${[...EXECUTION_INPUT_KEYS.keys()].join('、')}；步骤输入键：${[...STEP_INPUT_ONLY_KEYS.keys()].join('、')}`)
