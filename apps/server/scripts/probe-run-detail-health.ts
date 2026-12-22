@@ -753,7 +753,7 @@ await runSections({
       const runInspectorSkipOk = runInspectorSkipSrc.includes("from '../../lib/format'") && /\bskipReasonText\(\s*code\s*\)/.test(runInspectorSkipSrc) && runInspectorSkipSrc.includes('skipped_step_count') && runInspectorSkipSrc.includes('skipped_reason_counts') && runInspectorSkipSrc.includes('未评估') && runInspectorSkipSrc.includes('无跳过') && runInspectorSkipTpl.includes('degraded-bar') && runInspectorSkipTpl.includes('skipHealth') && /\{\{\s*skipHealth\.text\s*\}\}/.test(runInspectorSkipTpl) && /:title="skipHealth\.title/.test(runInspectorSkipTpl) && rawSkipVisibleOff.length === 0
       check(baseSkipFieldsOk && runInspectorSkipOk, `D-6 前端健康行跳过读数与三态（类型字段可选=${baseSkipFieldsOk}；健康行=${runInspectorSkipOk}；可见裸跳过字段违规：${rawSkipVisibleOff.join('、') || '无'}）`)
 
-      const { runErrorText } = await import('../../web/src/lib/format')
+      const { runErrorText, failedStepBadgeOf, summarizeRunError } = await import('../../web/src/lib/format')
       // 同一可见文本可能有多个生产者：判定式不再是「有没有直显 {{ run.error }}」，而是
       // 「任何产出 run 失败原因可见文本的函数体必须经 runErrorText（本函数或其调用的真源），
       // 且任何引用 .error 的可见插值要么走已转写的摘要函数、要么落在非 run 域分类表里带理由码」。
@@ -780,7 +780,7 @@ await runSections({
           rel: item.rel,
           name: m[1]!,
           line: item.src.slice(0, m.index).split('\n').length,
-          through: bodyOfFn(item.src, m.index!).includes('runErrorText'),
+          through: bodyOfFn(item.src, m.index!).includes('summarizeRunError'),
         })),
       )
       const untranslatedFns = errSummaryFns.filter((fn) => !fn.through).map((fn) => `${fn.rel}:${fn.line}#${fn.name}`)
@@ -810,9 +810,31 @@ await runSections({
       const engineFailureNoKey = !/\$\{\s*def\.key\s*\}:\s*\$\{\s*msg\s*\}/.test(engineSrc) && /status:\s*'failed',\s*currentStepKey:\s*def\.key,\s*error:\s*msg/.test(engineSrc)
       const runDetailSrc = webRead('views/run-detail/index.vue')
       const runDetailTpl = templateOf(runDetailSrc)
-      const runDetailTranslated = runDetailSrc.includes('runErrorText') && runDetailSrc.includes('runErrorLabel') && /<span v-else class="eb-x">\{\{\s*runErrorLabel\s*\}\}<\/span>/.test(runDetailTpl)
+      const runDetailTranslated = runDetailSrc.includes('runErrorText') && runDetailSrc.includes('runErrorLabel') && runDetailSrc.includes('failedStepBadgeOf') && runDetailSrc.includes('failedStepIdentity') && runDetailSrc.includes('failedStepTitle') && /<span\b(?=[^>]*class="eb-step")(?=[^>]*v-if="!complianceBlocked && failedStepIdentity")[^>]*>\s*\{\{\s*failedStepIdentity\s*\}\}/.test(runDetailTpl) && /<span v-else class="eb-x">\{\{\s*runErrorLabel\s*\}\}<\/span>/.test(runDetailTpl)
+      const RUN_ERROR_SUMMARY_LEDGER = [
+        { file: 'apps/web/src/components/pipeline-canvas/overview/run-card.vue', fn: 'errOf', cap: 72 },
+        { file: 'apps/web/src/views/batch-detail/index.vue', fn: 'errOf', cap: 64 },
+        { file: 'apps/web/src/views/project-detail/use-project-detail.ts', fn: 'errOf', cap: 90 },
+      ] as const
+      const ledgerIssues: string[] = []
+      for (const item of RUN_ERROR_SUMMARY_LEDGER) {
+        const src = webAllSources.find((s) => s.rel === item.file)?.src ?? ''
+        const decl = new RegExp(`\\bfunction\\s+${item.fn}\\s*\\(`).exec(src)
+        const body = decl ? bodyOfFn(src, decl.index) : ''
+        const capRe = new RegExp(`summarizeRunError\\([^)]*,\\s*${item.cap}\\b`)
+        const titleKept = item.file.endsWith('run-card.vue') ? src.includes(':title="run.error"') : item.file.endsWith('batch-detail/index.vue') ? src.includes(':title="r.error"') : true
+        if (!body || !body.includes('summarizeRunError(') || !capRe.test(body) || /\.slice\(\s*0\s*,/.test(body) || !titleKept) {
+          ledgerIssues.push(`${item.file}#${item.fn}(cap=${item.cap})`)
+        }
+      }
+      const ledgerFiles: Set<string> = new Set(RUN_ERROR_SUMMARY_LEDGER.map((item) => item.file))
+      const errOfFiles = [...new Set(errSummaryFns.map((fn) => fn.rel))]
+      const missingLedgerSites = [...ledgerFiles].filter((file) => !errOfFiles.includes(file))
+      const extraErrOfSites = errOfFiles.filter((file) => !ledgerFiles.has(file))
+      const ledgerOk = RUN_ERROR_SUMMARY_LEDGER.length === 3 && ledgerIssues.length === 0 && missingLedgerSites.length === 0 && extraErrOfSites.length === 0
+      check(ledgerOk, `运行失败原因摘要结构针：三载体均调用 summarizeRunError 且档位取自单一 ledger（${RUN_ERROR_SUMMARY_LEDGER.map((item) => `${item.file}#${item.fn}=${item.cap}`).join(' | ')}）；违规：${ledgerIssues.join('、') || '无'}；漏站点：${missingLedgerSites.join('、') || '无'}；额外 errOf：${extraErrOfSites.join('、') || '无'}`)
       const producerLedger = errSummaryFns.map((fn) => `${fn.rel}:${fn.line}#${fn.name}=${fn.through ? '经真源' : '裸截断'}`).concat(['apps/web/src/views/run-detail/index.vue#runErrorLabel=经真源'])
-      check(engineFailureNoKey && runDetailTranslated && errOfSitesOk && rawRunErrorVisibleOff.length === 0, `F4 运行失败原因静态针：engine 失败 error 不再拼 def.key 前缀、全站点具名摘要函数体必过 runErrorText、引用 .error 的可见插值非转写即须归类（生产者枚举 ${producerLedger.join(' | ')}；.error 可见插值 ${errorVisibleSites.length} 处 / 非 run 域已归类 ${NON_RUN_ERROR_DOMAINS.length} 处；未转写函数：${untranslatedFns.join('、') || '无'}；未归类直显：${rawRunErrorVisibleOff.join(' | ') || '无'}；engine=${engineFailureNoKey}；runDetail=${runDetailTranslated}）`)
+      check(engineFailureNoKey && runDetailTranslated && errOfSitesOk && rawRunErrorVisibleOff.length === 0, `运行失败原因静态针：engine 失败 error 不再拼 def.key 前缀、全站点具名摘要函数体必过 summarizeRunError、run-detail 失败步骤身份独立元素且经 runErrorText 转写（生产者枚举 ${producerLedger.join(' | ')}；.error 可见插值 ${errorVisibleSites.length} 处 / 非 run 域已归类 ${NON_RUN_ERROR_DOMAINS.length} 处；未转写函数：${untranslatedFns.join('、') || '无'}；未归类直显：${rawRunErrorVisibleOff.join(' | ') || '无'}；engine=${engineFailureNoKey}；runDetail=${runDetailTranslated}）`)
 
       const historicalRaw = 'motion: 执行异常: 产物与镜头数不符（6/9），请重试'
       const historicalMsg = '执行异常: 产物与镜头数不符（6/9），请重试'
@@ -820,8 +842,27 @@ await runSections({
       const unknownRaw = 'zzz_unknown: 原始消息逐字保留'
       const unknownOut = runErrorText(unknownRaw, () => undefined)
       const fallbackOut = runErrorText('subtitle: 出错了')
-      const runErrorBehaviorOk = historicalOut === `逐镜图生视频（时长跟随配音实测）: ${historicalMsg}` && !historicalOut.includes('motion:') && historicalOut.includes(historicalMsg) && unknownOut === unknownRaw && fallbackOut === '字幕生成: 出错了' && runErrorText(null) === ''
-      check(runErrorBehaviorOk, `F4 运行失败原因转写行为针：历史 motion 前缀经人话名链转写且 msg 逐字保留、未知前缀原样返回（历史输出=${historicalOut}；未知输出=${unknownOut}；标签链兜底=${fallbackOut}）`)
+      const badgeNormal = failedStepBadgeOf('执行异常: 产物与镜头数不符（6/9），请重试', '逐镜图生视频（时长跟随配音实测）')
+      const badgeDedupe = failedStepBadgeOf('步骤 逐镜图生视频（时长跟随配音实测） 失败: 执行异常', '逐镜图生视频（时长跟随配音实测）')
+      const stepBadgeOk = badgeNormal === '失败步骤：逐镜图生视频（时长跟随配音实测）' && failedStepBadgeOf('执行异常: 产物与镜头数不符（6/9），请重试', '') === '' && failedStepBadgeOf('执行异常: 产物与镜头数不符（6/9），请重试', null) === '' && badgeDedupe === ''
+      const runErrorBehaviorOk = historicalOut === `逐镜图生视频（时长跟随配音实测）: ${historicalMsg}` && !historicalOut.includes('motion:') && historicalOut.includes(historicalMsg) && unknownOut === unknownRaw && fallbackOut === '字幕生成: 出错了' && runErrorText(null) === '' && stepBadgeOk
+      check(runErrorBehaviorOk, `运行失败原因转写行为针：历史 motion 前缀经人话名链转写且 msg 逐字保留、未知前缀原样返回、失败步骤徽标 NULL 不渲染且同名人话不重复（历史输出=${historicalOut}；未知输出=${unknownOut}；标签链兜底=${fallbackOut}；徽标=${badgeNormal} / NULL='' / 去重=''）`)
+
+      const shortRaw = 'subtitle: 短消息'
+      const shortOut = summarizeRunError(shortRaw, 64)
+      const plainRaw = '执行异常: 短消息'
+      const withinCapOk = shortOut === '字幕生成: 短消息' && !shortOut.endsWith('…') && summarizeRunError(plainRaw, 64) === plainRaw
+      const longRaw = `执行异常: ${'长'.repeat(120)}`
+      const oversizedCapsOk = RUN_ERROR_SUMMARY_LEDGER.every((item) => {
+        const out = summarizeRunError(longRaw, item.cap)
+        return out === `${longRaw.slice(0, item.cap)}…` && out.length === item.cap + 1
+      })
+      const unknownSummaryRaw = 'zzz_unknown: 原始消息逐字保留'
+      const unknownSummaryOut = summarizeRunError(unknownSummaryRaw, 90)
+      const unknownSummaryOk = unknownSummaryOut === unknownSummaryRaw && unknownSummaryOut.length > 0
+      const emptySummaryOk = summarizeRunError(null, 64) === '' && summarizeRunError('', 64) === '' && summarizeRunError(undefined, 64) === ''
+      const summaryBehaviorOk = withinCapOk && oversizedCapsOk && unknownSummaryOk && emptySummaryOk
+      check(summaryBehaviorOk, `运行失败原因摘要四态行为针（ledger 档位 ${RUN_ERROR_SUMMARY_LEDGER.map((item) => item.cap).join('/')}）：未超档位原样不截=${withinCapOk}、超档位恰为 cap 字符＋省略号=${oversizedCapsOk}、未知前缀整段原串保留=${unknownSummaryOk}、null/空返回空串=${emptySummaryOk}（cap64 输出=${shortOut}；长串 cap64 长度=${summarizeRunError(longRaw, 64).length}）`)
     },
   },
 })
