@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 流水线画布页
- * - 模式：运行画布（?run=）/ 模板画布（?template=）/ 全景（?overview=1）；三 query 互斥 run > template > overview；均无 → 空态引导
+ * - 模式：运行画布（?run=）/ 模板画布（?template=）/ 全景（?overview=1，项目 ?project=）；三 query 互斥 run > template > overview，离开全景时当前项目记入模板启动项；均无 → 空态引导
  * - 数据：canvasApi.run / canvasApi.template / canvasApi.overview（项目级聚合）；socket 手动 join/leave run room（runId 可切换，不用 useStudio 单例）
  * - 实时：run.step / run.gate / run.completed / run.failed / task.updated / batch.updated → 350ms 防抖全量对账（按当前 tab 分派）
  * - 操作：顶栏取消/续跑/启动运行； 模板态画布内编辑（本地草稿层：拖拽连线/删边/Del 键 + 导出草案/保存为新模板）；节点抽屉操作 → refresh 立即重拉（全部复用既有端点）
@@ -36,6 +36,7 @@ import type {
 import { useCanvasEdit } from './use-canvas-edit'
 import { useCanvasDesign } from './use-canvas-design'
 import { useCanvasRealtime } from './use-canvas-realtime'
+import { resolveOverviewProject } from './overview-target'
 
 const route = useRoute()
 const router = useRouter()
@@ -72,8 +73,50 @@ const projects = ref<Project[]>([])
 /** 项目列表首次加载完成标志（空态引导链接用，防加载期闪现） */
 const projectsLoaded = ref(false)
 const listErr = ref('')
-const projectId = ref<number | null>(null)
+/** 模板启动项目（模板态本地选择；全景项目由 route.query.project 单一真源驱动） */
+const launchProjectId = ref<number | null>(null)
 const showStart = ref(false)
+
+/** 全景当前项目（route.query.project 单一真源；无参数或非法参数回落默认首项） */
+const overviewProjectId = computed<number | null>(
+  () => resolveOverviewProject(route.query.project, projects.value).id,
+)
+let overviewSyncedPid: number | null | undefined
+
+/** 全景目标对齐：先清旧项目数据再写回归一 query；同一项目的 replace 回环不重复发请求 */
+function syncOverviewTarget(force: boolean): void {
+  if (tab.value !== 'overview') return
+  if (!projectsLoaded.value) {
+    // 项目册未就绪无法确认目标归属：先清旧项目数据，待项目册就绪后统一校验首载
+    overviewSyncedPid = undefined
+    overview.value = null
+    return
+  }
+  const res = resolveOverviewProject(route.query.project, projects.value)
+  if (res.needsNormalize) {
+    overviewSyncedPid = undefined
+    overview.value = null
+    console.warn('[canvas] 全景项目参数无效，已回落默认项目', {
+      raw: res.rawText,
+      reason: res.reason,
+      fallback: res.id,
+    })
+    const query: Record<string, string> = { overview: '1' }
+    if (res.id != null) query.project = String(res.id)
+    void router.replace({ query })
+  }
+  if (res.id == null) {
+    overviewSyncedPid = null
+    overview.value = null
+    return
+  }
+  if (force || overviewSyncedPid !== res.id) {
+    if (overview.value != null && overview.value.project.id !== res.id)
+      overview.value = null
+    overviewSyncedPid = res.id
+    void loadOverview()
+  }
+}
 
 function syncFromQuery(): void {
   const q = route.query
@@ -82,26 +125,29 @@ function syncFromQuery(): void {
   const t = typeof q.template === 'string' && q.template ? q.template : null
   const ov = q.overview === '1'
   if (r != null) {
+    overviewSyncedPid = undefined
     tab.value = 'run'
     if (r !== runId.value) resetView()
     runId.value = r
     tplKey.value = null
     void loadRun()
   } else if (t != null) {
+    overviewSyncedPid = undefined
     tab.value = 'template'
     if (t !== tplKey.value) resetView()
     tplKey.value = t
     runId.value = null
     void loadTpl()
   } else if (ov) {
-    // 全景：无画布目标（项目选择器仍复用顶栏 selProject）
+    // 全景：无画布目标；项目选择走 ?project=，与 route.query 同源
     const wasOv = tab.value === 'overview'
     tab.value = 'overview'
     runId.value = null
     tplKey.value = null
     if (!wasOv) resetView()
-    void loadOverview()
+    syncOverviewTarget(!wasOv)
   } else {
+    overviewSyncedPid = undefined
     runId.value = null
     tplKey.value = null
   }
@@ -162,7 +208,7 @@ async function loadTpl(): Promise<void> {
 
 /** 全景聚合（项目级；silent：socket 事件触发的对账刷新） */
 async function loadOverview(silent = false): Promise<void> {
-  const pid = projectId.value
+  const pid = overviewProjectId.value
   if (pid == null) {
     if (!silent) overview.value = null
     return
@@ -173,7 +219,7 @@ async function loadOverview(silent = false): Promise<void> {
   }
   try {
     const data = await canvasApi.overview(pid)
-    if (projectId.value === pid && tab.value === 'overview') {
+    if (overviewProjectId.value === pid && tab.value === 'overview') {
       overview.value = data
       err.value = ''
     }
@@ -196,9 +242,10 @@ async function loadLists(): Promise<void> {
     tplMetas.value = t.items
     projects.value = p.items
     projectsLoaded.value = true
-    if (projectId.value == null) projectId.value = projects.value[0]?.id ?? null
-    // 深链进入（?overview=1）：项目就绪后补首载
-    if (tab.value === 'overview' && overview.value == null) void loadOverview()
+    if (launchProjectId.value == null)
+      launchProjectId.value = projects.value[0]?.id ?? null
+    // 深链进入（?overview=1 或 ?overview=1&project=）：项目册就绪后校验并首载
+    if (tab.value === 'overview') syncOverviewTarget(false)
     listErr.value = ''
   } catch (e) {
     listErr.value = e instanceof Error ? e.message : String(e)
@@ -209,7 +256,7 @@ async function loadLists(): Promise<void> {
 const { logText, loadLog } = useCanvasRealtime({
   tab,
   runId,
-  projectId,
+  projectId: overviewProjectId,
   drawerOpen,
   loadRun,
   loadOverview,
@@ -442,6 +489,9 @@ function goBack(): void {
 }
 
 function showTab(t: TabKey): void {
+  const prevTab = tab.value
+  if (prevTab === 'overview' && overviewProjectId.value != null)
+    launchProjectId.value = overviewProjectId.value
   tab.value = t
   if (t === 'run') {
     const id = runId.value ?? runs.value[0]?.id ?? null
@@ -452,8 +502,17 @@ function showTab(t: TabKey): void {
     if (k) goTemplate(k)
     else void router.replace({ query: {} })
   } else {
-    // 全景：项目选择器复用 selProject（本地状态，不进路由）
-    void router.replace({ query: { overview: '1' } })
+    // 全景：项目写进 query，保证当前选择可深链
+    const pid =
+      prevTab === 'overview'
+        ? overviewProjectId.value
+        : (launchProjectId.value ?? projects.value[0]?.id ?? null)
+    void router.replace({
+      query: {
+        overview: '1',
+        ...(pid != null ? { project: String(pid) } : {}),
+      },
+    })
   }
 }
 
@@ -472,20 +531,28 @@ const selTplKey = computed({
   },
 })
 const selProject = computed({
-  get: () => (projectId.value == null ? '' : String(projectId.value)),
+  get: () => {
+    const id =
+      tab.value === 'overview' ? overviewProjectId.value : launchProjectId.value
+    return id == null ? '' : String(id)
+  },
   set: (v: string) => {
     const id = Number(v)
-    if (Number.isFinite(id) && id > 0) {
-      projectId.value = id
-      // 全景态切换项目 → 重拉聚合
-      if (tab.value === 'overview') void loadOverview()
+    if (!Number.isFinite(id) || id <= 0) return
+    if (tab.value === 'overview') {
+      if (!projects.value.some((p) => p.id === id)) return
+      void router.replace({
+        query: { overview: '1', project: String(id) },
+      })
+    } else if (tab.value === 'template') {
+      if (projects.value.some((p) => p.id === id)) launchProjectId.value = id
     }
   },
 })
 
 // ===== 模板模式：启动运行（既有 RunFormModal，需先选项目）=====
 function openStart(): void {
-  if (!tplKey.value || projectId.value == null) return
+  if (!tplKey.value || launchProjectId.value == null) return
   showStart.value = true
 }
 function onStarted(id: number): void {
@@ -571,7 +638,7 @@ onMounted(() => {
           {{
             overviewLoading
               ? '加载中…'
-              : projectId == null
+              : overviewProjectId == null
                 ? '暂无项目（先在项目页创建一个项目）'
                 : '暂无全景数据'
           }}
@@ -617,8 +684,8 @@ onMounted(() => {
 
     <!-- 模板画布：启动运行（既有表单，initialTemplateKey 预填直达） -->
     <RunFormModal
-      v-if="showStart && projectId != null"
-      :project-id="projectId"
+      v-if="showStart && launchProjectId != null"
+      :project-id="launchProjectId"
       :initial-template-key="tplKey ?? undefined"
       @done="onStarted"
       @close="showStart = false"
