@@ -13,6 +13,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { REPO_ROOT, flipStringQuotes, quotedSource } from './probe-lib'
+import { lexSource } from './lex-source'
 
 const SERVER_SRC = join(REPO_ROOT, 'apps', 'server', 'src')
 const REGISTRY = join(SERVER_SRC, 'services', 'internal-run-keys.ts')
@@ -158,6 +159,30 @@ function autoHealWriteSites(text: string): { line: number; expr: string; exprEnd
   return out
 }
 
+/**
+ * 内联的「派发与重投同计」组合判定：同一行里 retry 与 dispatch 两侧比较同现，两种书写顺序都算，
+ * 变量名 / 可选链 / 引号种类都不限。匹配走注释抹平的代码视图，所以注释与文档串里的同形措辞
+ * 不会被当成违规（真源那条注释就是这种写法）。
+ *
+ * 该判定在仓内有两种读法：额度侧读全量历史、尾部侧读最后一条。语义不同却长得一样，
+ * 消费方各抄一份内联比较就会抄错读取范围——把停止痕漏计会重新放行付费再入，把停止痕算进尾部
+ * 会把回滚痕标成重投成功——所以只许真源一处出现这个形状。
+ */
+function inlineReentryCombos(text: string): { line: number; snippet: string }[] {
+  const code = lexSource(text).code
+  // 属性访问两种写法都要认：点号（含可选链）与下标字面量，本仓自愈留痕的读取两侧都在用。
+  const access = `(?:\\?\\s*\\.\\s*)?(?:\\.\\s*decision\\s*|\\[\\s*${quotedSource('decision')}\\s*\\])\\s*===`
+  const patterns = [new RegExp(`${access}\\s*${quotedSource('retry')}\\s*\\|\\|[^\\n]*?${access}\\s*${quotedSource('dispatch')}`, 'g'), new RegExp(`${access}\\s*${quotedSource('dispatch')}\\s*\\|\\|[^\\n]*?${access}\\s*${quotedSource('retry')}`, 'g')]
+  const byLine = new Map<number, string>()
+  for (const pattern of patterns) {
+    for (const m of code.matchAll(pattern)) {
+      const line = code.slice(0, m.index!).split('\n').length
+      if (!byLine.has(line)) byLine.set(line, m[0]!.trim())
+    }
+  }
+  return [...byLine.entries()].map(([line, snippet]) => ({ line, snippet }))
+}
+
 function main(): void {
   const registryText = readFileSync(REGISTRY, 'utf8')
   const listed = listedKeys(registryText)
@@ -240,7 +265,7 @@ function main(): void {
   check(brokenWeb !== webAutoHealText && brokenIssues.some((issue) => issue.includes('dispatch')), `负例：删掉 dispatch 标签后对账判红（${brokenIssues.join('；') || '未判红'}）`)
 
   // ---- 自愈留痕写点：裁剪唯一落点，写点不得自带窗口 ----
-  // 重投次数判定读的是全量 dispatch/retry 证据；任何写点在表达式里自己 `.slice(-N)` 都会把早期证据丢掉，
+  // 重投次数判定读的是全量额度类留痕；任何写点在表达式里自己 `.slice(-N)` 都会把早期证据丢掉，
   // 让「同一 run 至多自动重投一次」只在窗口内成立（付费再入闸门从这条路重现），故按写点逐个钉。
   const trimDefs = walk(SERVER_SRC).filter((file) => /(?:^|\n)\s*(?:export\s+)?function\s+trimAutoHealLog\b/.test(readFileSync(file, 'utf8')))
   check(trimDefs.length === 1 && trimDefs[0] === REGISTRY, `留痕裁剪实现仓内唯一且落在键真源（定义处：${trimDefs.map(rel).join('、') || '无'}）`)
@@ -261,6 +286,37 @@ function main(): void {
   const mutatedText = target ? targetText.slice(0, target.exprEnd) + '.slice(-20)' + targetText.slice(target.exprEnd) : ''
   const mutatedHits = target ? autoHealWriteSites(mutatedText).filter((s) => TAIL_SLICE.test(s.expr)).length : 0
   check(mutatedHits === 1, `负例：写点一旦自带窗口裁剪本判据即点名该处（变异后红点数 ${mutatedHits}，目标 ${target ? `${rel(target.file)}:${target.line}` : '未定位'}）`)
+
+  // ---- 判定谓词本身也只许真源一处 ----
+  // 额度侧（读全量历史）与尾部侧（读最后一条）长得一样、语义不同。消费方内联复刻一份比较，
+  // 就会在两种读取范围之间抄错：漏计回滚停止痕等于把付费再入闸门重新打开，
+  // 把停止痕算进尾部则会让回滚后的运行转完成时被标成重投成功。故按行钉住形状。
+  const comboSites: { file: string; line: number; snippet: string }[] = []
+  for (const file of walk(SERVER_SRC)) {
+    if (file === REGISTRY) continue
+    for (const hit of inlineReentryCombos(readFileSync(file, 'utf8'))) comboSites.push({ file, ...hit })
+  }
+  check(comboSites.length === 0, `派发/重投同计的内联组合判定只在键真源出现（真源之外：${comboSites.map((s) => `${rel(s.file)}:${s.line} ${s.snippet.slice(0, 56)}`).join('、') || '无'}）`)
+  // 有牙自证（内存注入、不落盘）：两种书写顺序各插一行，重扫必须各恰好点名一处；同时确认消费方确实在调用真源谓词。
+  // 下面两枚内联字面量是**量具的注入载荷**，不是本仓的记账判定：它们必须保持复刻形状，
+  // 换成调用真源谓词就等于把负例撤掉，扫描式坏掉时再没有东西会判红。
+  const consumerText = readFileSync(AUTO_HEAL_SERVICE, 'utf8')
+  const injectedShapes = [String.raw`if (entry.decision === 'retry' || entry?.decision === 'dispatch') return null`, String.raw`const used = rows.filter((row) => row['decision'] === "dispatch" || row.decision === "retry").length`]
+  const injectedCounts = injectedShapes.map((shape) => inlineReentryCombos(`${consumerText}\n${shape}\n`).length)
+  check(
+    injectedCounts.every((n) => n === 1),
+    `负例：内联组合判定换书写顺序或换双引号后仍逐条点名（注入后命中 ${injectedCounts.join('/')} 处）`,
+  )
+  const truthSourceHits = inlineReentryCombos(registryText).length
+  check(truthSourceHits > 0, `扫描式确实咬得住该形状（键真源自身命中 ${truthSourceHits} 处，仅作量具自证）`)
+  const consumerCalls = [
+    ['usesAutoHealReentryQuota', (consumerText.match(/usesAutoHealReentryQuota/g) ?? []).length],
+    ['isAutoHealReentryPending', (consumerText.match(/isAutoHealReentryPending/g) ?? []).length],
+  ] as const
+  check(
+    consumerCalls.every(([name, count]) => count >= 2 && new RegExp(String.raw`import\s*\{[^}]*\b${name}\b[^}]*\}\s*from\s*${quotedSource('./internal-run-keys')}`).test(consumerText)),
+    `自愈环消费方从键真源导入并调用两侧谓词（${consumerCalls.map(([name, count]) => `${name} ${count} 次`).join('／')}）`,
+  )
 
   console.log(`\n合计：passed=${passed} failed=${failed}`)
   console.log(`排除清单：${listed.join('、')}；执行参数白名单：${[...EXECUTION_INPUT_KEYS.keys()].join('、')}；步骤输入键：${[...STEP_INPUT_ONLY_KEYS.keys()].join('、')}`)

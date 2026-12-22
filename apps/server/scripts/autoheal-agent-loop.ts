@@ -10,6 +10,9 @@ import type { AgentLoopStubCall, AgentLoopStubReply } from './autoheal-harness'
 const { db } = await imp('db/index.ts')
 const schema = await imp('db/schema.ts')
 const { eq } = await import('drizzle-orm')
+// 额度／尾部判定谓词一律取自键真源：探针自带一份同形比较就会跟着产品语义的收窄一起静默失真，
+// 而「至多一次付费再入」这类断言要问的正是额度侧那道闸，抄一份就再也测不到闸的移动。
+const keyTruth = await imp('services/internal-run-keys.ts')
 
 const tool = (name: string, args: Record<string, unknown> = {}, id = `probe-call-${name}`): NonNullable<AgentLoopStubReply['tool_calls']>[number] => ({ id, name, args })
 
@@ -122,7 +125,7 @@ export async function probeAgentLoopEnter(): Promise<void> {
   check(!!retry && retry.actor === 'auto_heal' && retry.reason === 'provider_rejected' && retry.attempt === 1 && typeof retry.at === 'number' && typeof retry.failedAt === 'number' && String(retry.previousError ?? '').includes('模型请求失败（HTTP 500）：') && !String(retry.previousError ?? '').includes('模型请求失败：模型请求失败') && String(retry.detail ?? '').startsWith('模型请求失败（HTTP 500）：') && hasChinese(retry.detail), '自愈留痕形状与通用支路同构')
   check(retryKeys === 'actor,at,attempt,decision,detail,failedAt,previousError,reason', `重投留痕字段集合与通用支路一致（${retryKeys || '无'}）`)
   check(!!result && result.reason === 'retry_succeeded' && result.actor === 'auto_heal', '留痕记录再入成功结果')
-  check(entries.filter((e) => e.decision === 'dispatch' || e.decision === 'retry').length === 1, '同一 run 至多一次自愈派发')
+  check(entries.filter(keyTruth.usesAutoHealReentryQuota).length === 1, `同一 run 至多一次自愈派发（额度类留痕 ${entries.filter(keyTruth.usesAutoHealReentryQuota).length} 条）`)
 
   const events = await waitAutohealEvent(runId, (e) => e.decision === 'result')
   check(autohealSignatures(events) === 'dispatch/provider_rejected,retry/provider_rejected,result/retry_succeeded', `进环链路按 dispatch→retry→result 广播（实际 ${autohealSignatures(events)}）`)
@@ -449,9 +452,10 @@ export async function probeAgentLoopReconcile(): Promise<void> {
 }
 
 /**
- * 留痕滑窗不丢重投证据：「同一 run 至多自动再入一次」的计数依据是 dispatch/retry 证据条目，
- * 窗口预算只该裁掉展示类留痕（skip/result/stop）。这里先真实派发一次取得证据，再经产品写入口
- * 累积跳过留痕把窗口推到溢出，最后换一个带 HTTP 拒绝码的新失败面复判：判定必须仍读到历史证据而不再投。
+ * 留痕滑窗不丢重投证据：「同一 run 至多自动再入一次」的计数依据是占用再入额度的留痕条目
+ * （派发、重投，以及再入执行器抛错后的回滚停止痕），窗口预算只该裁掉其余展示类留痕。
+ * 这里先真实派发一次取得证据，再经产品写入口累积跳过留痕把窗口推到溢出，最后换一个带 HTTP 拒绝码的新失败面复判：
+ * 判定必须仍读到历史证据而不再投。
  * 末尾再对账回滚写点：再入执行器异常时把尾部派发换成停止留痕，同样只许裁展示类尾巴。
  */
 export async function probeLedgerWindow(): Promise<void> {
@@ -465,7 +469,7 @@ export async function probeLedgerWindow(): Promise<void> {
   const runId = await createRejectedAgentLoopRun(pid, '留痕滑窗后不再二次再入')
   await enableAutoHeal(pid)
 
-  const isEvidence = (entry: any): boolean => entry?.decision === 'retry' || entry?.decision === 'dispatch'
+  const isQuotaEntry = (entry: any): boolean => keyTruth.usesAutoHealReentryQuota(entry)
   // 再入通道换成计数桩：零付费也能分辨「有没有真的又投了一次」
   let reentries = 0
   const deps = {
@@ -476,7 +480,7 @@ export async function probeLedgerWindow(): Promise<void> {
   await autoheal.handleAutoHealSettled(runId, deps)
   await sleep(120)
   const afterDispatch = await autoHealLog(runId)
-  check(reentries === 1 && afterDispatch.filter(isEvidence).length === 1, `首轮真实派发恰好留下一条重投证据（再入 ${reentries} 次，证据 ${afterDispatch.filter(isEvidence).length} 条）`)
+  check(reentries === 1 && afterDispatch.filter(isQuotaEntry).length === 1, `首轮真实派发恰好留下一条占用再入额度的留痕（再入 ${reentries} 次，额度类留痕 ${afterDispatch.filter(isQuotaEntry).length} 条）`)
 
   // 逐轮把窗口推到溢出：每轮改一次完成时刻，令同一 run 经收尾判定再追加一条展示类留痕
   const base = Date.now()
@@ -487,8 +491,8 @@ export async function probeLedgerWindow(): Promise<void> {
   }
   await sleep(150)
   const filled = await autoHealLog(runId)
-  check(filled.filter(isEvidence).length === 1 && filled[0]?.decision === 'retry', `累积 ${filled.length} 条留痕把窗口推到溢出后，最早那条重投证据仍在（证据 ${filled.filter(isEvidence).length} 条，首条为 ${String(filled[0]?.decision)}）`)
-  check(filled.length <= 20, `证据之外的展示类留痕仍受窗口约束（${filled.length} 条）`)
+  check(filled.filter(isQuotaEntry).length === 1 && filled[0]?.decision === 'retry', `累积 ${filled.length} 条留痕把窗口推到溢出后，最早那条重投证据仍在（额度类留痕 ${filled.filter(isQuotaEntry).length} 条，首条为 ${String(filled[0]?.decision)}）`)
+  check(filled.length <= 20, `额度类留痕之外的展示类留痕仍受窗口约束（${filled.length} 条）`)
   check(filled[filled.length - 1]?.decision === 'skip' && filled[filled.length - 1]?.reason === 'delivered', `窗口保留的是最近的跳过尾巴（末条 ${String(filled[filled.length - 1]?.decision)}/${String(filled[filled.length - 1]?.reason)}）`)
 
   // 换一个带 HTTP 拒绝码的新失败面复判：先确认失败面本身仍可判定为重投，再断言不再投
@@ -513,10 +517,10 @@ export async function probeLedgerWindow(): Promise<void> {
   const afterLog = await autoHealLog(runId)
   const rowAfter = await readRunRow(runId)
   check(reentries === reentriesBefore, `窗口滑过后不再发起第二次付费再入（新增再入 ${reentries - reentriesBefore} 次）`)
-  check(afterLog.length === filled.length && afterLog.filter(isEvidence).length === 1, `复判不再登记派发或重投（留痕 ${filled.length} → ${afterLog.length} 条，证据 ${afterLog.filter(isEvidence).length} 条）`)
+  check(afterLog.length === filled.length && afterLog.filter(isQuotaEntry).length === 1, `复判不再登记派发或重投（留痕 ${filled.length} → ${afterLog.length} 条，额度类留痕 ${afterLog.filter(isQuotaEntry).length} 条）`)
   const evidenceAts = (list: any[]): string =>
     list
-      .filter(isEvidence)
+      .filter(isQuotaEntry)
       .map((e) => String(e?.at))
       .join(',')
   check(evidenceAts(afterLog) === evidenceAts(filled) && !afterLog.some((e) => e.decision === 'dispatch'), `复判读到的仍是窗口外那条历史证据，没有被新的派发登记顶替（复判前 ${evidenceAts(filled) || '无'}，复判后 ${evidenceAts(afterLog) || '无'}）`)
@@ -551,13 +555,20 @@ export async function probeLedgerWindow(): Promise<void> {
   const rowReverted = await readRunRow(runId)
   const revertTail = afterRevert[afterRevert.length - 1]
   check(revertTail?.decision === 'stop' && revertTail?.reason === 'retry_blocked', `回滚把尾部派发登记换成停止留痕（回滚前 ${beforeRevert.length} 条含尾部派发，末条 ${String(revertTail?.decision)}/${String(revertTail?.reason)}）`)
-  check(afterRevert.filter(isEvidence).length === 1 && evidenceAts(afterRevert) === evidenceAts(filled), `回滚写没有把更早的重投证据一起裁掉（回滚后证据 ${afterRevert.filter(isEvidence).length} 条：${evidenceAts(afterRevert) || '无'}）`)
-  check(afterRevert.length <= 20 && afterRevert[0]?.decision === 'retry', `回滚后展示类留痕仍受窗口约束且证据排在最前（总 ${afterRevert.length} 条，首条 ${String(afterRevert[0]?.decision)}）`)
+  // 替换是「一换一」而不是抹掉：派发登记换成停止痕后，占用再入额度的条目数不得缩水，
+  // 否则回滚过的 run 在下一轮判定里会被当成从未再入，付费再入闸门从这条路重新打开。
+  const quotaBeforeRevert = beforeRevert.filter(isQuotaEntry).length
+  const quotaAfterRevert = afterRevert.filter(isQuotaEntry).length
+  const keptAts = evidenceAts(filled)
+    .split(',')
+    .filter((at) => at && evidenceAts(afterRevert).includes(at)).length
+  check(quotaAfterRevert === quotaBeforeRevert && quotaAfterRevert >= 2, `回滚后停止痕自身仍占用一次再入额度（回滚前额度类留痕 ${quotaBeforeRevert} 条 → 回滚后 ${quotaAfterRevert} 条）`)
+  check(keptAts === evidenceAts(filled).split(',').filter(Boolean).length, `回滚写没有把更早的重投证据一起裁掉（复判前 ${evidenceAts(filled) || '无'}，回滚后 ${evidenceAts(afterRevert) || '无'}）`)
+  check(afterRevert.length <= 20 && afterRevert[0]?.decision === 'retry', `回滚后展示类留痕仍受窗口约束且额度类留痕排在最前（总 ${afterRevert.length} 条，首条 ${String(afterRevert[0]?.decision)}）`)
   check(rowReverted?.status === 'failed' && state.agentLoopCalls === callsBefore, `回滚保持失败终态且零模型调用（实际 ${String(rowReverted?.status)}）`)
 
-  // 裁剪规则的边界契约：重投证据不参与裁剪，所以证据足够多时留痕总长可以超过窗口预算。
+  // 裁剪规则的边界契约：占用额度的留痕不参与裁剪，所以这类条目足够多时留痕总长可以超过窗口预算。
   // 此时任何写点自带的 `.slice(-20)` 会从头部吃掉证据条目，所以「只有一处裁剪」不是风格问题而是判定前提。
-  const keyTruth = await imp('services/internal-run-keys.ts')
   const heavy = Array.from({ length: 22 }, (_, i) => ({
     at: base + 10_000 + i,
     actor: 'auto_heal',
@@ -568,9 +579,114 @@ export async function probeLedgerWindow(): Promise<void> {
   }))
   const trimmedHeavy = keyTruth.trimAutoHealLog(heavy)
   const staleWindow = heavy.slice(-keyTruth.AUTO_HEAL_LOG_WINDOW)
-  check(trimmedHeavy.filter(isEvidence).length === heavy.filter(isEvidence).length && trimmedHeavy.length < heavy.length, `证据撑破窗口时裁剪仍全量保留重投证据（${heavy.length} 条 → ${trimmedHeavy.length} 条，证据 ${trimmedHeavy.filter(isEvidence).length}/${heavy.filter(isEvidence).length} 条）`)
-  check(staleWindow.filter(isEvidence).length < trimmedHeavy.filter(isEvidence).length, `负例：同一留痕若经自带的 ${keyTruth.AUTO_HEAL_LOG_WINDOW} 条窗口裁剪会丢掉 ${trimmedHeavy.filter(isEvidence).length - staleWindow.filter(isEvidence).length} 条重投证据（自带窗口剩 ${staleWindow.filter(isEvidence).length} 条）`)
+  check(trimmedHeavy.filter(isQuotaEntry).length === heavy.filter(isQuotaEntry).length && trimmedHeavy.length < heavy.length, `证据撑破窗口时裁剪仍全量保留重投证据（${heavy.length} 条 → ${trimmedHeavy.length} 条，额度类留痕 ${trimmedHeavy.filter(isQuotaEntry).length}/${heavy.filter(isQuotaEntry).length} 条）`)
+  check(staleWindow.filter(isQuotaEntry).length < trimmedHeavy.filter(isQuotaEntry).length, `负例：同一留痕若经自带的 ${keyTruth.AUTO_HEAL_LOG_WINDOW} 条窗口裁剪会丢掉 ${trimmedHeavy.filter(isQuotaEntry).length - staleWindow.filter(isQuotaEntry).length} 条重投证据（自带窗口剩 ${staleWindow.filter(isQuotaEntry).length} 条）`)
+
+  // 额度侧与尾部侧的分工契约：只有回滚那枚停止痕计入额度并免于裁剪，其余停止痕仍是可裁剪的展示类条目；
+  // 尾部侧一律不计停止痕，否则运行转完成时会把回滚痕读成「重投成功」。
+  const heavyBlocked = [{ at: base + 30_000, actor: 'auto_heal', decision: 'stop', reason: 'retry_blocked', detail: '', attempt: 0 }, ...Array.from({ length: 22 }, (_, i) => ({ at: base + 30_001 + i, actor: 'auto_heal', decision: 'skip', reason: 'probe_window_contract', detail: '', attempt: 0 }))]
+  const trimmedBlocked = keyTruth.trimAutoHealLog(heavyBlocked)
+  check(trimmedBlocked.some((entry: any) => entry.reason === 'retry_blocked') && trimmedBlocked.length <= 20, `回滚停止痕计入额度且不被窗口裁掉（${heavyBlocked.length} 条 → ${trimmedBlocked.length} 条，停止痕保留 ${trimmedBlocked.filter((entry: any) => entry.reason === 'retry_blocked').length} 枚）`)
+  const stopRoles = [
+    { at: 1, actor: 'auto_heal', decision: 'retry', reason: 'provider_rejected', detail: '', attempt: 1 },
+    { at: 2, actor: 'auto_heal', decision: 'stop', reason: 'retry_blocked', detail: '', attempt: 0 },
+    { at: 3, actor: 'auto_heal', decision: 'stop', reason: 'retry_exhausted', detail: '', attempt: 1 },
+    { at: 4, actor: 'auto_heal', decision: 'stop', reason: 'dispatcher_interrupted', detail: '', attempt: 0 },
+  ]
+  check(
+    stopRoles
+      .filter(keyTruth.usesAutoHealReentryQuota)
+      .map((entry) => entry.reason)
+      .join(',') === 'provider_rejected,retry_blocked',
+    `额度侧只把回滚停止痕计入、其余停止痕仍属展示类（计入 ${
+      stopRoles
+        .filter(keyTruth.usesAutoHealReentryQuota)
+        .map((entry) => entry.reason)
+        .join(',') || '无'
+    }）`,
+  )
+  check(stopRoles.filter(keyTruth.isAutoHealReentryPending).length === 1 && keyTruth.isAutoHealReentryPending(stopRoles[1]) === false, `尾部侧不把任何停止痕读成未收口（尾部侧命中 ${stopRoles.filter(keyTruth.isAutoHealReentryPending).length} 条，回滚痕判 ${String(keyTruth.isAutoHealReentryPending(stopRoles[1]))}）`)
   check(state.externalFetchAttempts === 0, '留痕窗口支路零外部网络请求')
+}
+
+/**
+ * 回滚痕占用再入额度（真实入口）：再入执行器抛错时，产品自己的 catch 会调用回滚，把尾部那枚
+ * dispatch 换成 stop/retry_blocked——派发登记被抹掉，本次再入唯一的痕迹只剩停止痕。
+ * 额度侧必须仍认这枚停止痕，否则同一 run 再次落败时会被当成从未再入而重新放行一次付费再入
+ * （自主循环按步付费）；尾部侧则必须不认它，否则运行转完成时会把回滚痕收口成「重投成功」。
+ * 再入通道换成抛错的计数桩：既复现真实回滚路径，又保证零付费调用。
+ */
+export async function probeLedgerRevertQuota(): Promise<void> {
+  if (!autoheal?.handleAutoHealSettled) {
+    check(false, '自愈模块缺失：无法验证回滚痕占用再入额度')
+    return
+  }
+  state.externalFetchAttempts = 0
+  resetAgentLoopStub()
+  const pid = await mkProject('探针自愈-回滚痕占用再入额度')
+  const runId = await createRejectedAgentLoopRun(pid, '再入执行器抛错后不得再放行付费再入')
+  await enableAutoHeal(pid)
+  const quotaCount = (list: any[]): number => list.filter((entry) => keyTruth.usesAutoHealReentryQuota(entry)).length
+
+  const firstRoundCalls = state.agentLoopCalls
+  check(firstRoundCalls === 1, `首轮经真实入口产生一次外层模型调用（${firstRoundCalls} 次）`)
+
+  // 再入执行器抛错 → 走产品自己的回滚
+  let reentryAttempts = 0
+  const throwingDeps = {
+    reentryAgentLoop: async () => {
+      reentryAttempts += 1
+      throw new Error('探针注入：自主循环再入执行器启动失败')
+    },
+  }
+  await autoheal.handleAutoHealSettled(runId, throwingDeps)
+  await sleep(150)
+  const afterRevert = await autoHealLog(runId)
+  const revertTail = afterRevert[afterRevert.length - 1]
+  const rowAfterRevert = await readRunRow(runId)
+  check(reentryAttempts === 1 && revertTail?.decision === 'stop' && revertTail?.reason === 'retry_blocked', `再入执行器抛错后由产品回滚写下停止留痕（再入尝试 ${reentryAttempts} 次，末条 ${String(revertTail?.decision)}/${String(revertTail?.reason)}）`)
+  check(rowAfterRevert?.status === 'failed' && /自愈再入失败/.test(String(rowAfterRevert?.error ?? '')), `回滚把运行放回失败终态并写明原因（状态 ${String(rowAfterRevert?.status)}／错误 ${String(rowAfterRevert?.error ?? '').slice(0, 24)}）`)
+  check(quotaCount(afterRevert) >= 1 && afterRevert.filter((entry) => entry?.decision === 'dispatch').length === 0, `派发登记被抹掉后额度侧仍计已用一次（额度类留痕 ${quotaCount(afterRevert)} 条，悬空派发痕 ${afterRevert.filter((entry) => entry?.decision === 'dispatch').length} 枚）`)
+  const revertEvents = await waitAutohealEvent(runId, (e) => e.decision === 'stop')
+  check(autohealSignatures(revertEvents) === 'dispatch/provider_rejected,stop/retry_blocked', `回滚链路广播派发后紧接收口停止、不出现 retry（实际 ${autohealSignatures(revertEvents) || '无'}）`)
+
+  // 同一 run 换一个带 HTTP 拒绝码的新失败面复判：不得再放行付费再入
+  const failedAt2 = Date.now() + 90_000
+  await db
+    .update(schema.pipelineRuns)
+    .set({
+      status: 'failed',
+      error: '模型请求失败（HTTP 500）：probe injected rejection after rollback',
+      completedAt: failedAt2,
+      updatedAt: failedAt2,
+    })
+    .where(eq(schema.pipelineRuns.id, runId))
+  let secondRoundReentries = 0
+  const countingDeps = {
+    reentryAgentLoop: async () => {
+      secondRoundReentries += 1
+    },
+  }
+  const callsBeforeSecond = state.agentLoopCalls
+  await autoheal.handleAutoHealSettled(runId, countingDeps)
+  await sleep(150)
+  const afterSecond = await autoHealLog(runId)
+  const rowAfterSecond = await readRunRow(runId)
+  check(secondRoundReentries === 0 && reentryAttempts === 1, `回滚过的 run 再次落败不再发起第二次付费再入（本轮再入 ${secondRoundReentries} 次，累计再入尝试 ${reentryAttempts} 次）`)
+  check(state.agentLoopCalls === callsBeforeSecond && quotaCount(afterSecond) === quotaCount(afterRevert), `复判零新增模型调用且不追加额度类留痕（模型调用 ${callsBeforeSecond} → ${state.agentLoopCalls} 次，额度类留痕 ${quotaCount(afterRevert)} → ${quotaCount(afterSecond)} 条）`)
+  check(rowAfterSecond?.status === 'failed', `复判后仍保持失败终态（实际 ${String(rowAfterSecond?.status)}）`)
+
+  // 回滚痕不得被读成「重投成功」：运行转完成后只按正常交付留痕，不得出现 result/retry_succeeded
+  const doneAt = failedAt2 + 60_000
+  await db.update(schema.pipelineRuns).set({ status: 'completed', error: null, completedAt: doneAt, updatedAt: doneAt }).where(eq(schema.pipelineRuns.id, runId))
+  await autoheal.handleAutoHealSettled(runId, countingDeps)
+  await sleep(150)
+  const afterDone = await autoHealLog(runId)
+  const doneTail = afterDone[afterDone.length - 1]
+  check(afterDone.filter((entry) => entry?.decision === 'result' || entry?.reason === 'retry_succeeded').length === 0, `回滚后的运行转完成不得写下重投成功收口痕（result 痕 ${afterDone.filter((entry) => entry?.decision === 'result').length} 枚／retry_succeeded ${afterDone.filter((entry) => entry?.reason === 'retry_succeeded').length} 枚）`)
+  check(doneTail?.decision === 'skip' && doneTail?.reason === 'delivered', `运行转完成按正常交付留痕（末条 ${String(doneTail?.decision)}/${String(doneTail?.reason)}）`)
+  check(quotaCount(afterDone) === quotaCount(afterSecond), `完成态收口不改写额度类留痕（${quotaCount(afterSecond)} → ${quotaCount(afterDone)} 条）`)
+  check(state.externalFetchAttempts === 0, '回滚额度支路零外部网络请求')
 }
 
 /** 反向静态哨兵：不得再存在对自主循环类型无条件早退的分支 */

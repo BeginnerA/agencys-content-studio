@@ -279,7 +279,7 @@ async function main(): Promise<void> {
       const start = healCode.indexOf('async function recordResumeRejected')
       const end = start >= 0 ? healCode.indexOf('\n}\n', start) : -1
       const body = start >= 0 && end > start ? healCode.slice(start, end).replace(/\s+/g, ' ') : ''
-      check(/if \(!run \|\| run\.status !== 'failed'\) return/.test(body) && /if \(last\?\.decision === 'retry' \|\| last\?\.decision === 'dispatch'\) return/.test(body), '续跑拒绝记录的 failed 门控与已重投去重字面守卫齐全（非 failed 枚仅静态钉住）')
+      check(/if \(!run \|\| run\.status !== 'failed'\) return/.test(body) && /if \(isAutoHealReentryPending\(last\)\) return/.test(body), '续跑拒绝记录的 failed 门控与已重投去重守卫齐全（去重读键真源导出的尾部谓词，非 failed 枚仅静态钉住）')
       check(/if \(last\?\.decision === 'skip' && last\.reason === 'resume_rejected'\) return/.test(body) && /if \(written\.projectId != null\) emitAutoHealUpdated\(runId, written\.projectId, 'skip', 'resume_rejected'\)/.test(body), '续跑拒绝记录的 resume_rejected 去重与写入成功才广播守卫齐全')
       check(/await resumeClaimWrite\(\(\) => db\.transaction/.test(body) && /written\.projectId = run\.projectId/.test(body), '续跑拒绝记录在续跑写事务内落库后才广播（回滚不留虚报事件）')
     },

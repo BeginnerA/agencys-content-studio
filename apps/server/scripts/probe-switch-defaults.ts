@@ -156,6 +156,9 @@ async function behaviorFace(): Promise<void> {
   const sw = await import('../src/services/switch-defaults')
   const { buildProjectMemoryContext, MEMORY_CONTEXT_HEADER } = await import('../src/services/creation-chat/memory-context')
   const { handleAutoHealSettled } = await import('../src/services/run-autoheal')
+  // 「这笔 run 是否已用过再入额度」的判定取键真源导出的额度谓词：本探针多处用它做收尾清理与正／反向对照，
+  // 自己复刻同形比较就会在产品语义收窄时静默失真（对照成立但闸已挪走）。
+  const { usesAutoHealReentryQuota } = await import('../src/services/internal-run-keys')
 
   // 夹具模板直接落盘到隔离工作区（引擎按文件加载即产品路径）；不占 POST /templates 端点覆盖，
   // 端点台账余量与本探针无关。离线 LLM 实例经真实端点注册（该端点早被在册探针覆盖，余量不变）。
@@ -248,7 +251,9 @@ async function behaviorFace(): Promise<void> {
     // 已重投的 run 统一置 cancelled 终态，杜绝引擎队列再取到夹具形态的在途 run。
     await sleep(800)
     const logged = await healLog(runId)
-    if (logged.some((e) => e.decision === 'dispatch' || e.decision === 'retry')) {
+    // 收尾清理问的是「这次是否真的登记／投出过再入」——已用过额度就得把夹具形态的在途 run 置终态，
+    // 故读额度谓词（含回滚留下的停止痕），而不是只认派发／重投两枚字面量。
+    if (logged.some(usesAutoHealReentryQuota)) {
       await retryWrite(() => db.update(pipelineRuns).set({ status: 'cancelled', updatedAt: Date.now() }).where(eq(pipelineRuns.id, runId)))
       await sleep(400)
     }
@@ -315,10 +320,7 @@ async function behaviorFace(): Promise<void> {
   const r1c = await seedFailedRun(db, pipelineRuns, p1c)
   await runSettle(r1c)
   const log1c = await healLog(r1c)
-  check(
-    log1c.some((e) => e.decision === 'dispatch' || e.decision === 'retry'),
-    '旧行为正对照：项目显式 true 时进入重投链路',
-  )
+  check(log1c.some(usesAutoHealReentryQuota), '旧行为正对照：项目显式 true 时进入重投链路')
 
   // ---- ② 未写全局键：记忆默认注入 ----
   console.log('-- 判据② 未写全局：记忆默认注入 --')
@@ -341,7 +343,7 @@ async function behaviorFace(): Promise<void> {
   await runSettle(r3)
   const log3 = await healLog(r3)
   check(
-    log3.some((e) => (e.decision === 'dispatch' || e.decision === 'retry') && e.reason === 'provider_rejected'),
+    log3.some((e) => usesAutoHealReentryQuota(e) && e.reason === 'provider_rejected'),
     `全局开 + 项目未设键：失败 run 判为开启并进入重投链路（留痕 ${log3.length} 条）`,
   )
   const p3off = await mkProject('switch-③-显式false压全局', {
@@ -411,10 +413,7 @@ async function behaviorFace(): Promise<void> {
   check(!('_auto_heal' in afterStale) && !('_memory_context' in afterStale), '无关键回写后两枚键仍不出现（合并规则不复活旧覆盖）')
   const r5 = await seedFailedRun(db, pipelineRuns, p5)
   await runSettle(r5)
-  check(
-    (await healLog(r5)).some((e) => e.decision === 'dispatch' || e.decision === 'retry'),
-    '跟随全局后的失败 run 按全局开生效重投（界面态与生效态一致）',
-  )
+  check((await healLog(r5)).some(usesAutoHealReentryQuota), '跟随全局后的失败 run 按全局开生效重投（界面态与生效态一致）')
   const ctx5 = await buildProjectMemoryContext(p5)
   check(ctx5 === null, '跟随全局后的规划按全局关不注入（界面态与生效态一致）')
   await seedMemory(p5)
@@ -456,11 +455,11 @@ async function behaviorFace(): Promise<void> {
     }
     const txWhileEnabled = txCalls
     const logOnTx = await healLog(rOnTx)
-    if (logOnTx.some((e) => e.decision === 'dispatch' || e.decision === 'retry')) {
+    if (logOnTx.some(usesAutoHealReentryQuota)) {
       await retryWrite(() => db.update(pipelineRuns).set({ status: 'cancelled', updatedAt: Date.now() }).where(eq(pipelineRuns.id, rOnTx)))
       await sleep(400)
     }
-    check(txWhileEnabled >= 1 && logOnTx.some((e) => e.decision === 'dispatch' || e.decision === 'retry'), `反向对照：项目显式开启自愈时同一次收尾判定仍进认领路径并开启写事务（实开 ${txWhileEnabled} 笔、留痕 ${logOnTx.length} 条）——证明上一条不是恒真`)
+    check(txWhileEnabled >= 1 && logOnTx.some(usesAutoHealReentryQuota), `反向对照：项目显式开启自愈时同一次收尾判定仍进认领路径并开启写事务（实开 ${txWhileEnabled} 笔、留痕 ${logOnTx.length} 条、额度类留痕 ${logOnTx.filter(usesAutoHealReentryQuota).length} 条）——证明上一条不是恒真`)
   } finally {
     // 撤钩：db.transaction 回到模块原型实现，不给后续清理留包装
     delete (hookTarget as Partial<typeof hookTarget>).transaction

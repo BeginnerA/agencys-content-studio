@@ -7,7 +7,7 @@
  */
 import { and, eq } from 'drizzle-orm'
 import { db } from '../db'
-import { AUTO_HEAL_LOG_KEY, trimAutoHealLog } from './internal-run-keys'
+import { AUTO_HEAL_LOG_KEY, isAutoHealReentryPending, trimAutoHealLog, usesAutoHealReentryQuota } from './internal-run-keys'
 import {
   genTasks,
   pipelineRuns,
@@ -98,8 +98,8 @@ export function parseAutoHealLog(input: Record<string, unknown>): AutoHealEntry[
 }
 
 /**
- * 留痕裁剪的唯一落点在内部键真源（internal-run-keys 的 trimAutoHealLog）：重投证据全量保留，
- * 窗口预算只作用于展示类条目。自愈环与自主循环执行器两条写入链共用同一份，故此处只引用不实现。
+ * 留痕裁剪的唯一落点在内部键真源（internal-run-keys 的 trimAutoHealLog）：占用重投额度的留痕全量保留，
+ * 窗口预算只作用于其余展示类条目。自愈环与自主循环执行器两条写入链共用同一份，故此处只引用不实现。
  */
 export function withAutoHealEntry(
   input: Record<string, unknown>,
@@ -229,7 +229,7 @@ async function recordResumeRejected(runId: number, err: InPlaceResumeError): Pro
       const input = parseJsonObject(run.input)
       const entries = parseAutoHealLog(input)
       const last = entries[entries.length - 1]
-      if (last?.decision === 'retry' || last?.decision === 'dispatch') return
+      if (isAutoHealReentryPending(last)) return
       if (last?.decision === 'skip' && last.reason === 'resume_rejected') return
       await writeInput(
         tx,
@@ -320,7 +320,7 @@ export async function handleAutoHealSettled(runId: number, deps: AutoHealDeps = 
 
         // 自动重投的退场拦截只作用于失败态；已完成态仍收口历史上已登记的 retry/dispatch 痕，避免旧痕永久悬空。
         if (run.status === 'completed') {
-          if (last?.decision === 'retry' || last?.decision === 'dispatch') {
+          if (last && isAutoHealReentryPending(last)) {
             await writeInput(
               tx,
               run.id,
@@ -377,10 +377,12 @@ export async function handleAutoHealSettled(runId: number, deps: AutoHealDeps = 
           return null
         }
 
-        // dispatch 与 retry 同计：登记过就算用掉了这一次，崩溃后不能被当成从未重投。
-        const retries = entries.filter((entry) => entry.decision === 'retry' || entry.decision === 'dispatch').length
+        // 额度判定读的是真源导出的具名谓词：派发、重投与再入失败回滚痕同计——登记过或投过就算用掉了这一次，
+        // 崩溃或回滚后都不能被当成从未重投（否则「人工续跑→再失败」会重新放行一次付费再入）。
+        const retries = entries.filter(usesAutoHealReentryQuota).length
         if (retries >= 1) {
-          if (last?.decision === 'retry' || last?.decision === 'dispatch') {
+          // 尾部未收口才补停止痕：这里读的是尾巴（这笔派发/重投还没写收口痕），与上一行的全量额度判定不同义。
+          if (isAutoHealReentryPending(last)) {
             await writeInput(
               tx,
               run.id,

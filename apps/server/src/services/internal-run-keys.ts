@@ -8,10 +8,11 @@
  * 新增同类键时登记到这里，并同步到 services/continuity/targets 的排除清单；
  * 静态门禁会核对两侧集合相等，差集非空即判红。
  *
- * 自愈留痕的窗口规则也登记在这里：重投计数的判定读的是全量证据，裁剪只作用于展示类条目，
- * 所以裁剪必须有一个所有写点共用的唯一落点。放在键真源旁边（本文件不 import 任何模块）
- * 是因为写这个键的服务分属自愈环与自主循环执行器两条链，从任一条链导出函数给另一条用
- * 都会新增一条跨模块依赖边。
+ * 自愈留痕的窗口规则与判定谓词也登记在这里：重投计数的判定读的是全量历史，裁剪只作用于非额度类条目，
+ * 所以裁剪必须有一个所有写点共用的唯一落点，额度判定与尾部收口判定也必须是同一处导出的具名谓词
+ * （各消费方内联复刻一份同形比较，就会随读取范围不同而悄悄分叉成两个语义）。放在键真源旁边
+ * （本文件不 import 任何模块）是因为写这个键的服务分属自愈环与自主循环执行器两条链，
+ * 从任一条链导出函数给另一条用都会新增一条跨模块依赖边。
  */
 /** run.input / projects.settings 的归属戳（删除护栏出示用） */
 export const CALLER_KEY = '_caller'
@@ -24,32 +25,49 @@ export const PARAMS_LOG_KEY = '_params_log'
 
 export const NON_EXECUTION_INPUT_KEYS = [CALLER_KEY, RESUME_LOG_KEY, AUTO_HEAL_LOG_KEY, PARAMS_LOG_KEY] as const
 
-/** 自愈留痕窗口预算：只约束展示类条目（skip/result/stop）保留的最近条数，不作为重投计数的依据。 */
+/** 自愈留痕窗口预算：只约束未占用额度的条目（skip/result 与不计额度的 stop）保留的最近条数，不作为重投计数的依据。 */
 export const AUTO_HEAL_LOG_WINDOW = 20
 
 /**
- * 重投计数的证据条目：dispatch/retry 记录「这一次付费再入已经用过」，判定读的是全量历史。
- * 它们不参与窗口裁剪——否则累积的留痕会把早期重投挤出尾部，让「同一 run 至多自动重投一次」
- * 只在窗口内成立、窗口滑过后又放行一次付费再入。
+ * 该条留痕是否已经占用掉这个 run 唯一的一次付费再入额度——判定读的是**全量历史**，
+ * 只要历史里出现过下面任一枚就算用过，因此这类条目不参与窗口裁剪：
+ * dispatch/retry 表示登记过或真投出去过；stop/retry_blocked 表示再入执行器抛错后被回滚。
+ *
+ * 计入那枚停止痕是资金安全的要求：回滚会把尾部唯一的 dispatch 换成 stop/retry_blocked，
+ * 等于抹掉本次再入的存在证据；额度侧若不认这枚停止痕，「人工续跑→再失败」就会重新放行一次
+ * 付费再入（自主循环按步付费，默认 20 步、上限 50 步），而回滚当时写下的告警已经承诺「不再重投」。
+ * 回滚痕自身占用额度，所以新的写入序列里一条 run 至多一枚；缺陷修复前遗留的历史停止痕一并计入额度，
+ * 偏差方向是少投而非多投。
  */
-export function isAutoHealReentryEvidence(entry: { decision?: unknown }): boolean {
-  return entry.decision === 'retry' || entry.decision === 'dispatch'
+export function usesAutoHealReentryQuota(entry: { decision?: unknown; reason?: unknown } | undefined): boolean {
+  if (entry?.decision === 'retry' || entry?.decision === 'dispatch') return true
+  return entry?.decision === 'stop' && entry?.reason === 'retry_blocked'
 }
 
 /**
- * 自愈留痕裁剪的唯一落点（该键的每一处写入都必须经此）：重投证据全量保留，剩余预算给
- * 展示类条目的最近若干条。相对顺序不变；证据条目数已超过窗口预算时仍保留最新一条展示类条目，
- * 让「同一失败面已留痕就不再重复写」的尾部判定照常读到尾巴。
- * 条目形状取最小面（只读 decision），自愈环与自主循环两侧各自的留痕结构都能直接传入。
+ * 该条留痕是否表示「这笔派发/重投还没写下收口痕」——判定只读**尾部一条**，
+ * 用于完成态收口为 result/retry_succeeded、失败态收口为 stop/retry_exhausted，以及重复收尾的去重。
+ * 与额度谓词刻意不合并：这里把 stop 算进来会让回滚留下的停止痕在运行转完成时被读成「重投成功」，
+ * 而额度谓词要读全量历史、本谓词只看尾巴，两者语义不同。
  */
-export function trimAutoHealLog<T extends { decision?: unknown }>(entries: T[]): T[] {
-  const evidence = entries.filter(isAutoHealReentryEvidence)
+export function isAutoHealReentryPending(entry: { decision?: unknown } | undefined): boolean {
+  return entry?.decision === 'retry' || entry?.decision === 'dispatch'
+}
+
+/**
+ * 自愈留痕裁剪的唯一落点（该键的每一处写入都必须经此）：占用重投额度的条目全量保留，剩余预算给
+ * 展示类条目的最近若干条。相对顺序不变；额度类条目数已超过窗口预算时仍保留最新一条展示类条目，
+ * 让「同一失败面已留痕就不再重复写」的尾部判定照常读到尾巴。
+ * 条目形状取最小面（只读 decision/reason），自愈环与自主循环两侧各自的留痕结构都能直接传入。
+ */
+export function trimAutoHealLog<T extends { decision?: unknown; reason?: unknown }>(entries: T[]): T[] {
+  const evidence = entries.filter(usesAutoHealReentryQuota)
   const tailBudget = Math.max(1, AUTO_HEAL_LOG_WINDOW - evidence.length)
-  const rest = entries.filter((entry) => !isAutoHealReentryEvidence(entry))
+  const rest = entries.filter((entry) => !usesAutoHealReentryQuota(entry))
   const dropCount = Math.max(0, rest.length - tailBudget)
   let dropped = 0
   return entries.filter((entry) => {
-    if (isAutoHealReentryEvidence(entry)) return true
+    if (usesAutoHealReentryQuota(entry)) return true
     if (dropped < dropCount) {
       dropped += 1
       return false

@@ -119,7 +119,7 @@ export async function revertAgentLoopReentry(claimed: PipelineRun, err: unknown)
           input: JSON.stringify({
             ...input,
             // 裁剪走内部键真源的唯一落点：本处只把尾部 dispatch 换成本次停止留痕，
-            // 更早的 retry/dispatch 重投证据不得被窗口丢掉，否则「至多自动重投一次」的闸会从这条路重现。
+            // 更早那些已占用重投额度的留痕不得被窗口丢掉，否则「至多自动重投一次」的闸会从这条路重现。
             [AUTO_HEAL_LOG_KEY]: trimAutoHealLog([...entries.slice(0, -1), stop]),
           }),
           ...(run.status === 'running'

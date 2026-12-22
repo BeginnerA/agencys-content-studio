@@ -7,6 +7,10 @@
  */
 import { autoHealLog, autoheal, autohealEventsFor, autohealSignatures, check, getJson, imp, mkProject, patchJson, postForm, postJson, putJson, registerVideoAdapter, sleep, startRun, state, terminal, waitAutohealEvent, waitRun } from './autoheal-harness'
 
+// 「终身至多一次付费再入」问的就是额度侧那道闸，判定直接取键真源导出的谓词：
+// 探针自己复刻一份同形比较，产品语义收窄时探针会跟着静默失真。
+const keyTruth = await imp('services/internal-run-keys.ts')
+
 /** 默认关闭：失败 run 零重投、零新调用、零审计、界面无额外状态 */
 export async function probeDisabled(): Promise<void> {
   state.mode = 'fail-always'
@@ -90,7 +94,7 @@ export async function probeRetryExhausted(): Promise<void> {
   const entriesAfterResume = await autoHealLog(run.id)
   check(afterResume?.run?.status === 'failed', `人工续跑后再次失败并停住（实际 ${afterResume?.run?.status}）`)
   check(callsAfterResume === 1, `人工续跑只执行一次，不再自动重投（本次增量调用 ${callsAfterResume} 次）`)
-  check(entriesAfterResume.length === entriesBeforeResume.length && entriesAfterResume.filter((e) => e.decision === 'retry' || e.decision === 'dispatch').length === 1 && entriesAfterResume[entriesAfterResume.length - 1]?.decision === 'stop', `人工续跑不清空自愈账本，终身仍至多自动重投一次（留痕 ${entriesAfterResume.length} 条）`)
+  check(entriesAfterResume.length === entriesBeforeResume.length && entriesAfterResume.filter(keyTruth.usesAutoHealReentryQuota).length === 1 && entriesAfterResume[entriesAfterResume.length - 1]?.decision === 'stop', `人工续跑不清空自愈账本，终身仍至多自动重投一次（留痕 ${entriesAfterResume.length} 条，额度类留痕 ${entriesAfterResume.filter(keyTruth.usesAutoHealReentryQuota).length} 条）`)
   check(autohealEventsFor(run.id).length === events.length, `人工续跑再失败不重复广播（新增 ${autohealEventsFor(run.id).length - events.length} 条）`)
 
   // 就地续跑被领取层拒绝：真实失败 run 开启自愈后，事务认领被派生后继断言拦住，recordResumeRejected 写入并广播 skip/resume_rejected；

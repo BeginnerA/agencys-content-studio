@@ -20,6 +20,9 @@ import type { AgentLoopStubCall } from './autoheal-harness'
 const { db } = await imp('db/index.ts')
 const schema = await imp('db/schema.ts')
 const { eq } = await import('drizzle-orm')
+// 「至多一次付费再入」问的是额度侧那道闸，判定直接取键真源导出的谓词：
+// 探针复刻一份同形比较，产品语义收窄时探针会跟着静默失真，判红也点不出是哪个语义变了。
+const keyTruth = await imp('services/internal-run-keys.ts')
 
 /** 把桩的可变状态清零：本文件各分节各自计数，不依赖前一分节的残留 */
 function resetStub(): void {
@@ -134,7 +137,7 @@ async function probeReentryStillRejected(): Promise<void> {
   check(!!retry && retry.reason === 'provider_rejected' && retry.actor === 'auto_heal' && /HTTP\s*500/.test(String(retry.previousError ?? '')), `首轮被供应商 5xx 拒绝后进环（派发痕实际 ${String(retry?.decision)}/${String(retry?.reason)}）`)
   check(dispatch === undefined, `派发痕已改写为重投痕、不同名残留（dispatch ${entries.filter((e) => e.decision === 'dispatch').length} 条）`)
   check(!!retry && hasChinese(retry.detail) && retry.detail.includes('HTTP 500'), `重投留痕中文可读并带出状态码（${brief(retry?.detail)}）`)
-  check(entries.filter((e) => e.decision === 'retry' || e.decision === 'dispatch').length === 1, `同一 run 至多一次自愈派发（派发/重投痕合计 ${entries.filter((e) => e.decision === 'retry' || e.decision === 'dispatch').length} 条）`)
+  check(entries.filter(keyTruth.usesAutoHealReentryQuota).length === 1, `同一 run 至多一次自愈派发（额度类留痕合计 ${entries.filter(keyTruth.usesAutoHealReentryQuota).length} 条）`)
 
   check(state.agentLoopRequests.length === 2, `桩共收到首轮与再入轮两次外层模型请求（${state.agentLoopRequests.length} 次）`)
   const reentryText = messageText(state.agentLoopRequests[1])
@@ -216,7 +219,11 @@ async function probeCallCeiling(): Promise<void> {
 async function probeStaticCeilingGuards(): Promise<void> {
   const source = readFileSync(join(SRC, 'services', 'run-autoheal.ts'), 'utf8')
   check(/if\s*\(\s*retries\s*>=\s*1\s*\)/.test(source), '存在按已用次数封顶的分支')
-  check(/entry\.decision === 'retry' \|\| entry\.decision === 'dispatch'/.test(source), '封顶计数把派发与重投同计为一次')
+  const quotaCall = /entries\.filter\(usesAutoHealReentryQuota\)\.length/
+  check(quotaCall.test(source), '封顶计数读键真源的额度谓词（派发、重投与回滚停止痕同计为一次）')
+  // 方向自证：把源码串里的同源调用换回内联复刻写法，这条正则必须不再命中，否则它只是恒真。
+  const inlinedBack = source.replace('entries.filter(usesAutoHealReentryQuota)', "entries.filter((entry) => entry.decision === 'retry' || entry.decision === 'dispatch')")
+  check(inlinedBack !== source && !quotaCall.test(inlinedBack), `负例：钉的是同源调用而非同形字面量（改写回内联复刻后命中＝${String(quotaCall.test(inlinedBack))}，锚点替换生效＝${String(inlinedBack !== source)}）`)
   check(/reason:\s*'retry_exhausted'/.test(source), '次数用尽时写 retry_exhausted 收口痕')
   check(!/if\s*\(\s*run\.templateKey\s*===\s*AGENT_LOOP_KIND\s*\)\s*return\s+null/.test(source), '自主循环不再有绕过自愈的无条件早退')
   check(/if\s*\(isAgentLoop\)\s*notifyRunSettled\(claimed\.id\)/.test(source), '再入收尾后显式回灌终态监听（重复广播风险的来源）')
