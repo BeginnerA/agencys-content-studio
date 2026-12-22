@@ -4,7 +4,7 @@ import Modal from '../common/Modal.vue'
 import Icon from '../common/Icon.vue'
 import { exportApi } from '../../lib/api'
 import type { ExportAssetLite, RunAssetLite } from '../../lib/types'
-import { fmtSize, purposeText, KIND_TEXT } from '../../lib/format'
+import { fmtSize, tagText, KIND_TEXT } from '../../lib/format'
 
 const props = defineProps<{ runId: number }>()
 const emit = defineEmits<{ done: [assetId: number]; close: [] }>()
@@ -122,7 +122,7 @@ init()
                   :checked="g.items.every((a) => selected.has(a.id))"
                   @change="toggleGroup(g.items)"
                 />
-                {{ purposeText(g.purpose) }}
+                {{ tagText(g.purpose) }}
               </label>
               <span class="muted">{{ g.items.length }} 项</span>
             </div>

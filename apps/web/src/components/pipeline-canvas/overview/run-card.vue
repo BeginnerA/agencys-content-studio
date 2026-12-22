@@ -3,7 +3,13 @@
  * 全景 run 卡片——批次组内与独立组共用
  * 纯展示：状态/模板版本/时间/耗时/成本；点击整卡 emit open（页面负责导航）
  */
-import { fmtCost, fmtMs, fmtTime, runStatus } from '../../../lib/format'
+import {
+  fmtCost,
+  fmtMs,
+  fmtTime,
+  runErrorText,
+  runStatus,
+} from '../../../lib/format'
 import type { OverviewRunLite } from '../../../lib/types'
 
 const props = defineProps<{ run: OverviewRunLite; showSeq?: boolean }>()
@@ -16,9 +22,11 @@ function durOf(): string {
   return '—'
 }
 
-/** 行内错误摘要（超长截断） */
+/** 行内错误摘要：历史 `<stepKey>: <msg>` 前缀先经统一真源转写再截断——此站点没有该 run 的步骤标题，
+ *  靠 runErrorText 内置标签链兜底；转写不到时原串整段返回，不吞信息、不产生空串。:title 仍留原始值 */
 function errOf(s: string): string {
-  return s.length > 72 ? `${s.slice(0, 72)}…` : s
+  const t = runErrorText(s)
+  return t.length > 72 ? `${t.slice(0, 72)}…` : t
 }
 </script>
 

@@ -6,6 +6,7 @@ import type {
   StepStatus,
   TaskStatus,
 } from './types'
+import { actionText } from './template-dict'
 
 export function fmtTime(ms: number | null | undefined): string {
   if (!ms) return '—'
@@ -149,10 +150,118 @@ export const PURPOSE_TEXT: Record<string, string> = {
   reverse_pack: '反推参考包',
   // 网址资产（kind=link）默认 purpose
   link: '网址出处',
+  // 服务端自写标签与用途补全（与写侧生产点对齐；标签/用途共用 tagText 渲染链）
+  text: '文本',
+  aigc: 'AI 生成',
+  'agent-loop': '自主循环',
+  // 自主 Agent 规划轮的位置参数产物（写侧 services/creation-chat/agent-tools.ts 按位次传 purpose，
+  // 非 purpose: 字面量形状）；命名与画布链的「立项方案」「分镜草稿」区分开，前者固定步序、后者自主轮次
+  agent_lines: '自主循环台词清单',
+  agent_plan_draft: '自主循环方案草稿',
+  agent_plan_shots: '自主循环规划分镜',
+  agent_shots: '自主循环镜头清单',
+  audit: '改编回查',
+  audit_report: '改编回查报告',
+  auto: '自动',
+  bgm: '背景音乐',
+  bgm_ai: 'AI 配乐',
+  bgm_library: '曲库配乐',
+  chapter: '章节',
+  chapter_manifest: '章节清单',
+  character_log: '角色建档记录',
+  compliance: '合规检查',
+  compliance_failed: '合规未通过',
+  compliance_report: '合规报告',
+  continuity_context: '连续性上下文',
+  continuity_entry: '连续性条目',
+  continuity_use: '连续性引用',
+  cover: '封面',
+  'creation-plan': '立项方案',
+  creation_audio: '画布音频',
+  creation_compose: '画布成片',
+  creation_export: '画布导出包',
+  creation_frame: '画布帧图',
+  creation_image: '画布图片',
+  creation_llm: '画布文案',
+  creation_subtitle: '画布字幕',
+  creation_svg: '画布布局图',
+  derived: '派生画幅',
+  dialogue_audio: '对白原声',
+  dialogue_transcript: '对白转写',
+  edit_exchange: '剪辑工程包',
+  eval: '评测',
+  eval_report: '评测报告',
+  final: '成片',
+  first_frame: '首帧图',
+  first_frame_normalized: '首帧归一',
+  frame: '画面帧',
+  image: '图片',
+  image_analysis: '图片反推',
+  'lines-single': '单句台词',
+  llm: 'AI 文本',
+  manual: '手动',
+  materials: '汇编材料',
+  mixed: '混合素材',
+  monetization: '商业结构设计',
+  // 赛事贴片声明式产物（模板 output_purpose 直接落库，非服务端字面量）
+  overlay: '赛事贴片',
+  prompt_pack: '反推提示词包',
+  raw: '原始文本',
+  research_sources: '检索来源',
+  'review-input': '审阅输入',
+  reviewed: '已审阅',
+  rework_plan: '返修方案',
+  shot_video: '镜头视频',
+  'storyboard-single': '单镜分镜',
+  storyboard_draft: '分镜草稿',
+  subtitle_display: '字幕展示',
+  subtitle_parse: '字幕解析',
+  summary: '摘要',
+  // 片首标题字卡的 AI 背景底图（模板 output_purpose 声明，仅字卡选 ai 档时产出）
+  title_card_bg: '字卡背景图',
+  '9x16': '9:16 竖屏',
+  '16x9': '16:9 横屏',
+  '1x1': '1:1 方形',
+  '4x5': '4:5 竖幅',
+  url_fetch: '网址抓取',
+  video: '视频',
+  video_analysis: '视频解析',
+  video_first_frame: '视频首帧',
+  with_audio: '含配音',
+  with_subtitle: '含字幕',
+  workbench: '分镜工作台',
 }
 
 export function purposeText(p: string): string {
   return PURPOSE_TEXT[p] ?? p
+}
+
+/** 资产标签/用途的统一可见文本链：actionText（action 字典含 TAG_TEXT）→ purposeText → 原样 */
+export function tagText(value: string | undefined): string {
+  if (!value) return ''
+  const action = actionText(value)
+  return action !== value ? action : purposeText(value)
+}
+
+/** 运行失败原因的历史前缀转写：`<stepKey>: <msg>` 中前缀经人话名链转写，映射不到整串原样返回 */
+export function runErrorText(
+  raw: string | null | undefined,
+  labelOf?: (key: string) => string | undefined,
+): string {
+  if (!raw) return ''
+  const m = /^([a-z_]+): ([\s\S]+)$/.exec(raw)
+  if (!m) return raw
+  const key = m[1]!
+  const msg = m[2]!
+  const fromLabel = labelOf?.(key)
+  const human =
+    fromLabel && fromLabel !== key
+      ? fromLabel
+      : (() => {
+          const mapped = tagText(key)
+          return mapped !== key ? mapped : ''
+        })()
+  return human ? `${human}: ${msg}` : raw
 }
 
 export const KIND_TEXT: Record<string, string> = {

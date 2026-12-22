@@ -7,8 +7,8 @@ import {
   fmtTime,
   parseAssetQuality,
   qualityText,
+  tagText,
 } from '../../lib/format'
-import { actionText } from '../../lib/template-dict'
 import AssetPreviewer from './previewer/index.vue'
 import AssetThumb from './AssetThumb.vue'
 import Icon from '../common/Icon.vue'
@@ -71,10 +71,6 @@ function activate(a: Asset) {
 
 function kindText(kind: string): string {
   return KIND_TEXT[kind] ?? kind
-}
-
-function tagText(tag: string | undefined): string {
-  return tag ? actionText(tag) : ''
 }
 
 /** 键盘与读屏可用的整卡描述 */

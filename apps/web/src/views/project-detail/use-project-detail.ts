@@ -21,7 +21,7 @@ import type {
   Run,
   TemplateMeta,
 } from '../../lib/types'
-import { PLATFORM_TEXT } from '../../lib/format'
+import { PLATFORM_TEXT, runErrorText } from '../../lib/format'
 import { templateDisplayName } from '../../lib/run-kind-labels'
 import { getSocket, studioOff, studioOn } from '../../lib/socket'
 
@@ -616,11 +616,12 @@ export function useProjectDetailPage() {
     void router.push('/')
   }
 
-  /** runs 行内错误摘要 */
+  /** runs 行内错误摘要：历史 `<stepKey>: <msg>` 前缀先经统一真源转写再截断——项目侧 runs 列表没有该 run
+   *  的步骤标题，靠 runErrorText 内置标签链兜底；转写不到时原串整段返回，不吞信息、不产生空串。:title 留原始值 */
   function errOf(r: Run): string {
     if (r.status !== 'failed') return ''
-    const s = r.error ?? ''
-    return s.length > 90 ? s.slice(0, 90) + '…' : s
+    const t = runErrorText(r.error ?? '')
+    return t.length > 90 ? t.slice(0, 90) + '…' : t
   }
 
   // ===== 删除运行 / 批次：域逻辑拆至 use-run-batch-deletion，同名解构保持装配面不变 =====

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import Icon from '../common/Icon.vue'
 import Modal from '../common/Modal.vue'
-import { fmtSize, fmtTime, purposeText } from '../../lib/format'
+import { fmtSize, fmtTime, tagText } from '../../lib/format'
 import type { Asset } from '../../lib/types'
 
 defineProps<{
@@ -33,7 +33,7 @@ const emit = defineEmits<{
         <div class="ti-main">
           <div class="ti-name" :title="a.name">{{ a.name }}</div>
           <div class="muted mini">
-            {{ purposeText(a.purpose) }} · {{ fmtSize(a.fileSize) }} · 删除于
+            {{ tagText(a.purpose) }} · {{ fmtSize(a.fileSize) }} · 删除于
             {{ fmtTime(a.deletedAt) }}
           </div>
         </div>

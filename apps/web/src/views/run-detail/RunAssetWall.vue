@@ -6,7 +6,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
-import { fmtSize, purposeText } from '../../lib/format'
+import { fmtSize, tagText } from '../../lib/format'
 import type { RunAssetLite } from '../../lib/types'
 
 const props = defineProps<{ assets: RunAssetLite[] }>()
@@ -99,7 +99,7 @@ function onTileClick(e: MouseEvent, a: RunAssetLite) {
 function tag(a: RunAssetLite): string {
   if (a.purpose === 'final_video') return '成片'
   if (a.purpose === 'final_video_derived') return '派生'
-  return purposeText(a.purpose ?? a.kind)
+  return tagText(a.purpose ?? a.kind)
 }
 
 function tip(a: RunAssetLite): string {

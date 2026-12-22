@@ -6,7 +6,7 @@
 // - 任何媒体加载失败都回退到占位，绝不把 alt 文本暴露成「多行文件名」
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Asset } from '../../lib/types'
-import { fmtDur, parseAssetLink, purposeText } from '../../lib/format'
+import { fmtDur, parseAssetLink, tagText } from '../../lib/format'
 import Icon from '../common/Icon.vue'
 
 const props = defineProps<{ asset: Asset; pickable?: boolean }>()
@@ -238,7 +238,7 @@ const corner = computed(() => {
 
     <!-- 左上：用途 -->
     <span v-if="asset.purpose" class="bd bd-purpose">{{
-      purposeText(asset.purpose)
+      tagText(asset.purpose)
     }}</span>
 
     <!-- 右下：时长 / 像素尺寸 -->

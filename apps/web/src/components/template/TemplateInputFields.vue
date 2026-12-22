@@ -8,7 +8,7 @@ import type {
   TemplateInputDef,
 } from '../../lib/types'
 import { inputVisible } from '../../lib/template-visible'
-import { fmtTime, PLATFORM_TEXT, purposeText } from '../../lib/format'
+import { fmtTime, PLATFORM_TEXT, tagText } from '../../lib/format'
 import { uploadFiles } from '../../lib/api'
 import AssetPreviewer from '../asset/previewer/index.vue'
 import DatePicker from '../common/DatePicker.vue'
@@ -405,7 +405,7 @@ function srcChip(k: string): string {
               />
               <span>#{{ a.id }}</span> {{ a.name }}
               <span class="opt-tail">
-                <em>{{ purposeText(a.purpose) }}</em>
+                <em>{{ tagText(a.purpose) }}</em>
                 <button
                   type="button"
                   class="pv"
@@ -459,7 +459,7 @@ function srcChip(k: string): string {
               />
               <span>#{{ a.id }}</span> {{ a.name }}
               <span class="opt-tail">
-                <em>{{ purposeText(a.purpose) }}</em>
+                <em>{{ tagText(a.purpose) }}</em>
                 <button
                   type="button"
                   class="pv"

@@ -13,7 +13,7 @@ import {
   parseAssetCompliance,
   parseAssetLink,
   parseAssetQuality,
-  purposeText,
+  tagText,
   qualityText,
 } from '../../../lib/format'
 import { registerEscLayer } from '../../../lib/esc-layer'
@@ -164,7 +164,7 @@ export function useAssetPreviewer(
     const a = cur.value
     if (!a) return ''
     const parts: string[] = []
-    if (a.purpose) parts.push(purposeText(a.purpose))
+    if (a.purpose) parts.push(tagText(a.purpose))
     // 网址资产无文件：以域名替代大小与扩展名（这两项对它没有意义）
     if (vkind.value === 'link') {
       if (linkInfo.value?.host) parts.push(linkInfo.value.host)

@@ -10,7 +10,7 @@ import ExportWizardModal from '../../components/run/ExportWizardModal.vue'
 import PublishModal from '../../components/run/PublishModal.vue'
 import RunFormModal from '../../components/run/RunFormModal.vue'
 import RerunModal from '../../components/run/RerunModal.vue'
-import { fmtCost, fmtTime, runStatus } from '../../lib/format'
+import { fmtCost, fmtTime, runErrorText, runStatus } from '../../lib/format'
 import RunAssetWall from './RunAssetWall.vue'
 import RunGantt from './RunGantt.vue'
 import RunInspector from './RunInspector.vue'
@@ -95,6 +95,12 @@ const {
 // ===== 视图状态：Tab / 选中步骤 / 执行中时钟 =====
 const tab = ref<RunTabKey>('steps')
 const selectedStepId = ref<number | null>(null)
+const runErrorLabel = computed(() =>
+  runErrorText(
+    run.value?.error,
+    (key) => steps.value.find((s) => s.stepKey === key)?.title,
+  ),
+)
 const selectedStep = computed(
   () => steps.value.find((s) => s.id === selectedStepId.value) ?? null,
 )
@@ -318,7 +324,7 @@ const waitingCount = computed(
       <span v-if="complianceBlocked" class="eb-x"
         >内容合规检查未通过，本次运行已停在这一步。命中的词语、出现次数与整改入口见下方「合规拦截详情」。</span
       >
-      <span v-else class="eb-x">{{ run.error }}</span>
+      <span v-else class="eb-x">{{ runErrorLabel }}</span>
     </div>
     <ComplianceBlockPanel
       v-if="run"

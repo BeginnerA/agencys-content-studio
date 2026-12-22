@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { CanvasDocNode } from '../../../lib/types'
-import { KIND_TEXT, purposeText } from '../../../lib/format'
+import { KIND_TEXT, tagText } from '../../../lib/format'
 import { assetThumb } from './internals'
 
 const props = defineProps<{
@@ -39,7 +39,7 @@ const props = defineProps<{
           <span class="v">
             {{ KIND_TEXT[node.asset.kind] ?? node.asset.kind }}
             <template v-if="node.asset.purpose">
-              · {{ purposeText(node.asset.purpose) }}</template
+              · {{ tagText(node.asset.purpose) }}</template
             >
           </span>
         </div>

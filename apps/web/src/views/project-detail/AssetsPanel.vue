@@ -3,8 +3,7 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import AssetGrid from '../../components/asset/AssetGrid.vue'
 import AssetTrashModal from '../../components/asset/AssetTrashModal.vue'
-import { purposeText } from '../../lib/format'
-import { actionText } from '../../lib/template-dict'
+import { tagText } from '../../lib/format'
 import type { ProjectDetailApi } from './use-project-detail'
 const props = defineProps<{ s: ProjectDetailApi }>()
 const route = useRoute()
@@ -86,7 +85,7 @@ const {
             <option value="all">全部用途</option>
             <template v-for="p in purposes" :key="p">
               <option v-if="p !== 'all'" :value="p">
-                {{ purposeText(p) }}
+                {{ tagText(p) }}
               </option>
             </template>
           </select>
@@ -97,7 +96,7 @@ const {
           >
             <option value="all">全部标签</option>
             <option v-for="t in allTags" :key="t" :value="t" :title="t">
-              {{ actionText(t) }}
+              {{ tagText(t) }}
             </option>
           </select>
           <button

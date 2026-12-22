@@ -644,7 +644,7 @@ class PipelineEngine {
         .where(eq(pipelineSteps.id, step.id))
       await db
         .update(pipelineRuns)
-        .set({ status: 'failed', currentStepKey: def.key, error: `${def.key}: ${msg}`, completedAt: now(), updatedAt: now() })
+        .set({ status: 'failed', currentStepKey: def.key, error: msg, completedAt: now(), updatedAt: now() })
         .where(eq(pipelineRuns.id, run.id))
       emitStudioEvent({ type: 'run.failed', runId: run.id, stepKey: def.key, error: msg })
       log.error(`run ${run.id} step ${def.key} failed: ${msg}`)

@@ -15,9 +15,9 @@ import {
   fmtMs,
   fmtTime,
   KIND_TEXT,
-  purposeText,
   skipReasonText,
   stepStatus,
+  tagText,
   taskStatus,
 } from '../../../lib/format'
 import { actionText } from '../../../lib/template-dict'
@@ -312,7 +312,7 @@ const {
       <div class="kv">
         <span class="k">产物</span
         ><span class="v">{{
-          tn.output ? purposeText(tn.output.purpose) : '—'
+          tn.output ? tagText(tn.output.purpose) : '—'
         }}</span>
       </div>
       <div class="muted hint">
