@@ -375,7 +375,7 @@ class PipelineEngine {
           await db
             .update(pipelineRuns)
             .set({ status: 'failed', currentStepKey: failedRow.stepKey, error: msg, completedAt: now(), updatedAt: now() })
-            .where(eq(pipelineRuns.id, runId))
+            .where(and(eq(pipelineRuns.id, runId), ne(pipelineRuns.status, 'cancelled')))
           emitStudioEvent({ type: 'run.failed', runId, stepKey: failedRow.stepKey, error: failedRow.error ?? '' })
           break
         }
@@ -431,12 +431,13 @@ class PipelineEngine {
           log.warn(`run ${runId} 调度停滞（无就绪步也无活动步），终止以避免死循环`)
           await db
             .update(pipelineRuns)
-            .set({ status: 'failed', error: '引擎调度停滞（内部错误）', completedAt: now(), updatedAt: now() })
-            .where(eq(pipelineRuns.id, runId))
+            .set({ status: 'failed', currentStepKey: [...rowsByKey.values()].find((r) => ['running', 'pending'].includes(r.status))?.stepKey ?? null, error: '引擎调度停滞（内部错误）', completedAt: now(), updatedAt: now() })
+            .where(and(eq(pipelineRuns.id, runId), ne(pipelineRuns.status, 'cancelled')))
           // 终止后残留的 pending/running 步必须一并收敛（否则画布节点停在「执行中/等待」）
           await settleDanglingSteps(runId).catch((err) =>
             log.warn(`run ${runId} 停滞收敛步骤失败`, { error: (err as Error).message }),
           )
+          emitStudioEvent({ type: 'run.failed', runId, stepKey: [...rowsByKey.values()].find((r) => ['running', 'pending'].includes(r.status))?.stepKey ?? '', error: '引擎调度停滞（内部错误）' })
           break
         }
         // ⑤ 启动就绪集（并发硬上限 2；整批收敛后回到循环顶部重算就绪集）
@@ -634,20 +635,21 @@ class PipelineEngine {
         await db
           .update(pipelineSteps)
           .set({ status: 'cancelled', updatedAt: now() })
-          .where(eq(pipelineSteps.id, step.id))
+          .where(and(eq(pipelineSteps.id, step.id), inArray(pipelineSteps.status, ['pending', 'running', 'waiting_input'])))
         throw err
       }
       const msg = err instanceof StepError ? err.message : `执行异常: ${(err as Error).message}`
-      await db
-        .update(pipelineSteps)
-        .set({ status: 'failed', error: msg, completedAt: now(), updatedAt: now() })
-        .where(eq(pipelineSteps.id, step.id))
+      // run 先行收口：步写被锁竞争顶死时不得连带吞掉 run 的失败身份、病因文本与实时事件；未收口的非终态步行由 run 终态后的既有收敛（settleDanglingSteps，自带非终态守卫）补齐，不为其另起事务。
       await db
         .update(pipelineRuns)
         .set({ status: 'failed', currentStepKey: def.key, error: msg, completedAt: now(), updatedAt: now() })
-        .where(eq(pipelineRuns.id, run.id))
+        .where(and(eq(pipelineRuns.id, run.id), ne(pipelineRuns.status, 'cancelled')))
       emitStudioEvent({ type: 'run.failed', runId: run.id, stepKey: def.key, error: msg })
       log.error(`run ${run.id} step ${def.key} failed: ${msg}`)
+      await db
+        .update(pipelineSteps)
+        .set({ status: 'failed', error: msg, completedAt: now(), updatedAt: now() })
+        .where(and(eq(pipelineSteps.id, step.id), inArray(pipelineSteps.status, ['pending', 'running', 'waiting_input'])))
       return 'failed'
     }
   }
