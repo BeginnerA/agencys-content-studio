@@ -309,6 +309,9 @@ export async function probeRecoveryClient({ check }: Checker): Promise<void> {
       }
     } finally { scope.stop() }
 
+    // 全景目标解析是画布页的真实依赖：该件只 import type，装载的是同一份生产实现，页面里的派生 computed 才跑得动。
+    const overviewTarget = await import('../../../../web/src/views/canvas/overview-target')
+
     // 两个页面使用真实恢复回调；仅挂载副作用、路由导航和无关画布域打桩。
     for (const entry of ['run-detail/use-run-detail.ts', 'canvas/index.vue']) {
       const route = vue.reactive({ params: { id: '41' }, query: { run: '41' }, fullPath: '/original' })
@@ -332,11 +335,17 @@ export async function probeRecoveryClient({ check }: Checker): Promise<void> {
         if (id === './use-canvas-edit') return { useCanvasEdit: () => ({ editMode: vue.ref(false), dirty: vue.ref(false), overriddenCount: vue.ref(0) }) }
         if (id === './use-canvas-design') return { useCanvasDesign: () => ({}) }
         if (id === './use-canvas-realtime') return { useCanvasRealtime: () => ({ logText: vue.ref('') }) }
+        // 全景项目 query 解析（画布页真实依赖）：页面取 id / needsNormalize / rawText / reason 四个返回字段，此处给同一实现而非空壳。
+        if (id === './overview-target') return overviewTarget
         throw new Error(`页面意外依赖：${id}`)
       }, module)
       const entryScope = vue.effectScope()
       const page = entryScope.run(() => entry.endsWith('.vue') ? module.default.setup({}, { expose: () => {} }) : module.useRunDetail({}))
-      if (entry.endsWith('.vue')) page.runId.value = 41
+      if (entry.endsWith('.vue')) {
+        page.runId.value = 41
+        // 项目册尚未加载：真实解析函数把无参数的全景目标回落为空项目；换成空壳依赖会在这里失配或抛错。
+        check(page.overviewProjectId?.value === null, '画布页全景目标经真实解析依赖派生，项目册未就绪时回落空目标')
+      }
       rd.resumeConfigDrift = drift
       runApi.detail = async () => { reads++; return structuredClone(rd) }
       const before = posts.length, readsBefore = reads
