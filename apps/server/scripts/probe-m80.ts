@@ -51,7 +51,13 @@ async function main(): Promise<void> {
     check(unc === 'unconfirmed' && mr.modelRetirementRejection('qwen/qwen3-tts-flash') === null, '命名空间变体：仅「未证实」诊断，不拒绝也不背书')
     check((mr.modelRetirementNotice('qwen/qwen3-tts-flash') ?? '').includes('未核实'), '未证实文案点明「是否同一服务未核实」（不得凭名字推断）')
 
-    for (const near of ['qwen-tts-latest', 'cosyvoice-v3.5-plus', 'MiniMax-M3', 'fun-music-v2', 'sensevoice-v2']) {
+    const m3 = mr.modelRetirementOf('MiniMax-M3')
+    check(m3?.kind === 'scheduled' && m3.newPurchaseUntil === '2026-12-28' && m3.serviceEnd === '2027-01-27', 'MiniMax-M3：两日期分列（12-28 起停止新用户接入 / 2027-01-27 停服）')
+    check(mr.modelRetirementRejection('MiniMax-M3') === null, 'MiniMax-M3 停新用户接入不构成拒绝：存量订阅到停服日前仍可调用')
+    const m3Notice = mr.modelRetirementNotice('MiniMax-M3') ?? ''
+    check(m3Notice.includes('MiniMax-M3') && m3Notice.includes('2026-12-28') && m3Notice.includes('2027-01-27'), 'MiniMax-M3 展示文案带型号名与两个日期')
+
+    for (const near of ['qwen-tts-latest', 'cosyvoice-v3.5-plus', 'MiniMax-M2', 'fun-music-v2', 'sensevoice-v2']) {
       check(mr.modelRetirementStatus(near) === null, `子串/版本近似名「${near}」不命中（精确串 only，不放宽匹配）`)
     }
     check(mr.modelRetirementStatus('qwen-audio-3.1-tts-flash') === null && mr.modelRetirementRejection('qwen-audio-3.1-tts-flash') === null, '在服裸名型号（百炼 qwen-audio-3.1-tts-flash）不在名单 → 三态皆 null，任何新逻辑不得波及')

@@ -1,9 +1,10 @@
 /**
  * 型号退场判定的单一真源（全域：配音 / 克隆 / 音乐 / 图像 / 视频 / LLM）。
  *
- * 事实源：供应商官方「模型下线机制与清单」页。下线机制是「公告日 → 约 30 天后停止新购 →
- * 约 3 个月后停止服务」两段时间线，且下线可暂停或延期——本表因此高度易变：
- * 增删条目或改日期前必须现核官方页，不得照抄旧快照。
+ * 事实源：各供应商官方的型号下线公告页（百炼「模型下线机制与清单」、Google deprecations 表、
+ * MiniMax 订阅侧变更通知）。百炼的机制是「公告日 → 约 30 天后停止新购 → 约 3 个月后停止服务」
+ * 两段时间线，Google 只单列 shutdown date（故 newPurchaseUntil 为 null），且下线可暂停或延期——
+ * 本表因此高度易变：增删条目或改日期前必须现核对应供应商页，不得照抄旧快照。
  *
  * 判定规则（消费方共守，不存在静默通道）：
  * - 精确命中 only：键为官方清单的完整型号串。供应商公告型号名本身带命名空间时（如网关按
@@ -61,6 +62,14 @@ export const MODEL_RETIREMENTS: Record<string, ModelRetirementEntry> = {
   'wan2.6-t2i': { kind: 'scheduled', serviceEnd: '2027-03-01', newPurchaseUntil: '2026-12-30' },
   'wan2.5-t2i-preview': { kind: 'scheduled', serviceEnd: '2027-03-01', newPurchaseUntil: '2026-12-30' },
   'wan2.2-t2i-plus': { kind: 'scheduled', serviceEnd: '2027-03-01', newPurchaseUntil: '2026-12-30' },
+  // —— Google 官方 deprecations 表精确命中（只单列 shutdown date，故 newPurchaseUntil 为 null）——
+  // 停服日已过期，请求必定在供应商侧失败，故按 retired 响亮拒绝而非 scheduled。
+  'gemini-3.1-flash-tts-preview': { kind: 'retired', serviceEnd: '2026-11-17', newPurchaseUntil: null },
+  // gemini-2.5-flash-image 不登记：官方 deprecations 页称 2.5 族「未弃用、继续服务」，
+  // pricing 页却列了已过的停服日——两处口径冲突时不硬拒绝，只按「目录不再推荐新建」摘预设。
+  // —— MiniMax 官方订阅侧公告（与百炼托管下线清单是两条线，日期各自独立）——
+  // 12-28 停的是「新用户接入」，存量订阅可调用到 01-27，故按 scheduled 而非 retired 登记。
+  'MiniMax-M3': { kind: 'scheduled', serviceEnd: '2027-01-27', newPurchaseUntil: '2026-12-28' },
 }
 
 /** 三态判定：精确命中给事实；带命名空间前缀且裸名命中给 'unconfirmed'；其余 null */
