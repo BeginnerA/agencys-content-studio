@@ -365,7 +365,7 @@ function inputHashOf(inputs: ExecInputSpec[]): string {
 }
 
 /**
- * 安全记录执行快照：任何异常仅告警，绝不影响实际生成（R02 零行为变更红线）。
+ * 安全记录执行快照：任何异常仅告警，绝不影响实际生成（零行为变更红线）。
  * 所有消费点接入一律经此入口，不裸调 recordExecSnapshot。
  */
 export async function safeRecordExecSnapshot(p: ExecSnapshotSpec): Promise<void> {

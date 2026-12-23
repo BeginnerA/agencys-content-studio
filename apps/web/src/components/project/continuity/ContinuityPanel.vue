@@ -196,7 +196,7 @@ async function doReview(parent: EntryView) {
   }
 }
 
-/** 原文必须读所选不可变版本（R11），不用资产当前字节。 */
+/** 原文必须读所选不可变版本，不用资产当前字节。 */
 async function openDraft(entry: EntryView) {
   if (!entry.doc) return
   try {

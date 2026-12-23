@@ -89,7 +89,7 @@ api.route('/', versionsRoutes)
 api.route('/', rolesRoutes)
 /** 连续性端点：独立路由组，仍挂同一 /api/v1 前缀。 */
 api.route('/', continuityRoutes)
-/** R06 修复闭环端点 */
+/** 定向返修闭环端点：修复提案 → 批准 → 执行 → 采纳/拒绝 */
 api.route('/', repairsRoutes)
 /** 多阶段质量门禁端点 */
 api.route('/', qualityGatesRoutes)

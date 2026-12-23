@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 修复面板（R06 修复闭环）：质量修复提案 → 批准 → 执行 → 采纳/拒绝。
+ * 修复面板（定向返修闭环）：质量修复提案 → 批准 → 执行 → 采纳/拒绝。
  *
  * 基于四维质量评分识别低分维度，生成修复建议并评估影响范围。
  * 修复状态机：proposed → approved → running → completed/cancelled/failed → accepted

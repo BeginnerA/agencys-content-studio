@@ -1,5 +1,5 @@
 /**
- * R06 修复闭环：修复端点
+ * 定向返修闭环：修复端点
  *
  * 提供修复提案、批准、取消、采纳、拒绝等 REST 端点。
  * 修复状态机：proposed → approved → running → completed/cancelled/failed → accepted

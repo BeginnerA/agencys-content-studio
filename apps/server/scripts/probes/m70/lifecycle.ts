@@ -321,7 +321,7 @@ async function runLifecycleBody(checker: Checker) {
     await assert.rejects(assertContinuityPurgeAllowed(db, pid2), codeOf(409, 'continuity_in_flight'))
     const S = await seedStory()
     await persistEntry(await storyDocument(S, 1), 'draft')
-    // R19：任一登记即拦（draft 亦拦）；正例（清零后放行）由 L17 端点级缩容覆盖。
+    // 任一登记即拦（draft 亦拦）；正例（清零后放行）由剧集缩容用例在端点级覆盖。
     await assert.rejects(assertUnitsUnreferenced(db, S.projectId, [S.episodes[1]!]), codeOf(409, 'continuity_entry_referenced'))
     await persistEntry(await storyDocument(S, 0), 'confirmed')
     await assert.rejects(assertUnitsUnreferenced(db, S.projectId, [S.episodes[0]!]), codeOf(409, 'continuity_entry_referenced'))
@@ -435,7 +435,7 @@ async function runLifecycleBody(checker: Checker) {
     assert.equal(await errCode(res2), 'continuity_entry_referenced')
     assert.equal((await db.select().from(series).where(eq(series.id, B.seriesId))).length, 1)
     assert.equal(await countEps(), 3, '删剧被拒后集行必须原样保留')
-    // R19：判据是「任一登记」（任意 rowType/status）。降为 draft 仍拦——API 无删除草稿入口，不能删成悬空。
+    // 判据是「任一登记」（任意 rowType/status）。降为 draft 仍拦——API 无删除草稿入口，不能删成悬空。
     await db.update(records).set({ status: 'draft', updatedAt: 1 }).where(eq(records.id, confirmed.entryId))
     const res3 = await patch(`/api/v1/series/${B.seriesId}`, { total_episodes: 2 })
     assert.equal(res3.status, 409)

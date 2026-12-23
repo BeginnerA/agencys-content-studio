@@ -657,7 +657,7 @@ export async function runExchangeSection(check: CheckFn): Promise<void> {
   check(man.mf.subtitle.deliveryConsistent === false && strFromU8(man.entries['subtitles.srt']!).includes('魔改首句'), '有效文件缺失：不声称一致，但 cues 重建 sidecar 仍呈人工修订文本')
 }
 
-/** P12：显式字幕自然语言解析——模型桩（fetch 只放行 localhost:0/offline chat/completions，其它媒体域名直接抛） */
+/** 显式字幕自然语言解析段——模型桩（fetch 只放行 localhost:0/offline chat/completions，其它媒体域名直接抛） */
 export async function runParseSection(check: CheckFn): Promise<void> {
   const tools = await createFixtureTools(97)
   const { db, mkRun, mkFixture } = tools

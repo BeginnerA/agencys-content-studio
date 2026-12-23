@@ -353,7 +353,7 @@ export const novelApi = {
     api.get<NovelBoardData>(`/api/v1/runs/${runId}/novel-board`),
 }
 
-// ===== 质量评分（R01 基线：四维评分） =====
+// ===== 质量评分（四维评分基线） =====
 
 /** 单集评分结果（与 POST/GET /runs/:id/quality 响应契约对齐） */
 export interface QualityScoreView {
@@ -411,7 +411,7 @@ export const qualityApi = {
     }>(`/api/v1/runs/${runId}/quality`),
 }
 
-// ===== 修复闭环（R06：质量修复提案 → 批准 → 执行 → 采纳/拒绝） =====
+// ===== 修复闭环（质量修复提案 → 批准 → 执行 → 采纳/拒绝） =====
 
 /** 修复问题条目：单个维度的质量缺陷与修复建议 */
 export interface RepairIssue {

@@ -10,7 +10,7 @@
  *     （缺 ending_cliffhanger、ep 断链、episode_count 不符、paywall_candidate 非布尔）拒绝；
  *   - template：series-setup v7/13 步（v4 为商业结构步，v5 仅 gen_refs 加定妆照横画幅参数，v6 接入定妆照身份参考图，v7 参考图升三态 auto/on/off + 智能复用）+ monetize 步接线 + with_monetization 默认开；
  *     mengbao-episode v19 setting_docs accept 含 .json（商业结构可被单集 run 选入承接链）；
- *   - inject：monetize-structure.md 契约段齐全且显式「付费由发布平台决定」措辞；script-ep R19 /
+ *   - inject：monetize-structure.md 契约段齐全且显式「付费由发布平台决定」措辞；script-ep 商业结构承接规则 /
  *     storyboard-ep 规则12 / series-setup.md 下游衔接注入线在位，退场 creation-plan.md 已删文件并摘出厂注册；
  *   - drift：purpose=monetization 归档 texts（0 新表 0 新目录）；with_monetization=false 时
  *     write_series 步结构与闸文案不变（关闭态回退 v3 行为）；提示词已入出厂清单。
