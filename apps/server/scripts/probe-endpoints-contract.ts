@@ -74,8 +74,13 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 请求补上覆盖：非法档位要在写入咽喉之前被挡下、且响应必须回显键名与可用档位而不是裸 500，只能按产品路径
  * 打这个 PUT。该分节同时钉住非法值不落库——断被拒的档位名不出现在响应里。
  * 差集只此一条：把探针源码整体换成该改动之前的快照重跑同一节，余量回到 100，逐条比对无掉回项）。
+ * 96 = 99 − POST /runs/:id/steps/:stepKey/rerun − POST /runs/:id/recompose
+ * − POST /runs/:id/steps/:stepKey/rerun-cascade（级联返修收口那轮改动在 probe-creation-diagnosis 的三枚闸门分节里
+ * 以真实请求打齐了这三条写端点：单步重跑、重新合成、级联重跑各钉「放行态 / 按链身份拒写态」两例，端点顺带走通。
+ * 台账由基线属主同步：补覆盖那轮没带这条改账，HEAD 上该节持续判红。差集只此三条——
+ * 三条的声明面自始存在，故总数基线不动；HEAD 快照同节复跑读到 96，逐条比对无掉回项）。
  */
-const GAP_BASELINE = 99
+const GAP_BASELINE = 96
 /**
  * 声明面总数基线：covered + gap === total 在扫描面漏项时仍能自洽（两侧同时少计），
  * 故总数另钉一条，路由文件读不到或声明形态变化都会判红。
