@@ -20,6 +20,10 @@ import { CreationError } from '../creation-chat/contract'
 import { buildPlanDraft, planContractReport } from './agent-plan-draft'
 import { resolveImageCaps } from '../image-caps'
 import { resolveTtsVoice } from '../tts'
+import { normalizeProviderKey, resolveEndpoint, resolveImageRoute } from '../../adapters/provider'
+import { pinOf } from '../endpoint-pin'
+import { mergeRunSettings, type RunSettings } from '../../pipeline/run-settings'
+import { readRunParams } from '../run-params'
 import { modelRetirementNotice, modelRetirementRejection, modelRetirementStatus } from '../../adapters/model-retirement'
 import { readTextAsset, rewriteTextAsset, sha256Hex, writeTextAsset } from '../storage'
 import { usageSummary } from '../usage'
@@ -170,6 +174,81 @@ async function activeConfigs(serviceType: string) {
     .orderBy(desc(apiConfigs.isDefault), asc(apiConfigs.priority), asc(apiConfigs.id))
 }
 
+/** 通道在本 run 是否已有执行尝试：任何终态都算，失败过的尝试正是「换道」的准入依据 */
+async function channelAttempted(runId: number, actionKey: string): Promise<boolean> {
+  const rows = await db
+    .select({ id: pipelineSteps.id })
+    .from(pipelineSteps)
+    .where(and(eq(pipelineSteps.runId, runId), eq(pipelineSteps.actionKey, actionKey)))
+    .limit(1)
+  return rows.length > 0
+}
+
+/** 不带 Agent 覆盖时该通道实际会解析出的生效端点（与动作层同口径：settings 三层叠加 → 通道端点解析） */
+async function effectiveChannelEndpoint(
+  callCtx: AgentRunToolCallContext,
+  channel: 'image' | 'video',
+): Promise<{ providerKey: string; model: string | null } | null> {
+  try {
+    const merged: RunSettings = mergeRunSettings(
+      callCtx.template.defaults as RunSettings | undefined,
+      await projectSettingsOf(callCtx.run.projectId),
+      readRunParams(callCtx.run.input),
+    )
+    const cfg = (merged[channel] ?? {}) as Record<string, unknown>
+    const provider = typeof cfg['provider'] === 'string' && cfg['provider'].trim() ? cfg['provider'].trim() : undefined
+    const model = typeof cfg['model'] === 'string' && cfg['model'].trim() ? cfg['model'].trim() : undefined
+    const ep =
+      channel === 'image'
+        ? (await resolveImageRoute(provider, model, pinOf(cfg))).endpoint
+        : await resolveEndpoint('video', provider, pinOf(cfg))
+    return { providerKey: ep.providerKey, model: ep.model ?? null }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 首次调用不得绕开 AI 配置的默认实例：该通道在本 run 尚无任何执行尝试时，
+ * Agent 显式指定的 provider/model 必须与默认配置解析出的实例一致，否则响亮拒绝；
+ * 默认配置本身解析不出端点（未配置/密钥缺失）时不拦——此时指定在册型号是唯一出路。
+ */
+async function defaultInstanceFirstIssue(
+  callCtx: AgentRunToolCallContext,
+  channel: 'image' | 'video',
+  actionKey: string,
+  agentProvider: string | undefined,
+  agentModel: string | undefined,
+  keys: string[],
+): Promise<AgentToolResult | null> {
+  if (await channelAttempted(callCtx.run.id, actionKey)) return null
+  const effective = await effectiveChannelEndpoint(callCtx, channel)
+  if (!effective) return null
+  const providerDiffers = !!agentProvider && normalizeProviderKey(agentProvider) !== effective.providerKey
+  const modelDiffers = !!agentModel && (effective.model ?? '') !== agentModel
+  if (!providerDiffers && !modelDiffers) return null
+  const label = channel === 'image' ? '图像' : '视频'
+  return fail(
+    'default_instance_first',
+    `首次${label}生成必须先用 AI 配置的默认实例（${effective.providerKey}/${effective.model ?? '(未填型号)'}）：请去掉 provider/model 参数后重试；` +
+      `只有该默认实例在本 run 失败后，才允许显式指定其它在册型号换道。可选键：${keys.join(' / ') || '无'}`,
+  )
+}
+
+/** 把命中的在册实例钉成端点 pin：执行、展示与配置漂移检测落到同一行 */
+async function pinForConfigRow(
+  service: 'image' | 'video',
+  rowId: number,
+  providerKey: string,
+): Promise<{ configId: number; configHash: string } | string> {
+  try {
+    const ep = await resolveEndpoint(service, providerKey, { configId: rowId })
+    return { configId: ep.configId, configHash: ep.configHash }
+  } catch (error) {
+    return errorText(error).message
+  }
+}
+
 function videoModelKey(providerKey: string, model: string | null): string {
   return `${providerKey}/${model?.trim() || '(未填型号)'}`
 }
@@ -184,6 +263,7 @@ async function listCapabilities(): Promise<AgentToolResult> {
       service_type: cfg.serviceType,
       provider: cfg.providerKey,
       model: cfg.model,
+      is_default: cfg.isDefault === 1,
       retirement: { status: modelRetirementStatus(cfg.model), notice: modelRetirementNotice(cfg.model) },
     }
     try {
@@ -377,18 +457,26 @@ async function generateImage(callCtx: AgentRunToolCallContext, args: Record<stri
     const retired = modelRetirementRejection(model)
     if (retired) return fail('model_retired', retired)
   }
+  let chosenImage: { providerKey: string; model: string | undefined; pin: { configId: number; configHash: string } } | undefined
   if (model || provider) {
-    const matched = (await activeConfigs('image')).filter((c) => (!provider || c.providerKey === provider) && (!model || c.model === model))
+    const candidates = await activeConfigs('image')
+    const keys = candidates.map((c) => `${c.providerKey}/${c.model ?? ''}`)
+    const matched = candidates.filter((c) => (!provider || c.providerKey === provider) && (!model || c.model === model))
     if (matched.length === 0) {
-      const keys = (await activeConfigs('image')).map((c) => `${c.providerKey}/${c.model ?? ''}`)
       return fail('capability_not_registered', `图像型号「${provider ?? '*'}/${model ?? '*'}」未在册或未启用；可选键：${keys.join(' / ') || '无'}`)
     }
+    const row = matched[0]!
     try {
-      const caps = await resolveImageCaps(matched[0]!.providerKey, matched[0]!.model ?? undefined)
+      const caps = await resolveImageCaps(row.providerKey, row.model ?? undefined)
       if (caps.routingError) return fail('capabilities_unverified', caps.routingError)
     } catch (error) {
       return fail('capabilities_unverified', errorText(error).message)
     }
+    const firstIssue = await defaultInstanceFirstIssue(callCtx, 'image', 'ai_image', provider, model, keys)
+    if (firstIssue) return firstIssue
+    const pin = await pinForConfigRow('image', row.id, row.providerKey)
+    if (typeof pin === 'string') return fail('endpoint_unresolved', `图像实例端点解析失败：${pin}；可选键：${keys.join(' / ') || '无'}`)
+    chosenImage = { providerKey: row.providerKey, model: row.model ?? undefined, pin }
   }
   return await runIdempotentTool(callCtx, 'generate_image', args, 'ai_image', async (step) => {
     const sb = await intermediateTextAsset(callCtx.run, step, 'agent-shots.json', 'agent_shots', JSON.stringify({ shots }))
@@ -399,11 +487,13 @@ async function generateImage(callCtx: AgentRunToolCallContext, args: Record<stri
         ...(typeof args.output_purpose === 'string' ? { output_purpose: args.output_purpose } : {}),
       },
       configure: (ctx) => {
-        if (provider || model) {
+        if (chosenImage) {
           ctx.settings.image = {
             ...(ctx.settings.image ?? {}),
-            ...(provider ? { provider } : {}),
-            ...(model ? { model } : {}),
+            provider: chosenImage.providerKey,
+            ...(chosenImage.model ? { model: chosenImage.model } : {}),
+            configId: chosenImage.pin.configId,
+            configHash: chosenImage.pin.configHash,
           }
         }
       },
@@ -464,6 +554,12 @@ async function generateVideo(callCtx: AgentRunToolCallContext, args: Record<stri
   if (resolved.kind === 'declared' && resolved.issue) {
     return fail(resolved.issue.code, `${resolved.issue.message}；可选键：${keys.join(' / ') || '无'}`)
   }
+  if (provider || requestedModel) {
+    const firstIssue = await defaultInstanceFirstIssue(callCtx, 'video', 'ai_video', provider, requestedModel, keys)
+    if (firstIssue) return firstIssue
+  }
+  const videoPin = await pinForConfigRow('video', chosen.id, chosen.providerKey)
+  if (typeof videoPin === 'string') return fail('endpoint_unresolved', `视频实例端点解析失败：${videoPin}；可选键：${keys.join(' / ') || '无'}`)
   const voices = positiveInts(args.voices)
   return await runIdempotentTool(callCtx, 'generate_video', args, 'ai_video', async (step) => {
     const sb = await intermediateTextAsset(callCtx.run, step, 'agent-shots.json', 'agent_shots', JSON.stringify({ shots }))
@@ -475,6 +571,8 @@ async function generateVideo(callCtx: AgentRunToolCallContext, args: Record<stri
           ...(ctx.settings.video ?? {}),
           provider: chosen.providerKey,
           ...(chosen.model ? { model: chosen.model } : {}),
+          configId: videoPin.configId,
+          configHash: videoPin.configHash,
           ...(typeof args.duration === 'number' ? { duration: args.duration } : {}),
           ...(typeof args.aspect_ratio === 'string' ? { aspect_ratio: args.aspect_ratio } : {}),
           ...(typeof args.resolution === 'string' ? { resolution: args.resolution } : {}),
@@ -496,6 +594,7 @@ async function compose(callCtx: AgentRunToolCallContext, args: Record<string, un
   const planProvided = args.plan !== undefined && args.plan !== null
   if (planProvided) {
     const draft = buildPlanDraft(args.plan)
+    if (draft.rejection) return fail(draft.rejection.code, draft.rejection.message)
     if (!draft.structured || draft.issues.length || !draft.planJson) {
       return fail('invalid_plan', draft.receipt || `plan 不符合创作方案契约：形状与跨字段约束见 preflight 的工具说明，被拒的方案不会进入合成`)
     }
@@ -594,6 +693,7 @@ async function upsertRunTextAsset(run: PipelineRun, name: string, purpose: strin
 async function preflightTool(run: PipelineRun, args: Record<string, unknown>): Promise<AgentToolResult> {
   // 判定权仍在方案契约单点（creation-plan/contract）：这里只把它的结论一次收齐、翻译成模型能照着改的形状回执。
   const draft = buildPlanDraft(args.plan)
+  if (draft.rejection) return fail(draft.rejection.code, draft.rejection.message)
   if (!draft.structured) return fail('invalid_plan', draft.receipt)
   if (draft.issues.length) {
     // 形状已过、跨字段不变量未过：把归一后的半份方案落成草稿影子资产，让模型在同一份 JSON 上改完再交

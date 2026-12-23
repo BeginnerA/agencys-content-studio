@@ -32,6 +32,7 @@ await runSections({
     budget: async () => (await import('./probes/agent-loop/budget')).runBudget(checker),
     loop: async () => (await import('./probes/agent-loop/loop')).runLoop(checker),
     manual: async () => (await import('./probes/agent-loop/manual')).runManual(checker),
+    'default-first': async () => (await import('./probes/agent-loop/default-first')).runDefaultFirst(checker),
   },
   cleanup,
 })

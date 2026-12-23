@@ -69,6 +69,8 @@ export const stub: {
   innerChatCalls: Array<Record<string, unknown>>
   imageCalls: number
   speechCalls: number
+  /** 置真时图像端点一律返回 HTTP 500：用于构造「默认实例失败后换道」的现场 */
+  imageFailAll: boolean
 } = {
   outerHandler: () => {
     throw new Error('未设置脚本化外层模型回复')
@@ -79,6 +81,7 @@ export const stub: {
   innerChatCalls: [],
   imageCalls: 0,
   speechCalls: 0,
+  imageFailAll: false,
 }
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -105,6 +108,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return Response.json({ choices: [{ message: { content: stub.innerText }, finish_reason: 'stop' }], usage: stub.innerUsage })
   }
   if (url.endsWith('/images/generations')) {
+    if (stub.imageFailAll) return new Response(JSON.stringify({ error: { message: 'probe 注入的图像失败' } }), { status: 500 })
     stub.imageCalls += 1
     return Response.json({ data: [{ b64_json: pngB64 }] })
   }
@@ -120,6 +124,7 @@ export const resetStub = (): void => {
   stub.innerChatCalls = []
   stub.imageCalls = 0
   stub.speechCalls = 0
+  stub.imageFailAll = false
   stub.innerText = OUTER_TEXT
   stub.innerUsage = { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 }
 }

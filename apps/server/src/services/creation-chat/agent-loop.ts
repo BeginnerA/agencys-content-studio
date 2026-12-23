@@ -121,7 +121,7 @@ interface ModelResponse {
 
 function systemPrompt(projectId: number): string {
   const toolNames = AGENT_TOOL_SCHEMAS.map((t) => t.function.name).join(' / ')
-  return ['你是可以调用工具的创作执行 Agent，当前项目编号：' + String(projectId) + '。', '请根据用户目标自行决定调用哪些工具；每次工具调用都会收到真实返回（成功产物编号，或失败原因与可选键）。', '工具失败时可以自行决定重试、调整参数、更换工具或放弃；已成功并拿到幂等键的动作不要重复提交。', '工具清单：' + toolNames + '。', '当任务完成时，不再调用工具，直接输出一个 JSON 对象：', '{"delivery":{"asset_ids":[最终产物资产编号...],"summary":"中文交付说明"}}', 'asset_ids 只能填工具真实返回过的资产编号，不得编造。'].join('\n')
+  return ['你是可以调用工具的创作执行 Agent，当前项目编号：' + String(projectId) + '。', '请根据用户目标自行决定调用哪些工具；每次工具调用都会收到真实返回（成功产物编号，或失败原因与可选键）。', '各通道优先使用 AI 配置的默认实例（list_capabilities 里 is_default=true 的实例）：generate_image / generate_video 首次调用不要传 provider / model，缺省即默认实例；只有默认实例失败（或它在本 run 已失败过），才可按返回的可选键显式换道。', '工具失败时可以自行决定重试、调整参数、更换工具或放弃；已成功并拿到幂等键的动作不要重复提交。', '工具清单：' + toolNames + '。', '当任务完成时，不再调用工具，直接输出一个 JSON 对象：', '{"delivery":{"asset_ids":[最终产物资产编号...],"summary":"中文交付说明"}}', 'asset_ids 只能填工具真实返回过的资产编号，不得编造。'].join('\n')
 }
 
 async function payGate(projectId: number): Promise<void> {

@@ -14,7 +14,7 @@ process.env.PROBE_AGENT_LOOP_KEY = 'probe-offline-secret-key-agent-loop'
 process.env.MONTAGE_BGM_DIR = join(tmp, 'bgm-library')
 mkdirSync(process.env.MONTAGE_BGM_DIR, { recursive: true })
 
-export const SECTIONS = ['e2e', 'feedback', 'tooling', 'plan', 'capability', 'budget', 'loop', 'manual'] as const
+export const SECTIONS = ['e2e', 'feedback', 'tooling', 'plan', 'capability', 'budget', 'loop', 'manual', 'default-first'] as const
 /** 离线端点桩的前缀：桩只放行此前缀，其余出网一律抛错 */
 export const OFFLINE = 'http://localhost:0/offline'
 export { cleanup, tmp }
