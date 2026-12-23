@@ -29,23 +29,37 @@ export async function probeDialogueReview({ check }: Checker, plan: CreationPlan
   }
   const p = await projection()
   const review = p.progress.review as { videoId?: number; kind?: string } | null
-  check(p.result === null && review?.videoId === final.id && review.kind === 'dialogue', '等待审阅阶段可预览本轮成片，不依赖 completed 的 result，也不误取历史成片')
+  check(p.result === null && review?.videoId === final.id && review?.videoId !== stale.id && review.kind === 'dialogue', '等待审阅阶段可预览本轮成片，不依赖 completed 的 result，也不误取历史成片')
   check(p.progress.stages.find((s) => s.key === 'captions')?.completed === 4 && p.progress.stages.find((s) => s.key === 'voice')?.applicable === false, '对白阶段计数使用逐镜 ASR，不展示虚假 TTS')
   const start = engine.startRun
   let starts = 0
   engine.startRun = () => { starts++; return 'started' }
   try {
-    const request = { stepKey: 'compose', decision: 'reject', note: '口型不接受', idempotencyKey: 'm44-review-reject-1' }
-    await decideCreationGate(f.session.id, request)
-    await decideCreationGate(f.session.id, request)
-    const messages = await db.select().from(creationMessages).where(eq(creationMessages.sessionId, f.session.id))
-    check(starts === 0 && messages.length === 1 && messages[0]!.content.includes('保留') && !messages[0]!.content.includes('再次调用'), '会话拒绝幂等且明确保留成果，不提示自动付费重做')
+    // 批准链退场：审阅决策对 easy run 一律入口 410。原钉「拒绝幂等留言 / 缺技术检查不能批准」依赖已下线机器跑通，
+    // 按拒绝钉改写；「未批准不投影」与写序零副作用仍可钉。
     await db.update(pipelineRuns).set({ status: 'completed' }).where(eq(pipelineRuns.id, f.run.id))
-    check((await projection()).result === null && (await projection()).progress.status === 'failed', '技术合格但未人工批准不能被投影为成功交付')
+    check((await projection()).result === null && (await projection()).progress.status === 'failed', '技术合格但未人工批准不能被投影为成功交付（退场后审阅闸永不放行，成片不得自动投影为成功）')
     await db.update(pipelineRuns).set({ status: 'waiting_input' }).where(eq(pipelineRuns.id, f.run.id))
-    await db.update(pipelineSteps).set({ status: 'waiting_input', output: JSON.stringify({ asset_ids: [stale.id] }) }).where(eq(pipelineSteps.id, compose.id))
-    let rejected = false
-    try { await decideCreationGate(f.session.id, { ...request, decision: 'approve', idempotencyKey: 'm44-review-invalid-1' }) } catch { rejected = true }
-    check(rejected && starts === 0, '缺少本轮对白技术检查的产物不能批准交付')
+    const snap = async () => JSON.stringify({
+      run: await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, f.run.id)),
+      steps: await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, f.run.id)),
+      messages: await db.select().from(creationMessages).where(eq(creationMessages.sessionId, f.session.id)),
+    })
+    const before = await snap()
+    const request = { stepKey: 'compose', decision: 'reject', note: '口型不接受', idempotencyKey: 'm44-review-retire-1' }
+    const errOf = async (req: unknown) => await decideCreationGate(f.session.id, req).then(() => null, (e: unknown) => e as { code?: string; status?: number; message?: string })
+    const rej = await errOf(request)
+    const afterRej = await snap()
+    check(
+      rej?.code === 'easy_retired' && rej?.status === 410 && String(rej?.message).startsWith('轻松创作批准链已下线') && String(rej?.message).includes('仅可查看产物') && before === afterRej && starts === 0,
+      `easy 会话审阅 reject → 入口 410 easy_retired（会话侧退场句式）且 run/步骤/留言三表逐字节不变、零启动（code=${String(rej?.code)} status=${String(rej?.status)} 不变=${before === afterRej} starts=${starts}）`,
+    )
+    const approve = await errOf({ ...request, decision: 'approve', idempotencyKey: 'm44-review-retire-2' })
+    const afterApprove = await snap()
+    const msgCount = (await db.select().from(creationMessages).where(eq(creationMessages.sessionId, f.session.id))).length
+    check(
+      approve?.code === 'easy_retired' && approve?.status === 410 && before === afterApprove && starts === 0 && msgCount === 0,
+      `退场不分决策种类：approve 与 reject 落同一 410，拒绝不产生决策留言、不推进任何步骤（code=${String(approve?.code)} status=${String(approve?.status)} 不变=${before === afterApprove} starts=${starts}）`,
+    )
   } finally { engine.startRun = start }
 }

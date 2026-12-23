@@ -6,9 +6,10 @@
 import { z } from 'zod'
 import { eq } from 'drizzle-orm'
 import { db } from '../../db'
-import { creationMessages, creationSessions } from '../../db/schema'
+import { creationMessages, creationSessions, pipelineRuns } from '../../db/schema'
 import { WorkflowError, requestNextSegment, type AdvanceOutcome } from '../workflow'
 import { ContinuityError, ApprovalSchema } from '../continuity/contract'
+import { isEasyChainRun } from '../../pipeline/chain'
 import { CreationError } from './contract'
 import { routeDecisionOf } from './route-execution'
 import { creationWrite, sessionRow } from './store'
@@ -22,7 +23,12 @@ const advanceSchema = z.object({
 /**
  * 批准并推进链的下一段。返回 { outcome, runId? }（outcome = advanced|done|blocked|inflight）。
  * 路由层随后回读 creationDetail 刷新 sideCards（chainAwaiting 自然回落）。
+ * 链身份退场闸：本入口只服务链式执行会话（会话决策 mode=chain），route 侧判定顺序与返回逐位不变；
+ * 额外按运行链身份真源（pipeline/chain.ts 的 isEasyChainRun）兜底拒绝，使任何绑定到已下线批准链
+ * run 的续跑请求在编排器写库之前 410，不把安全性押在「链式会话的 run 一定不是 easy」这一前提上。
  */
+const CHAIN_ADVANCE_RETIRED_MESSAGE = '轻松创作批准链已下线，历史会话不再逐段批准续跑，仅可查看产物'
+
 export async function advanceChainSegment(id: number, raw: unknown): Promise<{ outcome: AdvanceOutcome['kind']; runId?: number }> {
   const request = advanceSchema.parse(raw)
   void request.idempotencyKey // 契约保留键：并发/连点由编排器下游存在性幂等守卫兜底（不重复建同 seq run、不重复计费）
@@ -31,6 +37,10 @@ export async function advanceChainSegment(id: number, raw: unknown): Promise<{ o
   if (!decision || decision.mode !== 'chain') throw new CreationError('not_chain', '当前会话不是链式执行，无需逐段批准', 409)
   if (!s0.workflowId) throw new CreationError('no_workflow', '会话未关联编排链，无法续跑', 409)
   if (s0.status !== 'started') throw new CreationError('bad_state', '仅制作中的链可批准续跑', 409)
+  if (s0.runId) {
+    const [bound] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, s0.runId))
+    if (bound && isEasyChainRun(bound)) throw new CreationError('easy_retired', CHAIN_ADVANCE_RETIRED_MESSAGE, 410)
+  }
 
   let outcome: AdvanceOutcome
   try {

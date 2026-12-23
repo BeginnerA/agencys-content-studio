@@ -114,16 +114,17 @@ export async function runReviewTemplate(ctx: M42Ctx): Promise<void> {
         const resume = await app.request(`/api/v1/runs/${runB.id}/resume`, { method: 'POST' })
         const resumeBody = (await resume.json()) as { error?: { code?: string; message?: string } }
         check(resume.status === 410 && String(resumeBody.error?.code) === 'easy_retired', 'C：历史创作 run 走专业 resume → 委派 retryCreation 命中退场 410 easy_retired（不落朴素 resume）')
-        // 级联重跑同源收口仍在位：含受理状态不明任务的失败创作 run 预览 → 409 creation_confirmation_required
+        // 级联重跑同源收口改由链身份闸承接：批准链 run 预览一律 410 easy_retired（旧的按任务受理状态分档 409 通道不再触达）
         const c4 = await makeReadySession('slideshow')
         const fxC4 = await makeEasyRun(c4, { templateKey: 'easy-video' })
         await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.id, fxC4.runId))
         const tC4 = Date.now()
         const [firstStep] = await db.insert(pipelineSteps).values({ runId: fxC4.runId, seq: 1, stepKey: 'images', actionKey: 'ai_image', title: '生成画面', status: 'failed', createdAt: tC4, updatedAt: tC4 }).returning()
-        await db.insert(genTasks).values({ projectId: c4.projectId, runId: fxC4.runId, stepId: firstStep!.id, kind: 'image', params: '{}', status: 'failed', attempts: 1, errorMsg: '已提交无回执', createdAt: tC4, updatedAt: tC4 })
+        // 夹具带真实外部 taskId 使「受理状态不明」判据为假：若闸仍看任务状态，此 run 不会落 409/410 分档差异——钉 410 证明拦截只看链身份
+        await db.insert(genTasks).values({ projectId: c4.projectId, runId: fxC4.runId, stepId: firstStep!.id, kind: 'image', params: '{}', status: 'failed', attempts: 1, taskId: 'm42rev-c4-submitted', errorMsg: '已提交有回执', createdAt: tC4, updatedAt: tC4 })
         const cascadePrev = await app.request(`/api/v1/runs/${fxC4.runId}/steps/images/rerun-cascade`, { method: 'GET' })
         const cascadeBody = (await cascadePrev.json()) as { error?: { code?: string } }
-        check(cascadePrev.status === 409 && String(cascadeBody.error?.code) === 'creation_confirmation_required', 'C：含受理状态不明任务的创作 run 级联重跑预览 → 409 同源拦截（防级联重新提交重复扣费）')
+        check(cascadePrev.status === 410 && String(cascadeBody.error?.code) === 'easy_retired', `C：创作 run 级联重跑预览 → 410 easy_retired（链身份闸先于受理状态分档，实际 status=${cascadePrev.status} code=${String(cascadeBody.error?.code)}）`)
 
         // —— 配置漂移读侧透出保留；续跑写侧已退场（410）且不重钉配置 ——
         const c5 = await makeReadySession('slideshow')
@@ -144,6 +145,32 @@ export async function runReviewTemplate(ctx: M42Ctx): Promise<void> {
         check(afterC5.status === 'failed' && afterPin.configHash === imgPin.configHash && afterPin.model === imgPin.model, '退场续跑拒绝：run 保持 failed，端点快照未被重钉（不静默换模型/改价）')
         const driftAnchorErr = await errOf(() => assertRecipeSources(afterC5, recipeOf(afterC5)!))
         check(driftAnchorErr === null, '配置漂移下历史 run 仍通过执行期 assertRecipeSources 真源锚点校验（读侧完整）')
+
+        // —— 逐段批准续跑入口：easy 历史会话仍走机器自身的 not_chain（行为逐字未变），退场闸按源码顺序钉在编排器写库之前 ——
+        const { advanceChainSegment } = await import('../../../src/services/creation-chat/chain-advance')
+        const advReady = await makeReadySession('slideshow')
+        await makeEasyRun(advReady, { templateKey: 'easy-video' })
+        await db.update(creationSessions).set({ status: 'started' }).where(eq(creationSessions.id, advReady.sessionId))
+        const segBefore = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, advReady.projectId))).length
+        const startedBefore = started
+        const advErr = (await errOf(() => advanceChainSegment(advReady.sessionId, { idempotencyKey: 'm42rev-adv-1' }))) as (Error & { code?: unknown; status?: unknown }) | null
+        check(
+          String(advErr?.code) === 'not_chain' && String(advErr?.status) === '409' &&
+            (await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, advReady.projectId))).length === segBefore && started === startedBefore,
+          '对照：easy 历史会话（decision 列为 NULL）调 advance-chain 仍落机器自身的 not_chain 409，非链会话行为逐字未变、零派生 run、零启动（实测 code=' + String(advErr?.code) + ' status=' + String(advErr?.status) + '）',
+        )
+        const advHttp = await app.request('/api/v1/creation-sessions/' + advReady.sessionId + '/advance-chain', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idempotencyKey: 'm42rev-adv-2' }) })
+        const advHttpBody = (await advHttp.json()) as { error?: { code?: string } }
+        check(advHttp.status === 409 && String(advHttpBody.error?.code) === 'not_chain', 'POST /creation-sessions/:id/advance-chain 端点保留且状态语义未改（实测 ' + advHttp.status + '，契约面未删端点）')
+        const { REPO_ROOT } = await import('../../probe-lib')
+        const { join: joinPath } = await import('node:path')
+        const advSrc = (await import('node:fs')).readFileSync(joinPath(REPO_ROOT, 'apps/server/src/services/creation-chat/chain-advance.ts'), 'utf8')
+        const gateAt = advSrc.indexOf('isEasyChainRun(bound)')
+        const callAt = advSrc.indexOf('await requestNextSegment(')
+        check(
+          gateAt > 0 && callAt > 0 && gateAt < callAt && (advSrc.match(/isEasyChainRun\(/g) ?? []).length === 1 && (advSrc.match(/routeDecisionOf\(s0\)/g) ?? []).length === 1,
+          '续跑入口的退场闸按源码顺序钉死：链身份判定 1 处（index ' + gateAt + '）排在编排器 requestNextSegment（index ' + callAt + '）之前，routeDecisionOf 链式判定未被动过（闸只兜底写入面，不接管链型判定）',
+        )
       } finally {
         engine.engine.startRun = origStart as typeof engine.engine.startRun
       }

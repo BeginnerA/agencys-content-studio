@@ -107,7 +107,7 @@ function applyOps(plan: CreationPlan, ops: readonly ReworkOp[], fields: ReworkFi
   return { plan: creationPlanSchema.parse({ ...plan, shots: next }), changed, notes }
 }
 
-/** 费用重算（单价口径与执行期 remainingCost 完全一致：图像按张、视频按批准秒数） */
+/** 费用重算（单价口径与执行期续跑剩余估算完全一致：图像按张、视频按批准秒数） */
 function estimateOf(recipe: CreationRecipe, changed: readonly AppliedChange[]): { targets: ReworkTarget[]; unpriced: string[]; knownCost: number } {
   const targets = new Map<string, ReworkTarget>()
   const unpriced = new Set<string>()
@@ -180,6 +180,12 @@ function parseMessages(plan: CreationPlan, fields: ReworkField[], instruction: s
 
 const NO_TARGET = '没能从这条指令里唯一定位到要返修的镜头，或该诉求超出局部返修范围（本入口只重做单个镜头的画面/动态提示词）。可以说得更具体些，例如「第 2 镜：改成夜晚街景，霓虹反光」；若要改文案、配音、音乐或整体风格，请复制需求重新规划整版。'
 
+/**
+ * 会话侧返修退场文案：与工作台返修/重新合成写面（services/shot/reset.ts 的 assertNotEasyRework）逐字同句，
+ * 让用户无论从哪个入口碰见同一条下线事实都读到同一句话。
+ */
+const REWORK_RETIRED_MESSAGE = '所属运行来自已下线的轻松创作批准链，不再提供单步重跑、镜头返修或重新合成；历史产物可在运行详情与素材库查看'
+
 /** LLM 回复归一：越界/歧义一律 unclear（不猜），可执行部分逐字段核验 */
 function sanitizeReply(raw: { targets?: unknown; unclear?: unknown }, plan: CreationPlan, fields: ReworkField[]): { ops: ReworkOp[]; unclear: string | null; notes: string[] } {
   const said = typeof raw.unclear === 'string' && raw.unclear.trim() ? raw.unclear.trim().slice(0, 1200) : null
@@ -248,10 +254,35 @@ function describePreview(preview: ReworkPreview): string {
 }
 
 /**
+ * 会话侧返修退场闸（两个入口共用）：形状取自 execution.ts 的 retryCreation（先 sessionRow 保 404，再无条件抛）。
+ * 声明为返回 never 而非在调用点直接 throw：调用点之后的服务体本轮按约定保留不删，
+ * 直接 throw 会让编译器把保留体判为不可达并丢弃此前的类型收窄，反而报出一片假错。
+ */
+function assertReworkRetired(): never {
+  throw new CreationError('easy_retired', REWORK_RETIRED_MESSAGE, 410)
+}
+
+/**
  * 第一步：解析返修指令（幂等：同 requestKey 同指令回放上次解析，不重复调用模型）。
  * 全程零媒体计费；LLM 费用按 sessionId 记账，进 planningUsage 透明展示。
+ *
+ * 退场依据是链身份真源侧的不可达性：reworkContext 唯一的放行条件是 recipeOf(run) 非空，而 recipeOf 首行
+ * 即 `if (!isEasyChainRun(run)) return null`（services/creation-chat/recipe.ts），针「route run 不解析 recipe」
+ * 钉住同一事实——route/专业 run 今天走到这里只会拿到 409 bad_run，没有一条非批准链路径能进入解析机器，
+ * 故无需按链型取反收窄。请求体形状校验仍在 410 之前完成，契约面（.strict() 未知字段 422、缺幂等键 422、
+ * 不存在会话 404）逐位不变。
  */
 export async function planRework(id: number, raw: unknown): Promise<ReworkPreview> {
+  reworkRequestSchema.parse(raw) // 契约面先跑形状校验：未知字段与缺幂等键仍在 410 之前落 422
+  await sessionRow(id)
+  assertReworkRetired()
+}
+
+/**
+ * 原解析机器（会话侧返修第一步）。批准链退场后已无调用方，本轮按约定保留不删，
+ * 由探针的结构针把「对 planReworkMachine 的调用点计数」钉为零：重新接线即红，撤服务体时同步撤针。
+ */
+async function planReworkMachine(id: number, raw: unknown): Promise<ReworkPreview> {
   const request = reworkRequestSchema.parse(raw)
   const fingerprint = hashJson({ instruction: request.instruction })
   const open = await creationWrite(async () => {
@@ -321,8 +352,25 @@ function toChanges(plan: CreationPlan, op: ReworkOp): AppliedChange {
 /**
  * 第二步：确认执行返修。服务端按 ops 重算费用与未计价项（不信前端数字）→ 预算门禁 →
  * 批准链改写与任务重置同事务（保证 assertRecipeSources 执行期自校验继续成立）→ 幂等锚点为 kind='rework' 消息。
+ *
+ * 退场闸：与 planRework 同形（先 sessionRow 保 404 与契约，再在任何写入之前无条件 410）。
+ * 本入口此前唯一能落到写库的路径就是批准链 run（reworkContext 要求 recipeOf(run) 非空，
+ * 而 recipeOf 首行按 isEasyChainRun 收口），故无需按链型取反；route/专业 run 拿到的是同一句 410，
+ * 不再先经过 409 bad_run。真正的专业侧镜头返修仍走 services/shot/reset.ts 的 resetShotsForRework
+ * （该函数对非 easy run 原样放行，本刀未动其判定）。
  */
 export async function applyRework(id: number, raw: unknown): Promise<{ runId: number | null }> {
+  reworkApplySchema.parse(raw) // 同上：确认包形状校验先于退场拒绝
+  await sessionRow(id)
+  assertReworkRetired()
+}
+
+/**
+ * 原确认机器（会话侧返修第二步）。与解析机器同一处置：保留不删、无调用方，由结构针钉零调用点。
+ * 它曾经的全部写入都收在 resetShotsForRework 之前的同一事务里，而该函数今天对 easy run 先抛 410，
+ * 所以即便有人绕过入口直接调它，也写不进已下线批准链的 run。
+ */
+async function applyReworkMachine(id: number, raw: unknown): Promise<{ runId: number | null }> {
   const request = reworkApplySchema.parse(raw)
   // 整个确认包在 shot 层翻译下：resetShotsForRework 抛的 WorkbenchError（run_active / other_failed / no_task …）
   // 原样保留状态码与真实原因，不经路由塌成 503 掩盖「其实是没有该镜任务」这类可读失败。

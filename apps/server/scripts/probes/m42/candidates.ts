@@ -10,7 +10,7 @@ export async function runCandidates(ctx: M42Ctx): Promise<void> {
       const { creationPlanSchema } = await import('../../../src/services/creation-chat/contract')
       const { creationDetail } = await import('../../../src/services/creation-chat/store')
       const { ensureProjectDirs, registerAsset, relPathOf, absPathOf, writeTextAsset } = await import('../../../src/services/storage')
-      const { writeFileSync, rmSync } = await import('node:fs')
+      const { writeFileSync, rmSync, readFileSync } = await import('node:fs')
       const engine = await import('../../../src/pipeline/engine')
       const origStart = engine.engine.startRun.bind(engine.engine)
       let starts = 0
@@ -106,23 +106,67 @@ export async function runCandidates(ctx: M42Ctx): Promise<void> {
         check(activeRes.status === 400 && activeCode === 'run_active', '等待审阅/在途期间不得改选版本（run_active 门禁原样透传，不塌成 503）')
         await db.update(pipelineRuns).set({ status: 'completed' }).where(eq(pipelineRuns.id, runId))
 
-        // —— 本地重合成：只重置合成步，零模型调用 ——
+        // —— 本地重合成已随批准链退场：easy run 的入口必须 410，且六表逐字节不动、零启动 ——
+        // 原钉「重置合成步 / 可见 system 留言 / 返回最新快照 / 同幂等键重放」四枚机器内部行为，
+        // 退场后 easy 侧不再有能跑到这些机器的调用方，按拒绝钉改写；机器本身的活调用方由下方结构针看守。
         const postRec = (data: unknown) => app.request(`/api/v1/creation-sessions/${sessionId}/recompose`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
+        const rowsOf = async (table: any, where: any): Promise<string> => {
+          const list: Array<Record<string, unknown>> = await db.select().from(table).where(where)
+          return JSON.stringify(list.map(({ updatedAt: _u, ...rest }) => rest))
+        }
+        const snap = async (): Promise<string> => JSON.stringify({
+          run: await rowsOf(pipelineRuns, eq(pipelineRuns.id, runId)),
+          steps: await rowsOf(pipelineSteps, eq(pipelineSteps.runId, runId)),
+          tasks: await rowsOf(genTasks, eq(genTasks.runId, runId)),
+          session: await rowsOf(creationSessions, eq(creationSessions.id, sessionId)),
+          messages: await rowsOf(creationMessages, eq(creationMessages.sessionId, sessionId)),
+          assets: await rowsOf(assets, eq(assets.projectId, projectId)),
+        })
+        /** 退场拒绝的正文钉（不含状态码）：code easy_retired + 「所属运行来自已下线的轻松创作批准链…历史产物可在运行详情与素材库查看」句式 */
+        const retiredBody = (body: { error?: { code?: string; message?: string } }): boolean =>
+          body.error?.code === 'easy_retired' &&
+          String(body.error?.message).startsWith('所属运行来自已下线的轻松创作批准链') &&
+          String(body.error?.message).endsWith('；历史产物可在运行详情与素材库查看')
+        const recMsgCount = async (): Promise<number> =>
+          (await db.select().from(creationMessages).where(eq(creationMessages.sessionId, sessionId))).filter((m) => JSON.parse(String(m.payload)).kind === 'recompose').length
+
+        const startsBeforeRec = starts
+        const beforeRec = await snap()
         const rec = await postRec({ idempotencyKey: 'm42rec-1' })
-        const recBody = await rec.json() as { progress?: { status: string }; messages?: Array<{ payload: unknown; role: string }> }
-        const composeRow = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, step('compose').id)))[0]!
-        const queuedRun = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)))[0]!
-        check(rec.status === 202 && composeRow.status === 'pending' && queuedRun.status === 'queued' && starts === 1, '重新合成 → 仅合成步回 pending、run 转排队并启动一次')
-        check(netCalls === 0, '选片与重新合成全程零外部请求（本地合成，不调用付费模型）')
-        const recMsgs = (await db.select().from(creationMessages).where(eq(creationMessages.sessionId, sessionId))).filter((m) => JSON.parse(String(m.payload)).kind === 'recompose')
-        check(recMsgs.length === 1 && recMsgs[0]!.role === 'system' && recMsgs[0]!.content.includes('本地合成'), '重合成以可见 system 消息进对话流（不进 LLM 上下文）')
-        check(recBody.progress?.status === 'queued' && !!recBody.messages?.some((m) => JSON.stringify(m.payload).includes('recompose')), '决策后返回最新快照（前端据此继续轮询回显新成片）')
+        const recBody = await rec.json() as { error?: { code?: string; message?: string } }
+        const afterRec = await snap()
+        check(
+          retiredBody(recBody) && beforeRec === afterRec && starts === startsBeforeRec && (await recMsgCount()) === 0 && netCalls === 0,
+          `easy run 重新合成 → 只拒不写：拒绝正文为 easy_retired 退场句式，且 run/步骤/任务/会话/留言/资产六表逐字节不变、零启动、零留言、零外部请求（status=${rec.status} code=${String(recBody.error?.code)} 不变=${beforeRec === afterRec} starts=${starts}/${startsBeforeRec}）`,
+        )
+        check(
+          rec.status === 410,
+          `退场拒绝的状态码保真：重新合成入口须以 410 回绝（实测 ${rec.status} —— 会话侧 candidates 的 WorkbenchError→CreationError 状态映射只放行 404/409，把闸抛出的 410 塌成 400；410 属设计内显式拒绝，降级即掩盖）`,
+        )
         await db.update(pipelineRuns).set({ status: 'completed' }).where(eq(pipelineRuns.id, runId))
-        await db.update(pipelineSteps).set({ status: 'succeeded' }).where(eq(pipelineSteps.id, step('compose').id))
         const replay = await postRec({ idempotencyKey: 'm42rec-1' })
-        const replayCompose = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, step('compose').id)))[0]!
-        const replayMsgs = (await db.select().from(creationMessages).where(eq(creationMessages.sessionId, sessionId))).filter((m) => JSON.parse(String(m.payload)).kind === 'recompose')
-        check(replay.status === 202 && starts === 1 && replayCompose.status === 'succeeded' && replayMsgs.length === 1, '同幂等键重放 → 不二次重置、不二次启动、不重复留言')
+        const replayBody = await replay.json() as { error?: { code?: string; message?: string } }
+        check(
+          retiredBody(replayBody) && replay.status === rec.status && (await snap()) === afterRec && starts === startsBeforeRec && (await recMsgCount()) === 0,
+          '同幂等键重放退场入口 → 同一拒绝、仍零写入、仍零启动、仍零留言（网络重试不会把拒绝变成执行，幂等锚点改由拒绝本身承担）',
+        )
+        // —— 带 subtitleBurn 的重新合成：链闸必须先于 _compose 落库（历史写序违规是先改写 run.input 再 410）——
+        const burnBefore = await snap()
+        const burnStarted = starts
+        const burn = await postRec({ idempotencyKey: 'm42rec-burn-1', subtitleBurn: true })
+        const burnBody = await burn.json() as { error?: { code?: string; message?: string } }
+        const burnAfter = await snap()
+        check(
+          retiredBody(burnBody) && burn.status === 410 && burnBefore === burnAfter && starts === burnStarted && (await recMsgCount()) === 0,
+          `easy run 带 subtitleBurn 重新合成 → 链闸先于字幕烧录开关落库：410 easy_retired 且六表逐字节不变（run.input 的 _compose 未被抢写）、零启动、零留言（status=${burn.status} code=${String(burnBody.error?.code)} 不变=${burnBefore === burnAfter} starts=${starts}/${burnStarted}）`,
+        )
+        check(netCalls === 0, '选片与重新合成全程零外部请求（本地合成，不调用付费模型）')
+        // 结构针：easy 写面的链身份咽喉站点清单按真源源码数出来，站点增减即红（漏一个入口=一条未退场的付费写面）
+        const { REPO_ROOT } = await import('../../probe-lib')
+        const { join } = await import('node:path')
+        const resetSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/shot/reset.ts'), 'utf8')
+        const chokeSites = (resetSrc.match(/assertNotEasyRework\(run\)/g) ?? []).length
+        check(chokeSites === 3 && /if \(isEasyChainRun\(run\)\)/.test(resetSrc), `通用重新合成/对白重新合成/单步重跑/镜头返修四类的链身份咽喉计数 = 登记常量（assertNotEasyRework 调用点 ${chokeSites}/3 + resetShotsForRework 内联闸 ${/if \(isEasyChainRun\(run\)\)/.test(resetSrc)}）`)
         const finalRel = relPathOf(projectId, 'exports', 'new-final.txt')
         writeFileSync(absPathOf(finalRel), 'offline-fixture')
         const newerFinal = await registerAsset(projectId, { name: 'new-final', kind: 'video', purpose: 'final_video', relPath: finalRel, runId, params: { delivery_checked: true } })
