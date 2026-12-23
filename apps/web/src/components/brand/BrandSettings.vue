@@ -10,7 +10,7 @@ import { ref, watch } from 'vue'
 import { brandAssetApi } from '../../lib/api'
 import type { BrandConfig } from '../../lib/types'
 import Icon from '../common/Icon.vue'
-import { WM_POSITIONS } from './brand-form-helpers'
+import { SUB_DEFAULTS, WM_POSITIONS } from './brand-form-helpers'
 import { useBrandForm } from './use-brand-form'
 import { useBrandAssets } from './use-brand-assets'
 import { useBrandRun } from './use-brand-run'
@@ -171,7 +171,8 @@ const {
               scope === 'platform'
                 ? '平台默认（项目与 run 可覆盖）'
                 : '项目覆盖（run 可覆盖）'
-            }}；未配置时用默认基线（字号 1.8% 高 / 底边距 2%）</span
+            }}；未配置时用默认基线（字号 {{ SUB_DEFAULTS.size }}% 高 / 底边距
+            {{ SUB_DEFAULTS.marginV }}%）</span
           >
         </div>
         <label class="bs-ck">

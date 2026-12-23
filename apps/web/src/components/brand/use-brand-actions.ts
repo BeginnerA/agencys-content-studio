@@ -291,6 +291,7 @@ export function useBrandActions(ctx: {
     },
     intro: introEnabled.value,
     outro: outroEnabled.value,
+    compliance: complianceEnabled.value,
     wmFile: wmFile.value,
     introFile: introFile.value,
     outroFile: outroFile.value,
@@ -333,6 +334,8 @@ export function useBrandActions(ctx: {
       if (v.introAssetId > 0) brand.intro.asset_id = v.introAssetId
       brand.outro = { enabled: v.outro, file: v.outroFile || undefined }
       if (v.outroAssetId > 0) brand.outro.asset_id = v.outroAssetId
+      // 角标缺省即开（仅显式关闭才写 enabled:false），预览才跟得上「合规角标」勾选
+      if (!v.compliance) brand.compliance = { enabled: false }
       emit('preview', { brand, wmFile: v.wmFile })
     },
     { deep: true },

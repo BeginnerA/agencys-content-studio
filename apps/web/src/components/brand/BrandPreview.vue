@@ -1,18 +1,22 @@
 <script setup lang="ts">
 /**
  * 品牌效果预览
- * 在模拟视频帧上实时呈现字幕样式 + 水印位置 + 片头片尾状态，
+ * 在模拟视频帧上实时呈现字幕样式 + 水印 + 合规角标 + 片头片尾状态，
  * 帮助用户在配置时直观看到合成后的真实效果。
+ *
+ * 帧内几何一律用 `cqh`（1cqh = 帧高 1%，`.bp-frame` 声明 container-type: size），
+ * 因此换算与预览框实际渲染尺寸无关：配置里的 `*_pct` 是 0–1 小数（与服务端 clamp 同单位），
+ * 直接 ×100 即帧高百分比；`margin_px` / `shadow` 这类绝对像素按合成基线 1080p 高等比折算。
  */
 import { computed } from 'vue'
 import { brandAssetApi } from '../../lib/api'
 import type {
   BrandConfig,
   BrandMaterialSlot,
-  SubtitleStyleConfig,
   WatermarkPosition,
 } from '../../lib/types'
 import Icon from '../common/Icon.vue'
+import { SUB_DEFAULTS, posOf } from './brand-form-helpers'
 
 const props = defineProps<{
   brand: BrandConfig
@@ -25,92 +29,97 @@ const props = defineProps<{
   outroFile?: string
 }>()
 
-// ---------- 字幕样式计算 ----------
+/** 合成基线高度：绝对像素项（margin_px / shadow / 各类下限）按它折算为帧高百分比 */
+const BASELINE_H = 1080
+/** 与 buildSubtitleStyle 同款下限：FontSize ≥ 16px、Outline ≥ 1px（1080p 基线） */
+const SUB_MIN_PX = 16
+const OUTLINE_MIN_PX = 1
+/** 合规角标缺省（镜像服务端 sanitizeCompliance + complianceDrawtextFilter：3% 高、字号下限 18px、黑底 35%） */
+const BADGE_DEFAULTS = {
+  text: 'AI生成',
+  position: 'br' as WatermarkPosition,
+  size_pct: 3,
+  min_px: 18,
+}
+/** 水印与角标共用的边距缺省（sanitizeWatermark / sanitizeCompliance 同为 24px） */
+const DEFAULT_MARGIN_PX = 24
 
-const SUB_DEFAULTS = {
-  font: 'Noto Sans CJK SC',
-  size: 1.8,
-  color: '#FFFFFF',
-  outlineColor: '#000000',
-  outline: 0.09,
-  shadow: 0,
-  marginV: 2,
-  alignment: 2 as 2 | 5 | 8,
-  bold: false,
+const px2cqh = (px: number) => (px / BASELINE_H) * 100
+/** 0–1 小数的 `*_pct` → 帧高百分比；缺省项本就是显示百分比，直接用作帧高百分比 */
+const pct2cqh = (v: unknown, defaultShowPct: number) =>
+  typeof v === 'number' && Number.isFinite(v) ? v * 100 : defaultShowPct
+
+/** 九宫格 → 帧内定位（水印与合规角标共用同一套映射） */
+function gridPosStyle(
+  pos: WatermarkPosition,
+  marginCqh: number,
+): Record<string, string> {
+  const m = `${marginCqh.toFixed(2)}cqh`
+  const style: Record<string, string> = {}
+  if (pos.endsWith('l')) style.left = m
+  else if (pos.endsWith('r')) style.right = m
+  else {
+    style.left = '50%'
+    style.transform = 'translateX(-50%)'
+  }
+  if (pos.startsWith('t')) style.top = m
+  else if (pos.startsWith('b')) style.bottom = m
+  else {
+    style.top = '50%'
+    style.transform =
+      (style.transform ? style.transform + ' ' : '') + 'translateY(-50%)'
+  }
+  return style
 }
 
-const subCfg = computed<SubtitleStyleConfig | null>(
-  () => props.brand.subtitle ?? null,
-)
+// ---------- 字幕样式计算 ----------
 
-/** 预览帧高度（px）——用于将 pct 配置换算为像素 */
-const FRAME_H = 270 // 16:9 帧，高度 270px
+const subCfg = computed(() => props.brand.subtitle ?? null)
 
 const subStyle = computed(() => {
   const s = subCfg.value
-  const sizePct = s?.size_pct ?? SUB_DEFAULTS.size
-  const marginPct = s?.margin_v_pct ?? SUB_DEFAULTS.marginV
-  const outlinePct = s?.outline_pct ?? SUB_DEFAULTS.outline
-  // size_pct/margin_v_pct/outline_pct 均为「视频高度百分比」
-  // 合成基线 1080p：px = val/100 × 1080；预览帧按 FRAME_H 等比缩放
-  const PREVIEW_SCALE = FRAME_H / 1080
-  const fontSize = Math.max(
-    10,
-    Math.round((sizePct / 100) * 1080 * PREVIEW_SCALE),
+  const sizeCqh = Math.max(
+    px2cqh(SUB_MIN_PX),
+    pct2cqh(s?.size_pct, SUB_DEFAULTS.size),
   )
-  const marginV = Math.round((marginPct / 100) * 1080 * PREVIEW_SCALE)
-  const outlinePx = Math.max(
-    0,
-    Math.round((outlinePct / 100) * 1080 * PREVIEW_SCALE),
+  const marginCqh = Math.max(0, pct2cqh(s?.margin_v_pct, SUB_DEFAULTS.marginV))
+  const outlineCqh = Math.max(
+    px2cqh(OUTLINE_MIN_PX),
+    pct2cqh(s?.outline_pct, SUB_DEFAULTS.outline),
   )
-  const shadowRaw = s?.shadow ?? SUB_DEFAULTS.shadow
-  const shadowPx = Math.max(0, Math.round(shadowRaw * PREVIEW_SCALE))
+  // shadow 存的是 ASS Shadow 原值（合成基线下即 1080p 像素）
+  const shadowCqh = Math.max(0, px2cqh(s?.shadow ?? SUB_DEFAULTS.shadow))
   const color = s?.color ?? SUB_DEFAULTS.color
   const outlineColor = s?.outline_color ?? SUB_DEFAULTS.outlineColor
   const align = s?.alignment ?? SUB_DEFAULTS.alignment
   const bold = s?.bold ?? SUB_DEFAULTS.bold
   const font = s?.font || SUB_DEFAULTS.font
 
-  // 垂直位置：2=底部、5=中部、8=顶部
-  // 水平居中 translateX(-50%) 由 CSS .bp-sub 提供；
-  // 仅 align=5（中部）需叠加 translateY，其余不设 inline transform 以免覆盖 CSS
-  let top: string | undefined
-  let bottom: string | undefined
-  let extraTransform = ''
-  if (align === 8) {
-    top = `${marginV}px`
-  } else if (align === 5) {
-    top = '50%'
-    extraTransform = 'translateX(-50%) translateY(-50%)'
-  } else {
-    bottom = `${marginV}px`
-  }
-
+  const stroke = outlineCqh.toFixed(2)
   const style: Record<string, string> = {
-    fontSize: `${fontSize}px`,
+    fontSize: `${sizeCqh.toFixed(2)}cqh`,
     color,
     fontFamily: `${font}, sans-serif`,
     fontWeight: bold ? '700' : '400',
-    textShadow: outlinePx
-      ? `-${outlinePx}px 0 ${outlineColor}, ${outlinePx}px 0 ${outlineColor}, 0 -${outlinePx}px ${outlineColor}, 0 ${outlinePx}px ${outlineColor}`
-      : 'none',
+    textShadow:
+      `-${stroke}cqh 0 ${outlineColor}, ${stroke}cqh 0 ${outlineColor}, ` +
+      `0 -${stroke}cqh ${outlineColor}, 0 ${stroke}cqh ${outlineColor}` +
+      (shadowCqh > 0
+        ? `, 0 ${shadowCqh.toFixed(2)}cqh ${(shadowCqh * 2).toFixed(2)}cqh rgba(0,0,0,0.7)`
+        : ''),
     lineHeight: '1.3',
     letterSpacing: '0.02em',
   }
-  if (top) style.top = top
-  if (bottom) style.bottom = bottom
-  if (extraTransform) style.transform = extraTransform
-  if (shadowPx > 0) {
-    style.textShadow =
-      (style.textShadow ? style.textShadow + ', ' : '') +
-      `0 ${shadowPx}px ${shadowPx * 2}px rgba(0,0,0,0.7)`
+  // 垂直位置：2=底部、5=中部、8=顶部（水平居中由 .bp-sub 的 translateX 提供）
+  if (align === 8) {
+    style.top = `${marginCqh.toFixed(2)}cqh`
+  } else if (align === 5) {
+    style.top = '50%'
+    style.transform = 'translateX(-50%) translateY(-50%)'
+  } else {
+    style.bottom = `${marginCqh.toFixed(2)}cqh`
   }
   return style
-})
-
-const subAlignClass = computed(() => {
-  const a = subCfg.value?.alignment ?? SUB_DEFAULTS.alignment
-  return a === 8 ? 'pv-top' : a === 5 ? 'pv-mid' : 'pv-bot'
 })
 
 // ---------- 水印位置计算 ----------
@@ -137,31 +146,13 @@ const wmWidthPct = computed(() => {
 })
 const wmMarginPx = computed(() => {
   const v = wmCfg.value?.margin_px
-  return typeof v === 'number' ? v : 24
+  return typeof v === 'number' && Number.isFinite(v) ? v : DEFAULT_MARGIN_PX
 })
 
-/** 九宫格 → CSS 定位 */
-const wmPosStyle = computed(() => {
-  const pos: WatermarkPosition = wmCfg.value?.position ?? 'br'
-  const m = wmMarginPx.value
-  const style: Record<string, string> = { position: 'absolute' }
-  // 水平
-  if (pos.endsWith('l')) style.left = `${m}px`
-  else if (pos.endsWith('r')) style.right = `${m}px`
-  else {
-    style.left = '50%'
-    style.transform = 'translateX(-50%)'
-  }
-  // 垂直
-  if (pos.startsWith('t')) style.top = `${m}px`
-  else if (pos.startsWith('b')) style.bottom = `${m}px`
-  else {
-    style.top = '50%'
-    style.transform =
-      (style.transform ? style.transform + ' ' : '') + 'translateY(-50%)'
-  }
-  return style
-})
+/** 九宫格 → CSS 定位（边距按 1080p 基线折算成帧高百分比，否则小帧上 24px 边距会被放大成十几分之一屏） */
+const wmPosStyle = computed(() =>
+  gridPosStyle(posOf(wmCfg.value?.position), px2cqh(wmMarginPx.value)),
+)
 
 const wmFileResolved = computed(() => props.wmFile || wmCfg.value?.file || '')
 const wmUrl = computed(() => {
@@ -171,6 +162,25 @@ const wmUrl = computed(() => {
   return wmFileResolved.value
     ? brandAssetApi.fileUrl('watermark', props.wmPreviewTs ?? 0)
     : ''
+})
+
+// ---------- 合规角标（AI生成） ----------
+
+const complianceCfg = computed(() => props.brand.compliance ?? null)
+// 缺省即开：仅显式 enabled:false 关闭（与合成端 resolveComplianceArg 同判据）。
+// 文案/位置/边距当前没有配置入口，按 complianceDrawtextFilter 的固定观感呈现：右下角、3% 帧高、黑底 35%。
+const badgeOn = computed(() => complianceCfg.value?.enabled !== false)
+const badgeStyle = computed(() => {
+  const sizeCqh = Math.max(
+    px2cqh(BADGE_DEFAULTS.min_px),
+    BADGE_DEFAULTS.size_pct,
+  )
+  return {
+    ...gridPosStyle(BADGE_DEFAULTS.position, px2cqh(DEFAULT_MARGIN_PX)),
+    fontSize: `${sizeCqh.toFixed(2)}cqh`,
+    // drawtext 的 boxborderw = round(fontsize / 4)，与内边距同源
+    padding: `${(sizeCqh / 4).toFixed(2)}cqh`,
+  }
 })
 
 // ---------- 片头片尾状态 ----------
@@ -220,7 +230,12 @@ const outroOn = computed(() => slotOn(props.brand.outro, props.outroFile))
         片尾 <Icon name="stop" :size="9" />
       </div>
 
-      <!-- 水印 -->
+      <!-- 字幕（未配置时按默认基线呈现，与已配置态同尺度可直接对比） -->
+      <div class="bp-sub" :style="subStyle">
+        {{ subCfg ? '这是一段示例字幕文字' : '未配置字幕样式（用默认基线）' }}
+      </div>
+
+      <!-- 水印（合成端叠于字幕之上） -->
       <img
         v-if="wmEnabled && wmUrl"
         class="bp-wm"
@@ -233,29 +248,9 @@ const outroOn = computed(() => slotOn(props.brand.outro, props.outroFile))
         }"
       />
 
-      <!-- 字幕 -->
-      <div
-        v-if="subCfg"
-        class="bp-sub"
-        :class="subAlignClass"
-        :style="subStyle"
-      >
-        这是一段示例字幕文字
-      </div>
-      <div
-        v-else
-        class="bp-sub bp-bot"
-        style="
-          font-size: 14px;
-          color: #fff;
-          text-shadow:
-            -1px 0 #000,
-            1px 0 #000,
-            0 -1px #000,
-            0 1px #000;
-        "
-      >
-        未配置字幕样式（用默认）
+      <!-- 合规角标（AI生成）：合成端最后叠于水印之上，此处同序 -->
+      <div v-if="badgeOn" class="bp-aigc" :style="badgeStyle">
+        {{ BADGE_DEFAULTS.text }}
       </div>
     </div>
 
@@ -267,6 +262,9 @@ const outroOn = computed(() => slotOn(props.brand.outro, props.outroFile))
       <span class="bp-chip" :class="{ on: wmEnabled }"
         >水印 {{ wmEnabled ? '已启用' : '未启用' }}</span
       >
+      <span class="bp-chip" :class="{ on: badgeOn }"
+        >角标 {{ badgeOn ? '已启用' : '未启用' }}</span
+      >
       <span class="bp-chip" :class="{ on: introOn }"
         >片头 {{ introOn ? '已配置' : '未配置' }}</span
       >
@@ -274,6 +272,10 @@ const outroOn = computed(() => slotOn(props.brand.outro, props.outroFile))
         >片尾 {{ outroOn ? '已配置' : '未配置' }}</span
       >
     </div>
+    <p class="bp-note">
+      帧内字幕 / 水印 /
+      角标按合成同尺度绘制；片头片尾角标仅示意该槽有无素材，实际为整段视频拼接。
+    </p>
   </div>
 </template>
 
@@ -299,6 +301,8 @@ const outroOn = computed(() => slotOn(props.brand.outro, props.outroFile))
 
 .bp-frame {
   position: relative;
+  /* 帧即尺寸容器：帧内几何用 cqh（1cqh = 帧高 1%），换算与预览框实际渲染宽度无关 */
+  container-type: size;
   aspect-ratio: 16 / 9;
   width: 100%;
   max-width: 420px;
@@ -361,9 +365,9 @@ const outroOn = computed(() => slotOn(props.brand.outro, props.outroFile))
   box-shadow: 0 0 20px 8px rgba(255, 180, 80, 0.25);
 }
 
-/* 水印 */
+/* 水印：宽度即真源（合成端 scale=w×width_pct:-1 等比缩放），不限高以保持一致 */
 .bp-wm {
-  max-height: 22%;
+  position: absolute;
   object-fit: contain;
   pointer-events: none;
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.4));
@@ -378,16 +382,24 @@ const outroOn = computed(() => slotOn(props.brand.outro, props.outroFile))
   white-space: nowrap;
   pointer-events: none;
   padding: 0 8px;
+  /* 帧内不支持容器查询单位时的兜底（约 270px 高帧上的基线观感） */
+  bottom: 5px;
+  font-size: 11px;
+  text-shadow:
+    -1px 0 #000,
+    1px 0 #000,
+    0 -1px #000,
+    0 1px #000;
 }
 
-.bp-sub.pv-bot {
-  bottom: 20px;
-}
-.bp-sub.pv-mid {
-  top: 50%; /* transform 由 inline style 控制（含 translateX(-50%) 水平居中） */
-}
-.bp-sub.pv-top {
-  top: 12px;
+/* 合规角标（AI生成）：白字 + 35% 黑底直角条，与 drawtext box 同观感 */
+.bp-aigc {
+  position: absolute;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.35);
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 /* 片头片尾标记 */
@@ -437,5 +449,12 @@ const outroOn = computed(() => slotOn(props.brand.outro, props.outroFile))
   background: var(--ok-weak, #dcfce7);
   color: var(--ok, #16a34a);
   border-color: var(--ok, #16a34a);
+}
+
+.bp-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3);
 }
 </style>
