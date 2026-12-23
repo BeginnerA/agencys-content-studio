@@ -34,8 +34,7 @@ export const recipeSchema = z.object({
   asr: endpointSnapshotSchema.extend({
     model: z.literal('whisper-1'), protocol: z.literal('openai_verbose_json'), policy: z.literal('verbatim-segments-v1'),
   }).strict().optional(),
-  // 免核验对白标记（路 B）：仅当用户显式关闭严格 ASR（dialogue_asr.strict=false）且视频模型命中原生对白背书时
-  // 由预检写入；无默认值 → 存量 recipe（narration/旧会话）序列化不增键，hashJson 重算逐字不变（零回归）。
+  // 免核验对白标记（历史只读兼容：对白通道已退场，不再新写）：无默认值 → 存量 recipe（narration/旧会话）序列化不增键，hashJson 重算逐字不变（零回归）。
   estimatedDialogue: z.literal(true).optional(),
 }).strict().superRefine((recipe, ctx) => {
   const issue = (message: string): void => ctx.addIssue({ code: 'custom', message })
@@ -50,7 +49,7 @@ export const recipeSchema = z.object({
     return
   }
   if (!recipe.endpoints.video || recipe.videoMode === 'none') issue('对白必须包含原生视频实例')
-  // 对白两条路线互斥：strict（逐字 ASR 快照，执行链仍冻结）或 estimated（原生出声 + 估算字幕）
+  // 对白两条路线互斥（历史只读兼容：执行链已退场，仅用于历史 recipe 解析/哈希兼容）：strict（逐字 ASR 快照）或 estimated（原生出声 + 估算字幕）
   if (!recipe.asr && !recipe.estimatedDialogue) issue('对白必须携带严格 ASR 快照或显式免核验标记')
   if (recipe.asr && recipe.estimatedDialogue) issue('严格 ASR 快照与免核验标记互斥')
   if (recipe.endpoints.audio || recipe.voice) issue('对白不得使用独立 TTS 或旁白音色')
@@ -246,29 +245,7 @@ export async function assertRecipeSources(run: PipelineRun, recipe: CreationReci
   }
 }
 
-export async function frozenSettings(run: PipelineRun, action: string): Promise<RunSettings | null> {
-  const recipe = recipeOf(run)
-  if (!recipe) return null
-  await assertRecipeSources(run, recipe)
-  if (action === 'dialogue_subtitle') {
-    if (recipe.plan.performance !== 'dialogue') throw new Error('对白字幕仅适用对白方案')
-    // estimated 分支零 ASR：字幕由批准台词估算，不需也不解析 ASR 端点
-    if (!recipe.estimatedDialogue) {
-      if (!recipe.asr) throw new Error('严格对白字幕缺少 ASR 批准快照')
-      const { resolveStrictAsrEndpoint } = await import('../strict-asr')
-      await resolveStrictAsrEndpoint(recipe.asr)
-    }
-  }
-  const service = action === 'ai_image' ? 'image' : action === 'ai_video' ? 'video' : action === 'tts' ? 'audio' : null
-  if (service) {
-    const pin = recipe.endpoints[service]
-    if (!pin) throw new Error('批准方案缺少供应商实例')
-    await resolveEndpoint(service, pin.provider, pin)
-  }
-  return {
-    image: { ...recipe.endpoints.image, size: recipe.imageSize },
-    video: { ...recipe.endpoints.video, aspect_ratio: recipe.plan.aspectRatio, resolution: recipe.resolution },
-    audio: { ...recipe.endpoints.audio, voice: recipe.voice },
-    llm: {},
-  }
+/** 人物对白通道已退场：执行期设置解析不再提供，保留导出签名仅作编译期收口，调用即拒绝。 */
+export async function frozenSettings(_run: PipelineRun, _action: string): Promise<RunSettings | null> {
+  throw new Error('人物对白通道已退场，frozenSettings 不再提供执行期设置解析')
 }

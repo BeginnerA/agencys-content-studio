@@ -147,7 +147,7 @@ async function main(): Promise<void> {
       check(cancelDetail.progress?.diagnosis?.cause.code === 'cancelled', '取消的 easy 会话 → cancelled')
       check(cancelDetail.progress?.recovery.resumeVia === 'creation_session', 'easy 会话恢复入口 resumeVia=creation_session')
       const cancelSuggestions = cancelDetail.progress?.diagnosis?.suggestions ?? []
-      check(!!cancelSuggestions.some((s) => s.id === 'resume' && s.action === 'open_run' && /退场/.test(s.detail ?? '') && /历史产物/.test(s.label + (s.detail ?? '')) && /自主循环/.test(s.detail ?? '')), '取消的 easy 会话只给只读退场提示（不提供 focus_recovery）')
+      check(!!cancelSuggestions.some((s) => s.id === 'resume' && s.action === 'open_run' && /下线/.test(s.detail ?? '') && /历史产物/.test(s.label + (s.detail ?? ''))), '取消的 easy 会话只给只读下线提示（不提供 focus_recovery）')
       check(cancelSuggestions.every((s) => s.action !== 'focus_recovery'), '取消的 easy 会话无 focus_recovery 可点恢复入口')
 
       // 7) easy 失败且无阻塞：建议 resume；route 失败：resumeVia=run_detail 且无「恢复制作」建议
@@ -155,7 +155,7 @@ async function main(): Promise<void> {
       const easyFailSession = await mkSession(projectId, { runId: easyFail.runId })
       const easyFailDetail = await detailOf(easyFailSession)
       const easyFailSug = easyFailDetail.progress?.diagnosis?.suggestions ?? []
-      check(easyFailDetail.progress?.diagnosis?.cause.code === 'provider_failed' && !!easyFailSug.some((s) => s.id === 'resume' && s.action === 'open_run' && /退场/.test(s.detail ?? '')), 'easy 失败无阻塞 → provider_failed 且只读退场提示（无 focus_recovery）')
+      check(easyFailDetail.progress?.diagnosis?.cause.code === 'provider_failed' && !!easyFailSug.some((s) => s.id === 'resume' && s.action === 'open_run' && /下线/.test(s.detail ?? '')), 'easy 失败无阻塞 → provider_failed 且只读下线提示（无 focus_recovery）')
       check(easyFailSug.every((s) => s.action !== 'focus_recovery'), 'easy 失败诊断无 focus_recovery 可点恢复入口')
       const routeFail = await mkRun(projectId, { chainKind: 'route', status: 'failed', steps: [{ stepKey: 'say', status: 'failed' }] })
       const routeFailSession = await mkSession(projectId, { runId: routeFail.runId })
@@ -174,8 +174,8 @@ async function main(): Promise<void> {
       const gateSession = await mkSession(projectId, { runId: gate.runId })
       const gateDiag = (await detailOf(gateSession)).progress?.diagnosis ?? null
       check(gateDiag?.cause.code === 'gate_rejected', '人工驳回 + gate.reject=stop → gate_rejected')
-      check(!!gateDiag?.suggestions.some((s) => s.id === 'rework') && !!gateDiag.suggestions.some((s) => s.id === 'replan' && s.action === 'prefill_replan'), '驳回建议含 rework 与 replan（prefill_replan）')
-      check(gateDiag?.suggestions.every((s) => s.id !== 'resume') === true, '驳回不建议整步续跑（避免重复计费）')
+      check(!!gateDiag?.suggestions.some((s) => s.id === 'replan' && s.action === 'prefill_replan') && gateDiag?.suggestions.every((s) => s.id !== 'rework'), '历史 easy 驳回建议仅保留只读/重新规划，不再建议返修动作')
+      check(!!gateDiag?.suggestions.some((s) => s.id === 'resume' && s.action === 'open_run' && /下线|历史产物/.test((s.detail ?? '') + (s.label ?? ''))) && gateDiag?.suggestions.every((s) => s.action !== 'focus_recovery'), 'easy 驳回只给只读下线提示（无 focus_recovery 写动作）')
 
       // 8.1) completed 但缺交付：投影把进度状态派生为 failed，诊断据此落到 delivery_missing
       const undelivered = await mkRun(projectId, { chainKind: 'easy', status: 'completed', steps: [{ stepKey: 'compose', status: 'completed' }] })
@@ -556,41 +556,17 @@ async function main(): Promise<void> {
         const r4Err = await resetShotsForRework(r4.runId, [{ stepKey: 'images', shots: [{ shotId: 'ghost', prompt: 'x' }] }], { allowCreation: true }).then(() => null, (e: unknown) => e as { code?: string })
         check(r4Err?.code === 'no_task', `闸四反向对照 route 返修过链闸后继续走既有校验（幽灵镜头得 no_task，实际 ${String(r4Err?.code)}）`)
 
-        // ---- 闸五：对白重新合成 resetDialogueForRecompose（easy 拒绝 + route 原语对照）----
-        // 会话侧 recomposeCreation 的对白分支要求 recipeOf(run) 非空，而 recipeOf 对 route run 按链身份恒 null
-        // （真源 creation-chat/recipe.ts），故「会话侧对白重合成 + 引擎启动一次」在 route 链上没有可达夹具——此面登记无覆盖；
-        // 本针直接钉共享原语：easy 在任何写之前 410，route 的重置语义（转写/合成双 pending、清产出、run 回 queued、
-        // ASR 任务保留不归零）逐位不变。原语自身从不启动引擎，started 计数只钉「拒绝路径零启动」一侧。
-        const mkDialogueRun = async (chainKind: 'easy' | 'route'): Promise<{ runId: number; captionsStepId: number; composeStepId: number; taskId: number }> => {
-          const { runId, stepIds } = await mkRun(projectId, {
-            chainKind, status: 'completed',
-            steps: [
-              { stepKey: 'captions', status: 'succeeded', actionKey: 'dialogue_subtitle' },
-              { stepKey: 'compose', status: 'succeeded', actionKey: 'ffmpeg_merge' },
-            ],
-          })
-          const taskId = await mkTask(projectId, runId, stepIds[0]!, { kind: 'asr', status: 'succeeded', attempts: 1, resultAssetId: null, params: JSON.stringify({ shotId: 's1' }) })
-          return { runId, captionsStepId: stepIds[0]!, composeStepId: stepIds[1]!, taskId }
-        }
-        const { resetDialogueForRecompose } = await import('../src/services/shot/reset')
-        const g6 = await mkDialogueRun('easy')
-        const g6Before = await snapshot(g6.runId, [g6.captionsStepId, g6.composeStepId], [g6.taskId])
+        // ---- 闸五：对白重合成专用原语已随通道退场删体（入口仍 410，通用重合成闸继续拒绝）----
+        const resetMod = await import('../src/services/shot/reset')
+        check(!('resetDialogueForRecompose' in resetMod), '对白重合成专用原语已删体（导出面不再提供二次接线入口）')
+        const g6 = await mkGateRun('easy')
+        const g6Before = await snapshot(g6.runId, [g6.imageStepId, g6.composeStepId], [g6.taskId])
         const g6Started = started
-        const g6Err = await resetDialogueForRecompose(g6.runId).then(() => null, (e: unknown) => e as { code?: string; status?: number; message?: string })
-        const g6After = await snapshot(g6.runId, [g6.captionsStepId, g6.composeStepId], [g6.taskId])
+        const g6Err = await resetMod.resetStepForRecompose(g6.runId, 'compose').then(() => null, (e: unknown) => e as { code?: string; status?: number; message?: string })
+        const g6After = await snapshot(g6.runId, [g6.imageStepId, g6.composeStepId], [g6.taskId])
         check(
-          g6Err?.code === 'easy_retired' && g6Err?.status === 410 && String(g6Err?.message).startsWith('所属运行来自已下线的轻松创作批准链') && g6Before === g6After && started === g6Started,
-          `闸五 easy 对白重合成 → 410 easy_retired 且 run/步骤/任务全行不变、零启动（code=${String(g6Err?.code)} status=${String(g6Err?.status)} 不变=${g6Before === g6After} started=${started}/${g6Started}）`,
-        )
-        const r6 = await mkDialogueRun('route')
-        const r6Ok = await resetDialogueForRecompose(r6.runId).then((v) => v, () => null)
-        const r6Run = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, r6.runId)))[0]!
-        const r6Captions = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, r6.captionsStepId)))[0]!
-        const r6Compose = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, r6.composeStepId)))[0]!
-        const r6Task = (await db.select().from(genTasks).where(eq(genTasks.id, r6.taskId)))[0]!
-        check(
-          r6Ok?.runId === r6.runId && r6Run.status === 'queued' && r6Captions.status === 'pending' && r6Captions.output === null && r6Compose.status === 'pending' && r6Task.status === 'succeeded' && r6Task.attempts === 1,
-          `闸五反向对照 route 对白重置逐位不变：转写/合成双 pending 且清产出、run 回 queued、ASR 任务保留不归零（run=${r6Run.status} captions=${r6Captions.status}/${String(r6Captions.output)} compose=${r6Compose.status} asr=${r6Task.status}/${r6Task.attempts}）`,
+          g6Err?.code === 'easy_retired' && g6Err?.status === 410 && g6Before === g6After && started === g6Started,
+          `闸五 easy 通用重合成仍 410 easy_retired 且全行不变、零启动（code=${String(g6Err?.code)} status=${String(g6Err?.status)} 不变=${g6Before === g6After} started=${started}/${g6Started}）`,
         )
 
         // ---- 画布读模型同源：easy 节点 rerun/recompose 关闭并带退场文案；route 对照保持放行 ----

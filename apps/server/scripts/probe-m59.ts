@@ -358,22 +358,19 @@ async function main(): Promise<void> {
         msg.includes('10–90 秒') && !msg.includes('30–90') && !msg.includes('30–60'),
         'caps 注入文案区间 = 10–90（与契约真源同步，不谎报）',
       )
-      // ② 提示词真源（creation-plan.md）随新范围，且无旧区间残留
+      // ② 退场提示词资产 creation-plan.md 已无生产读者：文件删掉并摘出厂注册
       const { loadPromptTemplate } = await import('../src/services/llm')
-      const tpl = loadPromptTemplate('creation-plan.md')
+      const { existsSync } = await import('node:fs')
+      const { join } = await import('node:path')
+      const { BUILTIN_PROMPT_NAMES } = await import('../src/pipeline/builtin-assets')
+      const { REPO_ROOT } = await import('./probe-lib')
       check(
-        tpl.includes('10–90 秒') &&
-          !tpl.includes('30–90') &&
-          tpl.includes('最多 16 个') &&
-          tpl.includes('1–48 项') &&
-          !tpl.includes('30–60'),
-        '提示词真源四写死点已同步（范围段/duration/lines/shots），无 30–60 残留',
+        !existsSync(join(REPO_ROOT, 'workspace/prompts/creation-plan.md')) && !BUILTIN_PROMPT_NAMES.has('creation-plan.md'),
+        '退场提示词资产 creation-plan.md 已删文件并摘出厂注册（无读者死资产清理）',
       )
-      check(
-        tpl.includes(`每镜 1–${contract.PLAN_SHOT_DURATION_MAX} 秒`) &&
-          !tpl.includes('每镜 1–15 秒'),
-        `提示词单镜区间随真源（当前 1–${contract.PLAN_SHOT_DURATION_MAX} 秒），并声明必须命中实例背书的档位`,
-      )
+      let deadPromptErr = ''
+      try { loadPromptTemplate('creation-plan.md') } catch (e) { deadPromptErr = (e as Error).message }
+      check(deadPromptErr.length > 0, `死提示词资产加载按缺文件报错而非静默返回旧内容（${deadPromptErr.slice(0, 60)}）`)
       // ③ route-hint 阈值与契约上限同真源（90 不再误路由专业链；120 才建议）
       const base = {
         userText: '',

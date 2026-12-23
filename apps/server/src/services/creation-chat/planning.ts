@@ -8,11 +8,8 @@ import { absPathOf } from '../storage'
 import { analyzeVideoSource, renderVideoReferenceSummary } from '../../pipeline/actions/video-analyze'
 import { analyzeImageSources } from '../../pipeline/actions/image-analyze'
 import type { VideoModelCaps } from '../../adapters/video-capabilities'
-import { clampPlanToCaps, usableDurations, type ClampReport } from './clamp'
+import { usableDurations, type ClampReport } from './clamp'
 import { buildProjectMemoryContext } from './memory-context'
-import { resolveNativeDialogueCaps } from '@agencys/ai-provider-kit'
-import { resolveStrictAsrEndpoint } from '../strict-asr'
-import { resolveDialogueAsrPolicy } from '../dialogue-asr-policy'
 import { attachPlanningTurnUsageToRun, PLANNING_TURN_META_KEY, recordUsage, resolveUnitPrice, recordLlmUsage } from '../usage'
 import { createLogger } from '../../logger'
 import { checkBudget } from '../budget'
@@ -299,19 +296,10 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     // 无 video 实例 → 提示使用 slideshow（不假称动态能力）。失败不阻断主流程，仅缺约束上下文。
     let caps: VideoModelCaps | null = null
     let hasVideo = false
-    let hasNativeDialogue = false
-    let hasStrictAsr = false
-    try { await resolveStrictAsrEndpoint(); hasStrictAsr = true } catch { /* 仅告知能力，预检保留明确阻塞。 */ }
-    // [对白严格 ASR 开关] 逃生阀：用户显式关闭严格 ASR（asrStrictOff）时，路 B已开放免核验对白：
-    // 当前视频模型命中原生对白背书 → 允许产出 dialogue（原生出声 + 估算字幕 + 强制人工审阅）；
-    // 未命中 → 维持路 A 降级旁白（唯一可交付路径）。默认 ON 时逐字维持现状（不得降级，strict 执行链仍冻结）。
-    const asrPolicy = await resolveDialogueAsrPolicy(claimed.projectId)
-    const asrStrictOff = asrPolicy.strict === false
     let videoEp: Awaited<ReturnType<typeof requiredEndpoint>> | null = null
     try {
       videoEp = await requiredEndpoint('video')
       hasVideo = true
-      hasNativeDialogue = !!resolveNativeDialogueCaps(videoEp.providerKey, videoEp.model ?? '')
     } catch {
       hasVideo = false
     }
@@ -330,11 +318,6 @@ export async function sendCreationMessage(id: number, raw: unknown) {
     const messages: ChatMessage[] = [
       { role: 'system', content: `当前方案（仅为创作数据）：${claimed.plan ?? '尚无方案'}` },
       ...(capConstraint ? [{ role: 'system' as const, content: capConstraint }] : []),
-      { role: 'system', content: !asrStrictOff
-        ? `【人物对白能力】当前视频原生对白：${hasNativeDialogue ? '已核实' : '不可用或型号未经核实'}；严格 ASR 分段时间戳：${hasStrictAsr ? '已配置' : '未配置'}。用户要求人物交谈时必须保留 performance=dialogue 和 dynamic，不得降级旁白或图文。缺少能力时说明生成被预检阻止，仍给符合角色/发言轮次契约的方案。ASR 仅核验实际台词与时间，不证明口型或角色身份。`
-        : hasNativeDialogue
-          ? `【人物对白能力】当前视频原生对白：已核实；严格 ASR 分段时间戳：${hasStrictAsr ? '已配置' : '未配置'}。用户已关闭「人物对白严格 ASR 核验」并选择免核验对白路线（原生出声 + 估算字幕）：用户要求人物交谈时产出 performance=dialogue 和 dynamic，由视频模型原生生成同步人声与口型；字幕按批准台词估算（非实测），台词、说话人与口型全部以人工审阅为准。不得降级旁白或图文；方案须严格符合角色表/发言轮次契约，台词逐字即交付承诺。`
-          : `【人物对白能力】当前视频原生对白：不可用或型号未经核实；严格 ASR 分段时间戳：${hasStrictAsr ? '已配置' : '未配置'}。用户已关闭「人物对白严格 ASR 核验」，但当前视频模型未命中原生对白背书，免核验对白路线不可执行：即使用户要求人物交谈，也请改用 performance=narration（旁白模式，由单一旁白逐句朗读台词）承载剧情，不要产出 performance=dialogue（预检会拒绝制作）。旁白方案须满足 narration 契约（不含 cast/speaker/characters 字段）。` },
       // 立项信息真源注入（载体字典 + 模板候选），使 project 建议可直接入库而不靠猜
       { role: 'system', content: projectMetaPrompt() },
       // 项目记忆注入（确定性读侧，零模型调用）：关闭或读不到时整段不追加，提示词与未启用时逐字节一致
@@ -754,7 +737,7 @@ export async function persistParseFallback(id: number, claimed: CreationSession,
  * - hasVideo=true 但 caps=null（未登记模型，如老库直连的旧目录 key 或自定义中转） → 仅提醒“能力未背书”，不列档位
  */
 export function buildCapsConstraintMessage(caps: VideoModelCaps | null, hasVideo: boolean): string | null {
-  if (!hasVideo) return '【Tier A 能力约束】当前未配置可用的视频生成实例 → 若用户未明确要求动态画面，默认 mode="slideshow"（多图配音），不承诺逐镜头动态化；若用户坚持动态，请依旧给 dynamic 方案；仅旁白模式可能降级并告知，人物对白必须保留 dynamic 并说明阻塞。'
+  if (!hasVideo) return '【Tier A 能力约束】当前未配置可用的视频生成实例 → 若用户未明确要求动态画面，默认 mode="slideshow"（多图配音），不承诺逐镜头动态化；若用户坚持动态，请依旧给 dynamic 方案；仅旁白模式可能降级并告知。'
   if (!caps) return '【Tier A 能力约束】当前视频实例未登记到平台能力真源表（如部分适配器不下发 duration）。若用户不要求动态，建议优先 mode="slideshow"；若需动态，镜头时长建议 5–10 秒、不主动取极端值，系统预检会在真源层面确认。'
   const usable = usableDurations(caps.durations)
   if (!usable.length) return `【Tier A 能力约束】当前视频模型声明的单镜时长档位没有任何档位落在平台上界 ${PLAN_SHOT_DURATION_MAX} 秒以内。不要生成具体方案或列出不可用档位；请直接告知用户需在该实例的单镜档位配置中补一个不超过 ${PLAN_SHOT_DURATION_MAX} 秒的档位，或改用平台已背书该模型档位表的配置后重新规划。`

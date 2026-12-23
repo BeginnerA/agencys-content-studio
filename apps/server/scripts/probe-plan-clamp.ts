@@ -3,7 +3,7 @@
  * - 静态面：镜头档位钳制后若凑不满成片最短总时长（模型最大镜长 × 镜数 < 最短成片），必须响亮拒绝并
  *   点名模型最大镜长、当前镜数、最短时长与两条出路，而不是把违反契约的方案交给 schema；
  *   规划错误映射把「方案契约校验失败」与「AI 配置/响应异常」区分开，不可满足原因不得被兜成通用文案；
- *   已可满足的 4×8=32 形状、人物对白分支（自身重算总时长）、未登记模型（caps=null）路径零漂移。
+ *   已可满足的 4×8=32 形状、人物对白方案按通用规则处理（对白专用分支已退场）、未登记模型（caps=null）路径零漂移。
  * - 真实规划面：离线 LLM 桩 + 默认视频实例（档位上限 8 秒）走真实创建会话端点，确认用户看到的是
  *   可行动原因而不是兼容兜底；同一路径下 4×8=32 方案仍正常产出可确认方案。
  * - 声明的写侧闸：实例 creationCapabilities 的越界/失效形状在保存入口（POST/PUT /api-configs）就 400，
@@ -367,8 +367,8 @@ async function main(): Promise<void> {
   check(!aspectClamped.report.unsatisfiable && aspectClamped.report.changed === true && aspectClamped.plan.aspectRatio === '1:1' && aspectClamped.report.notes.some((n) => n.includes('画幅 9:16→1:1') && n.includes('当前模型仅支持 1:1')), `声明单画幅触发画幅改写并记入 notes（${aspectClamped.plan.aspectRatio} / ${aspectClamped.report.notes.join('；')}）`)
 
   const dialogue = clampPlanToCaps(dialoguePlan([8, 8, 8, 8], 32) as never, caps, true)
-  check(!dialogue.report.unsatisfiable && dialogue.plan.duration === 32, `人物对白分支重算总时长不变（duration ${dialogue.plan.duration}）`)
-  check(creationPlanSchema.safeParse(dialogue.plan).success, '人物对白钳制结果满足契约')
+  check(!dialogue.report.unsatisfiable && dialogue.plan.duration === 40 && dialogue.plan.shots.every((s) => s.duration === 10), `人物对白专用钳制分支已退场：按通用档位规则上取处理（duration ${dialogue.plan.duration}）`)
+  check(creationPlanSchema.safeParse(dialogue.plan).success, '人物对白方案经通用钳制后仍满足历史只读契约（不新写执行）')
 
   const unregistered = clampPlanToCaps(narrationPlan([10, 10, 10], 30) as never, null, true)
   check(!unregistered.report.unsatisfiable && unregistered.report.changed === false, '未登记模型（caps=null）不做数值钳制，交预检判定')

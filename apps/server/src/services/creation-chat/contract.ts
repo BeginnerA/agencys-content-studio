@@ -215,8 +215,11 @@ export type CreationPlan = z.infer<typeof creationPlanSchema>
 export const creationPlanShapeSchema = creationPlanObject
 export type ParsedPlanShape = ParsedPlan
 
-export function isDialoguePlan(plan: CreationPlan): boolean {
-  return plan.performance === 'dialogue'
+/** 人物对白通道已正式退场：所有写侧入口（预检与方案草稿）共用这一份判据与领域码/整句文案。 */
+export const DIALOGUE_RETIRED_CODE = 'dialogue_retired'
+export const DIALOGUE_RETIRED_MESSAGE = '人物对白通道已正式退场，不再受理对白方案；请改用旁白方案或专业模板重新规划'
+export function isDialoguePlan(plan: unknown): boolean {
+  return !!plan && typeof plan === 'object' && (plan as { performance?: unknown }).performance === 'dialogue'
 }
 
 // ===== 立项信息（名称 / 载体 / 模板 / 标签 / 简介）=====

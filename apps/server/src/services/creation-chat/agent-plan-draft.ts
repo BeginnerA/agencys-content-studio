@@ -6,7 +6,7 @@
  * - 诊断一次收全部违规：形状层与跨字段不变量分别取回后并成一段回执，不做「首个错误即返回」。
  *   判定值域仍由 creation-plan/contract 单点持有，本模块只读不改判定语义。
  */
-import { creationPlanShapeSchema, creationPlanSchema, planInvariantAudit, type ParsedPlanShape } from './contract'
+import { creationPlanShapeSchema, creationPlanSchema, planInvariantAudit, isDialoguePlan, DIALOGUE_RETIRED_CODE, DIALOGUE_RETIRED_MESSAGE, type ParsedPlanShape } from './contract'
 import { jsonSchemaKeySets, PLAN_SHAPE_SCHEMA, planContractReport } from './agent-plan-shape'
 
 export { planContractReport }
@@ -24,6 +24,8 @@ export interface PlanDraft {
   heldInvariants: string[]
   /** 写给模型看的拒绝回执中文（含已符合项与最小合法骨架；无违规时为空串） */
   receipt: string
+  /** 领域级入口拒绝（如已退场的人物对白通道）：非 null 时调用方须按该码/文案直接拒绝，不得落草稿或预检 */
+  rejection: { code: string; message: string; status: 410 } | null
 }
 
 /** 方案载荷的白名单键集：只取校验器声明的键，与形状声明逐字同源 */
@@ -56,10 +58,14 @@ function auditInvariants(plan: ParsedPlanShape): { failing: string[]; held: stri
 }
 
 export function buildPlanDraft(rawPlan: unknown): PlanDraft {
+  if (isDialoguePlan(rawPlan)) {
+    const rejection = { code: DIALOGUE_RETIRED_CODE, message: DIALOGUE_RETIRED_MESSAGE, status: 410 as const }
+    return { structured: false, planJson: null, plan: null, issues: [{ code: rejection.code, message: rejection.message }], heldInvariants: [], receipt: rejection.message, rejection }
+  }
   const shape = creationPlanShapeSchema.safeParse(rawPlan)
   if (!shape.success) {
     const issues = [...shape.error.issues]
-    return { structured: false, planJson: null, plan: null, issues, heldInvariants: [], receipt: planContractReport(rawPlan, issues) }
+    return { structured: false, planJson: null, plan: null, issues, heldInvariants: [], receipt: planContractReport(rawPlan, issues), rejection: null }
   }
   const normalized = pickDeclared(shape.data) ?? {}
   const full = creationPlanSchema.safeParse(normalized)
@@ -73,5 +79,6 @@ export function buildPlanDraft(rawPlan: unknown): PlanDraft {
     issues,
     heldInvariants: held,
     receipt: issues.length ? planContractReport(rawPlan, issues) : '',
+    rejection: null,
   }
 }

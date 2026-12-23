@@ -11,7 +11,7 @@
  *   - template：series-setup v7/13 步（v4 为商业结构步，v5 仅 gen_refs 加定妆照横画幅参数，v6 接入定妆照身份参考图，v7 参考图升三态 auto/on/off + 智能复用）+ monetize 步接线 + with_monetization 默认开；
  *     mengbao-episode v19 setting_docs accept 含 .json（商业结构可被单集 run 选入承接链）；
  *   - inject：monetize-structure.md 契约段齐全且显式「付费由发布平台决定」措辞；script-ep R19 /
- *     storyboard-ep 规则12 / creation-plan 开场纪律 / series-setup.md 下游衔接四条注入线在位；
+ *     storyboard-ep 规则12 / series-setup.md 下游衔接注入线在位，退场 creation-plan.md 已删文件并摘出厂注册；
  *   - drift：purpose=monetization 归档 texts（0 新表 0 新目录）；with_monetization=false 时
  *     write_series 步结构与闸文案不变（关闭态回退 v3 行为）；提示词已入出厂清单。
  *
@@ -110,11 +110,17 @@ async function main(): Promise<void> {
       check(script.includes('paywall_candidate'), 'script-ep：卡点集「禁止解悬念收笔」细则在位')
       const board = loadPromptTemplate('storyboard-ep.md')
       check(board.includes('商业结构落镜') && board.includes('opening_hook'), 'storyboard-ep：规则12 商业结构落镜在位')
-      const plan = loadPromptTemplate('creation-plan.md')
-      check(plan.includes('开场纪律') && plan.includes('前 3 秒'), 'creation-plan：前 3 秒开场钩子纪律在位')
+      const { existsSync } = await import('node:fs')
+      const { join } = await import('node:path')
+      const { REPO_ROOT } = await import('./probe-lib')
+      const { BUILTIN_PROMPT_NAMES } = await import('../src/pipeline/builtin-assets')
+      check(!existsSync(join(REPO_ROOT, 'workspace/prompts/creation-plan.md')) && !BUILTIN_PROMPT_NAMES.has('creation-plan.md'), 'creation-plan.md 退场提示词已删文件并摘出厂清单')
+      let deadPromptErr = ''
+      try { loadPromptTemplate('creation-plan.md') } catch (e) { deadPromptErr = (e as Error).message }
+      check(deadPromptErr.length > 0, `creation-plan.md 加载按缺文件报错（${deadPromptErr.slice(0, 60)}）`)
       const se = loadPromptTemplate('series-setup.md')
       check(se.includes('商业结构设计') && se.includes('ending_cliffhanger'), 'series-setup.md：下游衔接行（分集地图→ending_cliffhanger 事实源）在位')
-      const { BUILTIN_PROMPT_NAMES } = await import('../src/pipeline/builtin-assets')
+      // BUILTIN_PROMPT_NAMES 已在本节上方一次导入，同一块作用域内不得重复声明（重复声明会让整个探针文件编译失败）
       check(BUILTIN_PROMPT_NAMES.has('monetize-structure.md'), 'monetize-structure.md 已入出厂提示词清单')
     },
 

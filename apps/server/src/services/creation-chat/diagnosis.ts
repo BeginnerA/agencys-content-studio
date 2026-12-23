@@ -324,7 +324,7 @@ export function diagnoseRun(input: DiagnosisInput, now = Date.now()): RunDiagnos
   const runningThreshold = envMinutes('CSTUDIO_STALL_RUNNING_MINUTES', 120 * MIN)
   const days = (ms: number) => (ms >= 2 * 24 * HOUR ? `${Math.floor(ms / (24 * HOUR))} 天` : `${Math.max(1, Math.round(ms / HOUR))} 小时`)
   const resumeSuggestion = (): DiagnosisSuggestion => easy
-    ? { id: 'resume', label: '查看历史产物', detail: '轻松创作链路正在退场：只能查看历史产物，后续制作请使用自主循环', action: 'open_run' }
+    ? { id: 'resume', label: '查看历史产物', detail: '轻松创作对白通道已下线，仅可查看历史产物', action: 'open_run' }
     : { id: 'open_run', label: '查看制作详情', detail: '在运行详情中处理失败步骤或重新发起', action: 'open_run' }
   const openRun = (detail?: string): DiagnosisSuggestion =>
     ({ id: 'open_run', label: '查看制作详情', ...(detail ? { detail } : {}), action: 'open_run' })
@@ -362,7 +362,7 @@ export function diagnoseRun(input: DiagnosisInput, now = Date.now()): RunDiagnos
   if (run.status === 'completed' && easy) {
     return { ...base, state: 'failed', facts: ['运行已完成，但未通过基础交付检查'],
       cause: causeOf('delivery_missing', '完成但未通过交付检查', '基础交付检查未通过，成片或审阅结果尚不可用；已产出的中间成果仍保留。'),
-      suggestions: [openRun('核对成片与交付检查结果'), { id: 'rework', label: '局部返修', detail: '重做未通过的镜头或字幕', action: 'open_run' }] }
+      suggestions: [resumeSuggestion(), openRun('核对成片与交付检查结果')] }
   }
 
   // 4 已取消
@@ -376,8 +376,8 @@ export function diagnoseRun(input: DiagnosisInput, now = Date.now()): RunDiagnos
   if (gateRejected(run, steps)) {
     const replan: DiagnosisSuggestion = { id: 'replan', label: '按建议重新规划', detail: '复制需求重新规划，方案确认后才开始制作', action: 'prefill_replan' }
     return { ...base, state: 'failed', facts: ['人工审阅未接受本阶段产物，成果已保留'],
-      cause: causeOf('gate_rejected', '人工未接受本阶段产物', '本阶段被审阅驳回；直接整步重跑可能重复计费，建议只返修有问题的部分或重新规划。'),
-      suggestions: [{ id: 'rework', label: '局部返修', detail: '只重做有问题的镜头或字幕', action: 'open_run' }, replan] }
+      cause: causeOf('gate_rejected', '人工未接受本阶段产物', easy ? '本阶段被审阅驳回；对白通道已下线，仅可查看历史产物。' : '本阶段被审阅驳回；直接整步重跑可能重复计费，建议只返修有问题的部分或重新规划。'),
+      suggestions: easy ? [resumeSuggestion(), replan] : [{ id: 'rework', label: '局部返修', detail: '只重做有问题的镜头或字幕', action: 'open_run' }, replan] }
   }
 
   // 6 已批准配置漂移

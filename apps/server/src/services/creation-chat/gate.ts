@@ -6,8 +6,6 @@ import { isEasyChainRun } from '../../pipeline/chain'
 import { CreationError, gateDecisionSchema } from './contract'
 import { stepDisplayTitle } from './agent-tool-schemas'
 import { creationWrite, sessionRow } from './store'
-import { assertRecipeSources, recipeOf } from './recipe'
-import { loadCreationProjection } from './projection'
 
 /**
  * 审阅决策的批准链退场闸文案：与返修/重新合成写面同一下线事实，但本入口的动词是「审阅」，
@@ -43,14 +41,7 @@ export async function decideCreationGate(id: number, raw: unknown): Promise<void
     if (run.status !== 'waiting_input' || step?.status !== 'waiting_input') {
       throw new CreationError('not_waiting', `步骤「${stepDisplayTitle(null, request.stepKey)}」不在等待审阅状态（当前 ${run.status}），请刷新核对最新进度`, 409)
     }
-    const recipe = recipeOf(run)
-    const finalDialogue = recipe?.plan.performance === 'dialogue' && step.stepKey === 'compose'
-    if (finalDialogue && request.decision === 'approve') {
-      await assertRecipeSources(run, recipe)
-      const projected = await loadCreationProjection(s, run, [step], [])
-      if (!projected.progress.review?.videoId) throw new CreationError('delivery_missing', '本轮成片缺失或未通过对白技术检查，不能批准交付', 409)
-    }
-    return { runId: run.id, stepTitle: stepDisplayTitle(step.title, step.stepKey || request.stepKey), finalDialogue }
+    return { runId: run.id, stepTitle: stepDisplayTitle(step.title, step.stepKey || request.stepKey) }
   })
   if (!prepared) return
   try {
@@ -61,11 +52,9 @@ export async function decideCreationGate(id: number, raw: unknown): Promise<void
   }
   const content = request.decision === 'approve'
     ? `已按你的审阅继续制作（「${prepared.stepTitle}」通过）。`
-    : prepared.finalDialogue
-      ? `未接受本轮人物对白：成片和原声已保留，未发起任何生成。可选择局部返修或本地重合成，之后仍需重新审阅。`
-      : shotIds
-        ? `已驳回「${prepared.stepTitle}」：只重做被点名的 ${shotIds.length} 个镜头（${shotIds.join('、')}），其余镜头保留现有产物；会再次调用图片/视频生成，可能产生费用。`
-        : `已驳回「${prepared.stepTitle}」：该阶段将整体重做，会再次调用图片/视频生成，可能产生费用。`
+    : shotIds
+      ? `已驳回「${prepared.stepTitle}」：只重做被点名的 ${shotIds.length} 个镜头（${shotIds.join('、')}），其余镜头保留现有产物；会再次调用图片/视频生成，可能产生费用。`
+      : `已驳回「${prepared.stepTitle}」：该阶段将整体重做，会再次调用图片/视频生成，可能产生费用。`
   await creationWrite(() => db.insert(creationMessages).values({
     sessionId: id, role: 'system', content, requestKey: request.idempotencyKey,
     payload: JSON.stringify({ kind: 'gate', runId: prepared.runId, stepKey: request.stepKey, decision: request.decision, note: request.note ?? null }),

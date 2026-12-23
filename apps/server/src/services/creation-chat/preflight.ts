@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { effectiveImageRefCap, getImageAdapter, resolveEndpoint, resolveImageModelCaps, type ResolvedEndpoint } from '../../adapters/provider'
+import { resolveEndpoint, resolveImageModelCaps, type ResolvedEndpoint } from '../../adapters/provider'
 import { getVideoAdapter } from '../../adapters/video'
 import { canonicalizeResolution, mapResolution, parseVendorPixelSize, RESOLUTION_DOMAIN_HINT, resolveVideoCaps, resolveVideoResolutionConsumption, type CapsResolution, type VideoModelCaps, type VideoResolutionConsumption } from '../../adapters/video-capabilities'
 import { resolveFfmpeg, resolveFfprobe } from '../ffmpeg'
@@ -8,12 +8,9 @@ import { defaultTtsModel, resolveTtsVoice } from '../tts'
 import { checkBudget } from '../budget'
 import { resolveBrandConfig } from '../brand-config'
 import { resolveUnitPrice, type UsageKind, type UsageUnit } from '../usage'
-import { CreationError, resolutionTierSchema, type CreationPlan, type CreationRef } from './contract'
+import { CreationError, resolutionTierSchema, isDialoguePlan, DIALOGUE_RETIRED_CODE, DIALOGUE_RETIRED_MESSAGE, type CreationPlan, type CreationRef } from './contract'
 import { hashJson } from '../../hash'
 import type { CreationRecipe, EndpointSnapshot } from './recipe'
-import { snapshotStrictAsr } from '../strict-asr'
-import { resolveDialogueAsrPolicy } from '../dialogue-asr-policy'
-import { assertDialogueCapacity, dialogueAudioOptions } from './dialogue'
 import { countBgmCandidates } from '../smart-bgm'
 
 /** 声明绑定精确模型；仅记录经供应商文档/实测核实的能力，不按名称推测。档位按等价写法归一后入库。
@@ -147,8 +144,7 @@ export interface CreationPreflight {
   /** 品牌叠加摘要（仅确认卡信息透出）：available = 平台/项目已配任一叠加（水印/片头/片尾/字幕）。
    *  与 resolutionOptions 同一先例：只在 pf 顶层透出，不进 execution → 不改 planHash；未配品牌 available=false。 */
   brandSummary: { available: boolean; watermark: boolean; intro: boolean; outro: boolean; subtitle: boolean } | null
-  /** 对白执行路线（仅信息透出，仿 resolutionOptions 顶层加法先例：不进 execution → 不改 planHash）：
-   *  strict = 严格 ASR 路线（执行链仍冻结）；estimated = 免核验原生出声 + 估算字幕；null = 非对白。 */
+  /** 历史对白路线透出字段：对白通道已退场，现行预检恒为 null；保留字段名供历史会话预检 JSON 只读兼容。 */
   dialogueMode: 'strict' | 'estimated' | null
   /** 配乐摘要（仅确认卡信息透出，仿 resolutionOptions 顶层加法先例：不进 execution → 不改 planHash）。
    *  plan.music 缺省（存量方案）时为 null，不打扰；choices 恒为三档全集（改档是用户权利）。 */
@@ -176,46 +172,37 @@ async function snapshot(ep: ResolvedEndpoint, kind: UsageKind, unit: UsageUnit):
 }
 
 export async function preflightPlan(projectId: number, plan: CreationPlan): Promise<CreationPreflight> {
-  const dialogue = plan.performance === 'dialogue'
-  // 路 B 入口：仅当用户显式关闭「人物对白严格 ASR 核验」（全局/项目三层解析）时，对白改走
-  // 免核验路线（原生出声 + 估算字幕，不取 ASR 快照、零 ASR 计费）；默认 ON 逐字维持现状 strict 路线。
-  // 硬闸不放宽：下方 dialogueAudioOptions 仍要求命中原生对白背书型号，未命中照常 422 可行动拒绝。
-  const estimatedDialogue = dialogue && (await resolveDialogueAsrPolicy(projectId)).strict === false
+  if (isDialoguePlan(plan)) throw new CreationError(DIALOGUE_RETIRED_CODE, DIALOGUE_RETIRED_MESSAGE, 410)
   const result: CreationPreflight = {
-    ready: false, issues: [], execution: null, planningModel: null, resolutionOptions: null, brandSummary: null, musicPreview: null, dialogueMode: dialogue ? (estimatedDialogue ? 'estimated' : 'strict') : null,
-    estimate: { knownCost: 0, unpriced: [], imageCount: 0, videoSeconds: 0, voiceChars: dialogue ? 0 : plan.lines.reduce((n, l) => n + l.text.length, 0), refCount: plan.refs.length, videoAnalysisCount: plan.refs.filter((r) => r.role === 'content').length, ...(dialogue && !estimatedDialogue ? { asrSeconds: 0 } : {}) },
+    ready: false, issues: [], execution: null, planningModel: null, resolutionOptions: null, brandSummary: null, musicPreview: null, dialogueMode: null,
+    estimate: { knownCost: 0, unpriced: [], imageCount: 0, videoSeconds: 0, voiceChars: plan.lines.reduce((n, l) => n + l.text.length, 0), refCount: plan.refs.length, videoAnalysisCount: plan.refs.filter((r) => r.role === 'content').length },
   }
   try {
-    if (dialogue) assertDialogueCapacity(plan)
     const llm = await requiredEndpoint('llm')
     result.planningModel = { provider: llm.providerKey, model: llm.model! }
     if (!resolveFfmpeg() || !resolveFfprobe()) throw new CreationError('missing_ffmpeg', '请安装可用的 ffmpeg 和 ffprobe 后重新预检', 422)
-    const audio = dialogue ? null : await requiredEndpoint('audio')
-    const audioModel = audio ? audio.model || (await defaultTtsModel(audio.providerKey)) : undefined
-    const asr = dialogue && !estimatedDialogue ? await snapshotStrictAsr() : undefined
-    const configured = typeof audio?.extra.voice === 'string' ? audio.extra.voice.trim() : ''
+    const audio = await requiredEndpoint('audio')
+    const audioModel = audio.model || (await defaultTtsModel(audio.providerKey))
+    const configured = typeof audio.extra.voice === 'string' ? audio.extra.voice.trim() : ''
     // 音色 Tier A 收敛：未配置时按供应商真源默认兜底（不再强制用户手填裸 JSON）；
     // 兜底升级为逐模型：命中 profile 用模型级默认（如 qwen-audio→longanhuan_v3.6、CosyVoice2→alex），未命中回落 provider 级；
     // 克隆音色（clone:）仍拒（轻松创作不用克隆声音，既定红线）；两层均无安全默认（如 elevenlabs 未核实集）仍须显式配置（不猜）。
     if (configured.startsWith('clone:')) throw new CreationError('missing_voice', '轻松创作不使用克隆声音；请在语音实例选择现成音色', 422)
-    const resolvedVoice = audio ? resolveTtsVoice(audio.providerKey, audioModel, configured) : { voice: undefined, issue: null }
+    const resolvedVoice = resolveTtsVoice(audio.providerKey, audioModel, configured)
     const voice = resolvedVoice.voice
     // issue 先判：退场型号的解析结论是「无默认 + 已停服务」，泛化缺声文案会淹没「换型号」这一唯一出路；
     // 跨协议音色（如 qwen-audio 配了 qwen3 的 Cherry）在供应商侧只会得到 400：付费提交前拦截并给出改正路径
-    if (!dialogue && resolvedVoice.issue) throw new CreationError('voice_incompatible', resolvedVoice.issue, 422)
-    if (!dialogue && !voice) throw new CreationError('missing_voice', '该语音供应商无通用默认音色（需「模型:音色」格式），请在语音实例的「音色」中显式填写', 422)
+    if (resolvedVoice.issue) throw new CreationError('voice_incompatible', resolvedVoice.issue, 422)
+    if (!voice) throw new CreationError('missing_voice', '该语音供应商无通用默认音色（需「模型:音色」格式），请在语音实例的「音色」中显式填写', 422)
     const execution: PreparedRecipe = {
-      plan, endpoints: audio ? { audio: await snapshot(audio, 'tts', 'char') } : {},
-      videoMode: 'none', requestDurations: {}, ...(dialogue ? {} : { voice }), imageSize: '1024x1024', resolution: null,
+      plan, endpoints: { audio: await snapshot(audio, 'tts', 'char') },
+      videoMode: 'none', requestDurations: {}, voice, imageSize: '1024x1024', resolution: null,
       templateHash: hashJson({ purpose: 'creation-plan', plan }),
-      ...(asr ? { asr } : {}),
-      ...(estimatedDialogue ? { estimatedDialogue: true as const } : {}),
       // 参考素材随方案进入执行快照（进 planHash → 确认即执行）；缺失项不编造，仅按现有能力核验
       refs: plan.refs as CreationRef[],
     }
     if (plan.mode === 'dynamic') {
       const video = await requiredEndpoint('video')
-      if (dialogue) dialogueAudioOptions(video.providerKey, video.model!)
       const capability = resolveVideoInstanceCapabilities(video.providerKey, video.model ?? '', video.extra)
       if (capability.kind === 'unverified') throw capability.error
       if (capability.kind === 'declared' && capability.issue) throw capability.issue
@@ -250,15 +237,8 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
     }
     if (plan.mode === 'slideshow' || execution.videoMode === 'i2v') {
       const image = await requiredEndpoint('image')
-      const adapter = getImageAdapter(image.providerKey)
       // 能力 = 传输层上限 × 型号级目录事实（unknown 按通道尝试，只有已证伪/无通道才停机）
       const imageModelCaps = image.model ? resolveImageModelCaps(image.model, image.baseUrl) : null
-      const imageRefCap = effectiveImageRefCap(adapter.referenceImages, imageModelCaps)
-      const perShotRefLimit = Math.min(6, imageModelCaps?.maxRefs ?? 6)
-      if (dialogue && plan.shots.some((s) => {
-        const count = plan.refs.filter((r) => r.kind === 'image' && ['style', 'subject', 'first_frame'].includes(r.role) && (!r.shotId || r.shotId === s.id)).length
-        return count > perShotRefLimit || (count > 0 && imageRefCap === 'none')
-      })) throw new CreationError('ref_image_unsupported', `批准参考图无法完整注入首帧，请减少每镜参考到 ${perShotRefLimit} 张以内或配置支持参考图的实例`, 422)
       execution.endpoints.image = await snapshot(image, 'image', 'image')
       // 尺寸合法性扩展官方档位形态 [1-4]K（万相 2.7 系）；未配置/非法时兜底改逐模型默认（qwen-image-max/plus 仅固定 5 档，1024x1024 对其非法）
       const rawSize = typeof image.extra.size === 'string' ? image.extra.size.trim() : ''
@@ -294,11 +274,6 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
       if (!ep) continue
       if (ep.unitPrice === null) result.estimate.unpriced.push(`${ep.provider} / ${ep.model}（${key}）`)
       else result.estimate.knownCost += qty * ep.unitPrice
-    }
-    if (asr) {
-      result.estimate.asrSeconds = result.estimate.videoSeconds
-      if (asr.unitPrice === null) result.estimate.unpriced.push(`${asr.provider} / ${asr.model}（ASR）`)
-      else result.estimate.knownCost += result.estimate.asrSeconds * asr.unitPrice
     }
     result.estimate.knownCost = Math.round(result.estimate.knownCost * 1e6) / 1e6
     // 视频内容解析 = 多模态 token + ASR，离线不可定价 → 显式列入未计价（不按零元），确认时须接受
