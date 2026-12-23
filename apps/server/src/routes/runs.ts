@@ -36,7 +36,7 @@ import {
   resumeClaimWrite,
   startResumedRunInPlace,
 } from '../services/run-resume'
-import { resetStepForRerun, describeChainRerun, resetChainForRerun } from '../services/shot'
+import { resetStepForRerun, describeChainRerun, resetChainForRerun, computeCascadeTargets } from '../services/shot'
 import { isRestartInterruptedTask } from '../pipeline/step-reconcile'
 import { linkEpisode, toRunView } from '../services/run-view'
 import { scoreQuality } from '../services/eval-quality.js'
@@ -127,8 +127,10 @@ runsRoutes.get('/runs/:id', h(async (c) => {
     .orderBy(asc(pipelineSteps.seq))
   const runAssets = await db.select({ id: assets.id, runId: assets.runId, deletedAt: assets.deletedAt }).from(assets).where(and(eq(assets.projectId, run.projectId), eq(assets.runId, run.id)))
   // 反查归属轻松创作会话：先按会话持有的 run_id，未命中再按链归属兜底（派生 run 尚未回绑时两端仍可互认），
-  // 专业端据此把「断点续跑/任务重试」死路换成直达会话的恢复入口
+  // 专业端据此提供只读会话链接查看历史产物（轻松创作批准链已退场，不再提供恢复入口）
   const creationSessionId = (await findCreationSessionForRun(run))?.id ?? null
+  // 与画布 runActions 同真源：该 run 的续跑能力是否已随轻松创作批准链退场
+  const resumeRetired = isEasyChainRun(run)
   // 终态失败/取消的 run 才谈续跑：详情同时给出续跑会落在哪个 run、哪些任务会被重置，
   // 前端据此解释「留在原运行」与「认领旧派生运行」两种恢复路径，不必自行推断。
   const resumableStatus = ['failed', 'cancelled'].includes(run.status)
@@ -201,6 +203,7 @@ runsRoutes.get('/runs/:id', h(async (c) => {
     // 只读预算态：续跑/重出/返修等本页付费入口据此提示是否受熔断保护
     budgetGuard: await budgetGuard(run.projectId),
     creationSessionId,
+    resumeRetired, cascadeTargets: await computeCascadeTargets(run.id),
     resumeNeedsVerification,
     ambiguousTaskIds,
     resumeMode,
@@ -315,7 +318,7 @@ runsRoutes.delete('/runs/:id', h(async (c) => {
 }))
 
 // POST /runs/:id/resume —— 断点续跑：failed/cancelled 就地重置原 run（保留 succeeded 步骤/任务与产物，重跑其余部分）；
-// 轻松创作链委派会话 retryCreation，历史孤儿派生只认领既有 run 不新建
+// 轻松创作批准链已退场：历史 easy run 进入下方分支由 retryCreation 显式只读拒绝（410 easy_retired）；历史孤儿派生只认领既有 run 不新建
 runsRoutes.post('/runs/:id/resume', h(async (c) => {
   const runId = idParam(c)
   const src = await findRun(runId)
@@ -325,10 +328,9 @@ runsRoutes.post('/runs/:id/resume', h(async (c) => {
   const rawBody = await c.req.text()
   // confirm_ambiguous / accept_config_drift / accept_unpriced 对 easy 委派与通用链续跑同义：解析一次，避免 Body 二次读取
   const { confirmAmbiguous, acceptConfigDrift, acceptUnpriced } = parseResumeFlags(rawBody)
-  // 按显式链标记判定；存量 NULL 必须先由启动回填冻结身份。轻松创作批准链不在专业端走朴素 generic resume：
-  // 迁移会把已拿到外部 taskId 的在途任务归零重投，造成重复计费风险，故委派会话恢复真源 retryCreation
-  //（有 taskId 者仅恢复查询、有产物者复用缓存、仅拦「受理状态不明」）。
-  // 存在受理状态不明任务时 retryCreation 抛 needs_verification(409) → 引导回会话核验。
+  // 按显式链标记判定；存量 NULL 必须先由启动回填冻结身份。轻松创作批准链已退场：
+  // 历史 easy run 不在专业端走朴素 generic resume（避免把已拿到外部 taskId 的在途任务归零重投），
+  // 仍进入下方分支，由 retryCreation 统一抛 410 easy_retired 显式只读拒绝（不触达任何续跑写入）。
   if (isEasyChainRun(src)) {
     const sess = await db
       .select()
@@ -340,9 +342,8 @@ runsRoutes.post('/runs/:id/resume', h(async (c) => {
     if (!s) {
       throw new HttpError(409, 'creation_confirmation_required', '该运行由轻松创作发起，请在轻松创作中核验并恢复，避免重复计费')
     }
-    // 前端在成本确认弹窗后带 confirm_ambiguous=true：服务端据单一真源 isAmbiguousSubmitted 算出
-    // 「受理状态不明」任务并作为 verifiedFailedTaskIds 交给 retryCreation（重发这些、其余成功复用/在途仅续轮询）。
-    // 未确认时 verifiedFailedTaskIds 留空 → retryCreation 命中 needs_verification 409（引导先核验）。
+    // 历史 easy 分支保留既有请求体解析与参数拼装形状以维持 HTTP 契约；retryCreation 已统一 410 easy_retired，
+    // 以下确认参数不再触达任何续跑或重发写入。
     const verifiedFailedTaskIds = parseVerifiedFailedTaskIds(rawBody)
     if (confirmAmbiguous) {
       const tRows = await db
@@ -370,8 +371,8 @@ runsRoutes.post('/runs/:id/resume', h(async (c) => {
     } catch (e) {
       if (e instanceof CreationError) throw new HttpError(e.status, e.code, e.message)
       if (e instanceof InPlaceResumeError) throw new HttpError(e.status, e.code, e.message)
-      // retryCreation 的停机型普通 Error（已批准模板/方案/资产/项目漂移、assertRecipeSources 抛错）：
-      // 专业端无法处理，一律归为「须回会话核验」409（不泄漏成 400 bad_request），与 needs_verification 同类引导
+      // retryCreation 现只保留会话存在性检查与 410 easy_retired 抛错；其它异常仍统一归为「须回会话查看」409
+      // （不泄漏成 400 bad_request），保持既有错误映射形状
       throw new HttpError(409, 'creation_confirmation_required', `该轻松创作 run 无法就地续跑（${e instanceof Error ? e.message : String(e)}），请回到轻松创作会话处理`)
     }
   }

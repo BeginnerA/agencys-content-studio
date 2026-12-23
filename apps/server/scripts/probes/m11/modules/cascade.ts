@@ -199,23 +199,247 @@ export async function sectionCascade(ctx: M11Ctx): Promise<void> {
   const eD = await errOf(() => describeChainRerun(dRun.runId, 'gen_images', { resetTasks: false }))
   check(eD instanceof WorkbenchError && eD.code === 'upstream_not_ready', 'D 上游 make_storyboard pending（非终态）→ upstream_not_ready')
 
-  // ---- E. cancelled / running run 拒绝 + easy-video 守卫（仅 completed 拦、failed 放行）----
+  // ---- E. cancelled / running run 拒绝 + 批准链退场闸（easy run 一律 410，不再按状态/任务受理分档放行）----
   const eRun = await seedChainRun()
   await setRunStatus(eRun.runId, 'cancelled')
   const eE = await errOf(() => describeChainRerun(eRun.runId, 'gen_images', {}))
   check(eE instanceof WorkbenchError && eE.code === 'run_cancelled', 'E cancelled run → run_cancelled（引导续跑）')
-  // easy-video + failed 且失败任务属「在途（已拿到外部 task_id）」→ 守卫放行（合法救援：续轮询不重复提交），级联集合正常解析
+  // 救援放行夹具：easy-video + failed 且失败任务在途（带外部 task_id）——旧口径「合法救援放行」随批准链退场作废，改钉 410 easy_retired
   const evRun = await seedChainRun({ templateKey: 'easy-video' })
-  // 歧义判定要求「无 taskId 且无产物」；补外部 task_id → 失败任务转为在途（引擎续轮询安全），不触发方案C 级联拦截
+  // 歧义判定要求「无 taskId 且无产物」；补外部 task_id 使夹具不恒真：若闸仍按任务受理状态分档，此 run 会被放行——410 证明拦截只看链身份
   await db.update(genTasks).set({ taskId: 'EXT-INV-FLIGHT' }).where(and(eq(genTasks.runId, evRun.runId), eq(genTasks.status, 'failed')))
-  const dEV = await describeChainRerun(evRun.runId, 'gen_images', { resetTasks: true })
-  check(dEV.chain.length === 4 && dEV.chain[0]!.stepKey === 'gen_images', 'E2 easy-video+failed(在途任务带 task_id) → 守卫放行，级联集合=目标+下游（4 步）')
-  // E2b：easy-video + failed 且存在「受理状态不明」任务（已提交无 task_id/无产物）→ 级联与 resume 同源 409（防重新提交重复扣费）
+  const eE2 = await errOf(() => describeChainRerun(evRun.runId, 'gen_images', { resetTasks: true }))
+  check(
+    eE2 instanceof WorkbenchError && eE2.code === 'easy_retired' && eE2.status === 410,
+    `E2 easy-video+failed(在途任务带 task_id) → 410 easy_retired（级联救援对已下线批准链不再放行，实际 code=${eE2 instanceof WorkbenchError ? eE2.code : String(eE2)} status=${eE2 instanceof WorkbenchError ? eE2.status : 'n/a'}）`,
+  )
+  // E2b：easy-video + failed 且存在「受理状态不明」任务 → 同样先落链身份 410，旧的 creation_confirmation_required 409 通道不再触达
   const evAmbRun = await seedChainRun({ templateKey: 'easy-video' })
   const eE2b = await errOf(() => describeChainRerun(evAmbRun.runId, 'gen_images', { resetTasks: true }))
-  check(eE2b instanceof WorkbenchError && eE2b.code === 'creation_confirmation_required', 'E2b easy-video+failed(含受理状态不明任务) → creation_confirmation_required（级联与 resume 同源拦截）')
-  // easy-video + completed → 额外生成，creation_confirmation_required 拦截
+  check(
+    eE2b instanceof WorkbenchError && eE2b.code === 'easy_retired' && eE2b.status === 410,
+    `E2b easy-video+failed(含受理状态不明任务) → 410 easy_retired（链闸先于歧义闸，实际 ${String(eE2b instanceof WorkbenchError ? eE2b.code : eE2b)}）`,
+  )
+  // 完成态夹具：easy-video + completed → 同样是 410 easy_retired（旧 creation_confirmation_required 指向已下线的确认通道）
   const evcRun = await seedChainRun({ templateKey: 'easy-video', status: 'completed' })
   const eE3 = await errOf(() => describeChainRerun(evcRun.runId, 'gen_images', {}))
-  check(eE3 instanceof WorkbenchError && eE3.code === 'creation_confirmation_required', 'E3 easy-video+completed → creation_confirmation_required（额外生成需重新确认）')
+  check(
+    eE3 instanceof WorkbenchError && eE3.code === 'easy_retired' && eE3.status === 410,
+    `E3 easy-video+completed → 410 easy_retired（实际 ${String(eE3 instanceof WorkbenchError ? eE3.code : eE3)}）`,
+  )
+
+  // ================= 级联目标集下发（读写同真源）三组针 =================
+  // 级联范围规则的三条前端拿不到的事实（图解析不出 / 范围外 failed / 上游未就绪）改由服务端下发，
+  // 前端只消费 allowed + reason。此处的职责是钉住「读侧口径 ≡ 写侧口径」，而不是再数一遍规则。
+  const { assertChainRepairable, checkChainRepairable, computeCascadeTargets } = await import('../../../../src/services/shot')
+  const { buildRunCanvas } = await import('../../../../src/services/canvas')
+  const { stepDisplayTitle } = await import('../../../../src/services/creation-chat/agent-tool-schemas')
+  const { readFileSync } = await import('node:fs')
+
+  /** 形状种子：可控 run 态 / 逐步状态 / 从快照里删掉某步（致模板图解析不出） */
+  const seedShape = async (opts: {
+    runStatus?: string
+    statuses?: Record<string, string>
+    templateKey?: string
+    dropKey?: string
+  }): Promise<number> => {
+    const templateKey = opts.templateKey ?? 'probe-cascade'
+    const defs = chainKeysList.map((k) => ({ key: k, action: actionOf(k), title: k, inputs: {} }))
+    const snap = {
+      key: templateKey,
+      version: 1,
+      name: 'cascade probe',
+      genre: 'other',
+      inputs: [],
+      defaults: {},
+      steps: opts.dropKey ? defs.filter((d) => d.key !== opts.dropKey) : defs,
+    }
+    const runId = (
+      await db
+        .insert(pipelineRuns)
+        .values({
+          projectId: pid,
+          templateKey,
+          chainKind: templateKey === 'easy-video' ? 'easy' : 'route',
+          templateSnapshot: JSON.stringify(snap),
+          status: opts.runStatus ?? 'failed',
+          input: JSON.stringify({ episode_number: 1 }),
+          currentStepKey: 'voice',
+          createdAt: T0,
+          updatedAt: T0,
+        })
+        .returning()
+    )[0]!.id
+    for (let i = 0; i < chainKeysList.length; i++) {
+      const k = chainKeysList[i]!
+      await mkStep(runId, i + 1, k, actionOf(k), opts.statuses?.[k] ?? 'succeeded')
+    }
+    return runId
+  }
+
+  /** 写闸实得码（不抛错形态） */
+  const writeCodeOf = async (runId: number, stepKey: string): Promise<string> => {
+    try {
+      await assertChainRepairable(runId, stepKey)
+      return 'ok'
+    } catch (e) {
+      return e instanceof WorkbenchError ? e.code : `foreign:${String(e)}`
+    }
+  }
+  /** 写闸实得契约串：code|status|message 整句 */
+  const writePinOf = async (runId: number, stepKey: string): Promise<string> => {
+    try {
+      await assertChainRepairable(runId, stepKey)
+      return 'ok'
+    } catch (e) {
+      return e instanceof WorkbenchError ? `${e.code}|${e.status}|${e.message}` : `foreign:${String(e)}`
+    }
+  }
+
+  const seenRead = new Set<string>()
+  const seenWrite = new Set<string>()
+  /** 逐 stepKey 对拍读模型与写闸：reason/allowed 与抛出 code 全等，且目标键覆盖步骤行 */
+  const parity = async (runId: number, label: string): Promise<void> => {
+    const view = await computeCascadeTargets(runId)
+    const rowKeys: string[] = (await db.select({ stepKey: pipelineSteps.stepKey }).from(pipelineSteps).where(eq(pipelineSteps.runId, runId))).map(
+      (r: { stepKey: string }) => r.stepKey,
+    )
+    const writeCodes: string[] = []
+    const diffs: string[] = []
+    const singleDiffs: string[] = []
+    for (const k of rowKeys) {
+      const w = await writeCodeOf(runId, k)
+      writeCodes.push(w)
+      seenWrite.add(w)
+      const t = view.targets.find((x) => x.stepKey === k)
+      const r = t ? (t.allowed ? 'ok' : t.reason) : 'MISSING'
+      seenRead.add(r)
+      if (r !== w) diffs.push(`${k}:读${r}≠写${w}`)
+      const one = await checkChainRepairable(runId, k)
+      if ((one.ok ? 'ok' : one.reason) !== w) singleDiffs.push(`${k}:单点${one.ok ? 'ok' : one.reason}≠写${w}`)
+    }
+    check(
+      rowKeys.every((k) => view.targets.some((t) => t.stepKey === k)) && view.targets.length >= rowKeys.length,
+      `${label}：targets 覆盖每个步骤键（读 ${view.targets.length} 枚 / 行 ${rowKeys.length} 枚）`,
+    )
+    check(
+      diffs.length === 0,
+      `${label}：逐目标 allowed/reason ≡ 写闸 code（${view.targets.map((t) => `${t.stepKey}=${t.allowed ? 'ok' : t.reason}:hd${t.hasDownstream ? 1 : 0}`).join(' ')}）${diffs.length ? ` 差集[${diffs.join(' ')}]` : ''}`,
+    )
+    check(singleDiffs.length === 0, `${label}：checkChainRepairable 与写闸同码（${writeCodes.join('/')}）${singleDiffs.length ? ` 差集[${singleDiffs.join(' ')}]` : ''}`)
+  }
+
+  // 形状一：正常运行（completed、全 succeeded、subtitle skipped）
+  const sh1 = await seedShape({ runStatus: 'completed', statuses: { subtitle: 'skipped' } })
+  await parity(sh1, '形状·正常completed')
+  const v1 = await computeCascadeTargets(sh1)
+  const last1 = v1.targets.find((t) => t.stepKey === 'compose_video')!
+  const skip1 = v1.targets.find((t) => t.stepKey === 'subtitle')!
+  check(
+    last1.allowed === true && last1.hasDownstream === false,
+    `末步 compose_video：写闸放行而 hasDownstream=false（实际 allowed=${last1.allowed} hd=${last1.hasDownstream}）——「末步有意更严」留在前端，服务端不塌成同形`,
+  )
+  check(
+    v1.targets.filter((t) => t.hasDownstream).length === v1.targets.length - 1 && skip1.reason === 'bad_step_status',
+    `非末步 hasDownstream=true 且 skipped 目标 → bad_step_status（实际 hd数=${v1.targets.filter((t) => t.hasDownstream).length}/${v1.targets.length} skipped原因=${skip1.reason}）`,
+  )
+  // 形状二：easy 退场链（链身份先于本步态：pending 步也报 easy_retired）
+  const sh2 = await seedShape({ templateKey: 'easy-video', runStatus: 'completed', statuses: { subtitle: 'pending' } })
+  await parity(sh2, '形状·easy退场链')
+  const v2 = await computeCascadeTargets(sh2)
+  check(
+    v2.chainRetired === true && v2.targets.every((t) => t.reason === 'easy_retired') && v2.targets.length === chainKeysList.length,
+    `chainRetired=true 时 targets 逐条 easy_retired 且仍全量下发（实际 ${v2.targets.map((t) => `${t.stepKey}=${t.reason}`).join(' ')}）`,
+  )
+  // 形状三～五：running / cancelled / 未知 run 态
+  await parity(await seedShape({ runStatus: 'running' }), '形状·running')
+  await parity(await seedShape({ runStatus: 'cancelled' }), '形状·cancelled')
+  await parity(await seedShape({ runStatus: 'weird' }), '形状·未知run态')
+  // 形状六：上游 pending（级联范围外无 failed）→ upstream_not_ready
+  await parity(await seedShape({ statuses: { make_storyboard: 'pending', voice: 'succeeded' } }), '形状·上游pending')
+  // 形状七：级联范围外 failed（目标 subtitle 的链不含 voice）→ other_failed
+  await parity(await seedShape({ statuses: { voice: 'failed', subtitle: 'succeeded', compose_video: 'succeeded' } }), '形状·范围外failed')
+  // 形状八：模板快照缺该步骤 → bad_chain（其余目标仍按图判定）
+  await parity(await seedShape({ dropKey: 'gen_images' }), '形状·快照缺步骤')
+  // 形状九：本步非终态（pending 目标）
+  await parity(await seedShape({ statuses: { compose_video: 'pending' } }), '形状·本步非终态')
+
+  const NINE = ['ok', 'run_active', 'run_cancelled', 'bad_status', 'easy_retired', 'bad_step_status', 'bad_chain', 'other_failed', 'upstream_not_ready']
+  const missingRead = NINE.filter((c) => !seenRead.has(c))
+  const missingWrite = NINE.filter((c) => !seenWrite.has(c))
+  const readOnly = [...seenRead].filter((c) => !seenWrite.has(c))
+  const writeOnly = [...seenWrite].filter((c) => !seenRead.has(c))
+  check(
+    missingRead.length === 0 && missingWrite.length === 0 && readOnly.length === 0 && writeOnly.length === 0,
+    `九码穷举闭合·读写差集为空（读[${[...seenRead].sort().join('/')}] 写[${[...seenWrite].sort().join('/')}] 缺读[${missingRead.join('/') || '无'}] 缺写[${missingWrite.join('/') || '无'}] 单边[${readOnly.join('/') || '无'}|${writeOnly.join('/') || '无'}]）`,
+  )
+
+  // ---- 单次解析针：一次 computeCascadeTargets 调用内步骤表读取次数 = 1 ----
+  const stepReadsOnce = async (runId: number): Promise<{ reads: number; targets: number; total: number }> => {
+    const holder = db as unknown as { select: (...a: unknown[]) => unknown }
+    const original = holder.select
+    let reads = 0
+    let total = 0
+    holder.select = (...args: unknown[]) => {
+      const q = original.apply(db, args) as object
+      return new Proxy(q, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop, target)
+          if (prop === 'from' && typeof value === 'function') {
+            return (t: unknown) => {
+              total += 1
+              if (t === pipelineSteps) reads += 1
+              return (value as (this: unknown, x: unknown) => unknown).call(target, t)
+            }
+          }
+          return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value
+        },
+      })
+    }
+    try {
+      const view = await computeCascadeTargets(runId)
+      return { reads, targets: view.targets.length, total }
+    } finally {
+      holder.select = original
+    }
+  }
+  const onceProbe = await stepReadsOnce(sh1)
+  check(
+    onceProbe.reads === 1 && onceProbe.targets === chainKeysList.length,
+    `单次解析：一次调用内步骤表读取 ${onceProbe.reads} 次 / select ${onceProbe.total} 次 / 目标 ${onceProbe.targets} 枚（改回逐目标解析即红）`,
+  )
+
+  // ---- 文案不变针：八码 status + message 整句原文（从写闸源码现读抄录） ----
+  const pins: Array<{ label: string; actual: string; expected: string }> = [
+    { label: 'run_active', actual: await writePinOf(await seedShape({ runStatus: 'running' }), 'gen_images'), expected: 'run_active|400|run 正在执行/排队（running），请等待收敛后再操作' },
+    { label: 'run_cancelled', actual: await writePinOf(await seedShape({ runStatus: 'cancelled' }), 'gen_images'), expected: 'run_cancelled|400|run 已取消，请走「断点续跑」创建续跑 run' },
+    { label: 'bad_status', actual: await writePinOf(await seedShape({ runStatus: 'weird' }), 'gen_images'), expected: 'bad_status|400|run 状态 weird 不支持级联重跑' },
+    { label: 'easy_retired', actual: await writePinOf(await seedShape({ templateKey: 'easy-video' }), 'gen_images'), expected: 'easy_retired|410|所属运行来自已下线的轻松创作批准链，不再提供级联重跑；历史产物可在运行详情与素材库查看' },
+    { label: 'bad_step_status', actual: await writePinOf(await seedShape({ statuses: { subtitle: 'pending' } }), 'subtitle'), expected: `bad_step_status|400|步骤「${stepDisplayTitle('subtitle', 'subtitle')}」状态为 pending，仅 succeeded/failed 可级联重跑` },
+    { label: 'bad_chain', actual: await writePinOf(await seedShape({ dropKey: 'gen_images' }), 'gen_images'), expected: 'bad_chain|400|无法解析模板依赖图（模板快照缺失或步骤不在模板内）' },
+    { label: 'other_failed', actual: await writePinOf(await seedShape({ statuses: { voice: 'failed', subtitle: 'succeeded', compose_video: 'succeeded' } }), 'subtitle'), expected: `other_failed|400|存在级联范围外的失败步骤（${stepDisplayTitle('voice', 'voice')}），请改从该步骤起级联或先修复后再操作` },
+    { label: 'upstream_not_ready', actual: await writePinOf(await seedShape({ statuses: { make_storyboard: 'pending', voice: 'succeeded' } }), 'gen_images'), expected: `upstream_not_ready|400|上游步骤（${stepDisplayTitle('make_storyboard', 'make_storyboard')}）未成功，请改从更早步骤起级联` },
+  ]
+  const pinDiffs = pins.filter((p) => p.actual !== p.expected).map((p) => `${p.label} 实得[${p.actual}]`)
+  check(
+    pinDiffs.length === 0,
+    `抽函数对写闸契约零改动·八码 status+message 逐字不变（钉 ${pins.length} 枚，实得 ${pins.map((p) => p.actual.split('|')[1]).join('/')}）${pinDiffs.length ? ` 差异[${pinDiffs.join(' ;; ')}]` : ''}`,
+  )
+
+  // ---- 出口形状针：两个读模型都带 cascadeTargets（runs.ts 侧只准一行装配） ----
+  // 断言取「画布下发值 ≡ 同一 run 的 service 读数」而非「全部放行」：形状一故意把 subtitle 置为 skipped
+  // （上面一条针正钉它给出 bad_step_status），要求全放行会与它互相矛盾——画布只搬运，不另起一套口径。
+  const shapeOf = (ts: { stepKey: string; allowed: boolean; reason: string; hasDownstream: boolean }[]): string =>
+    ts.map((t) => `${t.stepKey}=${t.allowed ? 'ok' : t.reason}:hd${t.hasDownstream ? 1 : 0}`).join(' ')
+  const canvas = await buildRunCanvas(sh1)
+  const canvasTargets = canvas?.runActions.cascadeTargets
+  check(
+    !!canvasTargets && canvasTargets.chainRetired === false && shapeOf(canvasTargets.targets) === shapeOf(v1.targets),
+    `画布 runActions.cascadeTargets 与 service 同码下发（画布[${canvasTargets ? shapeOf(canvasTargets.targets) : '缺失'}] service[${shapeOf(v1.targets)}]）`,
+  )
+  const runsSrc = readFileSync(`${ctx.REPO_ROOT}/apps/server/src/routes/runs.ts`, 'utf8')
+  check(
+    runsSrc.includes('cascadeTargets: await computeCascadeTargets(run.id)') && !/const\s+cascadeTargets\s*=/.test(runsSrc),
+    `详情读模型装配点一行引用 service（未把级联逻辑落在路由层）`,
+  )
 }

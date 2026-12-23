@@ -107,7 +107,7 @@ async function main(): Promise<void> {
   const PID = await mkProject('M15 画布探针')
 
   const mkRun = async (
-    opts: { status?: string; templateKey?: string; snapshot?: string | null; input?: Record<string, unknown> } = {},
+    opts: { status?: string; templateKey?: string; snapshot?: string | null; input?: Record<string, unknown>; chainKind?: 'easy' | 'route' } = {},
   ): Promise<PipelineRun> =>
     (
       await db
@@ -115,6 +115,7 @@ async function main(): Promise<void> {
         .values({
           projectId: PID,
           templateKey: opts.templateKey ?? 'mengbao-episode',
+          chainKind: opts.chainKind ?? 'route',
           status: opts.status ?? 'queued',
           input: JSON.stringify(opts.input ?? { brief: 'M15 画布探针', episode_number: 1 }),
           templateSnapshot: opts.snapshot === undefined ? TPL_JSON : opts.snapshot,
@@ -377,6 +378,30 @@ async function main(): Promise<void> {
     )
     check(gi?.actions?.taskRetry?.count === 2, 'taskRetry：failed+cancelled=2（run failed 允许）')
     check(cc.body?.runActions?.canResume === true, 'runActions：failed → 可续跑')
+    check(cc.body?.runActions?.resumeRetired === false, 'runActions：route 失败态 → resumeRetired=false（反向对照）')
+    const easyFailed = await mkRun({ status: 'failed', chainKind: 'easy', templateKey: 'easy-video', snapshot: null })
+    const ceEasy = await jreq('GET', `/api/v1/runs/${easyFailed.id}/canvas`)
+    check(
+      ceEasy.status === 200 && ceEasy.body?.runActions?.resumeRetired === true,
+      'runActions：easy 失败态 → resumeRetired=true（续跑能力已随批准链退场）',
+    )
+    check(ceEasy.body?.runActions?.canResume === true, 'runActions：easy 失败态 canResume 仍只表达状态可续（true）')
+
+    // GET /runs/:id 详情与画布 runActions 同真源：按链身份判定，不按是否挂会话判定
+    const { creationSessions } = await import('../src/db/schema')
+    const routeWithSession = await mkRun({ status: 'failed', chainKind: 'route' })
+    await db.insert(creationSessions).values({ projectId: PID, requestKey: `probe-m15-route-session-${routeWithSession.id}`, status: 'started', runId: routeWithSession.id, createdAt: T0, updatedAt: T0 })
+    const routeDetail = await jreq('GET', `/api/v1/runs/${routeWithSession.id}`)
+    check(
+      routeDetail.status === 200 && routeDetail.body?.creationSessionId != null && routeDetail.body?.resumeRetired === false,
+      'GET /runs/:id：route 失败态挂会话 → resumeRetired=false（反向对照，有会话≠easy 链）',
+    )
+    const easyDetail = await jreq('GET', `/api/v1/runs/${easyFailed.id}`)
+    check(easyDetail.status === 200 && easyDetail.body?.resumeRetired === true, 'GET /runs/:id：easy 失败态 → resumeRetired=true（与画布同真源）')
+    check(
+      easyDetail.body?.creationSessionId == null && easyDetail.body?.resumeRetired === true,
+      'GET /runs/:id：无会话行的历史 easy run 仍按链身份判退场',
+    )
 
     await updRun(runA.id, { status: 'waiting_input' })
     const cd = await jreq('GET', `/api/v1/runs/${runA.id}/canvas`)

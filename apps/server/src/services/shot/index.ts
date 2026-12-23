@@ -20,4 +20,16 @@ export type { ShotPick } from './selection'
 export { importShotAsset, uploadAndBindShotAsset, bindUploadedShotAsset } from './import'
 export { resetStepForRecompose, cleanupShotVersions, resetStepForRerun, describeChainRerun, resetChainForRerun, resetShotsForRework } from './reset'
 export type { ChainStepInfo, ChainRerunView, ReworkShotReset, ReworkStepReset } from './reset'
-export { assertRepairable, checkRepairable, assertChainRepairable, computeChainKeys, computeUpstreamKeys } from './inspect'
+export {
+  assertRepairable,
+  checkRepairable,
+  assertChainRepairable,
+  checkChainRepairable,
+  computeChainKeys,
+  computeUpstreamKeys,
+  computeCascadeTargets,
+  evaluateCascadeRunGate,
+  evaluateCascadeTarget,
+  evaluateCascadeRepairable,
+} from './inspect'
+export type { CascadeStepRow, CascadeVerdict, CascadeTarget, CascadeTargetsView } from './inspect'

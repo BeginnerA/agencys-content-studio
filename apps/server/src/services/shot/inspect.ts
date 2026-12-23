@@ -1,11 +1,11 @@
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, asc, eq, isNull } from 'drizzle-orm'
 import { db } from '../../db'
-import { assets, genTasks, pipelineSteps, type Asset, type PipelineRun, type PipelineStep } from '../../db/schema'
+import { assets, pipelineRuns, pipelineSteps, type Asset, type PipelineRun, type PipelineStep } from '../../db/schema'
 import { stepDeps } from '../../pipeline/dag'
 import { templateForRun } from '../../pipeline/loader'
 import type { Template } from '../../pipeline/types'
 import { readTextAsset } from '../storage'
-import { isAmbiguousSubmitted, isCreationTemplate } from '../creation-chat/recipe'
+import { isEasyChainRun } from '../../pipeline/chain'
 import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 import { WorkbenchError, WORKBENCH_ACTIONS, getRunOrThrow, getStepOrThrow, outputIdsOf, type ShotSpec } from './helpers'
 
@@ -86,6 +86,68 @@ function chainTemplate(run: PipelineRun): { template: Template; orderByKey: Map<
   }
 }
 
+/** 级联评估用到的最小步骤行形态：写闸与读模型共用同一份行集合，避免逐目标二次读表 */
+export interface CascadeStepRow {
+  id: number
+  status: string
+  stepKey: string
+  title: string | null
+}
+
+/**
+ * 模板依赖图（快照优先，与引擎执行图同源）：一次解析同时建正向 children（依赖 → 下游）与
+ * 反向 depsOf（步骤 → 依赖），下游闭包与上游闭包复用同一份，杜绝逐目标重复解析快照。
+ */
+interface ChainGraph {
+  template: Template
+  orderByKey: Map<string, number>
+  children: Map<string, string[]>
+  depsOf: Map<string, string[]>
+}
+
+function resolveChainGraph(run: PipelineRun): ChainGraph | null {
+  const g = chainTemplate(run)
+  if (!g) return null
+  const { template, orderByKey } = g
+  const children = new Map<string, string[]>()
+  const depsOf = new Map<string, string[]>()
+  for (const def of template.steps) {
+    const deps = stepDeps(def, template, orderByKey)
+    depsOf.set(def.key, deps)
+    for (const dep of deps) {
+      const arr = children.get(dep) ?? []
+      arr.push(def.key)
+      children.set(dep, arr)
+    }
+  }
+  return { template, orderByKey, children, depsOf }
+}
+
+/** 下游闭包：target ∪ 传递下游（遍历顺序与历史实现一致，避免级联清单漂移） */
+function chainKeysOf(g: ChainGraph, targetKey: string): string[] | null {
+  if (!g.orderByKey.has(targetKey)) return null
+  const chain = new Set<string>([targetKey])
+  const stack = [targetKey]
+  while (stack.length) {
+    const k = stack.pop()!
+    for (const c of g.children.get(k) ?? []) if (!chain.has(c)) (chain.add(c), stack.push(c))
+  }
+  return [...chain]
+}
+
+/** 上游闭包：target 的传递依赖（不含自身） */
+function upstreamKeysOf(g: ChainGraph, targetKey: string): string[] | null {
+  if (!g.orderByKey.has(targetKey)) return null
+  const up = new Set<string>()
+  const stack = [targetKey]
+  while (stack.length) {
+    const k = stack.pop()!
+    for (const dep of g.depsOf.get(k) ?? []) if (!up.has(dep)) (up.add(dep), stack.push(dep))
+  }
+  up.delete(targetKey)
+  return [...up]
+}
+
 /**
  * 级联集合：目标步 ∪ 传递下游（对 stepDeps 建反向图后自 target 的可达闭包）。
  * 与 assertRepairable 单步重跑的关键差异：这里主动把下游 failed 步纳入待重置集合，
@@ -93,47 +155,135 @@ function chainTemplate(run: PipelineRun): { template: Template; orderByKey: Map<
  * target 不在模板内 / 快照损坏 → null。
  */
 export function computeChainKeys(run: PipelineRun, targetKey: string): string[] | null {
-  const g = chainTemplate(run)
-  if (!g || !g.orderByKey.has(targetKey)) return null
-  const { template, orderByKey } = g
-  const children = new Map<string, string[]>()
-  for (const def of template.steps) {
-    for (const dep of stepDeps(def, template, orderByKey)) {
-      const arr = children.get(dep) ?? []
-      arr.push(def.key)
-      children.set(dep, arr)
-    }
-  }
-  const chain = new Set<string>([targetKey])
-  const stack = [targetKey]
-  while (stack.length) {
-    const k = stack.pop()!
-    for (const c of children.get(k) ?? []) if (!chain.has(c)) (chain.add(c), stack.push(c))
-  }
-  return [...chain]
+  const g = resolveChainGraph(run)
+  return g ? chainKeysOf(g, targetKey) : null
 }
 
 /** 目标的传递上游闭包（不含 target 自身）：级联重跑要求这些步全部终态非 failed，否则 target 不会就绪 */
 export function computeUpstreamKeys(run: PipelineRun, targetKey: string): string[] | null {
-  const g = chainTemplate(run)
-  if (!g || !g.orderByKey.has(targetKey)) return null
-  const { template, orderByKey } = g
-  const defByKey = new Map(template.steps.map((s) => [s.key, s] as const))
-  const up = new Set<string>()
-  const stack = [targetKey]
-  while (stack.length) {
-    const k = stack.pop()!
-    const def = defByKey.get(k)
-    if (!def) continue
-    for (const dep of stepDeps(def, template, orderByKey)) if (!up.has(dep)) (up.add(dep), stack.push(dep))
+  const g = resolveChainGraph(run)
+  return g ? upstreamKeysOf(g, targetKey) : null
+}
+
+/**
+ * 级联返修的纯评估体（读写同真源）：入参是已加载的事实——run 行、目标步行、该 run 全部步骤行、
+ * 已解析的级联闭包与上游闭包；出参只是判定，不读库、不抛错。
+ * 判定顺序与写闸逐位一致：run 态 → 链身份 → 本步态 → 图解析 → 级联范围外 failed → 上游就绪。
+ * reason 取值集合 = 写闸码集合：ok / run_active / run_cancelled / bad_status / easy_retired /
+ * bad_step_status / bad_chain / other_failed / upstream_not_ready。
+ */
+export interface CascadeVerdict {
+  ok: boolean
+  reason: string
+  /** other_failed / upstream_not_ready 时给出涉事步骤键（写闸据此拼拒绝 detail 与 keys） */
+  detailKeys?: string[]
+}
+
+/** 级联判定的 run 级段（与目标步无关，同一 run 的每个目标同判） */
+export function evaluateCascadeRunGate(run: PipelineRun): CascadeVerdict {
+  if (run.status === 'running' || run.status === 'queued' || run.status === 'waiting_input') {
+    return { ok: false, reason: 'run_active' }
   }
-  up.delete(targetKey)
-  return [...up]
+  if (run.status === 'cancelled') {
+    return { ok: false, reason: 'run_cancelled' }
+  }
+  if (run.status !== 'completed' && run.status !== 'failed') {
+    return { ok: false, reason: 'bad_status' }
+  }
+  // 轻松创作批准链已退场：历史 easy run 的级联重跑（预览与执行同走本闸）会在恢复 queued 后重新提交
+  // 供应商任务，属真实花费；旧口径「failed 表示批准链未跑完、级联救援只是完成既定方案故放行」随会话
+  // 通道下线而失效，不再按 run 状态或任务受理状态分档放行。链身份真源见 pipeline/chain.ts 的 isEasyChainRun。
+  if (isEasyChainRun(run)) {
+    return { ok: false, reason: 'easy_retired' }
+  }
+  return { ok: true, reason: 'ok' }
+}
+
+/** 级联判定的目标级段：本步态 → 图解析 → 级联范围外 failed → 上游就绪 */
+export function evaluateCascadeTarget(
+  step: CascadeStepRow,
+  rows: CascadeStepRow[],
+  chainKeys: string[] | null,
+  upstreamKeys: string[],
+): CascadeVerdict {
+  if (step.status !== 'succeeded' && step.status !== 'failed') {
+    return { ok: false, reason: 'bad_step_status' }
+  }
+  if (!chainKeys) {
+    return { ok: false, reason: 'bad_chain' }
+  }
+  const chain = new Set(chainKeys)
+  const outsideFailed = rows.filter((r) => r.status === 'failed' && !chain.has(r.stepKey))
+  if (outsideFailed.length > 0) {
+    return { ok: false, reason: 'other_failed', detailKeys: outsideFailed.map((r) => r.stepKey) }
+  }
+  const statusByKey = new Map(rows.map((r) => [r.stepKey, r.status] as const))
+  const badUpstream = upstreamKeys.filter((k) => {
+    const st = statusByKey.get(k)
+    return st !== 'succeeded' && st !== 'skipped'
+  })
+  if (badUpstream.length > 0) {
+    return { ok: false, reason: 'upstream_not_ready', detailKeys: badUpstream }
+  }
+  return { ok: true, reason: 'ok' }
+}
+
+/** 全段合成判定（单目标只读变体用）：run 级段先于目标级段，与写闸顺序一致 */
+export function evaluateCascadeRepairable(
+  run: PipelineRun,
+  step: CascadeStepRow,
+  rows: CascadeStepRow[],
+  chainKeys: string[] | null,
+  upstreamKeys: string[],
+): CascadeVerdict {
+  const runGate = evaluateCascadeRunGate(run)
+  return runGate.ok ? evaluateCascadeTarget(step, rows, chainKeys, upstreamKeys) : runGate
+}
+
+/**
+ * 级联拒绝的 HTTP 事实（码 → status + 中文文案）：文案与 status 沿用写闸原句，已被探针当硬契约钉住，
+ * 改字即红；读模型只下发 reason，不复述文案，避免两侧各写一份措辞。
+ * rows 提供涉事步骤的标题（与历史实现同源：按步骤行 title 内插显示名）。
+ */
+function cascadeError(run: PipelineRun, step: CascadeStepRow | null, rows: CascadeStepRow[], verdict: CascadeVerdict): WorkbenchError {
+  const keys = verdict.detailKeys ?? []
+  const titleOf = (k: string): string => stepDisplayTitle(rows.find((r) => r.stepKey === k)?.title, k)
+  switch (verdict.reason) {
+    case 'run_active':
+      return new WorkbenchError('run_active', `run 正在执行/排队（${run.status}），请等待收敛后再操作`)
+    case 'run_cancelled':
+      return new WorkbenchError('run_cancelled', 'run 已取消，请走「断点续跑」创建续跑 run')
+    case 'bad_status':
+      return new WorkbenchError('bad_status', `run 状态 ${run.status} 不支持级联重跑`)
+    case 'easy_retired':
+      return new WorkbenchError('easy_retired', '所属运行来自已下线的轻松创作批准链，不再提供级联重跑；历史产物可在运行详情与素材库查看', 410)
+    case 'bad_step_status': {
+      const target = step!
+      return new WorkbenchError(
+        'bad_step_status',
+        `步骤「${stepDisplayTitle(target.title, target.stepKey)}」状态为 ${target.status}，仅 succeeded/failed 可级联重跑`,
+      )
+    }
+    case 'other_failed':
+      return new WorkbenchError(
+        'other_failed',
+        `存在级联范围外的失败步骤（${keys.map(titleOf).join('、')}），请改从该步骤起级联或先修复后再操作`,
+        400,
+        keys,
+      )
+    case 'upstream_not_ready':
+      return new WorkbenchError('upstream_not_ready', `上游步骤（${keys.map(titleOf).join('、')}）未成功，请改从更早步骤起级联`, 400, keys)
+    case 'bad_chain':
+    default:
+      return new WorkbenchError('bad_chain', '无法解析模板依赖图（模板快照缺失或步骤不在模板内）')
+  }
 }
 
 /**
  * 级联重跑写门禁（新语义，不改 assertRepairable）：
- * run ∈ {completed, failed}；目标步 ∈ {succeeded, failed}；级联集合外无 failed；目标全部传递上游 ∈ {succeeded, skipped}。
+ * 轻松创作批准链 run 一律先 410 easy_retired 拒绝；其余 run ∈ {completed, failed}；
+ * 目标步 ∈ {succeeded, failed}；级联集合外无 failed；目标全部传递上游 ∈ {succeeded, skipped}。
+ * 判定本体在 evaluateCascade* 纯函数里（与只读变体、目标集聚合同源），本函数只负责按 reason 抛错。
  * 返回级联 stepKey 集合（含目标），供 reset 层逐重置。
  */
 export async function assertChainRepairable(
@@ -141,64 +291,94 @@ export async function assertChainRepairable(
   stepKey: string,
 ): Promise<{ run: PipelineRun; step: PipelineStep; chainKeys: string[] }> {
   const run = await getRunOrThrow(runId)
-  if (run.status === 'running' || run.status === 'queued' || run.status === 'waiting_input') {
-    throw new WorkbenchError('run_active', `run 正在执行/排队（${run.status}），请等待收敛后再操作`)
-  }
-  if (run.status === 'cancelled') {
-    throw new WorkbenchError('run_cancelled', 'run 已取消，请走「断点续跑」创建续跑 run')
-  }
-  if (run.status !== 'completed' && run.status !== 'failed') {
-    throw new WorkbenchError('bad_status', `run 状态 ${run.status} 不支持级联重跑`)
-  }
-  if (isCreationTemplate(run.templateKey) && run.status === 'completed') {
-    // 轻松创作已批准制作链「已完成」后再级联重跑=额外生成，须回轻松创作重新确认方案；
-    // 但 run=failed 表示批准链路尚未跑完，级联救援只是完成既定方案（执行期 assertRecipeSources 仍独立守方案/素材一致性），故放行。
-    throw new WorkbenchError('creation_confirmation_required', '已批准制作链已完成；额外生成请在轻松创作中重新确认方案', 409)
-  }
-  // failed 轻松创作 run 的级联救援会重置链内非成功任务；「受理状态不明」任务（已提交但无外部
-  // task_id/无产物）无 task_id 可续轮询 → 引擎将重新提交，与断点续跑/单任务重试同类重复计费风险。
-  // 故级联重跑亦须与 resume 同源收口（单一真源 isAmbiguousSubmitted）：存在此类任务时拒绝级联、引导回会话核验。
-  if (isCreationTemplate(run.templateKey) && run.status === 'failed') {
-    const taskRows = await db
-      .select({ status: genTasks.status, attempts: genTasks.attempts, taskId: genTasks.taskId, resultAssetId: genTasks.resultAssetId })
-      .from(genTasks)
-      .where(eq(genTasks.runId, runId))
-    if (taskRows.some(isAmbiguousSubmitted)) {
-      throw new WorkbenchError('creation_confirmation_required', '该轻松创作 run 存在受理状态不明任务（已提交但无回执，可能已计费），级联重跑会重新提交导致重复扣费；请在轻松创作会话中核验后恢复', 409)
-    }
-  }
+  const runGate = evaluateCascadeRunGate(run)
+  if (!runGate.ok) throw cascadeError(run, null, [], runGate)
   const step = await getStepOrThrow(runId, stepKey)
-  if (step.status !== 'succeeded' && step.status !== 'failed') {
-    throw new WorkbenchError('bad_step_status', `步骤「${stepDisplayTitle(step.title, stepKey)}」状态为 ${step.status}，仅 succeeded/failed 可级联重跑`)
-  }
-  const chainKeys = computeChainKeys(run, stepKey)
-  if (!chainKeys) throw new WorkbenchError('bad_chain', '无法解析模板依赖图（模板快照缺失或步骤不在模板内）')
-  const chain = new Set(chainKeys)
   const rows = await db
     .select({ id: pipelineSteps.id, status: pipelineSteps.status, stepKey: pipelineSteps.stepKey, title: pipelineSteps.title })
     .from(pipelineSteps)
     .where(eq(pipelineSteps.runId, runId))
-  const statusByKey = new Map(rows.map((r) => [r.stepKey, r.status] as const))
-  const rowByKey = new Map(rows.map((r) => [r.stepKey, r] as const))
-  const outsideFailed = rows.filter((r) => r.status === 'failed' && !chain.has(r.stepKey))
-  if (outsideFailed.length > 0) {
-    throw new WorkbenchError(
-      'other_failed',
-      `存在级联范围外的失败步骤（${outsideFailed.map((r) => stepDisplayTitle(r.title, r.stepKey)).join('、')}），请改从该步骤起级联或先修复后再操作`,
-      400,
-      outsideFailed.map((r) => r.stepKey),
-    )
+  const graph = resolveChainGraph(run)
+  const chainKeys = graph ? chainKeysOf(graph, stepKey) : null
+  const upstreamKeys = graph ? (upstreamKeysOf(graph, stepKey) ?? []) : []
+  const verdict = evaluateCascadeTarget(step, rows, chainKeys, upstreamKeys)
+  if (!verdict.ok) throw cascadeError(run, step, rows, verdict)
+  return { run, step, chainKeys: chainKeys! }
+}
+
+/** 单个目标的级联返修目标视图（读模型下发前端：入口显隐与拒绝原因都以此为准，前端不再自算范围规则） */
+export interface CascadeTarget {
+  stepKey: string
+  allowed: boolean
+  /** 拒绝码集合见 evaluateCascadeRepairable；allowed=true 时恒为 'ok' */
+  reason: string
+  /** 该目标的级联闭包（含自身）；模板图解析不出 → 空数组 */
+  chainKeys: string[]
+  /** 该目标在模板图里是否真有下游（末步 false：级联语义是连带下游重做，前端对末步有意更严） */
+  hasDownstream: boolean
+  title: string
+}
+
+export interface CascadeTargetsView {
+  /** 批准链退场标记：true 时 targets 逐条 reason 必为 easy_retired，前端整体隐藏级联入口即可 */
+  chainRetired: boolean
+  /** 覆盖该 run 的每个步骤键（含模板里有但行未落的步、含非终态步），不按状态预筛 */
+  targets: CascadeTarget[]
+}
+
+/**
+ * 级联可返修目标集（只读聚合）：run 行读一次、步骤行读一次、模板图解析一次，
+ * 全部目标复用同一份事实评估——与 assertChainRepairable 的判定逐位同序，故读写两侧口径不可能分叉。
+ * run 不存在 → chainRetired=false 且 targets 为空（读模型宽容降级，不抛）。
+ */
+export async function computeCascadeTargets(runId: number): Promise<CascadeTargetsView> {
+  const runRows = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)).limit(1)
+  const run = runRows[0]
+  if (!run) return { chainRetired: false, targets: [] }
+  const rows = await db
+    .select({ id: pipelineSteps.id, status: pipelineSteps.status, stepKey: pipelineSteps.stepKey, title: pipelineSteps.title })
+    .from(pipelineSteps)
+    .where(eq(pipelineSteps.runId, runId))
+    .orderBy(asc(pipelineSteps.seq))
+  const graph = resolveChainGraph(run)
+  const runGate = evaluateCascadeRunGate(run)
+  // 模板声明但行未落的步骤也入清单：按 pending 参与判定（与画布节点的状态兜底同口径）
+  const known = new Set(rows.map((r) => r.stepKey))
+  const facts: CascadeStepRow[] = [...rows]
+  if (graph) {
+    for (const def of graph.template.steps) {
+      if (!known.has(def.key)) facts.push({ id: 0, status: 'pending', stepKey: def.key, title: def.title })
+    }
   }
-  const upstream = computeUpstreamKeys(run, stepKey) ?? []
-  const badUpstream = upstream.filter((k) => {
-    const st = statusByKey.get(k)
-    return st !== 'succeeded' && st !== 'skipped'
-  })
-  if (badUpstream.length > 0) {
-    const names = badUpstream.map((k) => stepDisplayTitle(rowByKey.get(k)?.title, k)).join('、')
-    throw new WorkbenchError('upstream_not_ready', `上游步骤（${names}）未成功，请改从更早步骤起级联`, 400, badUpstream)
+  const targets: CascadeTarget[] = []
+  for (const row of facts) {
+    const chainKeys = graph ? chainKeysOf(graph, row.stepKey) : null
+    const upstreamKeys = graph ? (upstreamKeysOf(graph, row.stepKey) ?? []) : []
+    const verdict = runGate.ok ? evaluateCascadeTarget(row, facts, chainKeys, upstreamKeys) : runGate
+    targets.push({
+      stepKey: row.stepKey,
+      allowed: verdict.ok,
+      reason: verdict.reason,
+      chainKeys: chainKeys ?? [],
+      hasDownstream: (chainKeys?.length ?? 0) > 1,
+      title: stepDisplayTitle(row.title, row.stepKey),
+    })
   }
-  return { run, step, chainKeys }
+  return { chainRetired: isEasyChainRun(run), targets }
+}
+
+/**
+ * 级联返修只读判定版（单目标，形状对齐 checkRepairable）：不抛错 → { ok, reason, chainKeys }。
+ * reason 是拒绝码而非文案（文案归写闸与前端词表）；run 或该步不存在 → reason 'not_found'。
+ * 直接复用 computeCascadeTargets，保证与目标集聚合、写闸三者同一份判定。
+ */
+export async function checkChainRepairable(
+  runId: number,
+  stepKey: string,
+): Promise<{ ok: boolean; reason: string; chainKeys: string[] }> {
+  const { targets } = await computeCascadeTargets(runId)
+  const hit = targets.find((t) => t.stepKey === stepKey)
+  return hit ? { ok: hit.allowed, reason: hit.reason, chainKeys: hit.chainKeys } : { ok: false, reason: 'not_found', chainKeys: [] }
 }
 
 /** 只读判定版（shot-board 用）：不抛错 → { ok, reason } */

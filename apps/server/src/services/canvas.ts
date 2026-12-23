@@ -5,9 +5,11 @@ import { stepDepEdges } from '../pipeline/dag'
 import { loadTemplate, templateForRun } from '../pipeline/loader'
 import { interpolate } from '../pipeline/refs'
 import { isAmbiguousSubmitted, isCreationTemplate } from './creation-chat/recipe'
+import { isEasyChainRun } from '../pipeline/chain'
 import { stepDisplayTitle } from './creation-chat/agent-tool-schemas'
 import type { Template, TemplateStepDef } from '../pipeline/types'
 import { parseJsonColumnOrText } from './json-column'
+import { computeCascadeTargets, type CascadeTargetsView } from './shot/inspect'
 
 /**
  * 流水线画布读模型（纯读零写）：
@@ -90,7 +92,7 @@ export interface RunCanvas {
   template: { key: string; name: string; version: number } | null
   nodes: RunCanvasNode[]
   edges: CanvasEdge[]
-  runActions: { canCancel: boolean; canResume: boolean; isCreation: boolean; resumeNeedsVerification: boolean }
+  runActions: { canCancel: boolean; canResume: boolean; resumeRetired: boolean; cascadeTargets: CascadeTargetsView }
 }
 
 /** 模板画布编辑模式：inputs 顶层字段视图（string 原值可编辑；其余 JSON 预览只读） */
@@ -155,8 +157,7 @@ export async function buildRunCanvas(runId: number): Promise<RunCanvas | null> {
     })
     .from(genTasks)
     .where(eq(genTasks.runId, runId))
-  // run 级「受理状态不明」任务数（含孤儿行）：>0 时轻松创作 run 无法就地续跑/重试，须回会话核验
-  const runAmbiguous = taskRows.filter(isAmbiguousSubmitted).length
+  // run 级「受理状态不明」数不再在此聚合：画布按节点给出 tasks.ambiguous，续跑/重试的核验判据由运行详情读模型承担
   const tasksByStep = new Map<number, TaskAgg>()
   for (const t of taskRows) {
     if (t.stepId == null) continue
@@ -229,11 +230,15 @@ export async function buildRunCanvas(runId: number): Promise<RunCanvas | null> {
     edges,
     runActions: {
       canCancel: ['queued', 'running', 'waiting_input'].includes(run.status),
-      // 轻松创作 run 也允许就地续跑（专业端 resume 委派 retryCreation）；存在「受理状态不明」任务时
-      // 由 resumeNeedsVerification 驱动前端成本确认弹窗（confirm_ambiguous），服务端据核验后重发——不再踢回会话
+      // 续跑能力只看状态；轻松创作批准链 run 的续跑已随该链退场，由 resumeRetired 显式标记，前端据此隐藏入口
       canResume: ['failed', 'cancelled'].includes(run.status),
-      isCreation: isCreationTemplate(run.templateKey),
-      resumeNeedsVerification: isCreationTemplate(run.templateKey) && runAmbiguous > 0,
+      // 画布不再下发链型代理标记：退场态只由 resumeRetired 表达，计费确认只由节点自身的 tasks.ambiguous 表达。
+      // resumeNeedsVerification 的同名口径属于运行详情读模型（任意链 ambiguous>0），与画布的「仅创作模板」不同，
+      // 在两个读模型里并存会让读者拿错判据，故画布侧不重复下发。
+      resumeRetired: isEasyChainRun(run),
+      // 级联返修目标集与逐目标拒绝原因：与服务端写闸同真源（shot/inspect 的纯评估体），
+      // 前端只消费 allowed/reason，不再自行重抄「链身份 / 范围外 failed / 上游就绪」三条范围规则。
+      cascadeTargets: await computeCascadeTargets(runId),
     },
   }
 }
@@ -251,6 +256,9 @@ interface TaskAgg {
 function emptyTaskAgg(): TaskAgg {
   return { total: 0, pending: 0, processing: 0, succeeded: 0, failed: 0, cancelled: 0, ambiguous: 0 }
 }
+
+/** easy run 单步重跑/重新合成的退场提示：与 shot/reset.ts 写面 410 easy_retired 同句式登记（历史产物仍可查看）。 */
+const EASY_RETIRED_RERUN_REASON = '所属运行来自已下线的轻松创作批准链，不再提供单步重跑或重新合成；历史产物可在运行详情与素材库查看'
 
 interface StepOutputLite {
   asset_ids?: unknown
@@ -278,17 +286,18 @@ function buildRunNode(ctx: {
   const skippedReason = typeof output.skipped?.reason === 'string' ? output.skipped.reason : null
 
   const candidate = status === 'succeeded' || status === 'failed'
-  const rerun = candidate ? computeRerun(run.status, status, key, failedSteps) : null
+  const rerun = candidate ? computeRerun(run, status, key, failedSteps) : null
   const actionKey = row?.actionKey ?? def?.action ?? ''
   const gateDef = def?.gate ?? null
   const gateInfo: CanvasGateInfo | null = gateDef
     ? { mode: gateDef.mode, message: gateMessage(gateDef.message, runInput), skipLabel: gateDef.skip_label, when: gateDef.when }
     : null
   const retryables = tasks.failed + tasks.cancelled
-  // 批准链 run：无「受理状态不明」任务的节点允许就地重试（与 POST /tasks/:id/retry 逐任务守卫同源）；
-  // 含状态不明任务的节点不呈现重试（服务端必 409），引导回会话核验
+  // 轻松创作批准链 run：任务级重试随该链退场（链身份真源 isEasyChainRun），统一关闭入口；
+  // 其余 run 含受理状态不明任务的节点不呈现重试（服务端必 409），引导回会话查看历史产物
   const runAllowsRetry =
     !['completed', 'waiting_input', 'running'].includes(run.status) &&
+    !isEasyChainRun(run) &&
     (!isCreationTemplate(run.templateKey) || tasks.ambiguous === 0)
 
   return {
@@ -325,13 +334,19 @@ function buildRunNode(ctx: {
 /**
  * 返修门禁只读判定（UI 提示用）：与 shot-workbench assertRepairable 同条件同文案；
  * 本判定不等价写门禁（写端点仍二次校验）。
+ * 轻松创作批准链退场判定与写面同源：链身份取 pipeline/chain.ts 的 isEasyChainRun，
+ * 拒绝文案与 shot/reset.ts 的退场闸同句式，保证画布抽屉与运行详情页对同一 easy 节点给出一致的可见性。
  */
 function computeRerun(
-  runStatus: string,
+  run: typeof pipelineRuns.$inferSelect,
   stepStatus: string,
   stepKey: string,
   failedSteps: Array<{ stepKey: string; title: string | null }>,
 ): { allowed: boolean; reason: string | null; keys?: string[] } {
+  if (isEasyChainRun(run)) {
+    return { allowed: false, reason: EASY_RETIRED_RERUN_REASON }
+  }
+  const runStatus = run.status
   if (runStatus === 'running' || runStatus === 'queued' || runStatus === 'waiting_input') {
     return { allowed: false, reason: `run 正在执行/排队（${runStatus}），请等待收敛后再操作` }
   }
