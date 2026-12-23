@@ -203,7 +203,6 @@ function pct(n: number): string {
   <div>
     <div class="page-h">
       <h1>统计</h1>
-      <span class="sub">运行 / 成本 / 发布 / 排产 / 预算 / A/B 测试</span>
       <div class="ctl">
         <!-- Tab 切换 -->
         <div class="seg" role="tablist">
