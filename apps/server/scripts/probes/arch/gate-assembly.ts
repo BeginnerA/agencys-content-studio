@@ -97,9 +97,10 @@ export async function runGateAssembly(checker: Checker): Promise<void> {
 
   // 前序探针子进程（大探针跑前序探针）与顶层 runner 的退码噪声复跑共用 probe-lib 一处判据。
   // 站点靠枚举得到而不是写死文件名清单：写死清单时，新增第五处 spawn 会静默落在断言之外。
-  // 识别窗口取触发行前 4 后 4 行——前序探针名通常在紧邻的 script 构造行里出现。
+  // 识别窗口按字符距离取（触点前后各一段）：前序探针名、tsx 旗标、内联 --eval 都写在同一条启动语句里，
+  // 而这条语句会被格式化折成任意行数——按行数取窗时证据会随折行落出窗外。
   // 两处灵敏度缺口都是实测复现过的：只看 spawnSync 会让异步 spawn 站点整站漏检；
-  // slice(i - 4) 在 i < 4 时按数组尾部解析，紧贴文件头的部署静默漏过。
+  // 窗口贴着文件头时不得回绕到别处取证据（按字符切即无此形状，文件首行站点另有夹具）。
   // 入口 probe-arch.ts 不 spawn 子探针，此处按文件名排除只保留一条前置守卫：它一旦真的写出启动式，
   // 下方前提即失效转红并要求接入复跑 helper（本文件自身不在排除名单，和其余脚本一样受枚举约束）。
   const SELF_REF = 'probe-arch.ts'
@@ -117,12 +118,15 @@ export async function runGateAssembly(checker: Checker): Promise<void> {
     }
     return out
   }
+  // 窗口按字符距离取，不按行数取：启动式的证据（tsx 旗标、目标脚本名、内联 --eval）散在同一语句里，
+  // 而一条 spawn 会被格式化折成任意行数。按行数取窗时，'--eval' 只要被挤出行窗，
+  // 一枚仍然内联自检的站点就会被读成「前序探针启动式」，判据随格式化翻转。
+  const SPAWN_WINDOW_CHARS = 700
   const spawnWindows = (src: string): string[] => {
-    const lines = src.split(/\r?\n/)
     const wins: string[] = []
-    for (let i = 0; i < lines.length; i += 1) {
-      if (!SPAWN_TRIG.test(lines[i] ?? '')) continue
-      wins.push(lines.slice(Math.max(0, i - 4), i + 5).join('\n'))
+    for (const m of src.matchAll(new RegExp(SPAWN_TRIG.source, 'g'))) {
+      const at = m.index ?? 0
+      wins.push(src.slice(Math.max(0, at - SPAWN_WINDOW_CHARS), at + SPAWN_WINDOW_CHARS))
     }
     return wins
   }
@@ -135,7 +139,7 @@ export async function runGateAssembly(checker: Checker): Promise<void> {
     'probe-m26.ts': (src) => !isProbeSpawn(src) && spawnWindows(src).join('\n').includes('validate-templates.ts'),
     'probe-action-dispatch.ts': (src) => !isProbeSpawn(src) && spawnWindows(src).join('\n').includes(`'--eval'`),
     'run-probes.ts': (src) => src.includes('isExitNoise(') && src.includes('reruns:'),
-    [SELF_REF]: (src) => src.split(/\r?\n/).filter((l) => SPAWN_TRIG.test(l)).every((l) => l.includes('includes(')),
+    [SELF_REF]: (src) => !isProbeSpawn(src),
   }
   const nestedSites: string[] = []
   const nestedBad: string[] = []
@@ -165,6 +169,15 @@ export async function runGateAssembly(checker: Checker): Promise<void> {
   check(exemptBroken.length === 0, `豁免与自指逐条前提仍然成立（已失效需接入：${exemptBroken.join('、') || '无'}）`)
   check(Object.keys(NESTED_EXEMPT).every((rel) => typeof EXEMPT_HOLD[rel] === 'function'), `退码复跑豁免逐条带前提函数（缺前提即视为裸豁免：${Object.keys(NESTED_EXEMPT).filter((rel) => typeof EXEMPT_HOLD[rel] !== 'function').join('、') || '无'}）`)
   check(Object.values(NESTED_EXEMPT).every((why) => why.trim().length >= 10), `退码复跑豁免逐条登记理由（理由过短即视为裸豁免：${Object.values(NESTED_EXEMPT).filter((w) => w.trim().length < 10).join('、') || '无'}）`)
+
+  // 窗口形状对格式化不敏感：同一条启动语句折成几行是格式化的自由，判据不能跟着翻。
+  // 三例分别钉住「内联自检不被误读成前序探针启动式」「折行不造成静默漏检」「文件首行站点照常枚举」。
+  const fillArgs = (n: number): string => Array.from({ length: n }, (_, i) => `  'arg${i}'`).join(',\n')
+  const inlineEvalSite = (gap: number): string => `spawnSync(process.execPath, [\n  '--import', 'tsx',\n${fillArgs(gap)},\n  '--input-type=module', '--eval', 'void 0'\n])`
+  check([1, 10, 30].every((g) => !isProbeSpawn(inlineEvalSite(g))), `内联 --eval 的证据被折到第 ${[1, 10, 30].join('/')} 行之后仍判为自检站点（按行数取窗口时此处会翻转）`)
+  const probeSite = (gap: number, head: string): string => `${head}spawnSync(process.execPath, [\n  '--import', 'tsx',\n${fillArgs(gap)},\n  'probe-synth.ts'\n])`
+  check([1, 10].every((g) => isProbeSpawn(probeSite(g, ''))), '折成多行的真实前序探针启动式仍被枚举到（窗口按行数取时会静默漏检）')
+  check(isProbeSpawn(`spawnSync(process.execPath, ['--import', 'tsx', 'probe-synth.ts'])`), '紧贴文件首行的站点照常枚举（窗口起点按字符下界取，不取到别处）')
 
   // 复跑触发语义：假 spawn 闭包逐场景喂 runSubProbeWithRerun，断言「执行了几次 / 最终判绿与否」
   const mkRun = (status: number | null, pass: number, fail: number): SubProbeRun => ({
