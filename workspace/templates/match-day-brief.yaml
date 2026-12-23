@@ -48,7 +48,7 @@ inputs:
     required: false
     accept: [.png, .jpg, .jpeg, .webp]
   - key: max_sec_per_segment
-    label: 单段台词秒数上限（须 ≤ 图生视频供应商单条时长上限，默认火山 Seedance 15 秒）
+    label: 单段台词秒数上限（须 ≤ 图生视频供应商单条时长上限）
     kind: int
     required: false
     default: 14
