@@ -9,6 +9,10 @@
  * 哨兵只在 route 链（含存量回填后的 run）被调用。
  *
  * 退出码：0 = 全部断言通过；1 = 有失败或探针异常。
+ *
+ * chain 节另钉存量回填的判据分档：模板键属于已退场轻松创作名单的行一律收敛为 easy（含已被误标成 route 的
+ * 存量行），不看冻结快照哈希与会话对账；退场名单之外的行仍走原证据链，其正反例都用 quick-video 建夹具，
+ * 使「会话归属」与「批准哈希」两枚判据继续被钉住，不被退场键的无条件规则盖成盲区。
  */
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -90,8 +94,9 @@ async function main(): Promise<void> {
 
     const { db, initDb } = await import('../src/db')
     const { projects, pipelineRuns, creationSessions } = await import('../src/db/schema')
-    const { eq } = await import('drizzle-orm')
+    const { and, eq, inArray, isNull } = await import('drizzle-orm')
     const { createRunRow } = await import('../src/services/run-create')
+    const { RETIRED_EASY_TEMPLATE_KEYS } = await import('../src/services/creation-chat/retired-easy-templates')
     await initDb()
     await (await import('./probes/channel-seed')).ensureProbeChannelConfigs({ image: true })
     const now = Date.now()
@@ -141,6 +146,11 @@ async function main(): Promise<void> {
     })
     const approvedRecipe = (sessionId: number, overrides: Record<string, unknown> = {}): string =>
       JSON.stringify(recipeSchema.parse(recipeFixture(sessionId, overrides)))
+    // 退场名单之外的模板键：证据链（会话归属 / 批准内容 / 冻结快照哈希）只对这类行有判定权，
+    // 因此证据链的正反例一律用出厂盘在场的 quick-video 建夹具，避免退场键的无条件规则把证据链盖成全盲。
+    const quickTpl = loadTemplate('quick-video')
+    const proRecipe = (sessionId: number, overrides: Record<string, unknown> = {}): string =>
+      JSON.stringify(recipeSchema.parse(recipeFixture(sessionId, { templateHash: hashJson(quickTpl), ...overrides })))
     check(recipeSchema.safeParse(recipeFixture(1)).success, '回填正例夹具通过完整 recipeSchema')
     const insertLegacy = async (
       key: string,
@@ -153,7 +163,7 @@ async function main(): Promise<void> {
         approvedPlanSessionId?: number
         decisionMode?: 'template' | 'synth' | 'chain'
         input?: string
-        templateSnapshot?: string
+        templateSnapshot?: string | null
       } = {},
     ): Promise<number> => {
       const snapshotFallback = EASY_FIXTURE_KEYS.includes(key as EasyFixtureKey)
@@ -163,7 +173,8 @@ async function main(): Promise<void> {
         await db.insert(pipelineRuns).values({
           projectId: project.id,
           templateKey: key,
-          templateSnapshot: options.templateSnapshot ?? JSON.stringify(snapshotFallback),
+          templateSnapshot:
+            options.templateSnapshot === undefined ? JSON.stringify(snapshotFallback) : options.templateSnapshot,
           input: options.input ?? '{}',
           chainKind,
           status: 'queued',
@@ -288,36 +299,73 @@ async function main(): Promise<void> {
     if (!approvalMismatchSession) throw new Error('批准内容不一致会话夹具查询失败')
     await db.update(pipelineRuns).set({ input: JSON.stringify({ recipe: approvedRecipe(approvalMismatchSession.id, { voice: '不同音色' }) }) })
       .where(eq(pipelineRuns.id, approvalMismatchId))
+    // 证据链夹具（非退场键）：会话归属与批准哈希这两类判据在退场键上已不参与判定，
+    // 只有 quick-video 这类行能证明它们仍在生效，故整套证据链正反例都迁到这里重钉。
+    const proEvidenceEasyId = await insertLegacy('quick-video', null, { linked: true, approvedPlan: proRecipe(1) })
+    const proRecipeInputId = await insertLegacy('quick-video', null, { input: JSON.stringify({ recipe: proRecipe(900011) }) })
+    const proCrossProjectId = await insertLegacy('quick-video', null, {
+      linked: true, linkedProjectId: otherProject.id, approvedPlan: proRecipe(1),
+    })
+    const proHashMismatchId = await insertLegacy('quick-video', null, {
+      linked: true, approvedPlan: proRecipe(1), templateSnapshot: '{}',
+    })
+    const proNullSnapshotId = await insertLegacy('quick-video', null, {
+      linked: true, approvedPlan: proRecipe(1), templateSnapshot: null,
+    })
+    const retiredNullSnapshotId = await insertLegacy('easy-video', null, {
+      linked: true, approvedPlan: approvedRecipe(1), templateSnapshot: null,
+    })
+    // 已被误判成 route 的退场键行：回填只跑一次且刷完不再是 NULL，这一步必须把误判收回 easy。
+    const mislabeledEasyVideoId = await insertLegacy('easy-video', 'route')
+    const mislabeledEasyDialogueId = await insertLegacy('easy-dialogue', 'route')
+    const mislabeledEasyReviewId = await insertLegacy('easy-video-review', 'route')
     const explicitEasyId = await insertLegacy('easy-video', 'easy')
     const explicitRouteId = await insertLegacy('quick-video', 'route')
     await backfillLegacyRunChains()
     const rows = await db.select({ id: pipelineRuns.id, chainKind: pipelineRuns.chainKind }).from(pipelineRuns)
       .where(eq(pipelineRuns.projectId, project.id))
     const chainOf = (id: number): string | null | undefined => rows.find((row) => row.id === id)?.chainKind
-    check(chainOf(legacyEasyId) === 'easy', '关联会话且 approvedPlan 含有效批准 recipe 的存量 NULL run 回填为 easy')
-    check(chainOf(legacyRecipeId) === 'easy', '会话已删除但 input 含完整 recipe 且冻结模板匹配时回填为 easy')
-    check(chainOf(linkedInputMatchId) === 'easy', 'input.recipe 与所属会话 approvedPlan 完整一致时回填为 easy')
+    check(chainOf(legacyEasyId) === 'easy', '退场键存量 NULL run 回填为 easy')
+    check(chainOf(legacyRecipeId) === 'easy', '退场键且 input 含完整 recipe 的存量 NULL run 回填为 easy')
+    check(chainOf(linkedInputMatchId) === 'easy', '退场键且 input.recipe 与所属会话 approvedPlan 一致的存量 NULL run 回填为 easy')
     check(chainOf(legacyProId) === 'route', '无创作证据的存量 NULL run 回填为 route')
     check(chainOf(routeTemplateId) === 'route', 'template 路由会话关联本身不构成轻松创作证据')
     check(chainOf(routeSynthId) === 'route', 'synth 路由会话关联本身不构成轻松创作证据')
     check(chainOf(routeChainId) === 'route', 'chain 路由会话关联本身不构成轻松创作证据')
     check(chainOf(invalidApprovalId) === 'route', '会话 approvedPlan 非有效批准 recipe 时回填为 route')
-    check(chainOf(crossProjectId) === 'route', '批准 recipe 所属会话与 run 项目不一致时回填为 route')
-    check(chainOf(mismatchedSessionId) === 'route', 'approvedPlan.sessionId 与所属会话 id 不一致时回填为 route')
     check(chainOf(malformedInputId) === 'route', 'run.input 非合法 JSON 时回填为 route 且不中断')
     check(chainOf(malformedRecipeId) === 'route', 'input.recipe 结构不完整时回填为 route')
-    check(chainOf(shallowPlanId) === 'route', 'approvedPlan 只有浅层 plan 字段时不得回填为 easy')
-    check(chainOf(missingSourceHashId) === 'route', '批准 source 缺少哈希时不得回填为 easy')
-    check(chainOf(missingExecutionId) === 'route', '批准 recipe 缺少执行快照字段时不得回填为 easy')
-    check(chainOf(linkedTemplateMismatchId) === 'route', '关联会话的批准模板与冻结快照不匹配时不得回填为 easy')
-    check(chainOf(deletedTemplateMismatchId) === 'route', '会话已删除但批准模板与冻结快照不匹配时不得回填为 easy')
-    check(chainOf(linkedDeletedInputId) === 'route', 'run 已关联会话时 input.recipe 不得伪装成会话已删除')
-    check(chainOf(foreignInputId) === 'route', 'input.recipe 指向跨项目会话时不得绕过归属校验')
-    check(chainOf(otherRunInputId) === 'route', 'input.recipe 指向同项目其他 run 的会话时不得绕过归属校验')
-    check(chainOf(unapprovedInputId) === 'route', 'input.recipe 指向未批准会话时不得回填为 easy')
-    check(chainOf(approvalMismatchId) === 'route', 'input.recipe 与会话 approvedPlan 批准内容不一致时不得回填为 easy')
+    // 退场键的无条件判定：以下每一枚钉的都是「证据链失败也照样判 easy」，因为放行到 route 等于让派发闸
+    // 继续真实付费，而错标 easy 只多拒一步——这些行过去靠哈希与会话对账被判成 route，正是不可回退的误判面。
+    check(chainOf(crossProjectId) === 'easy', '退场键不因会话归属不符落 route：批准 recipe 所属会话与 run 项目不一致仍回填 easy（归属校验对已退场链不再构成放行理由）')
+    check(chainOf(mismatchedSessionId) === 'easy', '退场键不因会话 id 不符落 route：approvedPlan.sessionId 与所属会话 id 不一致仍回填 easy（批准内容自证不足时按后果取保守档）')
+    check(chainOf(shallowPlanId) === 'easy', '退场键不因批准方案浅层失效落 route：approvedPlan 只有浅层 plan 字段仍回填 easy（历史会话的方案字段完整度不可追证）')
+    check(chainOf(missingSourceHashId) === 'easy', '退场键不因批准 source 缺哈希落 route：缺少哈希仍回填 easy（素材哈希缺失只说明台账破损，不说明该行属于通用链）')
+    check(chainOf(missingExecutionId) === 'easy', '退场键不因缺执行快照字段落 route：批准 recipe 缺 videoMode/requestDurations/templateHash 仍回填 easy（哈希闸失配不再给退场链放行）')
+    check(chainOf(linkedTemplateMismatchId) === 'easy', '退场键不因快照哈希不一致落 route：关联会话的批准模板与冻结快照不匹配仍回填 easy（本枚即收口前会误判 route 的那条分支）')
+    check(chainOf(deletedTemplateMismatchId) === 'easy', '退场键不因会话已删＋快照哈希不一致落 route：仍回填 easy（会话删除后无任何可对账证据，只能按模板键身份定档）')
+    check(chainOf(linkedDeletedInputId) === 'easy', '退场键不因 input.recipe 伪装会话已删落 route：run 已关联会话时仍回填 easy（该形态本就属退场链，判定不再依赖真伪自证）')
+    check(chainOf(foreignInputId) === 'easy', '退场键不因 input.recipe 指向跨项目会话落 route：仍回填 easy（跨项目自证不构成通用链身份）')
+    check(chainOf(otherRunInputId) === 'easy', '退场键不因 input.recipe 指向同项目其他 run 的会话落 route：仍回填 easy（借用他人批准内容不改变本行模板键身份）')
+    check(chainOf(unapprovedInputId) === 'easy', '退场键不因会话未批准落 route：input.recipe 指向未批准会话仍回填 easy（未批准只说明方案未定，不说明链身份是 route）')
+    check(chainOf(approvalMismatchId) === 'easy', '退场键不因批准内容不一致落 route：input.recipe 与会话 approvedPlan 不一致仍回填 easy（两份历史台账互相矛盾时取保守档）')
+    check(chainOf(retiredNullSnapshotId) === 'easy', '退场键不因 templateSnapshot 为 NULL 落 route：快照缺失三枚判据全部无从对账，仍按模板键回填 easy')
+    // 证据链在非退场键上的行为必须逐条不变：这是「不敲弱正向对照」的那半边。
+    check(chainOf(proEvidenceEasyId) === 'easy', '非退场键仍按证据链判 easy：会话归属与批准内容一致且冻结快照哈希匹配')
+    check(chainOf(proRecipeInputId) === 'easy', '非退场键的会话删除支路不变：input 含完整 recipe 且冻结快照哈希匹配时判 easy')
+    check(chainOf(proCrossProjectId) === 'route', '非退场键的会话归属校验不变：批准 recipe 所属会话与 run 项目不一致仍落 route')
+    check(chainOf(proHashMismatchId) === 'route', '非退场键的批准哈希校验不变：批准模板与冻结快照不匹配仍落 route')
+    check(chainOf(proNullSnapshotId) === 'route', '非退场键无快照即无哈希证据：templateSnapshot 为 NULL 时落 route')
+    check(chainOf(mislabeledEasyVideoId) === 'easy', '已误标 route 的 easy-video 行被回填收敛为 easy')
+    check(chainOf(mislabeledEasyDialogueId) === 'easy', '已误标 route 的 easy-dialogue 行被回填收敛为 easy')
+    check(chainOf(mislabeledEasyReviewId) === 'easy', '已误标 route 的 easy-video-review 行被回填收敛为 easy')
     check(chainOf(explicitEasyId) === 'easy', '回填不覆盖已有 easy 链身份')
-    check(chainOf(explicitRouteId) === 'route', '回填不覆盖已有 route 链身份')
+    check(chainOf(explicitRouteId) === 'route', '回填不覆盖已有 route 链身份（仅限退场名单之外的模板键）')
+    const retiredRouteRows = await db.select({ id: pipelineRuns.id, templateKey: pipelineRuns.templateKey }).from(pipelineRuns)
+      .where(and(inArray(pipelineRuns.templateKey, [...RETIRED_EASY_TEMPLATE_KEYS]), eq(pipelineRuns.chainKind, 'route')))
+    check(retiredRouteRows.length === 0, `回填后全表不存在「退场键 + route」的行（实得 ${retiredRouteRows.length} 行：${retiredRouteRows.map((r) => `${r.id}/${r.templateKey}`).join('、') || '无'}）`)
+    const stillNullRows = await db.select({ id: pipelineRuns.id }).from(pipelineRuns).where(isNull(pipelineRuns.chainKind))
+    check(stillNullRows.length === 0, `回填收尾不留 NULL 链身份（实得 ${stillNullRows.length} 行）`)
     // engine 节的全局补位泵会拾取所有 queued run；链身份夹具验收后必须退出可执行队列。
     await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.projectId, project.id))
   }
