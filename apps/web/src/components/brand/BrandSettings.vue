@@ -2,7 +2,8 @@
 /**
  * 品牌设置（三处复用同一表单）
  * - scope='platform'：平台品牌（settings.brand）——字幕样式 + 水印/片头/片尾上传/预览/参数/清除
- * - scope='project'：项目品牌（projects.settings.brand）——字幕样式 + 水印/片头尾从项目资产选择/上传
+ * - scope='project'：项目品牌（projects.settings.brand）——表单填「平台被项目覆盖后的生效值」，
+ *   保存只写与平台真正偏离的字段，未偏离的字段继续跟随全局；界面单列全局来源与参数
  * - scope='run'：run 级覆盖（_compose.brand）——水印/片头尾三态（继承/禁用/自定义）+ 显示继承值与来源
  * 全部操作不触发执行（提示「重新合成后生效」）；成功后 emit changed。
  */
@@ -10,7 +11,8 @@ import { ref, watch } from 'vue'
 import { brandAssetApi } from '../../lib/api'
 import type { BrandConfig } from '../../lib/types'
 import Icon from '../common/Icon.vue'
-import { SUB_DEFAULTS, WM_POSITIONS } from './brand-form-helpers'
+import { SUB_DEFAULTS, WM_POSITIONS, layerSummary } from './brand-form-helpers'
+import type { LayerKind } from './brand-form-helpers'
 import { useBrandForm } from './use-brand-form'
 import { useBrandAssets } from './use-brand-assets'
 import { useBrandRun } from './use-brand-run'
@@ -109,15 +111,14 @@ const {
 const run = useBrandRun(
   props,
   { wmPosition, wmOpacity, wmWidth, wmMargin },
-  { wrap, imgAssets, assetName },
+  { wrap, imgAssets },
 )
 const {
   wmMode,
   introMode,
   outroMode,
   wmAssetIdRun,
-  inheritSummary,
-  inheritWmParams,
+  inheritBrand,
   loadRun,
   saveRunWatermark,
   saveRunClip,
@@ -125,6 +126,12 @@ const {
   clipModeOf,
   setClipMode,
 } = run
+
+/** 上层摘要行：project 看平台层，run 看平台+项目合并层（措辞与缺省判据同一份） */
+const globalLine = (kind: LayerKind) =>
+  layerSummary('全局', platformBrand.value, kind)
+const inheritLine = (kind: LayerKind) =>
+  layerSummary('继承', inheritBrand.value, kind, assetName)
 
 // ---------- 品牌操作（project 载入 / 上传·清除 / 保存 + 预览实时联动）另拆至 ./use-brand-actions ----------
 const {
@@ -166,13 +173,15 @@ const {
         <div class="bs-h">
           <Icon name="pencil" :size="12" />
           <span>字幕样式</span>
-          <span class="muted bs-tip"
-            >{{
-              scope === 'platform'
-                ? '平台默认（项目与 run 可覆盖）'
-                : '项目覆盖（run 可覆盖）'
-            }}；未配置时用默认基线（字号 {{ SUB_DEFAULTS.size }}% 高 / 底边距
+          <span v-if="scope === 'platform'" class="muted bs-tip"
+            >平台默认（项目与 run 可覆盖）；未配置时用默认基线（字号
+            {{ SUB_DEFAULTS.size }}% 高 / 底边距
             {{ SUB_DEFAULTS.marginV }}%）</span
+          >
+          <span v-else class="muted bs-tip"
+            >启用即项目覆盖（run 可再覆盖）；未启用即跟随{{
+              globalLine('subtitle')
+            }}</span
           >
         </div>
         <label class="bs-ck">
@@ -303,7 +312,7 @@ const {
               scope === 'platform'
                 ? '平台水印（推荐 PNG 透明底；项目/run 可覆盖来源）'
                 : scope === 'project'
-                  ? '项目水印（从项目图片资产选择，覆盖平台来源）'
+                  ? '未选项目素材即跟随全局（选中即项目覆盖，run 可再覆盖）'
                   : 'run 级覆盖（叠加于字幕之上，呈现最顶层）'
             }}
           </span>
@@ -361,7 +370,7 @@ const {
               class="bs-sel grow"
               :disabled="busy"
             >
-              <option :value="0">不使用项目资产（回落平台文件）</option>
+              <option :value="0">不使用项目资产（跟随全局来源）</option>
               <option v-for="a in imgAssets" :key="a.id" :value="a.id">
                 #{{ a.id }} {{ a.name }}
               </option>
@@ -374,6 +383,7 @@ const {
               <Icon name="upload" :size="12" /> 上传图片
             </button>
           </div>
+          <div class="muted bs-tip">{{ globalLine('watermark') }}</div>
         </template>
 
         <!-- 来源：run 三态覆盖 -->
@@ -411,8 +421,7 @@ const {
               自定义</label
             >
           </div>
-          <div class="muted bs-tip">{{ inheritSummary('watermark') }}</div>
-          <div class="muted bs-tip">{{ inheritWmParams() }}</div>
+          <div class="muted bs-tip">{{ inheritLine('watermark') }}</div>
           <div v-if="wmMode === 'custom'" class="bs-row">
             <span class="bs-lb">素材</span>
             <select
@@ -526,7 +535,7 @@ const {
               scope === 'platform'
                 ? '平台视频（拼接于正片前后；时长 ffprobe，音轨丢弃）'
                 : scope === 'project'
-                  ? '项目视频资产（覆盖平台来源）'
+                  ? '未选项目素材即跟随全局（选中即项目覆盖）'
                   : 'run 级覆盖（继承 / 禁用 / 强制启用）'
             }}
           </span>
@@ -584,7 +593,7 @@ const {
               class="bs-sel grow"
               :disabled="busy"
             >
-              <option :value="0">不使用项目资产（回落平台文件）</option>
+              <option :value="0">不使用项目资产（跟随全局来源）</option>
               <option v-for="a in vidAssets" :key="a.id" :value="a.id">
                 #{{ a.id }} {{ a.name }}
               </option>
@@ -595,7 +604,7 @@ const {
               class="bs-sel grow"
               :disabled="busy"
             >
-              <option :value="0">不使用项目资产（回落平台文件）</option>
+              <option :value="0">不使用项目资产（跟随全局来源）</option>
               <option v-for="a in vidAssets" :key="a.id" :value="a.id">
                 #{{ a.id }} {{ a.name }}
               </option>
@@ -604,6 +613,7 @@ const {
               <Icon name="upload" :size="12" /> 上传视频
             </button>
           </div>
+          <div class="muted bs-tip">{{ globalLine(slot) }}</div>
         </template>
 
         <!-- 来源：run 三态覆盖 -->
@@ -641,7 +651,7 @@ const {
               强制启用</label
             >
           </div>
-          <div class="muted bs-tip">{{ inheritSummary(slot) }}</div>
+          <div class="muted bs-tip">{{ inheritLine(slot) }}</div>
         </template>
 
         <div class="bs-row">
@@ -709,7 +719,7 @@ const {
             >{{
               scope === 'platform'
                 ? '平台默认（项目与 run 可覆盖）'
-                : '项目覆盖（run 可覆盖）'
+                : '未勾选即跟随全局（勾选即项目覆盖，run 可再覆盖）'
             }}；视频右下角「AI生成」白字角标（GB 45438-2025
             合规要求）；元数据隐式标识恒写不可关</span
           >
@@ -751,6 +761,9 @@ const {
           >
             <Icon name="check" :size="12" /> 保存项目合规设置
           </button>
+        </div>
+        <div v-if="scope === 'project'" class="muted bs-tip">
+          {{ globalLine('compliance') }}
         </div>
         <div class="muted bs-tip">
           角标保存后重新合成生效；角标以合规检查为前提，关闭合规检查会同时取消角标勾选。合规检查关闭后，后续运行跳过词库扫描与拦截（运行详情「参数」页可对单个

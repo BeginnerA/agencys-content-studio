@@ -39,6 +39,7 @@ import { makeAgentLoopSection } from './web-agent-loop-audit'
 import { makeRunParamsSection, type RunParamsServerDeps } from './web-run-params-audit'
 import { makeEmotionSection } from './web-emotion-audit'
 import { makeRepairSection } from './web-repair-gates-audit'
+import { makeBrandInheritSection } from './web-brand-inherit-audit'
 import { makeConfirmSection } from './web-confirm-audit'
 
 const { cleanup: envCleanup } = isolatedEnv('weblogic')
@@ -713,7 +714,7 @@ void (async () => {
 
   log.info(`前端纯逻辑回归：模块 ${TARGETS.length} 个，全部经 node:vm 加载（假 DOM 与假定时器，不进真时钟）`)
 
-  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'visible', 'sample', 'viewport', 'format', 'memory', 'agent-loop', 'run-params', 'emotion', 'confirm', 'repair'] as const
+  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'visible', 'sample', 'viewport', 'format', 'memory', 'agent-loop', 'run-params', 'emotion', 'confirm', 'repair', 'brand'] as const
   const rp = await import('../src/services/run-params')
   const vc = await import('../src/adapters/video-capabilities')
   // 服务端一侧只递真出口：白名单、校验闸、像素与档位解析都在 run-params / video-capabilities 里，探针不另抄规则
@@ -752,6 +753,8 @@ void (async () => {
       confirm: makeConfirmSection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
       // 返修入口显隐判据在 lib/step-repair-gates.ts（纯函数，零桩化）
       repair: makeRepairSection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
+      // 品牌设置「默认跟随全局」的三层继承判据在 web-brand-inherit-audit.ts
+      brand: makeBrandInheritSection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
     },
     cleanup: envCleanup,
   })

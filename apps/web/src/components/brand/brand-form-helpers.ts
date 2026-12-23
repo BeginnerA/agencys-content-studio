@@ -1,10 +1,14 @@
 /**
- * 品牌设置纯逻辑辅助（BrandSettings 拆分：纯重构，函数体逐字搬移）
- * 无响应式依赖：类型守卫 / 百分比换算 / 位置规范化 / 常量表 / 品牌浅合并 / 槽文件路径。
- * 供 use-brand-form / use-brand-run 与 BrandSettings.vue 共用。
+ * 品牌设置纯逻辑辅助
+ * 无响应式依赖：类型守卫 / 百分比换算 / 位置规范化 / 常量表 / 品牌浅合并 / 槽文件路径 /
+ * 上层继承态换算（表单回填与「只写偏离字段」的补丁共用同一套缺省判据）/ 上层摘要行文案。
+ * 三 scope 的默认值只有本文件一份：界面不再各自兜底，全局改了才会跟着改。
  */
 import type {
   BrandConfig,
+  BrandMaterialSlot,
+  SubtitleStyleConfig,
+  WatermarkConfig,
   BrandSlotKey,
   WatermarkPosition,
 } from '../../lib/types'
@@ -81,8 +85,155 @@ export function fileOf(b: BrandConfig, slot: BrandSlotKey): string {
   return typeof f === 'string' ? f : ''
 }
 
+// ---------- 上层继承态（表单显示单位） ----------
+
+/** 水印的继承态显示值：镜像服务端 sanitizeWatermark 的 clamp 前缺省 + enabled 缺省即开 */
+export interface WmEffective {
+  enabled: boolean
+  position: WatermarkPosition
+  /** 显示 % */
+  opacity: number
+  /** 显示 % */
+  width: number
+  /** px */
+  margin: number
+}
+
+export function wmEffective(
+  wm: WatermarkConfig | null | undefined,
+): WmEffective {
+  return {
+    enabled: wm ? wm.enabled !== false : true,
+    position: posOf(wm?.position),
+    opacity: pctShow(wm?.opacity, 90),
+    width: pctShow(wm?.width_pct, 15),
+    margin: marginOf(wm?.margin_px),
+  }
+}
+
+/** 字幕样式的继承态显示值：与 buildSubtitleStyle 的字段缺省同形（也是表单各控件的初值来源） */
+export interface SubEffective {
+  font: string
+  /** 显示 %（帧高） */
+  size: number
+  color: string
+  outlineColor: string
+  /** 显示 %（帧高） */
+  outline: number
+  /** ASS Shadow 原值 */
+  shadow: number
+  /** 显示 %（帧高） */
+  marginV: number
+  align: 2 | 5 | 8
+  bold: boolean
+}
+
+export function subEffective(
+  s: SubtitleStyleConfig | null | undefined,
+): SubEffective {
+  const cfg = s && typeof s === 'object' ? s : undefined
+  return {
+    font:
+      typeof cfg?.font === 'string' && cfg.font ? cfg.font : SUB_DEFAULTS.font,
+    size: pctShow(cfg?.size_pct, SUB_DEFAULTS.size),
+    color: typeof cfg?.color === 'string' ? cfg.color : SUB_DEFAULTS.color,
+    outlineColor:
+      typeof cfg?.outline_color === 'string'
+        ? cfg.outline_color
+        : SUB_DEFAULTS.outlineColor,
+    outline: pctShow(cfg?.outline_pct, SUB_DEFAULTS.outline),
+    shadow:
+      typeof cfg?.shadow === 'number' && Number.isFinite(cfg.shadow)
+        ? cfg.shadow
+        : SUB_DEFAULTS.shadow,
+    marginV: pctShow(cfg?.margin_v_pct, SUB_DEFAULTS.marginV),
+    align: cfg?.alignment === 5 || cfg?.alignment === 8 ? cfg.alignment : 2,
+    bold: cfg?.bold === true,
+  }
+}
+
+/**
+ * 下层只写「与继承值真正偏离」的水印字段：数值相等就不写进下层，
+ * 否则一次保存会把上层的当前观感钉成快照，之后改全局再也跟不上。
+ * 比较落在要写出去的那个值上：40.4px 取整后与继承的 40px 相同，算跟随不算偏离。
+ */
+export function wmDiffPatch(
+  form: WmEffective,
+  base: WmEffective,
+): WatermarkConfig {
+  const out: WatermarkConfig = {}
+  if (form.position !== base.position) out.position = form.position
+  const opacity = pctStore(form.opacity, 5, 100)
+  if (opacity !== pctStore(base.opacity, 5, 100)) out.opacity = opacity
+  const width = pctStore(form.width, 3, 50)
+  if (width !== pctStore(base.width, 3, 50)) out.width_pct = width
+  const margin = Math.round(Math.min(200, Math.max(0, form.margin)))
+  if (margin !== Math.round(base.margin)) out.margin_px = margin
+  if (form.enabled !== base.enabled) out.enabled = form.enabled
+  return out
+}
+
+/** 合规两开关的继承态（缺省即开，仅显式 false 关闭——与服务端 sanitizeCompliance 同判据） */
+export function complianceEffective(c: BrandConfig['compliance']) {
+  return {
+    enabled: c ? c.enabled !== false : true,
+    checkEnabled: c ? c.check_enabled !== false : true,
+  }
+}
+
+/** 素材槽来源描述（asset_id 优先 → file → 无；镜像服务端 resolveMaterialPath 语义），不含层名前缀 */
+export function slotSourceDetail(
+  slot: BrandMaterialSlot | null | undefined,
+  assetName?: (id: number) => string,
+): string {
+  if (!slot) return '未配置（合成时跳过）'
+  if (slot.enabled === false) return '已禁用（合成时跳过）'
+  if (typeof slot.asset_id === 'number' && slot.asset_id > 0) {
+    const name = assetName?.(slot.asset_id)
+    return name ? `项目资产 ${name}` : `项目资产 #${slot.asset_id}`
+  }
+  if (slot.file) return `平台文件「${slot.file}」`
+  return '未配置来源（合成时跳过）'
+}
+
+/** 水印参数摘要（清洗前缺省同 wmEffective），不含层名前缀 */
+export function wmParamsDetail(wm: WatermarkConfig | null | undefined): string {
+  const e = wmEffective(wm)
+  const posText = WM_POSITIONS.find((p) => p.v === e.position)?.t ?? '右下'
+  return `位置 ${posText} · 透明度 ${Math.round(e.opacity)}% · 宽度 ${Math.round(e.width)}% · 边距 ${e.margin}px`
+}
+
 export const SLOT_TEXT: Record<BrandSlotKey, string> = {
   watermark: '水印',
   intro: '片头',
   outro: '片尾',
+}
+
+/** 摘要行能覆盖的区块：三个素材槽 + 字幕样式 + 合规两开关 */
+export type LayerKind =
+  'watermark' | 'intro' | 'outro' | 'subtitle' | 'compliance'
+
+/**
+ * 某一层品牌配置的一行摘要（project 层展示平台层、run 层展示平台+项目合并层，
+ * 两处共用同一套措辞与缺省判据，避免界面各写一份「继承值」文案）。
+ * `label` 是前缀（'全局' / '继承'），`assetName` 仅用于把 asset_id 翻成可读名。
+ */
+export function layerSummary(
+  label: string,
+  b: BrandConfig,
+  kind: LayerKind,
+  assetName?: (id: number) => string,
+): string {
+  if (kind === 'subtitle') {
+    const s = subEffective(b.subtitle)
+    return `${label}：字体 ${s.font} · 字号 ${s.size}% 高 · 底边距 ${s.marginV}%`
+  }
+  if (kind === 'compliance') {
+    const c = complianceEffective(b.compliance)
+    return `${label}：角标${c.enabled ? '启用' : '关闭'} · 检查${c.checkEnabled ? '启用' : '关闭'}`
+  }
+  if (kind === 'watermark') {
+    return `${label}：${slotSourceDetail(b.watermark, assetName)} · ${wmParamsDetail(b.watermark)}`
+  }
+  return `${label}：${slotSourceDetail(b[kind], assetName)}`
 }

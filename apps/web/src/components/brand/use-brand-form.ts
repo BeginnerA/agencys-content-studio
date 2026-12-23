@@ -10,10 +10,10 @@ import type {
 } from '../../lib/types'
 import {
   SUB_DEFAULTS,
-  marginOf,
-  pctShow,
+  complianceEffective,
   pctStore,
-  posOf,
+  subEffective,
+  wmEffective,
 } from './brand-form-helpers'
 
 export function useBrandForm() {
@@ -40,28 +40,29 @@ export function useBrandForm() {
   const subBold = ref(SUB_DEFAULTS.bold)
   const subPersisted = ref(false)
 
-  function fillSubForm(s: SubtitleStyleConfig | null | undefined) {
-    const cfg = s && typeof s === 'object' ? s : undefined
-    subPersisted.value = !!cfg
-    subOn.value = !!cfg
-    subFont.value =
-      typeof cfg?.font === 'string' && cfg.font ? cfg.font : SUB_DEFAULTS.font
-    subSize.value = pctShow(cfg?.size_pct, SUB_DEFAULTS.size)
-    subColor.value =
-      typeof cfg?.color === 'string' ? cfg.color : SUB_DEFAULTS.color
-    subOutlineColor.value =
-      typeof cfg?.outline_color === 'string'
-        ? cfg.outline_color
-        : SUB_DEFAULTS.outlineColor
-    subOutline.value = pctShow(cfg?.outline_pct, SUB_DEFAULTS.outline)
-    subShadow.value =
-      typeof cfg?.shadow === 'number' && Number.isFinite(cfg.shadow)
-        ? cfg.shadow
-        : SUB_DEFAULTS.shadow
-    subMarginV.value = pctShow(cfg?.margin_v_pct, SUB_DEFAULTS.marginV)
-    subAlign.value =
-      cfg?.alignment === 5 || cfg?.alignment === 8 ? cfg.alignment : 2
-    subBold.value = cfg?.bold === true
+  /**
+   * 字幕表单回填。缺省链取 `subEffective`（与服务端 buildSubtitleStyle 同形）。
+   * `ownLayer`：本层是否自带 subtitle 覆盖。project scope 传「项目层有没有」——
+   * 数值仍按继承来的生效值填，勾选只表达本层覆盖，免得把继承显示成自己的自定义。
+   */
+  function fillSubForm(
+    s: SubtitleStyleConfig | null | undefined,
+    ownLayer?: boolean,
+  ) {
+    const e = subEffective(s ?? undefined)
+    const persisted =
+      ownLayer ?? (s !== null && s !== undefined && typeof s === 'object')
+    subPersisted.value = persisted
+    subOn.value = persisted
+    subFont.value = e.font
+    subSize.value = e.size
+    subColor.value = e.color
+    subOutlineColor.value = e.outlineColor
+    subOutline.value = e.outline
+    subShadow.value = e.shadow
+    subMarginV.value = e.marginV
+    subAlign.value = e.align
+    subBold.value = e.bold
   }
 
   function collectSub(): SubtitleStyleConfig {
@@ -80,25 +81,24 @@ export function useBrandForm() {
     }
   }
 
-  /** 从品牌配置回填公共表单（platform/project） */
-  function fillCommon(b: BrandConfig) {
-    wmEnabled.value = b.watermark ? b.watermark.enabled !== false : true
-    wmPosition.value = posOf(b.watermark?.position)
-    wmOpacity.value = pctShow(b.watermark?.opacity, 90)
-    wmWidth.value = pctShow(b.watermark?.width_pct, 15)
-    wmMargin.value = marginOf(b.watermark?.margin_px)
+  /**
+   * 从品牌配置回填公共表单（platform/project）。
+   * `ownSubtitleLayer` 见 `fillSubForm`：project scope 传项目层是否自带 subtitle。
+   */
+  function fillCommon(b: BrandConfig, ownSubtitleLayer?: boolean) {
+    const wm = wmEffective(b.watermark)
+    wmEnabled.value = wm.enabled
+    wmPosition.value = wm.position
+    wmOpacity.value = wm.opacity
+    wmWidth.value = wm.width
+    wmMargin.value = wm.margin
     introEnabled.value = b.intro ? b.intro.enabled !== false : true
     outroEnabled.value = b.outro ? b.outro.enabled !== false : true
     // 合规角标 / 内容合规检查：缺省 true（仅显式 false 关闭）
-    complianceEnabled.value = b.compliance
-      ? b.compliance.enabled !== false
-      : true
-    complianceCheckEnabled.value = b.compliance
-      ? b.compliance.check_enabled !== false
-      : true
-    fillSubForm(
-      b.subtitle && typeof b.subtitle === 'object' ? b.subtitle : undefined,
-    )
+    const cmp = complianceEffective(b.compliance)
+    complianceEnabled.value = cmp.enabled
+    complianceCheckEnabled.value = cmp.checkEnabled
+    fillSubForm(b.subtitle, ownSubtitleLayer)
   }
 
   return {

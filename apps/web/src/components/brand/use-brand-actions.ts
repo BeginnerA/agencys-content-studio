@@ -1,8 +1,12 @@
 /**
- * 品牌操作域（自 BrandSettings.vue script 逐字迁移，行为零变更）：
- * project scope 载入 / 上传·清除 / project 槽·字幕保存 / run 水印参数可编辑性 / 表单→预览实时联动。
- * —— 装配约定：ctx 注入 + 首行同名解构，函数体逐字保留（拆分纪律）；
- * 公共表单字段真源仍在 ./use-brand-form，project 资产 refs 由本域持有并回传模板。
+ * 品牌操作域（自 BrandSettings.vue script 迁移）：
+ * project scope 载入 / 上传·清除 / project 槽·字幕·合规保存 / run 水印参数可编辑性 / 表单→预览实时联动。
+ * —— 装配约定：ctx 注入 + 首行同名解构；公共表单字段真源仍在 ./use-brand-form，
+ * project 资产 refs 由本域持有并回传模板。
+ *
+ * 项目层的取数与写数都按「继承优先」：载入时表单填平台层被项目层逐字段覆盖后的生效值
+ * （镜像服务端 resolveBrandConfig 的三层合并），保存时只写与平台层真正偏离的字段。
+ * 两侧任一退化都会让新项目停在内置默认而非全局配置，或与全局相等的一次保存把值钉成快照。
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { Ref } from 'vue'
@@ -11,9 +15,19 @@ import type {
   BrandConfig,
   BrandMaterialSlot,
   BrandSlotKey,
+  ComplianceConfig,
   WatermarkConfig,
 } from '../../lib/types'
-import { SLOT_TEXT, fileOf, normBrand, pctStore } from './brand-form-helpers'
+import {
+  SLOT_TEXT,
+  complianceEffective,
+  fileOf,
+  mergeFront,
+  normBrand,
+  pctStore,
+  wmDiffPatch,
+  wmEffective,
+} from './brand-form-helpers'
 import { useBrandForm } from './use-brand-form'
 import { useBrandAssets } from './use-brand-assets'
 import { useBrandPlatform } from './use-brand-platform'
@@ -78,7 +92,12 @@ export function useBrandActions(ctx: {
     complianceCheckEnabled,
   } = form
   const { refreshProjectAssets } = assets
-  const { loadPlatform, applyPlatformBrand } = platform
+  const {
+    loadPlatform,
+    applyPlatformBrand,
+    fetchPlatformBrand,
+    platformBrand,
+  } = platform
   const { loadRun, wmMode } = run
 
   const projectSettings = ref<Record<string, unknown>>({})
@@ -90,23 +109,32 @@ export function useBrandActions(ctx: {
 
   async function loadProject() {
     const pid = props.projectId ?? 0
-    const p = await projectApi.detail(pid)
+    const [p, plat] = await Promise.all([
+      projectApi.detail(pid),
+      fetchPlatformBrand(),
+    ])
     const settings = (p.project.settings ?? {}) as Record<string, unknown>
     projectSettings.value = settings
     const b = normBrand(settings.brand)
     projectBrand.value = b
+    applyPlatformBrand(plat)
     wmAssetId.value =
       typeof b.watermark?.asset_id === 'number' ? b.watermark.asset_id : 0
     introAssetId.value =
       typeof b.intro?.asset_id === 'number' ? b.intro.asset_id : 0
     outroAssetId.value =
       typeof b.outro?.asset_id === 'number' ? b.outro.asset_id : 0
-    // project scope 也需设置文件路径，否则预览 wmFile/introFile/outroFile 永远为空
-    wmFile.value = fileOf(b, 'watermark')
-    introFile.value = fileOf(b, 'intro')
-    outroFile.value = fileOf(b, 'outro')
-    fillCommon(b)
+    // 生效值 = 平台层被项目层逐字段覆盖；文件路径同样取合并层，项目未自带时回落平台文件，
+    // 否则新项目右侧预览只剩内置默认（水印/片头尾明明有全局来源却显示未启用）
+    const eff = mergeFront(plat, b)
+    wmFile.value = fileOf(eff, 'watermark')
+    introFile.value = fileOf(eff, 'intro')
+    outroFile.value = fileOf(eff, 'outro')
+    // 数值按生效值填，「启用自定义字幕样式」只看项目层——继承来的样式不该显示成项目自己的覆盖
+    fillCommon(eff, b.subtitle !== undefined)
     await refreshProjectAssets()
+    // 载入后主动发一次预览快照：表单值恰好等于内置默认时 watcher 不触发，右侧会停在空态
+    emitPreview()
   }
 
   onMounted(async () => {
@@ -170,44 +198,66 @@ export function useBrandActions(ctx: {
 
   // ---------- 保存 ----------
 
-  /** project 槽保存（读-合并写 projects.settings.brand） */
+  /** project 槽保存（读-合并写 projects.settings.brand；与平台层相等的字段不写，保持跟随全局） */
   function saveProjectSlot(slot: 'watermark' | 'intro' | 'outro') {
-    void wrap(async () => {
-      const pid = props.projectId ?? 0
-      const next = JSON.parse(JSON.stringify(projectBrand.value)) as BrandConfig
-      if (slot === 'watermark') {
-        const wm: WatermarkConfig = {
-          ...(next.watermark ?? {}),
+    const next = JSON.parse(JSON.stringify(projectBrand.value)) as BrandConfig
+    let followed = false
+    if (slot === 'watermark') {
+      const wm: WatermarkConfig = { ...(next.watermark ?? {}) }
+      const patch = wmDiffPatch(
+        {
+          enabled: wmEnabled.value,
           position: wmPosition.value,
-          opacity: pctStore(wmOpacity.value, 5, 100),
-          width_pct: pctStore(wmWidth.value, 3, 50),
-          margin_px: Math.round(
-            Math.min(200, Math.max(0, Number(wmMargin.value) || 0)),
-          ),
-        }
-        if (wmAssetId.value > 0) wm.asset_id = wmAssetId.value
-        else delete wm.asset_id
-        if (wmEnabled.value) delete wm.enabled
-        else wm.enabled = false
-        next.watermark = wm
-      } else {
-        const s: BrandMaterialSlot = { ...(next[slot] ?? {}) }
-        const id = slot === 'intro' ? introAssetId.value : outroAssetId.value
-        const en = slot === 'intro' ? introEnabled.value : outroEnabled.value
-        if (id > 0) s.asset_id = id
-        else delete s.asset_id
-        if (en) delete s.enabled
-        else s.enabled = false
-        next[slot] = s
-      }
-      const settings = { ...projectSettings.value, brand: next }
-      await projectApi.update(pid, { settings })
-      projectSettings.value = settings
-      projectBrand.value = next
-    }, `项目${SLOT_TEXT[slot]}设置已保存（重新合成后生效）`)
+          opacity: wmOpacity.value,
+          width: wmWidth.value,
+          margin: wmMargin.value,
+        },
+        wmEffective(platformBrand.value.watermark),
+      )
+      for (const key of [
+        'position',
+        'opacity',
+        'width_pct',
+        'margin_px',
+        'enabled',
+      ] as const)
+        delete wm[key]
+      Object.assign(wm, patch)
+      if (wmAssetId.value > 0) wm.asset_id = wmAssetId.value
+      else delete wm.asset_id
+      // 本层清空 = 该槽完全由平台层决定；留着任何字段就是项目级覆盖
+      followed = Object.keys(wm).length === 0
+      if (Object.keys(wm).length) next.watermark = wm
+      else delete next.watermark
+    } else {
+      const s: BrandMaterialSlot = { ...(next[slot] ?? {}) }
+      const id = slot === 'intro' ? introAssetId.value : outroAssetId.value
+      const en = slot === 'intro' ? introEnabled.value : outroEnabled.value
+      const baseSlot = platformBrand.value[slot]
+      const baseEn = baseSlot ? baseSlot.enabled !== false : true
+      if (id > 0) s.asset_id = id
+      else delete s.asset_id
+      if (en !== baseEn) s.enabled = en
+      else delete s.enabled
+      followed = Object.keys(s).length === 0
+      if (Object.keys(s).length) next[slot] = s
+      else delete next[slot]
+    }
+    void wrap(
+      async () => {
+        const pid = props.projectId ?? 0
+        const settings = { ...projectSettings.value, brand: next }
+        await projectApi.update(pid, { settings })
+        projectSettings.value = settings
+        projectBrand.value = next
+      },
+      followed
+        ? `项目${SLOT_TEXT[slot]}已改为跟随全局（重新合成后生效）`
+        : `项目${SLOT_TEXT[slot]}设置已保存（重新合成后生效）`,
+    )
   }
 
-  /** project 字幕样式保存 / 清除 */
+  /** project 字幕样式保存 / 清除（「启用自定义字幕样式」勾选即项目级覆盖，初值已从全局填好） */
   function saveProjectSubtitle() {
     const clearing = !subOn.value
     void wrap(
@@ -234,30 +284,34 @@ export function useBrandActions(ctx: {
     )
   }
 
-  /** project 合规设置保存（角标 + 内容合规检查；缺省开，仅显式关闭才写 false） */
+  /** project 合规设置保存（角标 + 内容合规检查；只写与平台层偏离的开关，一致则跟随全局） */
   function saveProjectCompliance() {
+    const next = JSON.parse(JSON.stringify(projectBrand.value)) as BrandConfig
+    const cur: ComplianceConfig =
+      next.compliance && typeof next.compliance === 'object'
+        ? { ...next.compliance }
+        : {}
+    const base = complianceEffective(platformBrand.value.compliance)
+    if (complianceEnabled.value !== base.enabled)
+      cur.enabled = complianceEnabled.value
+    else delete cur.enabled
+    if (complianceCheckEnabled.value !== base.checkEnabled)
+      cur.check_enabled = complianceCheckEnabled.value
+    else delete cur.check_enabled
+    const following = Object.keys(cur).length === 0
+    if (following) delete next.compliance
+    else next.compliance = cur
     void wrap(
       async () => {
         const pid = props.projectId ?? 0
-        const next = JSON.parse(
-          JSON.stringify(projectBrand.value),
-        ) as BrandConfig
-        const cur =
-          next.compliance && typeof next.compliance === 'object'
-            ? { ...next.compliance }
-            : {}
-        if (complianceEnabled.value) delete cur.enabled
-        else cur.enabled = false
-        if (complianceCheckEnabled.value) delete cur.check_enabled
-        else cur.check_enabled = false
-        if (Object.keys(cur).length) next.compliance = cur
-        else delete next.compliance
         const settings = { ...projectSettings.value, brand: next }
         await projectApi.update(pid, { settings })
         projectSettings.value = settings
         projectBrand.value = next
       },
-      `项目合规设置已保存（角标${complianceEnabled.value ? '启用' : '关闭'} · 检查${complianceCheckEnabled.value ? '启用' : '关闭'}）`,
+      following
+        ? '项目合规设置与全局一致，已改为跟随全局（重新合成后生效）'
+        : `项目合规设置已保存（角标${complianceEnabled.value ? '启用' : '关闭'} · 检查${complianceCheckEnabled.value ? '启用' : '关闭'}）`,
     )
   }
 
@@ -300,46 +354,48 @@ export function useBrandActions(ctx: {
     introAssetId: introAssetId.value,
     outroAssetId: outroAssetId.value,
   }))
-  watch(
-    formWatchSrc,
-    (v) => {
-      const brand: BrandConfig = {}
-      if (v.sub.on) {
-        brand.subtitle = {
-          font: v.sub.font || undefined,
-          size_pct: pctStore(v.sub.size, 0.8, 6),
-          color: v.sub.color,
-          outline_color: v.sub.outlineColor,
-          outline_pct: pctStore(v.sub.outline, 0, 0.5),
-          shadow: Math.round(
-            Math.min(8, Math.max(0, Number(v.sub.shadow) || 0)),
-          ),
-          margin_v_pct: pctStore(v.sub.marginV, 0, 10),
-          alignment: v.sub.align,
-          bold: v.sub.bold,
-        }
+  type PreviewSnapshot = typeof formWatchSrc.value
+  /** 表单 → 预览载荷装配（字段变化与载入后各发一次，共用同一条避免两份 brand 形状漂移） */
+  function brandFromForm(v: PreviewSnapshot): BrandConfig {
+    const brand: BrandConfig = {}
+    if (v.sub.on) {
+      brand.subtitle = {
+        font: v.sub.font || undefined,
+        size_pct: pctStore(v.sub.size, 0.8, 6),
+        color: v.sub.color,
+        outline_color: v.sub.outlineColor,
+        outline_pct: pctStore(v.sub.outline, 0, 0.5),
+        shadow: Math.round(Math.min(8, Math.max(0, Number(v.sub.shadow) || 0))),
+        margin_v_pct: pctStore(v.sub.marginV, 0, 10),
+        alignment: v.sub.align,
+        bold: v.sub.bold,
       }
-      brand.watermark = {
-        position: v.wm.position,
-        opacity: pctStore(v.wm.opacity, 5, 100),
-        width_pct: pctStore(v.wm.width, 3, 50),
-        margin_px: Math.round(
-          Math.min(200, Math.max(0, Number(v.wm.margin) || 0)),
-        ),
-      }
-      // 项目资产来源：asset_id 优先于 file（镜像服务端 resolveMaterialPath 语义）
-      if (v.wmAssetId > 0) brand.watermark.asset_id = v.wmAssetId
-      if (!v.wm.enabled) brand.watermark.enabled = false
-      brand.intro = { enabled: v.intro, file: v.introFile || undefined }
-      if (v.introAssetId > 0) brand.intro.asset_id = v.introAssetId
-      brand.outro = { enabled: v.outro, file: v.outroFile || undefined }
-      if (v.outroAssetId > 0) brand.outro.asset_id = v.outroAssetId
-      // 角标缺省即开（仅显式关闭才写 enabled:false），预览才跟得上「合规角标」勾选
-      if (!v.compliance) brand.compliance = { enabled: false }
-      emit('preview', { brand, wmFile: v.wmFile })
-    },
-    { deep: true },
-  )
+    }
+    brand.watermark = {
+      position: v.wm.position,
+      opacity: pctStore(v.wm.opacity, 5, 100),
+      width_pct: pctStore(v.wm.width, 3, 50),
+      margin_px: Math.round(
+        Math.min(200, Math.max(0, Number(v.wm.margin) || 0)),
+      ),
+    }
+    // 项目资产来源：asset_id 优先于 file（镜像服务端 resolveMaterialPath 语义）
+    if (v.wmAssetId > 0) brand.watermark.asset_id = v.wmAssetId
+    if (!v.wm.enabled) brand.watermark.enabled = false
+    brand.intro = { enabled: v.intro, file: v.introFile || undefined }
+    if (v.introAssetId > 0) brand.intro.asset_id = v.introAssetId
+    brand.outro = { enabled: v.outro, file: v.outroFile || undefined }
+    if (v.outroAssetId > 0) brand.outro.asset_id = v.outroAssetId
+    // 角标缺省即开（仅显式关闭才写 enabled:false），预览才跟得上「合规角标」勾选
+    if (!v.compliance) brand.compliance = { enabled: false }
+    return brand
+  }
+  function emitPreview() {
+    const v = formWatchSrc.value
+    emit('preview', { brand: brandFromForm(v), wmFile: v.wmFile })
+  }
+  // 表单 → 预览实时联动
+  watch(formWatchSrc, () => emitPreview(), { deep: true })
 
   return {
     wmAssetId,

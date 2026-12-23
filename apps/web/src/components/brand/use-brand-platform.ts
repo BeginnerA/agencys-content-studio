@@ -1,6 +1,7 @@
 /**
  * platform 级品牌（BrandSettings 拆分：纯重构，函数体逐字搬移）
  * 平台品牌状态 + 预览 + 上传槽/字幕保存。依赖注入：wrap / form / 共享文件路径 refs。
+ * project scope 的平台层来源由本域 fetchPlatformBrand 提供（只读取，不碰表单）。
  */
 import { ref } from 'vue'
 import type { Ref } from 'vue'
@@ -67,10 +68,14 @@ export function useBrandPlatform(deps: {
     previewBroken.value[slot] = true
   }
 
-  async function loadPlatform() {
+  /** 只读平台品牌层，不碰表单与文件路径：project scope 需要它作继承来源 */
+  async function fetchPlatformBrand(): Promise<BrandConfig> {
     const s = await settingsApi.list()
-    const raw = s.items.find((it) => it.key === 'brand')?.value
-    const b = normBrand(raw)
+    return normBrand(s.items.find((it) => it.key === 'brand')?.value)
+  }
+
+  async function loadPlatform() {
+    const b = await fetchPlatformBrand()
     applyPlatformBrand(b)
     fillCommon(b)
   }
@@ -160,6 +165,7 @@ export function useBrandPlatform(deps: {
     previewBroken,
     applyPlatformBrand,
     onPreviewErr,
+    fetchPlatformBrand,
     loadPlatform,
     savePlatformSlot,
     savePlatformSubtitle,

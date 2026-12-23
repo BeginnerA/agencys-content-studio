@@ -1,14 +1,21 @@
 <script setup lang="ts">
 /**
- * 合成设置 · 字幕样式节（自 ComposeSettingsModal.vue 原样搬出，行为零变更）：
+ * 合成设置 · 字幕样式节（自 ComposeSettingsModal.vue 原样搬出）：
  * run 级 brand.subtitle 覆盖（开关 + 9 字段表单）；状态真源在本组件，
  * 初值经 subtitle prop 回填（immediate watch = 原 onMounted fillSubForm 时序），
  * 提交经父级共享 wrap（busy 互斥 / notice / emit changed 全部同源）。
+ * 字段缺省与百分比换算取自 ../brand/brand-form-helpers（服务端 buildSubtitleStyle 的镜像），
+ * 本组件不再自带一份基线——自带的那份已经和真实基线漂移过。
  */
 import { ref, watch } from 'vue'
 import { composeApi } from '../../lib/api'
 import type { SubtitleStyleConfig } from '../../lib/types'
 import Icon from '../common/Icon.vue'
+import {
+  SUB_DEFAULTS,
+  pctStore,
+  subEffective,
+} from '../brand/brand-form-helpers'
 
 const props = defineProps<{
   runId: number
@@ -17,19 +24,6 @@ const props = defineProps<{
   /** 父级拉取 config 后下发（undefined=未加载/失败不回填；null=清除态回填关） */
   subtitle: SubtitleStyleConfig | null | undefined
 }>()
-
-/** 表单缺省值（与服务端 buildSubtitleStyle 公式基线一致；仅展示用） */
-const SUB_DEFAULTS = {
-  font: 'Noto Sans CJK SC',
-  size: 1.8, // %
-  color: '#FFFFFF',
-  outlineColor: '#000000',
-  outline: 0.09, // %
-  shadow: 0,
-  marginV: 2, // %
-  alignment: 2 as 2 | 5 | 8,
-  bold: false,
-}
 
 const subOn = ref(false)
 const subFont = ref(SUB_DEFAULTS.font)
@@ -44,42 +38,21 @@ const subBold = ref(SUB_DEFAULTS.bold)
 /** run 级是否已持久化字幕配置（决定「清除」按钮可用态） */
 const subPersisted = ref(false)
 
-/** 存储值 → 显示百分比（0.018 → 1.8；容忍脏数据） */
-function showPct(v: unknown, fallback: number): number {
-  return typeof v === 'number' && Number.isFinite(v)
-    ? +(v * 100).toFixed(3)
-    : fallback
-}
-
-/** 显示百分比 → 存储值（1.8 → 0.018；前端温和 clamp，服务端硬 clamp 兜底） */
-function storePct(v: number, lo: number, hi: number): number {
-  const c = Math.min(hi, Math.max(lo, Number(v) || 0))
-  return Number((c / 100).toFixed(5))
-}
-
-/** run 级配置回填（缺省字段用展示默认值；null/undefined → 开关关） */
+/** run 级配置回填（缺省字段走 subEffective；null/undefined → 开关关） */
 function fillSubForm(s: SubtitleStyleConfig | null | undefined) {
   const cfg = s && typeof s === 'object' ? s : undefined
   subPersisted.value = !!cfg
   subOn.value = !!cfg
-  subFont.value =
-    typeof cfg?.font === 'string' && cfg.font ? cfg.font : SUB_DEFAULTS.font
-  subSize.value = showPct(cfg?.size_pct, SUB_DEFAULTS.size)
-  subColor.value =
-    typeof cfg?.color === 'string' ? cfg.color : SUB_DEFAULTS.color
-  subOutlineColor.value =
-    typeof cfg?.outline_color === 'string'
-      ? cfg.outline_color
-      : SUB_DEFAULTS.outlineColor
-  subOutline.value = showPct(cfg?.outline_pct, SUB_DEFAULTS.outline)
-  subShadow.value =
-    typeof cfg?.shadow === 'number' && Number.isFinite(cfg.shadow)
-      ? cfg.shadow
-      : SUB_DEFAULTS.shadow
-  subMarginV.value = showPct(cfg?.margin_v_pct, SUB_DEFAULTS.marginV)
-  subAlign.value =
-    cfg?.alignment === 5 || cfg?.alignment === 8 ? cfg.alignment : 2
-  subBold.value = cfg?.bold === true
+  const e = subEffective(cfg)
+  subFont.value = e.font
+  subSize.value = e.size
+  subColor.value = e.color
+  subOutlineColor.value = e.outlineColor
+  subOutline.value = e.outline
+  subShadow.value = e.shadow
+  subMarginV.value = e.marginV
+  subAlign.value = e.align
+  subBold.value = e.bold
 }
 
 watch(
@@ -103,14 +76,14 @@ function saveSubtitle() {
       }
       const patch: SubtitleStyleConfig = {
         font: subFont.value.trim() || undefined,
-        size_pct: storePct(subSize.value, 0.8, 6),
+        size_pct: pctStore(subSize.value, 0.8, 6),
         color: subColor.value,
         outline_color: subOutlineColor.value,
-        outline_pct: storePct(subOutline.value, 0, 0.5),
+        outline_pct: pctStore(subOutline.value, 0, 0.5),
         shadow: Math.round(
           Math.min(8, Math.max(0, Number(subShadow.value) || 0)),
         ),
-        margin_v_pct: storePct(subMarginV.value, 0, 10),
+        margin_v_pct: pctStore(subMarginV.value, 0, 10),
         alignment: subAlign.value,
         bold: subBold.value,
       }
@@ -136,8 +109,9 @@ function resetSubForm() {
       <input v-model="subOn" type="checkbox" :disabled="busy" />
       <span class="bg-lb"
         >自定义字幕样式<span class="muted bg-lb-tip"
-          >run 级覆盖；未启用时继承项目/平台配置或默认（字号 1.8% 高 / 底边距
-          2%）</span
+          >run 级覆盖；未启用时跟随项目/平台配置，两者都未配置才用默认基线（字号
+          {{ SUB_DEFAULTS.size }}% 高 / 底边距
+          {{ SUB_DEFAULTS.marginV }}%）</span
         ></span
       >
     </label>

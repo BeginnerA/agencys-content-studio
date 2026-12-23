@@ -1,7 +1,9 @@
 /**
- * run 级品牌覆盖（BrandSettings 拆分：纯重构，函数体逐字搬移）
- * run scope 三态覆盖（继承/禁用/自定义）+ 继承摘要 + 保存 + 回填。
- * 依赖注入：form（水印参数 refs）、deps（wrap/imgAssets/assetName）；保持函数体逐字不变。
+ * run 级品牌覆盖
+ * run scope 三态覆盖（继承/禁用/自定义）+ 保存 + 回填；继承值的展示文案在界面侧走 layerSummary。
+ * 继承来源是 mergeFront(平台层, 项目层)，顺序与服务端 resolveBrandConfig 一致；
+ * 缺省值与 clamp 判据一律走 ./brand-form-helpers，本域不再自带一套默认值。
+ * 依赖注入：form（水印参数 refs）、deps（wrap/imgAssets）。
  */
 import { computed, ref } from 'vue'
 import type { Ref } from 'vue'
@@ -10,18 +12,14 @@ import type {
   Asset,
   BrandConfig,
   BrandMaterialSlot,
-  BrandSlotKey,
   WatermarkConfig,
 } from '../../lib/types'
 import {
   SLOT_TEXT,
-  WM_POSITIONS,
-  marginOf,
   mergeFront,
   normBrand,
-  pctShow,
   pctStore,
-  posOf,
+  wmEffective,
 } from './brand-form-helpers'
 import type { useBrandForm } from './use-brand-form'
 
@@ -38,11 +36,10 @@ export function useBrandRun(
   deps: {
     wrap: (fn: () => Promise<void>, okMsg: string) => Promise<void>
     imgAssets: Ref<Asset[]>
-    assetName: (id: number) => string
   },
 ) {
   const { wmPosition, wmOpacity, wmWidth, wmMargin } = form
-  const { wrap, imgAssets, assetName } = deps
+  const { wrap, imgAssets } = deps
 
   const runBrand = ref<BrandConfig>({})
   const inheritBrand = ref<BrandConfig>({})
@@ -51,36 +48,17 @@ export function useBrandRun(
   const outroMode = ref<'inherit' | 'off' | 'on'>('inherit')
   const wmAssetIdRun = ref(0) // 0 = 继承
 
-  /** 继承槽来源摘要（asset_id 优先 → file → 无；镜像服务端 resolveMaterialPath 语义） */
-  function inheritSummary(slot: BrandSlotKey): string {
-    const cfg = inheritBrand.value[slot]
-    if (!cfg) return '继承：未配置（合成时跳过）'
-    if (cfg.enabled === false) return '继承：已禁用（合成时跳过）'
-    if (typeof cfg.asset_id === 'number' && cfg.asset_id > 0)
-      return `继承：项目资产 ${assetName(cfg.asset_id)}`
-    if (cfg.file) return `继承：平台文件「${cfg.file}」`
-    return '继承：未配置来源（合成时跳过）'
-  }
-
-  /** 继承水印参数摘要（清洗 + 默认值同服务端 sanitizeWatermark） */
-  function inheritWmParams(): string {
-    const wm = inheritBrand.value.watermark
-    const posText =
-      WM_POSITIONS.find((p) => p.v === posOf(wm?.position))?.t ?? '右下'
-    return `参数：${posText} · 透明度 ${Math.round(pctShow(wm?.opacity, 90))}% · 宽度 ${Math.round(pctShow(wm?.width_pct, 15))}% · 边距 ${marginOf(wm?.margin_px)}px`
-  }
-
   /** run 覆盖表单回填（来源优先级：run 覆盖值 → 继承值 → 默认） */
   function fillRunForms() {
     const rw = runBrand.value.watermark
     if (!rw) wmMode.value = 'inherit'
     else if (rw.enabled === false) wmMode.value = 'off'
     else wmMode.value = 'custom'
-    const src = { ...inheritBrand.value.watermark, ...rw } as WatermarkConfig
-    wmPosition.value = posOf(src.position)
-    wmOpacity.value = pctShow(src.opacity, 90)
-    wmWidth.value = pctShow(src.width_pct, 15)
-    wmMargin.value = marginOf(src.margin_px)
+    const src = wmEffective({ ...inheritBrand.value.watermark, ...rw })
+    wmPosition.value = src.position
+    wmOpacity.value = src.opacity
+    wmWidth.value = src.width
+    wmMargin.value = src.margin
     wmAssetIdRun.value = typeof rw?.asset_id === 'number' ? rw.asset_id : 0
     const ri = runBrand.value.intro
     introMode.value = !ri ? 'inherit' : ri.enabled === false ? 'off' : 'on'
@@ -185,8 +163,6 @@ export function useBrandRun(
     introMode,
     outroMode,
     wmAssetIdRun,
-    inheritSummary,
-    inheritWmParams,
     fillRunForms,
     loadRun,
     saveRunWatermark,
