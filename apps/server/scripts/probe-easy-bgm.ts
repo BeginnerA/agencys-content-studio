@@ -668,7 +668,7 @@ async function main(): Promise<void> {
       const resumed = await errOf(() => retryCreation(gate.sessionId, { ...gateArgs, idempotencyKey: `easybgm-resume-${Date.now()}`, acceptUnpriced: false }))
       check(resumed.code === 'easy_retired' && resumed.status === 410, '执行侧写入口真绑定后仍 410 easy_retired（历史 run 仅可查看产物）')
 
-      // remainingCost 第三参原以 retryCreation 预算夹逼验证；执行写侧退场后已无该入口，预算夹逼案例随批下线。
+      // 续跑剩余估算第三参原以会话重投预算夹逼验证；执行写侧退场后已无该入口，预算夹逼案例随批下线。
     },
   }
 

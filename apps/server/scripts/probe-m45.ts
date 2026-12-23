@@ -12,7 +12,7 @@
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
-import { cpSync } from 'node:fs'
+import { cpSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { isolatedEnv, makeChecker, REPO_ROOT, runSections, type Checker } from './probe-lib'
 
@@ -21,6 +21,19 @@ cpSync(join(REPO_ROOT, 'workspace', 'templates'), join(tmp, 'workspace', 'templa
 process.env.PROBE_M45_KEY = 'probe-offline-secret-key-45a1'
 
 const SECTIONS = ['gate', 'preflight', 'confirm'] as const
+
+const ORPHAN_SYMBOLS = ['rePin' + 'Endpoint', 'recipe' + 'HashOf', 'remaining' + 'Cost', 'Retry' + 'Link', 'retryCreation' + 'Schema']
+
+function appSourceFiles(dir: string): string[] {
+  const out: string[] = []
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === 'node_modules' || e.name === 'dist' || e.name === 'coverage') continue
+    const p = join(dir, e.name)
+    if (e.isDirectory()) out.push(...appSourceFiles(p))
+    else if (e.isFile() && /\.(ts|tsx|vue|js|mjs|cjs|json)$/.test(e.name)) out.push(p)
+  }
+  return out
+}
 
 /** 3 镜 × 10 秒 = 30 秒（与此前同夹具，最小化漂移） */
 function makePlan(mode: 'dynamic' | 'slideshow') {
@@ -227,6 +240,26 @@ async function main(): Promise<void> {
       try { confirmationSchema.parse({ planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: 'm45-key-strict', acceptUnpriced: false, hacker: 1 }) } catch { threw = true }
       check(threw, 'confirmationSchema .strict() 拒未知键（两端契约对齐）')
       check(mediaCalls === 0, 'confirm 节零媒体调用（退场拒绝不触发任何生成）')
+
+      // 退场收口静态针：retryCreation 在 410 抛错后无任何可达语句，孤儿件与相关符号全仓 apps/ 零命中
+      const executionSrc = readFileSync(join(REPO_ROOT, 'apps', 'server', 'src', 'services', 'creation-chat', 'execution.ts'), 'utf8')
+      const fnStart = executionSrc.indexOf('export async function retryCreation(')
+      const throwText = "throw new CreationError('easy_retired', '轻松创作批准链已下线，仅可查看历史产物', 410)"
+      const throwIdx = fnStart >= 0 ? executionSrc.indexOf(throwText, fnStart) : -1
+      const nextNonEmpty = throwIdx >= 0
+        ? executionSrc.slice(throwIdx + throwText.length).split(/\r?\n/).find((l) => l.trim().length > 0)?.trim() ?? ''
+        : ''
+      check(fnStart >= 0 && throwIdx > fnStart && nextNonEmpty === '}', 'retryCreation 在 410 退场抛错之后无可达语句（不可达实现已纯删除）')
+      const orphanHits: string[] = []
+      for (const file of appSourceFiles(join(REPO_ROOT, 'apps'))) {
+        const text = readFileSync(file, 'utf8')
+        for (const token of ORPHAN_SYMBOLS) {
+          if (new RegExp(`\\b${token}\\b`).test(text)) orphanHits.push(`${file.replace(/\\/g, '/').slice(REPO_ROOT.length + 1)}@${token}`)
+        }
+      }
+      check(orphanHits.length === 0, `五个孤儿件在全仓 apps/ 零命中（命中：${orphanHits.join('、') || '无'}）`)
+      const executionLines = executionSrc.split(/\r?\n/).length - 1
+      check(executionLines < 288, `execution.ts 行数严格小于 288（实得 ${executionLines}）`)
     },
   }
 
