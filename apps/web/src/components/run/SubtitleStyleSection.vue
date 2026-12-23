@@ -6,13 +6,16 @@
  * 提交经父级共享 wrap（busy 互斥 / notice / emit changed 全部同源）。
  * 字段缺省与百分比换算取自 ../brand/brand-form-helpers（服务端 buildSubtitleStyle 的镜像），
  * 本组件不再自带一份基线——自带的那份已经和真实基线漂移过。
+ * 字体改为内置常用字族下拉（与品牌设置同一张 SUB_FONT_OPTIONS 表）；存量手填过的
+ * 族名不在表内时原样保留为首个选项，避免换成下拉框就偷偷改掉成片字形。
  */
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { composeApi } from '../../lib/api'
 import type { SubtitleStyleConfig } from '../../lib/types'
 import Icon from '../common/Icon.vue'
 import {
   SUB_DEFAULTS,
+  fontOptionsWith,
   pctStore,
   subEffective,
 } from '../brand/brand-form-helpers'
@@ -37,6 +40,8 @@ const subAlign = ref<2 | 5 | 8>(SUB_DEFAULTS.alignment)
 const subBold = ref(SUB_DEFAULTS.bold)
 /** run 级是否已持久化字幕配置（决定「清除」按钮可用态） */
 const subPersisted = ref(false)
+/** 字体下拉的可选面：内置常用表 + 当前值不在表内时的原样保留项 */
+const fontOpts = computed(() => fontOptionsWith(subFont.value))
 
 /** run 级配置回填（缺省字段走 subEffective；null/undefined → 开关关） */
 function fillSubForm(s: SubtitleStyleConfig | null | undefined) {
@@ -119,14 +124,15 @@ function resetSubForm() {
     <div class="st-grid" :class="{ off: !subOn }">
       <div class="st-row">
         <span class="st-lb">字体</span>
-        <input
+        <select
           v-model="subFont"
-          type="text"
-          class="st-txt grow"
-          spellcheck="false"
-          placeholder="Noto Sans CJK SC"
+          class="st-sel st-sel-font"
           :disabled="busy || !subOn"
-        />
+        >
+          <option v-for="o in fontOpts" :key="o.v" :value="o.v">
+            {{ o.t }}
+          </option>
+        </select>
       </div>
       <div class="st-row">
         <span class="st-lb">字号</span>
@@ -302,14 +308,6 @@ function resetSubForm() {
   margin-left: 10px;
 }
 
-.st-txt {
-  /* 覆盖全局 input width:100%（行内伸缩布局） */
-  width: auto;
-  min-width: 180px;
-  padding: 3px 8px;
-  font-size: 12.5px;
-}
-
 .st-num {
   /* 覆盖全局 input width:100% */
   width: 68px;
@@ -323,6 +321,12 @@ function resetSubForm() {
   max-width: 140px;
   padding: 3px 8px;
   font-size: 12.5px;
+}
+
+.st-sel-font {
+  /* 字体族名比档位名长，单独放宽（值为 ASS FontName，需完整可读） */
+  min-width: 180px;
+  max-width: 260px;
 }
 
 .st-color {

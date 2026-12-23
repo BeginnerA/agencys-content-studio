@@ -5,7 +5,8 @@
  * - 项目层表单只读 projects.settings.brand，缺字段时兜到界面内置常数——新项目停在默认值而不是全局配置；
  * - 保存把与全局相等的值也写进项目层，一次保存就把全局当前观感钉成快照，之后改全局跟不上；
  * - 界面另抄一份缺省 / 百分比换算，与服务端 sanitizeWatermark、buildSubtitleStyle 的基线漂移；
- * - 载入后不发预览快照，右侧停在空态（表单值恰等内置默认时 watcher 不触发）。
+ * - 载入后不发预览快照，右侧停在空态（表单值恰等内置默认时 watcher 不触发）；
+ * - 字体让使用者手填族名：多一个空格或未装的字族会被 libass 静默回落，配置看着生效其实没变。
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -36,6 +37,8 @@ interface SubView {
 }
 interface BrandHelpersModule {
   SUB_DEFAULTS: { font: string; size: number; outline: number; marginV: number; shadow: number }
+  SUB_FONT_OPTIONS: Array<{ v: string; t: string }>
+  fontOptionsWith(current: string): Array<{ v: string; t: string }>
   normBrand(v: unknown): AnyRecord
   mergeFront(...layers: unknown[]): AnyRecord
   fileOf(b: AnyRecord, slot: string): string
@@ -163,5 +166,30 @@ export function makeBrandInheritSection(check: Checker['check'], load: WebModule
     check(/layerSummary\('全局', platformBrand\.value/.test(ui) && /layerSummary\('继承', inheritBrand\.value/.test(ui), 'project 看全局、run 看继承层的摘要行都经同一生成函数')
     check(/globalLine\('subtitle'\)/.test(ui) && /globalLine\('watermark'\)/.test(ui) && /globalLine\(slot\)/.test(ui) && /globalLine\('compliance'\)/.test(ui), '字幕 / 水印 / 片头尾 / 合规四块都展示了全局来源')
     check(ui.includes('不使用项目资产（跟随全局来源）'), '素材下拉明确未选时跟随全局来源')
+
+    // ---------- 字幕字体：内置常用字族下拉，不再是自由文本 ----------
+    const fonts = m.SUB_FONT_OPTIONS
+    check(fonts.length >= 8, `内置常用字族 ${fonts.length} 项（下限 8：Windows 自带中文主力 + 默认名 + 常见第三方）`)
+    check(new Set(fonts.map((f) => f.v)).size === fonts.length && fonts.every((f) => f.v.trim() !== '' && f.t.trim() !== ''), '字族值与标签都非空、值不重复（下拉框靠值唯一命中当前项）')
+    const noChinese = fonts.filter((f) => !/[一-龥]/.test(f.t)).map((f) => f.v)
+    check(noChinese.length === 0, `每项标签都写成中文可读名（越界：${noChinese.length ? noChinese.join('、') : '无'}）`)
+    check(
+      fonts.some((f) => f.v === m.SUB_DEFAULTS.font),
+      '服务端默认字体在可选表内（缺省态被下拉框原样选中，不会被改写成另一个字族）',
+    )
+    const builtinOnly = ['Microsoft YaHei', 'SimHei', 'SimSun', 'KaiTi', 'FangSong', 'LiSu', 'YouYuan'].filter((n) => !fonts.some((f) => f.v === n))
+    check(builtinOnly.length === 0, `Windows 自带中文字族全部在册（缺：${builtinOnly.length ? builtinOnly.join('、') : '无'}）`)
+    check(!fonts.some((f) => f.v.trim() !== f.v), '字族值不带首尾空格（ASS FontName 逐字比对，多一个空格就静默回落）')
+    check(m.fontOptionsWith('Microsoft YaHei') === m.SUB_FONT_OPTIONS, '当前值已在表内时直接复用内置表（不复制第二份、不插自定义项）')
+    const custom = m.fontOptionsWith('  Custom Font  ')
+    const top = custom[0] ?? { v: '', t: '' }
+    check(custom.length === fonts.length + 1 && top.v === 'Custom Font' && /自定义/.test(top.t), '表外的存量手填值清洗后置顶保留（换成下拉框不改掉已出片的字形）')
+    check(m.fontOptionsWith('').length === fonts.length && m.fontOptionsWith('   ').length === fonts.length, '空值不造自定义项（回落默认名，而不是选出一个空字族）')
+    check(/const fontOpts = computed\(\(\) => fontOptionsWith\(subFont\.value\)\)/.test(formMod), 'BrandSettings 的可选面在 form 里算一次（三 scope 共用，不在界面各写一份）')
+    check(/<select[\s\S]{0,120}v-model="subFont"/.test(ui) && /v-for="o in fontOpts"[\s\S]{0,60}:value="o\.v"/.test(ui), '品牌设置的字体项已是下拉框并逐条渲染字族表')
+    check(!/v-model="subFont"[\s\S]{0,120}type="text"/.test(ui) && !/v-model="subFont"[\s\S]{0,120}type="text"/.test(section), '两处字体输入框都没有留下文本框（手填错一个族名会静默回落）')
+    check(/<select[\s\S]{0,120}v-model="subFont"/.test(section) && section.includes("from '../brand/brand-form-helpers'") && /fontOptionsWith/.test(section), '合成设置的字幕节用同一张表换下拉（不再自带输入框）')
+    const css = readWeb(join(BRAND_DIR, 'brand-settings.css'))
+    check(!/\.bs-txt\b/.test(css), '字体项换下拉后 .bs-txt 不再残留（样式里留着等于给旧输入框留后门）')
   }
 }

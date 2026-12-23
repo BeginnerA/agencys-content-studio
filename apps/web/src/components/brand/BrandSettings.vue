@@ -5,6 +5,8 @@
  * - scope='project'：项目品牌（projects.settings.brand）——表单填「平台被项目覆盖后的生效值」，
  *   保存只写与平台真正偏离的字段，未偏离的字段继续跟随全局；界面单列全局来源与参数
  * - scope='run'：run 级覆盖（_compose.brand）——水印/片头尾三态（继承/禁用/自定义）+ 显示继承值与来源
+ * 字幕字体是内置常用字族下拉（SUB_FONT_OPTIONS，与合成设置的字幕节共用一张表），
+ * 选中值原样写进 ASS 的 FontName；不在表内的存量手填值保留为可选顶置项。
  * 全部操作不触发执行（提示「重新合成后生效」）；成功后 emit changed。
  */
 import { ref, watch } from 'vue'
@@ -74,6 +76,7 @@ const {
   subAlign,
   subBold,
   subPersisted,
+  fontOpts,
   collectSub,
   fillCommon,
 } = form
@@ -191,14 +194,15 @@ const {
         <div class="st-grid" :class="{ off: !subOn }">
           <div class="bs-row">
             <span class="bs-lb">字体</span>
-            <input
+            <select
               v-model="subFont"
-              type="text"
-              class="bs-txt grow"
-              spellcheck="false"
-              placeholder="Noto Sans CJK SC"
+              class="bs-sel grow"
               :disabled="busy || !subOn"
-            />
+            >
+              <option v-for="o in fontOpts" :key="o.v" :value="o.v">
+                {{ o.t }}
+              </option>
+            </select>
           </div>
           <div class="bs-row">
             <span class="bs-lb">字号</span>

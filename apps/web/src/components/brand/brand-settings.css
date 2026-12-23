@@ -107,14 +107,6 @@
   flex: none;
 }
 
-.bs-txt {
-  /* 覆盖全局 input width:100%（行内伸缩布局） */
-  width: auto;
-  min-width: 180px;
-  padding: 3px 8px;
-  font-size: 12.5px;
-}
-
 .bs-num {
   /* 覆盖全局 input width:100% */
   width: 68px;

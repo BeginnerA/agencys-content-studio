@@ -181,6 +181,36 @@ export function complianceEffective(c: BrandConfig['compliance']) {
   }
 }
 
+/**
+ * 字幕字体可选表。值是写进 ASS 的 FontName，必须与系统字体族名逐字对齐；
+ * 本机（Windows + 随包 ffmpeg）实测这些名字各自能解析出不同字形，而未安装的字族
+ * 会被 libass 静默回落到默认字形——所以标「需已安装」的项只在装了的机器上才有效果。
+ */
+export const SUB_FONT_OPTIONS: Array<{ v: string; t: string }> = [
+  { v: 'Noto Sans CJK SC', t: '思源黑体（服务端默认名）' },
+  { v: 'Microsoft YaHei', t: '微软雅黑' },
+  { v: 'SimHei', t: '黑体' },
+  { v: 'SimSun', t: '宋体' },
+  { v: 'KaiTi', t: '楷体' },
+  { v: 'FangSong', t: '仿宋' },
+  { v: 'LiSu', t: '隶书' },
+  { v: 'YouYuan', t: '幼圆' },
+  { v: 'STXihei', t: '华文细黑（需已安装）' },
+  { v: 'Noto Sans SC', t: '思源黑体 SC（需已安装）' },
+]
+
+/**
+ * 当前值不在可选表里时补一枚原样选项置顶：存量配置里手填过的字体名，不会因为
+ * 输入框换成下拉框就被改写成列表中的另一个字族（改写等于偷偷改了成片字形）。
+ */
+export function fontOptionsWith(
+  current: string,
+): Array<{ v: string; t: string }> {
+  const c = current.trim()
+  if (!c || SUB_FONT_OPTIONS.some((o) => o.v === c)) return SUB_FONT_OPTIONS
+  return [{ v: c, t: `${c}（自定义，不在内置列表）` }, ...SUB_FONT_OPTIONS]
+}
+
 /** 素材槽来源描述（asset_id 优先 → file → 无；镜像服务端 resolveMaterialPath 语义），不含层名前缀 */
 export function slotSourceDetail(
   slot: BrandMaterialSlot | null | undefined,

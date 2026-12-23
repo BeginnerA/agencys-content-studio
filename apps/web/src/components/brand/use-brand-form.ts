@@ -2,7 +2,7 @@
  * 品牌公共表单状态（BrandSettings 拆分：纯重构，函数体逐字搬移）
  * 水印参数 + 片头尾开关 + 字幕样式的响应式表单；fill/collect 逻辑供三 scope 复用。
  */
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type {
   BrandConfig,
   SubtitleStyleConfig,
@@ -11,6 +11,7 @@ import type {
 import {
   SUB_DEFAULTS,
   complianceEffective,
+  fontOptionsWith,
   pctStore,
   subEffective,
   wmEffective,
@@ -39,6 +40,8 @@ export function useBrandForm() {
   const subAlign = ref<2 | 5 | 8>(SUB_DEFAULTS.alignment)
   const subBold = ref(SUB_DEFAULTS.bold)
   const subPersisted = ref(false)
+  /** 字体下拉的可选面：内置常用表 + 当前值不在表内时的原样保留项 */
+  const fontOpts = computed(() => fontOptionsWith(subFont.value))
 
   /**
    * 字幕表单回填。缺省链取 `subEffective`（与服务端 buildSubtitleStyle 同形）。
@@ -122,6 +125,7 @@ export function useBrandForm() {
     subAlign,
     subBold,
     subPersisted,
+    fontOpts,
     fillSubForm,
     collectSub,
     fillCommon,
