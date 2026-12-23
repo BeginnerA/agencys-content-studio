@@ -106,8 +106,14 @@ export function makeRepairSection(check: Checker['check'], load: WebModuleLoader
     check(/cascadeTargets\?:\s*CascadeTargetsView/.test(pc) && !/import[^;]*from '\.\.\/\.\.\/\.\.\/server/.test(pc) && !/from '@acs\/server/.test(pc), '画布 runActions 镜像同一份 cascadeTargets，且前端类型不 import 服务端源码（两侧同形靠本针而不是跨包引用）')
     const dw = lexSource(readFileSync(join(REPO_ROOT, 'apps/web/src/components/pipeline-canvas/drawer/use-canvas-drawer.ts'), 'utf8')).code
     check(/retryCostConfirmNeeded\(t\.ambiguous === true\)/.test(tp) && /retryCostConfirmNeeded\(t\.ambiguous === true\)/.test(dw), '任务重试的成本确认闸只看受理状态：运行详情与画布抽屉两处同判据，链型标记不得再削弱它')
-    // 画布抽屉当前不呈现级联入口（RerunModal 的 allowCascade 默认 false，级联按设计只在运行详情页开放）：
-    // 这条钉住「画布侧没有第二条级联判据」，将来要开也必须走同一道门，不许在抽屉里另推范围。
-    check(!/cascadeRepair(Allowed|Gate)/.test(dw) && !/cascadeTargets/.test(dw) && !/allow-cascade/.test(lexSource(readFileSync(join(REPO_ROOT, 'apps/web/src/components/pipeline-canvas/drawer/index.vue'), 'utf8')).code), '画布抽屉不存在第二条级联判据或第二个级联入口（判据与入口各自只有一处，改动只可能落在同一真源上）')
+    const dwTpl = readFileSync(join(REPO_ROOT, 'apps/web/src/components/pipeline-canvas/drawer/index.vue'), 'utf8')
+    const canvasIndex = readFileSync(join(REPO_ROOT, 'apps/web/src/views/canvas/index.vue'), 'utf8')
+    const cascadeFn = /async function doCascadeRerun\(\)[\s\S]*?\n  \}/.exec(dw)?.[0] ?? ''
+    const cascadeGateComputed = /const cascadeGate = computed\(\(\) => \{[\s\S]*?\n  \}\)/.exec(dw)?.[0] ?? ''
+    check(cascadeGateComputed.includes('cascadeRepairGate(props.cascadeTargets') && /cascadeTargets\?:/.test(dw) && /:cascade-targets="runCanvas\?\.runActions\.cascadeTargets/.test(canvasIndex) && !/function\s+cascadeRepairGate|CASCADE_REASON_TEXTS|easy_retired/.test(dw) && (gateCode.match(/export function cascadeRepairGate\(/g) ?? []).length === 1, '画布抽屉级联入口消费唯一判据 cascadeRepairGate（由 runActions.cascadeTargets 供数），抽屉内无第二份判据或拒绝码表')
+    check(/@click="doCascadeRerun"/.test(dwTpl) && /:disabled="[^"]*!cascadeGate\?\.allowed[^"]*cascadeBusy/.test(dwTpl) && /cascadeGate\.notice/.test(dwTpl) && /!cascadeGate\.allowed/.test(dwTpl), '画布抽屉级联返修入口拒绝时可见：按钮由 cascadeGate.allowed 控制禁用态并在面板内渲染 cascadeGate.notice，不静默隐藏')
+    const confirmIdx = cascadeFn.indexOf('confirmDialog(')
+    const cascadeApiIdx = cascadeFn.indexOf('stepApi.rerunCascade(')
+    check(cascadeFn.includes('cascadeRepairGate(props.cascadeTargets') && confirmIdx >= 0 && cascadeApiIdx > confirmIdx && cascadeFn.includes('会连带下游重做、可能产生计费') && !/\bfetch\(|axios/.test(cascadeFn), '画布抽屉级联返修付费确认：先过判据，再经既有 confirmDialog 明示连带下游重做与可能计费，确认后才调用 stepApi.rerunCascade（无裸请求）')
   }
 }

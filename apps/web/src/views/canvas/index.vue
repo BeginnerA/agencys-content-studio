@@ -673,6 +673,7 @@ onMounted(() => {
         :sel="drawerSel"
         :log="logText"
         :project-id="runCanvas?.run.projectId ?? null"
+        :cascade-targets="runCanvas?.runActions.cascadeTargets ?? null"
         :edit-node="editNode"
         @close="drawerOpen = false"
         @refresh="onDrawerRefresh"

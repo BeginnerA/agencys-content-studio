@@ -5,14 +5,18 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import type {
   Asset,
+  CascadeTargetsView,
   GenTask,
   RunCanvasNode,
   RunStep,
   TemplateCanvasNode,
 } from '../../../lib/types'
-import { assetApi, runApi, shotApi, taskApi } from '../../../lib/api'
+import { assetApi, runApi, shotApi, stepApi, taskApi } from '../../../lib/api'
 import { confirmDialog } from '../../../lib/confirm'
-import { retryCostConfirmNeeded } from '../../../lib/step-repair-gates'
+import {
+  cascadeRepairGate,
+  retryCostConfirmNeeded,
+} from '../../../lib/step-repair-gates'
 
 export type DrawerSel =
   | { mode: 'run'; node: RunCanvasNode }
@@ -23,6 +27,8 @@ export interface DrawerProps {
   sel: DrawerSel
   log: string
   projectId: number | null
+  /** 服务端 runActions 下发的级联返修目标集（与运行详情同源）；缺省时由判据输出可见的装配缺失说明 */
+  cascadeTargets?: CascadeTargetsView | null
 }
 
 export interface DrawerEmits {
@@ -126,9 +132,43 @@ export function useCanvasDrawer(props: DrawerProps, emit: DrawerEmitFn) {
     }
   }
 
-  // ===== ② 单步重跑 / 重新合成 =====
+  // ===== ② 单步重跑 / 级联返修 / 重新合成 =====
   const showRerun = ref(false)
   const recomposeBusy = ref(false)
+  const cascadeBusy = ref(false)
+  const cascadeGate = computed(() => {
+    const n = rn.value
+    if (!n) return null
+    return cascadeRepairGate(props.cascadeTargets ?? null, n.key)
+  })
+
+  async function doCascadeRerun(): Promise<void> {
+    const n = rn.value
+    if (!n || props.runId == null) return
+    const gate = cascadeRepairGate(props.cascadeTargets ?? null, n.key)
+    if (!gate.allowed) {
+      opErr.value = gate.notice
+      return
+    }
+    const ok = await confirmDialog({
+      title: '级联返修',
+      message: `将从「${n.title}」起级联返修：会连带下游重做、可能产生计费；下游已有产物会保留并按新产物重做。确认继续？`,
+      confirmText: '确认级联返修',
+      danger: true,
+    })
+    if (!ok) return
+    cascadeBusy.value = true
+    opErr.value = ''
+    try {
+      const res = await stepApi.rerunCascade(props.runId, n.key)
+      notice.value = res.note || '已提交级联返修'
+      emit('refresh')
+    } catch (e) {
+      opErr.value = e instanceof Error ? e.message : String(e)
+    } finally {
+      cascadeBusy.value = false
+    }
+  }
 
   /** node → RunStep（RerunModal 按 step.id 过滤任务计数） */
   const rerunStep = computed<RunStep | null>(() => {
@@ -408,6 +448,9 @@ export function useCanvasDrawer(props: DrawerProps, emit: DrawerEmitFn) {
     onGateDecided,
     showRerun,
     recomposeBusy,
+    cascadeBusy,
+    cascadeGate,
+    doCascadeRerun,
     rerunStep,
     onRerunDone,
     doRecompose,

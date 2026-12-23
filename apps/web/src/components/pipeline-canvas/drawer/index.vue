@@ -61,6 +61,9 @@ const {
   onGateDecided,
   showRerun,
   recomposeBusy,
+  cascadeBusy,
+  cascadeGate,
+  doCascadeRerun,
   rerunStep,
   onRerunDone,
   doRecompose,
@@ -168,6 +171,20 @@ const {
           <Icon name="refresh" :size="12" /> 单步重跑…
         </button>
         <button
+          type="button"
+          class="btn sm"
+          :disabled="!cascadeGate?.allowed || cascadeBusy"
+          :title="
+            cascadeGate?.allowed
+              ? '从本步起连带下游重做（可能产生计费）'
+              : (cascadeGate?.notice ?? '')
+          "
+          @click="doCascadeRerun"
+        >
+          <Icon name="refresh" :size="12" />
+          {{ cascadeBusy ? '提交中…' : '级联返修…' }}
+        </button>
+        <button
           v-if="rn.actions.recompose"
           type="button"
           class="btn sm"
@@ -199,7 +216,11 @@ const {
           :run-id="runId"
           @applied="emit('refresh')"
         />
-        <span v-if="!rn.actions.rerun && !rn.actions.recompose" class="muted"
+        <span
+          v-if="
+            !rn.actions.rerun && !rn.actions.recompose && !cascadeGate?.allowed
+          "
+          class="muted"
           >当前状态无可用操作</span
         >
       </div>
@@ -226,6 +247,17 @@ const {
         :title="rn.actions.recompose.keys?.join('、')"
       >
         {{ rn.actions.recompose.reason }}
+      </div>
+      <div
+        v-if="
+          !gateVisible &&
+          cascadeGate &&
+          !cascadeGate.allowed &&
+          cascadeGate.notice
+        "
+        class="muted reason"
+      >
+        {{ cascadeGate.notice }}
       </div>
 
       <div v-if="notice" class="notice-box">{{ notice }}</div>
