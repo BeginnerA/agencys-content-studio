@@ -14,8 +14,8 @@ import { createLogger } from '../logger'
 import { emitStudioEvent } from '../services/events'
 import { writeTextAsset } from '../services/storage'
 import { currentGlobalMax, refreshGlobalConcurrency } from './concurrency'
-import { actionChainOf } from './chain'
-import { getAction } from './actions'
+import './actions' // 装载基座通用动作实现：import 本模块即完成注册，未走组合根的探针也依赖这条副作用边
+import { resolveStepAction } from './chain-dispatch'
 import { createStepContext } from './context'
 import { isReleasedForDeletion, markReleasedForDeletion, noteChainEnd, noteChainStart } from './run-release'
 import { stepDeps } from './dag'
@@ -579,7 +579,7 @@ class PipelineEngine {
       })
 
       const ctx = await createStepContext({ run, step, template, def, input, projectSettings, isReleasedForDeletion })
-      const action = getAction(def.action, actionChainOf(run))
+      const action = resolveStepAction(def.action, run)
       const result: StepResult = await action(ctx)
 
       // 动作执行期间可能收到取消（cancelRun 已置 run/steps 为 cancelled）：动作不可中断，

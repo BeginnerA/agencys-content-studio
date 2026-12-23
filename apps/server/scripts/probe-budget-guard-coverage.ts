@@ -146,7 +146,6 @@ const COVERAGE: CoverageGroup[] = [
   {
     entry: '轻松创作会话（规划 / 执行 / 返修）',
     files: [
-      { file: 'services/creation-chat/execution.ts', calls: 1 },
       { file: 'services/creation-chat/planning.ts', calls: 1 },
       { file: 'services/creation-chat/preflight.ts', calls: 1 },
       { file: 'services/creation-chat/rework.ts', calls: 2 },
@@ -332,8 +331,17 @@ function main(): void {
     { file: 'pipeline/actions/video-analyze.ts', upstream: 'routes/runs.ts' },
     { file: 'services/creation/gen/execute.ts', upstream: 'services/creation/gen/preflight.ts' },
     { file: 'services/creation/gen/video.ts', upstream: 'services/creation/gen/preflight.ts' },
-    { file: 'services/creation-chat/actions/dialogue-subtitle.ts', upstream: 'services/creation-chat/execution.ts' },
-    { file: 'services/creation-chat/actions/strict-tts.ts', upstream: 'services/creation-chat/execution.ts' },
+    // 仍注册在默认槽的轻松创作专属动作：只经引擎派发执行，上游闸即运行链启动入口的预算判定
+    { file: 'services/creation-chat/actions/dialogue-subtitle.ts', upstream: 'routes/runs.ts' },
+  ]
+  // 动作体仍含付费原语，但对应符号已不注册进任何槽位：派发入口取不到实现，付费代码不可达。
+  // 这类遗留体必须显式登记（漏登记即判红），一旦被重新接回注册表，「未注册」那条针立刻判红，逼接线方同步补闸登记。
+  const NO_DISPATCH_CHANNEL = [
+    {
+      file: 'services/creation-chat/actions/strict-tts.ts',
+      symbol: 'strictTts',
+      verdict: '动作 key 已不注册进任何槽位，付费体无派发通道——不可达登记是有意裁定',
+    },
   ]
   // 付费调用前已接断言出口的出网点（逐字锚点 + 出网调用顺序证明）。
   // 口径：闸与付费调用同文件，且写在真正出网那一步之前（不是路由顶部）；
@@ -450,7 +458,7 @@ function main(): void {
     )
     .map((abs) => rel(SERVER_SRC, abs))
   const registeredDrivers = new Set(
-    [...PAID_WRAPPERS, ...FREE_EGRESS, ...COVERED_UPSTREAM, ...GATED_AT_EGRESS, ...UNGATED, ...GATED_VIA_DI]
+    [...PAID_WRAPPERS, ...FREE_EGRESS, ...COVERED_UPSTREAM, ...NO_DISPATCH_CHANNEL, ...GATED_AT_EGRESS, ...UNGATED, ...GATED_VIA_DI]
       .map((x) => x.file)
       .concat(SELF_GATED)
       .concat(GATED_VIA_DI.map((x) => x.wire)),
@@ -458,7 +466,7 @@ function main(): void {
   check(driverFiles.length > 0, `付费原语调用面扫描非空（实得 ${driverFiles.length} 个文件，零命中说明判定式失效）`)
   for (const file of driverFiles) check(registeredDrivers.has(file), `付费调用文件已登记：${file}`)
   for (const file of [...serverFiles].map((abs) => rel(SERVER_SRC, abs)).filter((f) => serverCode(join(SERVER_SRC, f)).includes('fetch('))) {
-    check(PAID_WRAPPERS.some((x) => x.file === file) || FREE_EGRESS.some((x) => x.file === file) || GATED_AT_EGRESS.some((x) => x.file === file) || UNGATED.some((x) => x.file === file) || COVERED_UPSTREAM.some((x) => x.file === file), `直接 fetch 出网文件已登记：${file}`)
+    check(PAID_WRAPPERS.some((x) => x.file === file) || FREE_EGRESS.some((x) => x.file === file) || GATED_AT_EGRESS.some((x) => x.file === file) || UNGATED.some((x) => x.file === file) || COVERED_UPSTREAM.some((x) => x.file === file) || NO_DISPATCH_CHANNEL.some((x) => x.file === file), `直接 fetch 出网文件已登记：${file}`)
   }
   for (const w of PAID_WRAPPERS) {
     check(readFileSync(join(SERVER_SRC, w.file), 'utf8').includes(w.anchor), `${w.file} 出网锚点仍在（${w.note}）`)
@@ -473,6 +481,32 @@ function main(): void {
     check(driverFiles.includes(c.file), `登记的上游覆盖调用层确实出网：${c.file}`)
     check(/\bcheckBudget\s*\(/.test(serverCode(join(SERVER_SRC, c.upstream))), `${c.file} 的上游 ${c.upstream} 仍带调用前预算闸`)
   }
+  // 无派发通道的遗留动作体：仍含付费原语，但注册表里没有任何槽位取得到它，派发入口到不了那段付费代码
+  const registrationSource = walk(SERVER_SRC, '.ts')
+    .map((abs) => serverCode(abs))
+    .join('\n')
+  for (const legacy of NO_DISPATCH_CHANNEL) {
+    check(driverFiles.includes(legacy.file), `登记的遗留动作体确实含付费原语：${legacy.file}`)
+    check(!new RegExp(`\\bregister(Chain)?Action\\s*\\([^)]*\\b${legacy.symbol}\\b`).test(registrationSource), `${legacy.symbol} 未注册进任何动作槽位（付费动作体不可从派发入口取得；重新接回注册即判红）`)
+    // 与免费出网豁免同一套纪律：清单声明 + 源码同文裁定注释 + 门禁对账，删注释即判红
+    check(legacy.verdict.includes('不可达登记是有意裁定'), `${legacy.file} 的不可达登记带「不可达登记是有意裁定」声明`)
+    check(readFileSync(join(SERVER_SRC, legacy.file), 'utf8').includes('不可达登记是有意裁定'), `${legacy.file} 源码内仍有同文裁定注释（删注释即判红，防不可达豁免静默漂移）`)
+  }
+  // 已退场轻松创作链的止血点：付费动作只经引擎派发入口取实现，该入口对 easy 链一律抛错拒绝；
+  // 同句拒绝文案由运行级闸门路由原样透出 410，两处共用一份真源（拆成两句或改成静默返回即判红）。
+  const dispatchBody = fnBody(serverCode(join(SERVER_SRC, 'pipeline', 'chain-dispatch.ts')), 'export function resolveStepAction')
+  const denyAt = dispatchBody.indexOf('EASY_CHAIN_EXECUTE_DENIED_MESSAGE')
+  const dispatchAt = dispatchBody.indexOf('getAction(')
+  check(denyAt >= 0 && dispatchAt >= 0 && denyAt < dispatchAt, `动作派发入口把 easy 链拒绝写在取实现之前（拒绝 @${denyAt}，派发 @${dispatchAt}）`)
+  check(dispatchBody.includes('throw new Error(EASY_CHAIN_EXECUTE_DENIED_MESSAGE)'), '派发入口对 easy 链是抛错拒绝，不是静默返回空实现')
+  check(/\bisEasyChainRun\s*\(\s*run\s*\)/.test(dispatchBody), '派发入口的链身份判定复用 isEasyChainRun 真源（另起一套谓词即判红）')
+  const engineCode = serverCode(join(SERVER_SRC, 'pipeline', 'engine.ts'))
+  check(!/\bgetAction\s*\(/.test(engineCode), '引擎内不存在绕过派发入口的第二处取实现点')
+  check(/\bresolveStepAction\s*\(/.test(engineCode), '引擎步骤执行仍经唯一派发入口取动作实现')
+  const chainRaw = readFileSync(join(SERVER_SRC, 'pipeline', 'chain.ts'), 'utf8')
+  check(countOf(chainRaw, 'EASY_CHAIN_EXECUTE_DENIED_MESSAGE =') === 1, `退场拒绝文案只有一份真源（定义处 ${countOf(chainRaw, 'EASY_CHAIN_EXECUTE_DENIED_MESSAGE =')} 处）`)
+  const runsRaw = readFileSync(join(SERVER_SRC, 'routes', 'runs.ts'), 'utf8')
+  check(/new HttpError\(\s*410,\s*'easy_retired',\s*EASY_CHAIN_EXECUTE_DENIED_MESSAGE\s*\)/.test(runsRaw), '运行级闸门路由原样透出同一句 410 easy_retired 拒绝（自造文案或改状态码即判红）')
   for (const f of SELF_GATED) {
     check(driverFiles.includes(f), `登记的同文件自闸调用层确实出网：${f}`)
     check(/\bcheckBudget\s*\(/.test(serverCode(join(SERVER_SRC, f))), `${f} 同文件内带调用前预算闸（摘掉闸即判红）`)
@@ -563,7 +597,7 @@ function main(): void {
   check(readFileSync(join(SERVER_SRC, 'routes', 'api-configs.ts'), 'utf8').includes('台账豁免（有意裁定）'), 'kit 连通探测的计价不可得已显式登记为台账豁免（不是静默漏记）')
 
   // ---- 6.5 无闸残余：不读清单字面值，从扫描面机械推得，任何漏闸出网点即判红 ----
-  const gateExempt = new Set([...PAID_WRAPPERS, ...FREE_EGRESS, ...COVERED_UPSTREAM].map((x) => x.file))
+  const gateExempt = new Set([...PAID_WRAPPERS, ...FREE_EGRESS, ...COVERED_UPSTREAM, ...NO_DISPATCH_CHANNEL].map((x) => x.file))
   /** 闸形判定式（纯源码文本 → 是否有调用前闸）：抽出来才能被自证负例喂到 */
   const gateCodeHas = (code: string): boolean =>
     // 依赖注入形态的闸以「把判定函数接进运行时」的接线出现，不带调用括号

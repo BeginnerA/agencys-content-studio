@@ -5,7 +5,8 @@
  * 在隔离临时库中验证同一 action key 的默认实现与链级变体可以共存，引擎按 run 的链身份分派，
  * 链级设置解析器可以覆盖默认设置。engine 节先在独立进程调用真实 bootstrapActions 核对 tts、subtitle 与 ai_image 双实现，
  * 再使用真实数据库、真实引擎与真实 literal 默认实现，仅把 literal 的 easy/pro 槽替换为
- * 检查设置注入的哨兵，避免网络与媒体副作用。
+ * 检查设置注入的哨兵，避免网络与媒体副作用。engine 节同时钉住退场事实：easy 链 run 在派发入口即被拒绝，
+ * 哨兵只在 route 链（含存量回填后的 run）被调用。
  *
  * 退出码：0 = 全部断言通过；1 = 有失败或探针异常。
  */
@@ -519,17 +520,29 @@ async function main(): Promise<void> {
         await db.select({ status: pipelineRuns.status }).from(pipelineRuns).where(eq(pipelineRuns.id, run.id)).limit(1)
       )[0]
       const stepRows = (
-        await db.select({ status: pipelineSteps.status }).from(pipelineSteps).where(eq(pipelineSteps.runId, run.id))
+        await db.select({ status: pipelineSteps.status, error: pipelineSteps.error }).from(pipelineSteps).where(eq(pipelineSteps.runId, run.id))
       )
-      check(
-        runRow?.status === 'completed' && stepRows.length === 1 && stepRows[0]?.status === 'succeeded',
-        `真实 engine 完成 chainKind=${String(chainKind)} 的 run 与单步执行`,
-      )
+      if (chainKind === 'easy') {
+        // 轻松创作批准链写侧已退场：引擎取不到动作实现，步骤在执行前即失败，且不写任何供应商任务
+        check(
+          runRow?.status === 'failed' && stepRows.length === 1 && stepRows[0]?.status === 'failed',
+          `真实 engine 不完成 chainKind=easy 的 run（实得 run=${String(runRow?.status)}、step=${String(stepRows[0]?.status)}）`,
+        )
+        check(
+          String(stepRows[0]?.error ?? '').includes('所属运行来自已下线的轻松创作批准链'),
+          `easy run 的失败原因写明派发入口的退场拒绝（实得 ${String(stepRows[0]?.error ?? '').slice(0, 80) || '无错误'}）`,
+        )
+      } else {
+        check(
+          runRow?.status === 'completed' && stepRows.length === 1 && stepRows[0]?.status === 'succeeded',
+          `真实 engine 完成 chainKind=${String(chainKind)} 的 run 与单步执行`,
+        )
+      }
     }
 
     check(
-      calls.length === 3 && calls[0] === 'easy' && calls[1] === 'pro' && calls[2] === 'pro',
-      `engine 分派序列严格为 easy、pro、pro（实际 ${calls.join('、') || '无调用'}）`,
+      calls.length === 2 && calls.every((c) => c === 'pro'),
+      `engine 只为 route 链（含回填后的存量 run）派发动作实现，easy 槽一次都没被调用（实际 ${calls.join('、') || '无调用'}）`,
     )
   }
 

@@ -4,11 +4,12 @@
  * 覆盖行为：
  *   - 隔离工作区不含已退场模板的 YAML 时，两条历史 easy run 的运行详情、会话投影与诊断、合成配置、
  *     字幕读模型、返修能力与预览等读端点均正常返回，不因模板文件缺失而炸栈；
- *   - 对白最终审阅批准在模板文件缺席时仍按批准快照核验并推进到后续业务检查（成片缺失 409）；
- *   - 快照哈希与已批准方案不一致时仍被拒绝（闸未被拆除）；
- *   - 夹具写回本探针隔离工作区磁盘且与快照一致时行为不变；隔离盘被改写且哈希不一致时仍抛原业务错误；
+ *   - 历史 easy run 的审阅批准一律 410 easy_retired（批准链写侧已随链身份退场），且这枚拒绝发生在
+ *     读模板文件、核验批准快照与触达引擎之前——磁盘上有无模板文件、内容与快照一致还是被改写或损坏，
+ *     都不改变响应，也不把退场拒绝吞成 5xx；
+ *   - 批准快照核验闸与损坏模板的解析异常仍按原业务语义上抛（直接调用断言钉住，不因批准退场而被拆除）；
+ *   - 运行级闸门路由与引擎动作派发入口对 easy 链一律用同一句退场文案拒绝；route 链的运行级批准不受该闸影响；
  *   - 出厂盘（workspace/templates）已无退场三键的 YAML，读侧任何环节不得依赖其存在。
- *   - 磁盘模板损坏（非 ENOENT 读取/解析异常）不被吞掉，原样上抛。
  *
  * 退出码：0 = 全部断言通过；1 = 有 FAIL。
  */
@@ -20,6 +21,10 @@ import type { CreationPlan } from '../src/services/creation-chat/contract'
 import type { Template } from '../src/pipeline/types'
 
 const RETIRED_KEYS = ['easy-video', 'easy-dialogue', 'easy-video-review'] as const
+// 退场拒绝文案按句式分侧锚定（会话侧审阅句式 / 工作台与执行侧所属运行句式）：整句命中才算绿，
+// 任一侧自造或改写文案都判红——两侧句式本就不同，用同一句反而说明接线接错了入口。
+const SESSION_GATE_NOTICE = '轻松创作批准链已下线，历史会话不再受理审阅决策，仅可查看产物'
+const CHAIN_EXECUTE_NOTICE = '所属运行来自已下线的轻松创作批准链，不再执行任何步骤；历史产物可在运行详情与素材库查看'
 const { tmp, cleanup: envCleanup } = isolatedEnv('easy-readside-nodisk')
 const TMP_TEMPLATES = join(tmp, 'workspace', 'templates')
 const REAL_TEMPLATES = join(REPO_ROOT, 'workspace', 'templates')
@@ -93,7 +98,7 @@ interface SeedResult {
   runId: number
 }
 
-async function seedHistoryRun(opts: { tag: string; templateKey: 'easy-video' | 'easy-dialogue'; template: Template; plan: CreationPlan; runStatus: 'completed' | 'failed' | 'waiting_input'; stepStatus: 'succeeded' | 'failed' | 'waiting_input'; tamperSnapshot?: boolean }): Promise<SeedResult> {
+async function seedHistoryRun(opts: { tag: string; templateKey: 'easy-video' | 'easy-dialogue'; template: Template; plan: CreationPlan; runStatus: 'completed' | 'failed' | 'waiting_input'; stepStatus: 'succeeded' | 'failed' | 'waiting_input'; tamperSnapshot?: boolean; chainKind?: 'easy' | 'route' }): Promise<SeedResult> {
   const { db } = await import('../src/db')
   const schema = await import('../src/db/schema')
   const { eq } = await import('drizzle-orm')
@@ -175,7 +180,7 @@ async function seedHistoryRun(opts: { tag: string; templateKey: 'easy-video' | '
     .values({
       projectId: project!.id,
       templateKey: opts.templateKey,
-      chainKind: 'easy',
+      chainKind: opts.chainKind ?? 'easy',
       templateSnapshot: snapshot,
       status: opts.runStatus,
       currentStepKey: 'compose',
@@ -296,6 +301,12 @@ async function main(): Promise<void> {
     const error = body['error']
     return error && typeof error === 'object' ? String((error as Record<string, unknown>)['code'] ?? '') : ''
   }
+  const errorMessage = (body: Record<string, unknown>): string => {
+    const error = body['error']
+    return error && typeof error === 'object' ? String((error as Record<string, unknown>)['message'] ?? '') : ''
+  }
+  /** 会话流里的审阅决策留痕条数：退场拒绝必须一条都不写（拒绝前预写会把历史会话改成「批过但没执行」） */
+  const decisionMessages = async (sessionId: number): Promise<number> => (await db.select().from(schema.creationMessages)).filter((m) => m.sessionId === sessionId).length
   const approveGate = (sessionId: number, key: string) =>
     postJson(`/creation-sessions/${sessionId}/gate`, {
       stepKey: 'compose',
@@ -329,6 +340,10 @@ async function main(): Promise<void> {
     const runFailed = await seedHistoryRun({ tag: 'narration-failed', templateKey: 'easy-video', template: narrationTpl, plan: narrationPlan, runStatus: 'failed', stepStatus: 'failed' })
     const runDialogue = await seedHistoryRun({ tag: 'dialogue-waiting', templateKey: 'easy-dialogue', template: dialogueTpl, plan: dialoguePlan, runStatus: 'waiting_input', stepStatus: 'waiting_input' })
     const runTampered = await seedHistoryRun({ tag: 'dialogue-tampered', templateKey: 'easy-dialogue', template: dialogueTpl, plan: dialoguePlan, runStatus: 'waiting_input', stepStatus: 'waiting_input', tamperSnapshot: true })
+    // 对照夹具：同一份历史快照但链身份判为 route（存量回填按「批准方案与冻结模板是否对得上」分链，
+    // 判不成 easy 的存量行落 route）。运行级闸门入口与专业模板自带 gate 共用，退场闸只能按链身份收窄，
+    // 这条对照就是「没顺手杀掉还在用的那条链」的证据。
+    const runRoute = await seedHistoryRun({ tag: 'route-contrast', templateKey: 'easy-dialogue', template: dialogueTpl, plan: dialoguePlan, runStatus: 'waiting_input', stepStatus: 'waiting_input', chainKind: 'route' })
 
     for (const [label, fixture] of [
       ['已完成旁白', runCompleted],
@@ -358,12 +373,13 @@ async function main(): Promise<void> {
     const missingPrefill = await getJson(`/templates/easy-video/prefill?project_id=${runCompleted.projectId}`)
     check(missingPrefill.status === 404, '无退场模板文件时模板预填读面返回 404 业务错而非 5xx')
 
+    // 会话侧审阅批准：链身份退场闸落在幂等查询、读盘与快照核验之前，磁盘四态都得到同一枚 410
     const gateNodisk = await approveGate(runDialogue.sessionId, 'probe-b3a-gate-nodisk-ok')
-    check(gateNodisk.status === 409 && errorCode(gateNodisk.body) === 'delivery_missing', '无模板文件时历史对白最终审阅批准通过快照核验并推进到成片缺失检查（409 delivery_missing）')
+    check(gateNodisk.status === 410 && errorCode(gateNodisk.body) === 'easy_retired' && errorMessage(gateNodisk.body) === SESSION_GATE_NOTICE, '无模板文件时历史对白最终审阅批准按链身份退场（410 easy_retired + 会话侧退场文案整句），不再推进到成片缺失检查')
     check(engineStarts === 0 && engineApproves === 0, '无模板文件的对白批准未触达引擎执行或闸门批准')
 
     const gateTampered = await approveGate(runTampered.sessionId, 'probe-b3a-gate-tampered')
-    check(gateTampered.status === 503 && errorCode(gateTampered.body) === 'creation_failed', '快照哈希与批准方案不一致时最终审阅批准仍被拒绝')
+    check(gateTampered.status === 410 && errorCode(gateTampered.body) === 'easy_retired' && errorMessage(gateTampered.body) === SESSION_GATE_NOTICE, '快照哈希与批准方案不一致时最终审阅批准得到同一枚 410 退场拒绝（链身份闸先于快照核验，篡改与否不再决定响应形状）')
     const [tamperedRow] = await db.select().from(schema.pipelineRuns).where(eq(schema.pipelineRuns.id, runTampered.runId)).limit(1)
     const tamperedError = await rejectionOf(() => assertRecipeSources(tamperedRow!, recipeOf(tamperedRow!)!))
     check(tamperedError === '已批准模板版本发生变化，请重新规划', '快照篡改被原业务错误原文拒绝，模板闸未被拆除')
@@ -379,7 +395,7 @@ async function main(): Promise<void> {
     check(hashJson(loadTemplate('easy-video')) === hashJson(await easyFixtureTemplate('easy-video')), '隔离盘旁白模板按键加载结果与冻结快照夹具同源同哈希')
     check(hashJson(loadTemplate('easy-dialogue')) === hashJson(await easyFixtureTemplate('easy-dialogue')), '隔离盘对白模板按键加载结果与冻结快照夹具同源同哈希')
     const gateDiskSame = await approveGate(runDialogue.sessionId, 'probe-b3a-gate-disk-same')
-    check(gateDiskSame.status === 409 && errorCode(gateDiskSame.body) === 'delivery_missing', '模板文件在磁盘且与快照一致时对白最终审阅批准行为不变（409 delivery_missing）')
+    check(gateDiskSame.status === 410 && errorCode(gateDiskSame.body) === 'easy_retired' && errorMessage(gateDiskSame.body) === SESSION_GATE_NOTICE, '模板文件在磁盘且与快照一致时历史对白批准仍是同一枚 410 退场拒绝（磁盘在场不再提供推进路径）')
     check(engineStarts === 0 && engineApproves === 0, '模板文件在场且一致的批准未触达引擎')
 
     const dialogueFile = join(TMP_TEMPLATES, 'easy-dialogue.yaml')
@@ -389,7 +405,7 @@ async function main(): Promise<void> {
     invalidateTemplate()
     check(driftedText !== diskText && hashJson(loadTemplate('easy-dialogue')) !== hashJson(await easyFixtureTemplate('easy-dialogue')), '隔离盘改写后按键加载摘要与冻结快照夹具不一致（磁盘改写确被读到）')
     const gateDiskDrift = await approveGate(runDialogue.sessionId, 'probe-b3a-gate-disk-drift')
-    check(gateDiskDrift.status === 503 && errorCode(gateDiskDrift.body) === 'creation_failed', '磁盘模板仍可读且哈希不一致时最终审阅批准照旧被拒绝')
+    check(gateDiskDrift.status === 410 && errorCode(gateDiskDrift.body) === 'easy_retired' && errorMessage(gateDiskDrift.body) === SESSION_GATE_NOTICE, '磁盘模板仍可读且哈希不一致时历史对白批准仍是 410 退场拒绝，而不是先抛模板变化错（拒绝先于核验的闸顺序事实）')
     const [dialogueRow] = await db.select().from(schema.pipelineRuns).where(eq(schema.pipelineRuns.id, runDialogue.runId)).limit(1)
     const driftError = await rejectionOf(() => assertRecipeSources(dialogueRow!, recipeOf(dialogueRow!)!))
     check(driftError === '已批准模板版本发生变化，请重新规划', '磁盘模板哈希不一致仍抛原业务错误原文')
@@ -397,10 +413,32 @@ async function main(): Promise<void> {
     writeFileSync(dialogueFile, 'key: easy-dialogue\nsteps: [\n')
     invalidateTemplate()
     const gateBroken = await approveGate(runDialogue.sessionId, 'probe-b3a-gate-disk-broken')
-    check(gateBroken.status === 503 && errorCode(gateBroken.body) === 'creation_failed', '磁盘模板损坏时最终审阅批准被拒绝')
+    check(gateBroken.status === 410 && errorCode(gateBroken.body) === 'easy_retired' && errorMessage(gateBroken.body) === SESSION_GATE_NOTICE, '磁盘模板损坏时历史对白批准仍是 410 退场拒绝而非 5xx（损坏文件不再把退场拒绝吞成服务错误）')
     const brokenError = await rejectionOf(() => assertRecipeSources(dialogueRow!, recipeOf(dialogueRow!)!))
     check(brokenError.includes('YAML 解析失败') && !brokenError.includes('已批准模板版本发生变化'), '磁盘模板损坏的解析异常原样上抛，不被当作模板退场吞掉')
-    check(engineStarts === 0 && engineApproves === 0 && externalFetches === 0, '全程未触达引擎且无任何外部网络请求')
+
+    const gateShapes = [...new Set([gateNodisk, gateTampered, gateDiskSame, gateDiskDrift, gateBroken].map((r) => `${r.status}/${errorCode(r.body)}/${errorMessage(r.body)}`))]
+    check(gateShapes.length === 1, `磁盘有无、内容一致、内容漂移、文件损坏四种磁盘态下的历史 easy 批准拒绝形状完全一致（实得 ${gateShapes.length} 种：${gateShapes.join(' | ')}）`)
+    check((await decisionMessages(runDialogue.sessionId)) === 0 && (await decisionMessages(runTampered.sessionId)) === 0, '被拒的历史批准不在会话流留下任何决策留痕（拒绝前预写会把历史会话改成「批过但没执行」）')
+
+    // 运行级闸门路由：批准会驱动引擎续跑（图片/视频生成即真实付费写面），历史 easy run 一律拒绝且零状态写入
+    const runGate = await postJson(`/runs/${runDialogue.runId}/gate`, { step_key: 'compose', decision: 'approve' })
+    check(runGate.status === 410 && errorCode(runGate.body) === 'easy_retired' && errorMessage(runGate.body) === CHAIN_EXECUTE_NOTICE, '运行级闸门批准对历史 easy run 返回 410 easy_retired，并透出与执行侧同一句退场文案（自造文案即判红）')
+    const [easyRunRow] = await db.select().from(schema.pipelineRuns).where(eq(schema.pipelineRuns.id, runDialogue.runId)).limit(1)
+    const [easyStepRow] = await db.select().from(schema.pipelineSteps).where(eq(schema.pipelineSteps.runId, runDialogue.runId)).limit(1)
+    check(easyRunRow!.status === 'waiting_input' && easyStepRow!.status === 'waiting_input' && easyStepRow!.attempts === 0, '运行级闸门拒绝不改任何执行状态（run 与步骤仍 waiting_input、attempts 未增）')
+
+    // 引擎动作派发入口：付费外呼发生在动作体内，取不到实现即不可能产生未经闸的计费请求
+    const { resolveStepAction } = await import('../src/pipeline/chain-dispatch')
+    check((await rejectionOf(async () => resolveStepAction('ffmpeg_merge', easyRunRow!))) === CHAIN_EXECUTE_NOTICE, '动作派发入口对历史 easy run 抛同一句退场拒绝（链身份闸是执行侧唯一收口点）')
+    const [routeRunRow] = await db.select().from(schema.pipelineRuns).where(eq(schema.pipelineRuns.id, runRoute.runId)).limit(1)
+    check(typeof resolveStepAction('ffmpeg_merge', routeRunRow!) === 'function', '动作派发入口对 route 链仍返回可执行实现（退场闸不扩到活链）')
+
+    const approvesBeforeRoute = engineApproves
+    const routeGate = await postJson(`/runs/${runRoute.runId}/gate`, { step_key: 'compose', decision: 'approve' })
+    check(!(routeGate.status === 410 && errorCode(routeGate.body) === 'easy_retired'), `route 链的运行级闸门批准不被退场闸误杀（实得 ${routeGate.status}/${errorCode(routeGate.body) || '-'}）`)
+    check(engineApproves === approvesBeforeRoute + (routeGate.status === 200 ? 1 : 0), 'route 链批准只在通过前置校验时推进引擎续跑，退场闸不改变该入口既有语义')
+    check(engineStarts === 0 && externalFetches === 0, '历史 easy run 的读面与全部拒绝路径未触达引擎启动，且无任何外部网络请求')
   }
 
   await runSections({

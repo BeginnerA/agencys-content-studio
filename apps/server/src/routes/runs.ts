@@ -3,7 +3,7 @@ import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../db'
 import { genTasks, pipelineRuns, pipelineSteps, projects, assets, creationSessions, qualityScores, type PipelineRun } from '../db/schema'
 import { engine, recoverInterruptedState, refreshGlobalConcurrency } from '../pipeline/engine'
-import { isEasyChainRun } from '../pipeline/chain'
+import { EASY_CHAIN_EXECUTE_DENIED_MESSAGE, isEasyChainRun } from '../pipeline/chain'
 import { templateForRun } from '../pipeline/loader'
 import { createRunRow, InvalidRunInputError, loadTemplateOrThrow } from '../services/run-create'
 import { assertLaunchVoice, applyGateVoiceInjection } from '../services/voice-effective'
@@ -248,6 +248,9 @@ runsRoutes.post('/runs/:id/gate', h(async (c) => {
   const runId = idParam(c)
   const run = await findRun(runId)
   if (!run) return notFound(c, `run ${runId}`)
+  // 历史 easy run 的审阅决策一律拒绝：批准会把已退场链重新派发动作并真实付费，
+  // 拒绝/跳过同样不再有意义，只读查看走运行详情与素材库。
+  if (isEasyChainRun(run)) throw new HttpError(410, 'easy_retired', EASY_CHAIN_EXECUTE_DENIED_MESSAGE)
   const body = await c.req.json().catch(() => { throw new HttpError(400, 'bad_json', '请求体非合法 JSON') })
   const stepKey = body['step_key']
   const decision = body['decision']

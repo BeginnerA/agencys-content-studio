@@ -14,7 +14,8 @@ import { strictVoicePlan } from '../strict-merge'
 import { RunCancelledError, type StepResult } from '../../../pipeline/types'
 import type { StepContext } from '../../../pipeline/context'
 
-/** 单次付费提交＋台词级成功复用，不改变旧 TTS 的声线/重试链。 */
+/** 单次付费提交＋台词级成功复用，不改变旧 TTS 的声线/重试链。
+ * 动作 key 已不注册进任何槽位，付费体无派发通道——不可达登记是有意裁定（预算门禁按此豁免出网闸）。 */
 export async function strictTts(ctx: StepContext): Promise<StepResult> {
   const recipe = recipeOf(ctx.run)
   if (!recipe) throw new Error('严格配音缺少批准方案')
