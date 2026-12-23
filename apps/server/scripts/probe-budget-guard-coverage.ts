@@ -331,8 +331,6 @@ function main(): void {
     { file: 'pipeline/actions/video-analyze.ts', upstream: 'routes/runs.ts' },
     { file: 'services/creation/gen/execute.ts', upstream: 'services/creation/gen/preflight.ts' },
     { file: 'services/creation/gen/video.ts', upstream: 'services/creation/gen/preflight.ts' },
-    // 仍注册在默认槽的轻松创作专属动作：只经引擎派发执行，上游闸即运行链启动入口的预算判定
-    { file: 'services/creation-chat/actions/dialogue-subtitle.ts', upstream: 'routes/runs.ts' },
   ]
   // 动作体仍含付费原语，但对应符号已不注册进任何槽位：派发入口取不到实现，付费代码不可达。
   // 这类遗留体必须显式登记（漏登记即判红），一旦被重新接回注册表，「未注册」那条针立刻判红，逼接线方同步补闸登记。
@@ -340,6 +338,11 @@ function main(): void {
     {
       file: 'services/creation-chat/actions/strict-tts.ts',
       symbol: 'strictTts',
+      verdict: '动作 key 已不注册进任何槽位，付费体无派发通道——不可达登记是有意裁定',
+    },
+    {
+      file: 'services/creation-chat/actions/dialogue-subtitle.ts',
+      symbol: 'dialogueSubtitle',
       verdict: '动作 key 已不注册进任何槽位，付费体无派发通道——不可达登记是有意裁定',
     },
   ]

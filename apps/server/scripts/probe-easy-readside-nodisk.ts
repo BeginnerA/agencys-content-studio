@@ -9,7 +9,9 @@
  *     都不改变响应，也不把退场拒绝吞成 5xx；
  *   - 批准快照核验闸与损坏模板的解析异常仍按原业务语义上抛（直接调用断言钉住，不因批准退场而被拆除）；
  *   - 运行级闸门路由与引擎动作派发入口对 easy 链一律用同一句退场文案拒绝；route 链的运行级批准不受该闸影响；
- *   - 出厂盘（workspace/templates）已无退场三键的 YAML，读侧任何环节不得依赖其存在。
+ *   - 出厂盘（workspace/templates）已无退场三键的 YAML，读侧任何环节不得依赖其存在；
+ *   - 已退场的逐镜转写动作：写侧校验必须拒掉声明该动作的模板文本，只读口径仍能原样重建夹具（与磁盘加载同源同哈希），
+ *     运行画布读面仍按 run 快照回显该步骤，但 easy 与 route 两条链都派发不到动作实现。
  *
  * 退出码：0 = 全部断言通过；1 = 有 FAIL。
  */
@@ -315,13 +317,16 @@ async function main(): Promise<void> {
     })
 
   const run = async (): Promise<void> => {
-    // 历史模板夹具取自退场冻结文本（与当年出厂 YAML 逐字一致），不再要求出厂盘仍留有该文件
+    // 历史模板夹具取自退场冻结文本（与当年出厂 YAML 逐字一致），不再要求出厂盘仍留有该文件。
+    // 旁白模板不含退场动作，仍按写侧口径校验；对白模板声明已退场的逐镜转写动作，只能按只读口径重建——
+    // 写侧必须拒绝它，否则等于允许把退场动作重新保存成新模板。
     const narrationTemplate = validateTemplateText(EASY_FIXTURE_TEXT['easy-video'], 'easy-video')
-    const dialogueTemplate = validateTemplateText(EASY_FIXTURE_TEXT['easy-dialogue'], 'easy-dialogue')
+    const dialogueWriteSide = validateTemplateText(EASY_FIXTURE_TEXT['easy-dialogue'], 'easy-dialogue')
     check(narrationTemplate.ok && !!narrationTemplate.template, '历史旁白模板夹具校验通过并可取得模板对象')
-    check(dialogueTemplate.ok && !!dialogueTemplate.template, '历史对白模板夹具校验通过并可取得模板对象')
+    const dialogueWriteErrors = dialogueWriteSide.errors.join('；')
+    check(!dialogueWriteSide.ok && dialogueWriteErrors.includes('未注册'), `声明退场动作的历史对白模板被写侧校验拒绝（errors=${dialogueWriteErrors || '空'}）`)
     const narrationTpl = narrationTemplate.template!
-    const dialogueTpl = dialogueTemplate.template!
+    const dialogueTpl = await easyFixtureTemplate('easy-dialogue')
     check(/^[0-9a-f]{64}$/.test(hashJson(narrationTpl)) && /^[0-9a-f]{64}$/.test(hashJson(dialogueTpl)), '两份历史模板摘要均为 64 位十六进制')
 
     // 退场落地事实：出厂盘已删掉这三份 YAML，任何读侧环节都不得依赖它们仍在出厂目录里
@@ -358,11 +363,11 @@ async function main(): Promise<void> {
       const subtitles = await getJson(`/runs/${fixture.runId}/subtitles?stepKey=compose`)
       check(subtitles.status === 200 && !!subtitles.body['capability'] && !!subtitles.body['review'], `${label}历史 run 字幕读模型在无模板文件时正常返回`)
       const capability = await getJson(`/runs/${fixture.runId}/rework/compose-input/capability`)
-      check(capability.status === 200 && !!capability.body['capability'], `${label}历史 run 合成输入返修能力读面在无模板文件时正常返回`)
+      check(capability.status === 410 && errorCode(capability.body) === 'easy_retired' && errorMessage(capability.body) === CHAIN_EXECUTE_NOTICE, `${label}历史 run 合成输入返修能力读面按链身份退场（410 easy_retired + 执行侧退场文案整句）`)
       const subtitlePreview = await postJson(`/runs/${fixture.runId}/rework/preview`, { request_key: `probe-b3a-sub-${fixture.runId}` })
-      check(subtitlePreview.status === 409, `${label}历史 run 字幕返修预览在无模板文件时落到业务阻断（409）而非 5xx`)
+      check(subtitlePreview.status === 410 && errorCode(subtitlePreview.body) === 'easy_retired' && errorMessage(subtitlePreview.body) === CHAIN_EXECUTE_NOTICE, `${label}历史 run 字幕返修预览按链身份退场（410 easy_retired + 执行侧退场文案整句）`)
       const composePreview = await postJson(`/runs/${fixture.runId}/rework/compose-input/preview`, { request_key: `probe-b3a-compose-${fixture.runId}` })
-      check(composePreview.status === 409, `${label}历史 run 合成输入返修预览在无模板文件时落到业务阻断（409）而非 5xx`)
+      check(composePreview.status === 410 && errorCode(composePreview.body) === 'easy_retired' && errorMessage(composePreview.body) === CHAIN_EXECUTE_NOTICE, `${label}历史 run 合成输入返修预览按链身份退场（410 easy_retired + 执行侧退场文案整句）`)
     }
 
     const templates = await getJson('/templates')
@@ -429,10 +434,24 @@ async function main(): Promise<void> {
     check(easyRunRow!.status === 'waiting_input' && easyStepRow!.status === 'waiting_input' && easyStepRow!.attempts === 0, '运行级闸门拒绝不改任何执行状态（run 与步骤仍 waiting_input、attempts 未增）')
 
     // 引擎动作派发入口：付费外呼发生在动作体内，取不到实现即不可能产生未经闸的计费请求
+    // 先接组合根：产品侧注册只发生在 bootstrapActions，跳过它则「取不到实现」在未装配的进程里恒真（自证失效）
+    const { bootstrapActions } = await import('../src/bootstrap-actions')
+    bootstrapActions()
     const { resolveStepAction } = await import('../src/pipeline/chain-dispatch')
     check((await rejectionOf(async () => resolveStepAction('ffmpeg_merge', easyRunRow!))) === CHAIN_EXECUTE_NOTICE, '动作派发入口对历史 easy run 抛同一句退场拒绝（链身份闸是执行侧唯一收口点）')
     const [routeRunRow] = await db.select().from(schema.pipelineRuns).where(eq(schema.pipelineRuns.id, runRoute.runId)).limit(1)
     check(typeof resolveStepAction('ffmpeg_merge', routeRunRow!) === 'function', '动作派发入口对 route 链仍返回可执行实现（退场闸不扩到活链）')
+
+    // 已退场的逐镜转写动作在只读面与执行面的分界：run 快照仍原样读回该步骤（运行画布按快照渲染节点与边），
+    // 但两条链都派发不到实现——easy 链在取实现前先按链身份被拒，route 链由注册表抛「未注册」。
+    const dialogueCanvas = await getJson(`/runs/${runDialogue.runId}/canvas`)
+    const canvasNodes = Array.isArray(dialogueCanvas.body['nodes']) ? (dialogueCanvas.body['nodes'] as Array<Record<string, unknown>>) : []
+    const captionsNode = canvasNodes.find((n) => n['key'] === 'captions')
+    check(dialogueCanvas.status === 200 && captionsNode?.['action'] === 'dialogue_subtitle', `历史对白 run 的画布读面仍按快照回显退场动作步骤（状态 ${dialogueCanvas.status}、节点数 ${canvasNodes.length}、实得 action=${String(captionsNode?.['action'] ?? '无该节点')}）`)
+    const easyRetiredDispatch = await rejectionOf(async () => resolveStepAction('dialogue_subtitle', easyRunRow!))
+    check(easyRetiredDispatch === CHAIN_EXECUTE_NOTICE, `退场动作在历史 easy run 上仍是先撞链身份闸（实得 ${easyRetiredDispatch || '未抛错'}）`)
+    const routeRetiredDispatch = await rejectionOf(async () => resolveStepAction('dialogue_subtitle', routeRunRow!))
+    check(routeRetiredDispatch.includes('未注册'), `退场动作在 route 链上由注册表拒绝，取不到实现（实得 ${routeRetiredDispatch || '未抛错'}）`)
 
     const approvesBeforeRoute = engineApproves
     const routeGate = await postJson(`/runs/${runRoute.runId}/gate`, { step_key: 'compose', decision: 'approve' })

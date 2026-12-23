@@ -45,17 +45,19 @@ export interface DictModule {
   splitHighlight(text: string, query: string): Array<{ text: string; hit: boolean }>
 }
 
-/** 从服务端模板加载器源码取两份契约清单（动作集 / 输入类型集） */
+/** 从服务端模板加载器源码取三份契约清单（现行动作集 / 已退场动作名 / 输入类型集） */
 export function serverTemplateContract(): {
   actions: string[]
+  retired: string[]
   kinds: string[]
 } {
   const src = readFileSync(join(REPO_ROOT, 'apps/server/src/pipeline/loader.ts'), 'utf8')
   const code = lexSource(src).code
   const actionsBlock = /const KNOWN_ACTIONS = \[([\s\S]*?)\]/.exec(code)?.[1] ?? ''
+  const retiredBlock = /const RETIRED_ACTIONS = \[([\s\S]*?)\]/.exec(code)?.[1] ?? ''
   const kindsBlock = /\[([^\]]+)\]\.includes\(String\(kind\)\)/.exec(code)?.[1] ?? ''
   const quoted = (s: string): string[] => [...s.matchAll(new RegExp(quotedSource(), 'g'))].map((m) => m[1]!)
-  return { actions: quoted(actionsBlock), kinds: quoted(kindsBlock) }
+  return { actions: quoted(actionsBlock), retired: quoted(retiredBlock), kinds: quoted(kindsBlock) }
 }
 
 /**
@@ -85,12 +87,19 @@ export function makeDictSection(check: Checker['check'], loadWebModule: WebModul
     const actionGroup = mod.HELP_GROUPS.find((g) => g.title.startsWith('动作字典'))
     const kindGroup = mod.HELP_GROUPS.find((g) => g.title.startsWith('输入类型'))
 
-    /* 对账前的正向对照：两份清单真从加载器源码里读到了，否则下面的相等断言是空集自证 */
-    check(contract.actions.length >= 10 && contract.kinds.length >= 5, `从加载器源码取到两份契约清单（动作 ${contract.actions.length} 项 / 输入类型 ${contract.kinds.length} 项）`)
+    /* 对账前的正向对照：三份清单真从加载器源码里读到了，否则下面的包含断言是空集自证 */
+    check(contract.actions.length >= 10 && contract.kinds.length >= 5, `从加载器源码取到现行动作集与输入类型集（动作 ${contract.actions.length} 项 / 输入类型 ${contract.kinds.length} 项）`)
+    check(contract.retired.length >= 1, `从加载器源码取到已退场动作名单（${contract.retired.length} 项，零命中说明退场名单被删空或改名）`)
 
+    // 动作集对账按现行动作与退场动作分档：速查表必须覆盖全部现行动作，多出的键只能是已退场动作名——
+    // 历史 run 的模板快照与步骤行里仍带这些 key，运行详情要按中文名回显，所以字典保留它们的词条。
+    // 名单外又不在现行清单里的键（改名、拼错、擅自新增）仍判红，字典不得凭空长词。
     const missingActions = contract.actions.filter((a) => !dictActions.includes(a))
-    const extraActions = dictActions.filter((a) => !contract.actions.includes(a))
-    check(missingActions.length === 0 && extraActions.length === 0, `速查表动作集与加载器 KNOWN_ACTIONS 集合相等（字典缺：${missingActions.join('/') || '无'}；字典多：${extraActions.join('/') || '无'}）`)
+    const extraActions = dictActions.filter((a) => !contract.actions.includes(a) && !contract.retired.includes(a))
+    check(missingActions.length === 0 && extraActions.length === 0, `速查表动作集覆盖 KNOWN_ACTIONS，多出的键全在退场名单内（字典缺：${missingActions.join('/') || '无'}；字典多：${extraActions.join('/') || '无'}）`)
+    const retiredMissing = contract.retired.filter((a) => !dictActions.includes(a))
+    check(retiredMissing.length === 0, `已退场动作仍保留中文词条供历史 run 回显（词条缺：${retiredMissing.join('/') || '无'}；名单 ${contract.retired.join('/')}）`)
+    check(contract.actions.filter((a) => contract.retired.includes(a)).length === 0, '现行动作集与退场名单互不相交（同时出现在两侧即判红）')
     const missingKinds = contract.kinds.filter((k) => !dictKinds.includes(k))
     const extraKinds = dictKinds.filter((k) => !contract.kinds.includes(k))
     check(missingKinds.length === 0 && extraKinds.length === 0, `速查表输入类型集与加载器 kind 合法集相等（字典缺：${missingKinds.join('/') || '无'}；字典多：${extraKinds.join('/') || '无'}）`)

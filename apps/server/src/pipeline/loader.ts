@@ -10,7 +10,8 @@ import { validateSettingsBlock } from '../services/project-settings'
 
 const log = createLogger('loader')
 
-/** 允许的 action 集合（registry 同步维护；loader 用它做加载期校验） */
+/** 允许的 action 集合（registry 同步维护；loader 用它做校验）：这是「新模板能声明什么」的写侧硬闸，
+ *  保存 / 发布 / Agent 合成 / CI 模板对账四条路径都以它为准；执行侧另有真源是动作注册表。 */
 export const KNOWN_ACTIONS = [
   'manual_ingest',
   'publication_ingest', // 复盘回灌：发布记录直接入库
@@ -21,7 +22,6 @@ export const KNOWN_ACTIONS = [
   'ai_video',
   'tts',
   'subtitle',
-  'dialogue_subtitle',
   'memory_write',
   'memory_recall',
   'memory_summary',
@@ -34,6 +34,13 @@ export const KNOWN_ACTIONS = [
   'image_analyze', // 图片反推：多模态逐图反推生成提示词（image-reverse 链，video_analyze 同源形态）
   'research', // 材料准备：手动素材合并 / 自动联网检索（赛事口播双模式的统一入料口）
 ] as const
+
+/** 已退场动作名：动作 key 已从注册表摘除，任何链都派发不到（派发入口取不到实现即抛「未注册」），
+ *  因此这里同时把它们从写侧白名单移除——新模板声明即校验失败，自主 Agent 合成的模板也走这条闸。
+ *  名单本身保留是为了只读面：历史 run 的模板快照与磁盘上仍可能留存的旧模板文件要能读回步骤形状
+ *  （运行详情、返修基准、探针冻结夹具重建都靠它），故 loadTemplate 与 validateRetiredTemplateText
+ *  按本名单放行，而 validateTemplateText 与 CI 模板对账不放行。收口点是注册表，不是这份名单。 */
+export const RETIRED_ACTIONS = ['dialogue_subtitle'] as const
 
 const cache = new Map<string, Template>()
 
@@ -64,8 +71,9 @@ export function avoidTemplateKeyConflict(baseKey: string): string | null {
   return templateFileOf(finalKey) ? null : finalKey
 }
 
-/** 模板轻量校验：缺关键字段/引用未知 step → 抛错（含模板名与路径提示） */
-function validate(raw: Record<string, unknown>, key: string): Template {
+/** 模板轻量校验：缺关键字段/引用未知 step → 抛错（含模板名与路径提示）。
+ *  allowRetired=true 只放开 RETIRED_ACTIONS 里的历史动作名（只读加载口径），现行白名单之外的 key 仍判非法。 */
+function validate(raw: Record<string, unknown>, key: string, allowRetired = false): Template {
   const name = typeof raw.name === 'string' ? raw.name : key
   const fail = (msg: string): never => {
     throw new Error(`模板「${name}」(${key}.yaml) 非法：${msg}`)
@@ -168,7 +176,7 @@ function validate(raw: Record<string, unknown>, key: string): Template {
     seenKeys.add(key)
     const action = sRaw['action']
     if (typeof action !== 'string') return fail(`步骤 ${key} 缺 action`)
-    if (!(KNOWN_ACTIONS as readonly string[]).includes(action)) {
+    if (!(KNOWN_ACTIONS as readonly string[]).includes(action) && !(allowRetired && (RETIRED_ACTIONS as readonly string[]).includes(action))) {
       return fail(`步骤 ${key} 的 action「${action}」未注册（已知: ${KNOWN_ACTIONS.join('/')}）`)
     }
     const inputs = sRaw['inputs']
@@ -329,7 +337,8 @@ export function loadTemplate(key: string, force = false): Template {
     throw new Error(`模板「${key}」YAML 解析失败: ${(err as Error).message}`)
   }
   if (typeof raw !== 'object' || !raw) throw new Error(`模板「${key}」内容为空`)
-  const tpl = validate(raw, key)
+  // 只读加载口径：退场动作名仍允许出现（历史模板文件回磁盘时不阻断运行详情与摘要对账），执行侧由注册表拒绝
+  const tpl = validate(raw, key, true)
   cache.set(key, tpl)
   return tpl
 }
@@ -417,8 +426,9 @@ function defaultsProviderPinErrors(defaults: unknown): string[] {
 /**
  * 纯文本校验（不落盘）：YAML 语法/结构/引用错误 → errors；
  * prompt_tpl 文件缺失 → warnings（运行时才致命，编辑期放行）。
+ * allowRetired 只由下面两个导出口决定：写侧放行 false，历史只读重建放行 true。
  */
-export function validateTemplateText(text: string, expectKey?: string): TemplateValidation {
+function validateTemplateTextWith(text: string, expectKey: string | undefined, allowRetired: boolean): TemplateValidation {
   const errors: string[] = []
   const warnings: string[] = []
   let raw: unknown
@@ -441,7 +451,7 @@ export function validateTemplateText(text: string, expectKey?: string): Template
     return { ok: false, errors: [`YAML 内 key「${keyInYaml}」与目标 key「${key}」不一致（key 不可改）`], warnings }
   }
   try {
-    const tpl = validate(rawObj, key)
+    const tpl = validate(rawObj, key, allowRetired)
     // 模板默认值与项目设置同形同闸：`defaults.video` 写错档位/尺寸的修法与后果都一样，
     // 判定复用服务层的字段白名单，只把报错前缀换成 `defaults`。落在文本校验而不是 loadTemplate，
     // 是为了让保存 / 发布 / Agent 合成 / CI 四条写路径都被拦住，而历史文件仍能加载执行（不误伤存量 run）。
@@ -455,6 +465,17 @@ export function validateTemplateText(text: string, expectKey?: string): Template
   } catch (err) {
     return { ok: false, errors: [(err as Error).message], warnings }
   }
+}
+
+/** 写侧文本校验：保存 / 发布 / Agent 合成模板 / CI 模板对账都以这份白名单为准，声明退场动作即失败。 */
+export function validateTemplateText(text: string, expectKey?: string): TemplateValidation {
+  return validateTemplateTextWith(text, expectKey, false)
+}
+
+/** 退场动作的历史重建口径（与 loadTemplate 同一份放行名单）：只服务只读面——探针按退场时刻逐字冻结的
+ *  YAML 重建 Template 对象，以及历史 run 的模板回退。任何写路径改用它，等于把退场动作重新接回。 */
+export function validateRetiredTemplateText(text: string, expectKey: string): TemplateValidation {
+  return validateTemplateTextWith(text, expectKey, true)
 }
 
 /** 原子保存模板（临时文件 → 校验 → rename 覆盖；失败保留原文件并清理临时件） */

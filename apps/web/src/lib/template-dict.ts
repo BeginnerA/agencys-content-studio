@@ -4,8 +4,11 @@
  * ACTION_TEXT/ACTION_DESC 的键集与 server `apps/server/src/pipeline/loader.ts` 的
  * KNOWN_ACTIONS、KIND_TEXT 的键集与同文件 inputs kind 合法集、「启动表单 inputs」组的
  * 条目名与 `apps/server/src/pipeline/types.ts` 的 TemplateInputDef 字段名，由
- * `apps/server/scripts/web-dict-audit.ts`（probe-web-logic 的「字典」分节）逐位比对，
+ * `apps/server/scripts/web-dict-audit.ts`（probe-web-logic 的「字典」分节）对账：
+ * 现行动作必须逐一有词条，字典多出的键只能落在 loader.RETIRED_ACTIONS 名单内，
  * 任一侧增删而未同步另一侧即判红（不再依赖手工提醒）。
+ * 已退场动作的词条是有意保留的：历史 run 的模板快照与步骤行仍带这些 action key，
+ * 运行详情要按中文名回显这些步骤；词条只服务展示，不代表该动作还能被新模板声明或派发执行。
  */
 
 export interface HelpItem {

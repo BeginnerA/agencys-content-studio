@@ -31,7 +31,7 @@ export type { ActionFn } from '../action-registry'
 export { getAction, listActionKeys } from '../action-registry'
 
 // 基座通用 action：import 本模块即完成注册（与 loader.KNOWN_ACTIONS 声明清单同步维护）。
-// 产品专属 action（如 dialogue_subtitle）不在此注册——由组合根 bootstrap-actions 注入，
+// 产品专属 action 不在此注册——由组合根 bootstrap-actions 注入（当前已全部退场，组合根注册清单为空），
 // 基座因此不 import 任何产品目录。
 registerAction('manual_ingest', manualIngest)
 registerAction('publication_ingest', publicationIngest)

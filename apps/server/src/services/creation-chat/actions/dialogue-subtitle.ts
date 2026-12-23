@@ -15,7 +15,9 @@ import { RunCancelledError, type StepResult } from '../../../pipeline/types'
 import { runCancelled } from '../../../pipeline/cancel'
 import type { StepContext } from '../../../pipeline/context'
 
-/** 逐镜原声转写：付费结果与计费同事务保存，校验失败也保留原始诊断，永不自动重发。 */
+/** 逐镜原声转写：付费结果与计费同事务保存，校验失败也保留原始诊断，永不自动重发。
+ *  动作 key 已不注册进任何槽位，付费体无派发通道——不可达登记是有意裁定（预算门禁按此豁免出网闸）；
+ *  批准链退场后 recipeOf 对 route run 恒为 null，本体在任何链上都拿不到可执行的批准方案。 */
 export async function dialogueSubtitle(ctx: StepContext): Promise<StepResult> {
   const recipe = recipeOf(ctx.run)
   if (!recipe || recipe.plan.performance !== 'dialogue') throw new Error('严格对白字幕缺少批准方案')

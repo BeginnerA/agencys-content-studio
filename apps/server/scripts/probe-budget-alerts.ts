@@ -139,6 +139,8 @@ async function main(): Promise<void> {
   // 服务端没有针对它的定时兜底，所以这条旁路自己永远不会把面板点亮：budget_alerts 行只在下一次
   // 有价用量经咽喉落库时、或有人手动调 POST /budget/check-alerts 时才被写下；面板的 60s 轮询负责
   // 把那些已写下的告警不带刷新地读进来（编辑态除外，见 panel 节）。
+  // 该旁路所在的动作体已不注册进任何槽位，派发入口取不到实现——现行产品链跑不到这段写入。
+  // 登记不随之删除，是为了钉住接回条件：谁把这段付费体重新接回注册表，谁就得同步回答「绕过咽喉的检阈缺口」怎么办。
   const sectionInventory = async (): Promise<void> => {
     const files = scanServerSrc()
     const usageWriters = files
@@ -147,13 +149,27 @@ async function main(): Promise<void> {
       .sort()
     check(
       usageWriters.join(',') === 'db/schema.ts,services/creation-chat/actions/dialogue-subtitle.ts,services/usage.ts',
-      `用量表的写入面只有「表定义 + 咽喉 + 一处同事务旁路」，两种写法形态一并清点（实得 ${usageWriters.join(' + ') || '无'}）`,
+      `用量表的写入面只有「表定义 + 咽喉 + 一处同事务旁路（旁路所在动作体已无派发通道）」，两种写法形态一并清点（实得 ${usageWriters.join(' + ') || '无'}）`,
     )
     const bypass = files.find((f) => f.rel.endsWith('actions/dialogue-subtitle.ts'))
     check(
       !!bypass && /tx\.insert\(\s*usageRecords\s*\)/.test(bypass.code),
       '唯一旁路用的是事务句柄：付费产物与计费行必须同事务消失，改走咽喉会拆掉原子性，故保留并在此登记',
     )
+    // 旁路所在动作体的可达性（源码面 + 运行时面各钉一枚）：key 既不在任何注册点出现，组合根装配后派发入口也取不到实现
+    // ——这段计费写入在现行产品链上到不了。接回注册表即判红，接回方必须同步处理「绕过咽喉不触发自动检阈」这个缺口。
+    check(!/\bregister(Chain)?Action\s*\([^)]*\bdialogueSubtitle\b/.test(files.map((f) => f.code).join('\n')), '旁路所在的动作体没有注册进任何槽位（接回注册即判红）')
+    // 先接组合根再取实现：跳过它则「取不到实现」在未装配的进程里恒真（自证失效）。
+    const { bootstrapActions } = await import('../src/bootstrap-actions')
+    bootstrapActions()
+    const { getAction } = await import('../src/pipeline/action-registry')
+    let bypassDispatch = ''
+    try {
+      getAction('dialogue_subtitle')
+    } catch (err) {
+      bypassDispatch = (err as Error).message
+    }
+    check(bypassDispatch.includes('未注册'), `派发入口取不到旁路动作实现（实际 ${bypassDispatch || '未抛错'}）`)
     const alertCallers = files.filter((f) => /checkAlerts\s*\(/.test(f.code)).map((f) => f.rel).sort()
     check(
       alertCallers.join(',') === 'routes/schedules.ts,services/budget.ts,services/usage.ts',

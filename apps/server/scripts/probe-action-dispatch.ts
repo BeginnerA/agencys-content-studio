@@ -13,6 +13,9 @@
  * chain 节另钉存量回填的判据分档：模板键属于已退场轻松创作名单的行一律收敛为 easy（含已被误标成 route 的
  * 存量行），不看冻结快照哈希与会话对账；退场名单之外的行仍走原证据链，其正反例都用 quick-video 建夹具，
  * 使「会话归属」与「批准哈希」两枚判据继续被钉住，不被退场键的无条件规则盖成盲区。
+ *
+ * registry 节另钉已退场动作的派发面事实：动作 key 不在任何注册槽位，唯一派发入口在 route 链由注册表抛
+ * 「未注册」、在 easy 链先撞链身份退场闸——历史对白模板的逐镜转写步骤在任何链都到不了动作体。
  */
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -79,6 +82,25 @@ async function main(): Promise<void> {
     let missing = false
     try { getAction('probe_missing_action', 'easy') } catch { missing = true }
     check(missing, '未知 key 在指定链时仍抛错')
+
+    // 已退场动作的派发面事实：组合根装配后 key 仍不在任何槽位，唯一派发入口在两条链上都到不了动作体——
+    // route 链由注册表抛「未注册」，easy 链在取实现前先撞链身份退场闸。
+    // 先调 bootstrapActions：产品侧注册只发生在组合根，跳过它这条针在未装配的进程里恒绿（自证失效）。
+    const { bootstrapActions } = await import('../src/bootstrap-actions')
+    bootstrapActions()
+    const { resolveStepAction } = await import('../src/pipeline/chain-dispatch')
+    const retiredDispatch = (chainKind: 'easy' | 'route'): string => {
+      try {
+        resolveStepAction('dialogue_subtitle', { templateKey: chainKind === 'easy' ? 'easy-dialogue' : 'quick-video', chainKind })
+        return ''
+      } catch (err) {
+        return (err as Error).message
+      }
+    }
+    const routeRefusal = retiredDispatch('route')
+    const easyRefusal = retiredDispatch('easy')
+    check(routeRefusal.includes('未注册'), `route 链派发退场动作由注册表拒绝（实得 ${routeRefusal || '未抛错'}）`)
+    check(easyRefusal.includes('已下线的轻松创作批准链'), `easy 链派发退场动作先撞链身份退场闸（实得 ${easyRefusal || '未抛错'}）`)
   }
 
   const chain = async (): Promise<void> => {

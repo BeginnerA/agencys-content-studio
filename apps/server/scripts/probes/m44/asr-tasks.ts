@@ -16,6 +16,15 @@ export async function probeAsrTasks(checker: Checker, plan: CreationPlan): Promi
   const { recipeSchema } = await import('../../../src/services/creation-chat/recipe')
   const { compileDialogueShot } = await import('../../../src/services/creation-chat/dialogue')
   const { dialogueSubtitle } = await import('../../../src/services/creation-chat/actions/dialogue-subtitle')
+  // 被测本体在产品侧已无派发通道：动作 key 不注册进任何槽位，本探针用直接 import 驱动付费原语（外呼一律打桩，不产生真实计费）。
+  const { getAction: getAsrAction } = await import('../../../src/pipeline/action-registry')
+  let asrDispatch = ''
+  try {
+    getAsrAction('dialogue_subtitle')
+  } catch (err) {
+    asrDispatch = (err as Error).message
+  }
+  check(asrDispatch.includes('未注册'), `实测字幕本体只被探针直接 import，派发入口取不到实现（实际 ${asrDispatch || '未抛错'}）`)
   await initDb()
   await db.delete(apiConfigs)
   process.env.PROBE_M44_KEY = 'offline-m44'

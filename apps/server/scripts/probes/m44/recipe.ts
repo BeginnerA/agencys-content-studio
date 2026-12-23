@@ -37,7 +37,7 @@ export async function probeRecipe({ check }: Checker, plan: CreationPlan): Promi
     { ...dialogue, asr: { ...dialogue.asr, configHash: 'd'.repeat(64) } },
     { ...dialogue, plan: { ...plan, cast: plan.cast!.map((c) => ({ ...c, voice: c.voice + '略紧张' })) } },
   ]) check(hashJson(changed) !== hashJson(dialogue), 'ASR 价格、配置和角色声线变化均改变批准摘要')
-  // 对白模板含产品专属 action（dialogue_subtitle），取实现前先经组合根装配注册表
+  // 对白模板是退场链的历史形状：取实现前先经组合根装配注册表，再逐步核「能不能取到实现」
   const { bootstrapActions } = await import('../../../src/bootstrap-actions')
   bootstrapActions()
   const { getAction } = await import('../../../src/pipeline/actions')
@@ -47,6 +47,16 @@ export async function probeRecipe({ check }: Checker, plan: CreationPlan): Promi
     const template = await easyFixtureTemplate(key)
     check(template.steps.every((s) => s.action !== 'tts') && template.steps.find((s) => s.key === 'captions')?.action === 'dialogue_subtitle', '对白 DAG 原声转写且不含 TTS')
     check(template.steps.find((s) => s.key === 'compose')?.gate?.mode === 'required' && template.steps.find((s) => s.key === 'frames')?.gate?.mode === 'required', '对白模板同时强制首帧与最终人工审阅')
-    check(template.steps.every((s) => typeof getAction(s.action) === 'function'), '对白模板 action 均已注册')
+    // 逐镜转写步的动作 key 已从注册表摘除：模板形状仍原样读回（运行详情要显示这一步），但取实现一律抛「未注册」。
+    const retiredSteps = template.steps.filter((s) => s.action === 'dialogue_subtitle').map((s) => s.key)
+    check(retiredSteps.length === 1 && retiredSteps[0] === 'captions', `对白 DAG 的逐镜转写步按冻结夹具原样读回（实得 ${retiredSteps.join('/') || '无'}）`)
+    check(template.steps.filter((s) => s.action !== 'dialogue_subtitle').every((s) => typeof getAction(s.action) === 'function'), '对白模板除退场动作外的每一步仍能取到实现')
+    let captionsDispatch = ''
+    try {
+      getAction('dialogue_subtitle')
+    } catch (err) {
+      captionsDispatch = (err as Error).message
+    }
+    check(captionsDispatch.includes('未注册'), `逐镜转写步取不到实现即抛「未注册」（实际 ${captionsDispatch || '未抛错'}）`)
   }
 }

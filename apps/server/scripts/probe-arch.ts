@@ -381,8 +381,24 @@ async function main(): Promise<void> {
       const reg = new Set(listActionKeys())
       const known = new Set<string>(KNOWN_ACTIONS)
       check([...reg].every((k) => known.has(k)) && [...known].every((k) => reg.has(k)), `bootstrap 后注册实现与声明清单集合相等（registry ${reg.size} / KNOWN ${known.size}）`)
-      check(typeof getAction('dialogue_subtitle') === 'function', '产品专属 action 经组合根注册后可取得')
+      // 组合根已无产品专属实现可注册：清单为空，但接回点仍是唯一那处（改在基座注册表里接产品实现即判红）
+      const productActionsSrc = readFileSync(join(SERVER_SRC, 'services/creation-chat/actions/index.ts'), 'utf8')
+      const bootstrapSrc = readFileSync(join(SERVER_SRC, 'bootstrap-actions.ts'), 'utf8')
+      check(!/\bregister(Chain)?Action\s*\(/.test(productActionsSrc), '组合根的专属 action 注册清单已清空（退场动作没有被重新接回）')
+      check(/registerCreationChatActions\s*\(\s*\)/.test(bootstrapSrc), '组合根仍在调用唯一的专属 action 注册入口（接回点没收敛成两处即判红）')
       check(typeof getAction('ai_video') === 'function', '基座通用 action 仍可取得')
+      // 退场动作的三重事实：不在声明清单、不在任何注册槽位、按链槽取实现一律抛「未注册」。
+      check(!known.has('dialogue_subtitle'), '退场动作已离开声明清单（新模板声明它在加载期即失败）')
+      check(!reg.has('dialogue_subtitle'), '退场动作不在任何注册槽位（listActionKeys 取不到它）')
+      for (const slot of ['default', 'pro'] as const) {
+        let missing = ''
+        try {
+          getAction('dialogue_subtitle', slot === 'default' ? undefined : 'pro')
+        } catch (err) {
+          missing = (err as Error).message
+        }
+        check(missing.includes('未注册'), `退场动作在 ${slot} 槽取不到实现即抛「未注册」（实际 ${missing || '未抛错'}）`)
+      }
       let threw = false
       try {
         getAction('definitely_not_an_action')
@@ -392,9 +408,28 @@ async function main(): Promise<void> {
       check(threw, '未注册 key 仍抛错')
       const before = listActionKeys().length
       // Map.set 语义下 key 数恒不膨胀，单比数量是同义反复；抽样比函数身份才能钉住「实现未被替换」。
-      const sampled = getAction('dialogue_subtitle')
+      // 抽样对象取仍在位的基座通用 action：产品专属 action 已全部退场，没有可抽样的组合根实现。
+      const sampled = getAction('ai_video')
       bootstrapActions()
-      check(listActionKeys().length === before && getAction('dialogue_subtitle') === sampled, 'bootstrap 幂等：key 数不膨胀且已注册实现不被替换')
+      check(listActionKeys().length === before && getAction('ai_video') === sampled, 'bootstrap 幂等：key 数不膨胀且已注册实现不被替换')
+      check(!known.has('dialogue_subtitle') && listActionKeys().length === before, '退场动作的声明与注册两侧同时缺席（不因 bootstrap 而复出）')
+      // 退场动作在两份校验口径上的分界：写侧（保存 / 发布 / Agent 合成模板 / CI 对账）拒绝，
+      // 只读重建（历史 run 模板回退、探针冻结夹具）仍按原样读回步骤形状。
+      const { validateTemplateText, validateRetiredTemplateText } = await import('../src/pipeline/loader')
+      const retiredText = 'key: probe-retired-action\nname: 探针退场动作\nsteps:\n  - { key: captions, action: dialogue_subtitle, inputs: {} }\n'
+      const writeSide = validateTemplateText(retiredText, 'probe-retired-action')
+      const writeErr = writeSide.errors.join('；')
+      const knownEcho = writeErr.includes('已知:') ? writeErr.slice(writeErr.indexOf('已知:') + 3) : ''
+      check(!writeSide.ok && writeErr.includes('未注册'), `写侧校验拒绝声明退场动作的模板文本（errors=${writeErr || '空'}）`)
+      check(!!knownEcho && !knownEcho.includes('dialogue_subtitle'), `拒绝理由回显的已知 action 清单不含退场动作名（实得 ${knownEcho || '未回显清单'}）`)
+      const legacySide = validateRetiredTemplateText(retiredText, 'probe-retired-action')
+      check(legacySide.ok && legacySide.template?.steps[0]?.action === 'dialogue_subtitle', '同一文本按只读历史口径仍能原样重建（读侧不因退场而塌）')
+      // 历史口径是探针专用出口：生产代码引用它等于把退场动作重新接回写侧
+      const legacyRefs = walkTs(SERVER_SRC)
+        .filter((abs) => !abs.endsWith(join('pipeline', 'loader.ts')))
+        .filter((abs) => readFileSync(abs, 'utf8').includes('validateRetiredTemplateText('))
+        .map((abs) => relative(SERVER_SRC, abs))
+      check(legacyRefs.length === 0, `生产代码不得引用退场动作的历史重建出口（当前引用：${legacyRefs.join('、') || '无'}）`)
       const registrySrc = readFileSync(join(SERVER_SRC, 'pipeline/actions/index.ts'), 'utf8')
       check(!/services\/creation/.test(registrySrc), '基座注册表不再 import 任何产品目录')
       const invertedFiles = ['pipeline/context.ts', 'pipeline/actions/tts.ts', 'pipeline/actions/subtitle.ts', 'pipeline/actions/ai-image.ts', 'pipeline/actions/ai-video.ts', 'pipeline/actions/ffmpeg-merge/align.ts', 'pipeline/actions/ffmpeg-merge/segments.ts', 'pipeline/actions/ffmpeg-merge/index.ts', 'pipeline/action-registry.ts', 'pipeline/chain.ts', 'pipeline/run-settings.ts']

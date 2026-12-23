@@ -3,8 +3,10 @@
  *
  * 语义：easy-* 三份模板已随轻松创作批准链从出厂磁盘下架；探针需要其 Template 对象、模板哈希或
  * run 执行快照时，从这份退场时刻逐字转录的 YAML 文本重建，不再读 workspace/templates（那里已无此文件）。
- * 文本走的是与 loadTemplate 同一个校验归一函数（loader.validate → validateTemplateText 同源），
+ * 文本走的是与 loadTemplate 同一个校验归一函数（loader.validate → validateRetiredTemplateText 同源，
+ * 即历史只读口径：退场动作名按 loader.RETIRED_ACTIONS 放行，写侧的 validateTemplateText 不放行），
  * 同文本 → 同归一对象 → hashJson 与历史落库哈希逐字一致；templateKey 仍写真实键（历史执行身份不随文件消失）。
+ * 对白模板的 captions 步声明已退场的 dialogue_subtitle：它只能按只读口径重建，派发入口取不到实现即抛「未注册」。
  *
  * 消费顺序约束：easyFixtureTemplate 动态 import src/pipeline/loader，路径常量在首次 src import 时冻结，
  * 因此调用必须发生在探针完成 isolatedEnv() 之后——与各探针现有动态导入时序契约相同。
@@ -25,10 +27,10 @@ export const EASY_FIXTURE_TEXT: Record<EasyFixtureKey, string> = {
     "key: easy-video-review\r\nbuiltin: true\r\nvisibility: conversation\r\nversion: 1\r\nname: 轻松创作 · 首帧审阅后成片\r\ndescription: 与「轻松创作」同链，仅画面/首帧生成后挂人工审阅闸：确认画面后才开始动态镜头等高费用生成。\r\ngenre: talking_head\r\nscene: produce\r\ninputs:\r\n  - { key: script, label: 已批准脚本, kind: files, required: true, accept: [text] }\r\n  - { key: lines, label: 已批准旁白, kind: files, required: true, accept: [text] }\r\n  - { key: shots, label: 已批准分镜, kind: files, required: true, accept: [text] }\r\n  - { key: recipe, label: 已批准执行快照, kind: text, required: true }\r\n  - { key: motion, label: 动态模式, kind: bool, required: false, default: true }\r\n  - { key: i2v, label: 图生视频, kind: bool, required: false, default: true }\r\nsteps:\r\n  - key: voice\r\n    action: tts\r\n    title: 配音与逐镜时长核验\r\n    inputs:\r\n      lines: input.lines\r\n    params: { retry: 0, strict_delivery: true }\r\n  - key: captions\r\n    action: subtitle\r\n    title: 按真实旁白生成字幕\r\n    inputs:\r\n      lines: input.lines\r\n      voices: steps.voice.assets\r\n    params: { mode: measured, strict_delivery: true }\r\n  - key: images\r\n    action: ai_image\r\n    title: 生成图文画面\r\n    after: [captions]\r\n    when: input.motion != true\r\n    inputs:\r\n      shots: input.shots\r\n    batch: { field: shots, max_concurrent: 2, retry: 0 }\r\n    params: { use_character_refs: false, use_style_preset: false }\r\n    gate: { mode: required, message: '图文画面已生成，请审阅后继续（继续才会进入合成与交付检查）' }\r\n  - key: frames\r\n    action: ai_image\r\n    title: 生成动态镜头首帧\r\n    after: [captions]\r\n    when: [input.motion == true, input.i2v == true]\r\n    inputs:\r\n      shots: input.shots\r\n    batch: { field: shots, max_concurrent: 2, retry: 0 }\r\n    params: { use_character_refs: false, use_style_preset: false }\r\n    gate: { mode: required, message: '首帧画面已生成，请审阅后继续（继续将开始动态镜头等高费用生成）' }\r\n  - key: motion\r\n    action: ai_video\r\n    title: 生成 AI 动态镜头\r\n    after: [captions, frames]\r\n    when: input.motion == true\r\n    inputs:\r\n      shots: input.shots\r\n      first_frame: steps.frames.assets\r\n    batch: { field: shots, max_concurrent: 2, retry: 0 }\r\n    params: { prompt_field: motion_prompt }\r\n  - key: compose\r\n    action: ffmpeg_merge\r\n    title: 严格合成与基础交付检查\r\n    after: [captions, images, motion]\r\n    inputs:\r\n      shots: input.shots\r\n      images: steps.images.assets\r\n      motion_clips: steps.motion.assets\r\n      voices: steps.voice.assets\r\n      subtitle: steps.captions.assets\r\n    params: { fps: 25, strict_delivery: true, transition: none, cover: true }\r\n",
 }
 
-/** 从冻结文本重建 Template 对象（与 loadTemplate 同校验同归一；重建失败即抛，绝不静默给半成品） */
+/** 从冻结文本重建 Template 对象（与 loadTemplate 同校验同归一的只读口径；重建失败即抛，绝不静默给半成品） */
 export async function easyFixtureTemplate(key: EasyFixtureKey): Promise<Template> {
-  const { validateTemplateText } = await import('../../src/pipeline/loader')
-  const res = validateTemplateText(EASY_FIXTURE_TEXT[key], key)
+  const { validateRetiredTemplateText } = await import('../../src/pipeline/loader')
+  const res = validateRetiredTemplateText(EASY_FIXTURE_TEXT[key], key)
   if (!res.template || res.errors.length) throw new Error(`轻松创作冻结快照重建失败：${key}：${res.errors.join('；') || '无模板对象'}`)
   return res.template
 }

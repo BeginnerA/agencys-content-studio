@@ -13,7 +13,7 @@
  *    + dialogueMode 顶层透出不进 execution → planHash 逐字不变；
  *  - execution：冻结闸条件放行（estimated 对白可开始制作并冻结免核验 recipe；strict 对白仍 dialogue_unavailable）；
  *  - srt：estimatedDialogueSrt 纯函数（字数占比分配/跨镜单调连续/越界与空台词拒绝）；
- *  - action：dialogue_subtitle estimated 分支零网络零计费 + params 诚实标注 + 重入复用 + 静音守卫；
+ *  - action：dialogue_subtitle estimated 分支零网络零计费 + params 诚实标注 + 重入复用 + 静音守卫（动作 key 已无派发通道，按直接 import 驱动本体）；
  *  - merge：ffmpeg-merge estimated 分支同源重算匹配 / 陈旧字幕拒绝 / 成片 params 标注 + 缺原声轨拒绝；
  *  - plan：规划注入三段式（ON 逐字现状 / OFF+背书免核验指令 / OFF+未背书降级旁白）；
  *  - fframe：首帧画幅归一的端到端判据（真跑 ai_video 动作，反解下发请求体的首帧字节；零真实网络出口）。
