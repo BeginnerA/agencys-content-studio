@@ -28,6 +28,7 @@ async function findRun(id: number) {
 
 /** mapRework 领域错误 → HTTP 语义（not_found 404；其余按 code 表） */
 function reworkStatus(code: string): number {
+  if (code === 'easy_retired') return 410
   if (code === 'not_found') return 404
   if (code === 'corrupt_receipt') return 500
   if (code === 'storage_failed') return 503
@@ -68,7 +69,7 @@ reworkRoutes.post('/runs/:id/rework/preview', h(async (c) => {
   }
   if (res.outcome === 'blocked') {
     // 带 requestId 的 blocked 是载荷错误（可回放原因）；不带的是能力拦断（stale/付费链等按 409）
-    const status = res.requestId ? 400 : 409
+    const status = res.code === 'easy_retired' ? 410 : res.requestId ? 400 : 409
     return jsonError(c, status, res.code, res.message, { extra: { request_id: res.requestId, ...(res.errors ? { errors: res.errors } : {}) } })
   }
   return c.json({ outcome: res.outcome, request_id: res.requestId, preview: res.preview })
@@ -83,6 +84,7 @@ reworkRoutes.get('/runs/:id/rework/compose-input/capability', h(async (c) => {
   if (!(await findRun(runId))) return notFound(c, `run ${runId}`)
   const stepKey = c.req.query('stepKey') || 'compose'
   const { capability, baseline } = await assessComposeInputCapability(runId, stepKey)
+  if (capability.code === 'easy_retired') throw new HttpError(410, capability.code, capability.message)
   return c.json({ capability, final_asset_id: baseline?.finalAssetId ?? null, shot_axis: baseline?.shotAxis ?? [] })
 }))
 
@@ -102,7 +104,7 @@ reworkRoutes.post('/runs/:id/rework/compose-input/preview', h(async (c) => {
     return jsonError(c, 409, res.code, res.message, { extra: { request_id: res.requestId } })
   }
   if (res.outcome === 'blocked') {
-    const status = res.requestId ? 400 : 409
+    const status = res.code === 'easy_retired' ? 410 : res.requestId ? 400 : 409
     return jsonError(c, status, res.code, res.message, { extra: { request_id: res.requestId, ...(res.errors ? { errors: res.errors } : {}) } })
   }
   return c.json({ outcome: res.outcome, request_id: res.requestId, preview: res.preview })
@@ -130,6 +132,7 @@ reworkRoutes.post('/runs/:id/rework/parse', h(async (c) => {
     return jsonError(c, 409, 'idempotency_conflict', res.message, { extra: { request_id: res.parseRequestId } })
   }
   if (res.outcome === 'blocked') {
+    if (res.code === 'easy_retired') return jsonError(c, 410, res.code, res.message)
     const status = res.parseRequestId ? 400 : 409
     return c.json({ outcome: res.outcome, code: res.code, message: res.message, request_id: res.parseRequestId, ...(res.errors ? { errors: res.errors } : {}) }, status as 400 | 409)
   }

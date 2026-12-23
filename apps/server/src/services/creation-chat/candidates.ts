@@ -4,13 +4,15 @@ import { assets, creationMessages, pipelineRuns, type PipelineRun, type Creation
 import { engine } from '../../pipeline/engine'
 import { buildShotBoard } from '../shot/board'
 import { applyShotSelection } from '../shot/selection'
-import { assertNotEasyRework, resetStepForRecompose, resetDialogueForRecompose } from '../shot/reset'
+import { assertNotEasyRework, resetStepForRecompose } from '../shot/reset'
 import { WorkbenchError } from '../shot/helpers'
 import type { ShotBoard } from '../shot/board'
 import { CreationError, candidateStepSchema, recomposeSchema, shotSelectionSchema } from './contract'
-import { recipeOf, type CreationRecipe } from './recipe'
+import { type CreationRecipe } from './recipe'
 import { validatedDialogueClip } from './dialogue-cache'
 import { creationWrite, sessionRow } from './store'
+import { isEasyChainRun } from '../../pipeline/chain'
+import { EASY_CHAIN_REWORK_DENIED_MESSAGE } from '../easy-chain-retire'
 
 /**
  * 会话侧候选版本通路（轻松创作不开放专业工作台路由，但复用同一套镜头服务）：
@@ -40,20 +42,6 @@ async function ownedRun(id: number): Promise<{ session: CreationSession; run: Pi
   const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, session.runId))
   if (!run || run.projectId !== session.projectId) throw new CreationError('bad_run', '制作记录归属异常，不能改选镜头版本', 409)
   return { session, run }
-}
-
-/**
- * 安全读取本 run 的对白方案：仅当方案确为对白时返回，供候选指纹/重合成失效判定使用。
- * 旁白旧方案（如早期的 easy-video）run.input 可能没有 recipe 快照，recipeOf 解析会抛错；此处按旁白处理返回 null，
- * 保证新的对白通道绝不把既有的选片/重合成路径打断（历史兼容，非静默吞异常：非对白本就不走对白分支）。
- */
-function dialogueRecipeOf(run: PipelineRun): CreationRecipe | null {
-  try {
-    const recipe = recipeOf(run)
-    return recipe && recipe.plan.performance === 'dialogue' ? recipe : null
-  } catch {
-    return null
-  }
 }
 
 /** 候选看板（只读聚合）：版本 × 任务 × 在用选中 × 合成新鲜度，直返工作台同一份投影 */
@@ -89,6 +77,7 @@ export async function selectCreationShots(id: number, raw: unknown): Promise<{ r
   const request = shotSelectionSchema.parse(raw)
   return await creationWrite(async () => {
     const { run } = await ownedRun(id)
+    if (isEasyChainRun(run)) throw new CreationError('easy_retired', EASY_CHAIN_REWORK_DENIED_MESSAGE, 410)
     const board = await throughShotLayer(() => buildShotBoard(run.id, request.stepKey))
     const wanted = new Map(request.picks.map((p) => [p.shot_id, p.asset_id]))
     const known = new Set(board.shots.map((s) => s.shotId))
@@ -99,10 +88,6 @@ export async function selectCreationShots(id: number, raw: unknown): Promise<{ r
       .filter((s) => wanted.has(s.shotId) || s.selectedAssetId != null)
       .map((s) => ({ shot_id: s.shotId, asset_id: wanted.get(s.shotId) ?? s.selectedAssetId! }))
     if (!picks.length) throw new CreationError('empty_selection', '该步骤还没有可用版本，请等待画面生成完成后再选', 409)
-    // 对白交付视频改选先过指纹缓存校验（写入前），避免选中陈旧版本后重合成暗改字幕或暗中付费 ASR；
-    // 免核验（estimated）路线本就无 ASR 转写缓存（validatedDialogueClip 依赖 recipe.asr），其诚实门在合成步估算同源重算 + 强制人工审阅，改选阶段不走此校验。
-    const dialogueRecipe = dialogueRecipeOf(run)
-    if (dialogueRecipe && !dialogueRecipe.estimatedDialogue && request.stepKey === 'motion') await assertDialogueCandidates(dialogueRecipe, picks, run.projectId)
     const result = await throughShotLayer(() => applyShotSelection(run.id, request.stepKey, { picks }))
     return { runId: run.id, stepKey: request.stepKey, assetIds: result.assetIds }
   })
@@ -131,9 +116,7 @@ export async function recomposeCreation(id: number, raw: unknown): Promise<{ run
       const base = prevCompose && typeof prevCompose === 'object' && !Array.isArray(prevCompose) ? (prevCompose as Record<string, unknown>) : {}
       await db.update(pipelineRuns).set({ input: JSON.stringify({ ...cur, _compose: { ...base, subtitleBurn: request.subtitleBurn } }), updatedAt: Date.now() }).where(eq(pipelineRuns.id, run.id))
     }
-    // 对白重合成同时失效逐镜转写与合成（从选中版本的已校验缓存重建全片字幕、旧审阅作废），仍零模型调用
-    const dialogue = dialogueRecipeOf(run) !== null
-    await throughShotLayer(() => (dialogue ? resetDialogueForRecompose(run.id) : resetStepForRecompose(run.id, 'compose')))
+    await throughShotLayer(() => resetStepForRecompose(run.id, 'compose'))
     return { runId: run.id }
   })
   if (!prepared) return { runId: null }

@@ -29,6 +29,7 @@ import { hashJson } from '../../hash'
 import { isAmbiguousSubmitted } from '../creation-chat/recipe'
 import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 import { outputIdsOf } from '../shot/helpers'
+import { EASY_CHAIN_EXECUTE_DENIED_MESSAGE, isEasyChainRun } from '../../pipeline/chain'
 import { attachCueIds, parseSubtitleSrt, subtitleBaseTag, type SubtitleCue } from './subtitle-text'
 import { parseSubtitleEdits, type SubtitleEditRef } from './ledger'
 
@@ -149,6 +150,7 @@ function shaOfText(text: string): string {
 export async function assessSubtitleCapability(runId: number, stepKey = 'compose'): Promise<SubtitleAssessment> {
   const run = await loadRun(runId)
   if (!run) return blockedResult(cap('run_not_found', `运行 ${runId} 不存在`))
+  if (isEasyChainRun(run)) return blockedResult(cap('easy_retired', EASY_CHAIN_EXECUTE_DENIED_MESSAGE))
   if (run.status === 'running' || run.status === 'queued' || run.status === 'waiting_input') {
     return blockedResult(cap('run_active', `运行正在执行/排队（${run.status}），请等待收敛后再返修`))
   }

@@ -356,8 +356,10 @@ async function main(): Promise<void> {
     ] as const) {
       const detail = await getJson(`/runs/${fixture.runId}`)
       check(detail.status === 200 && detail.body['creationSessionId'] === fixture.sessionId && !!detail.body['run'], `${label}历史 run 详情在无模板文件时正常返回并回连会话`)
+      check(detail.body['easyChain'] === true, `${label}历史 run 详情透出 easyChain=true 只读标记（前端隐藏写控件的服务端真源）`)
       const session = await getJson(`/creation-sessions/${fixture.sessionId}`)
       check(session.status === 200 && !!session.body['progress'] && typeof session.body['progress'] === 'object', `${label}历史会话投影与诊断在无模板文件时正常返回`)
+      check(session.body['easyChain'] === true, `${label}历史会话详情同样透出 easyChain=true（与运行详情同源 isEasyChainRun）`)
       const compose = await getJson(`/runs/${fixture.runId}/compose/config`)
       check(compose.status === 200 && compose.body['easyChain'] === true, `${label}历史 run 合成配置读面在无模板文件时正常返回`)
       const subtitles = await getJson(`/runs/${fixture.runId}/subtitles?stepKey=compose`)

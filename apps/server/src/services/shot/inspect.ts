@@ -6,6 +6,7 @@ import { templateForRun } from '../../pipeline/loader'
 import type { Template } from '../../pipeline/types'
 import { readTextAsset } from '../storage'
 import { isEasyChainRun } from '../../pipeline/chain'
+import { EASY_CHAIN_REWORK_DENIED_MESSAGE } from '../easy-chain-retire'
 import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 import { WorkbenchError, WORKBENCH_ACTIONS, getRunOrThrow, getStepOrThrow, outputIdsOf, type ShotSpec } from './helpers'
 
@@ -35,6 +36,7 @@ export async function assertRepairable(
   opts?: { allowGatePause?: boolean },
 ): Promise<{ run: PipelineRun; step: PipelineStep; gatePause: boolean }> {
   const run = await getRunOrThrow(runId)
+  if (isEasyChainRun(run)) throw new WorkbenchError('easy_retired', EASY_CHAIN_REWORK_DENIED_MESSAGE, 410)
   if (run.status === 'cancelled') {
     throw new WorkbenchError('run_cancelled', 'run 已取消，请走「断点续跑」创建续跑 run')
   }

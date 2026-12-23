@@ -3,6 +3,7 @@ import { db } from '../../db'
 import { createWriteGate } from '../../db/write-gate'
 import { creationMessages, creationSessions, genTasks, pipelineRuns, pipelineSteps, projects, usageRecords, type CreationSession, type PipelineRun } from '../../db/schema'
 import { CreationError, initialDraftSchema } from './contract'
+import { isEasyChainRun } from '../../pipeline/chain'
 import { jsonRecord, loadCreationProjection } from './projection'
 import { diagnoseRun } from './diagnosis'
 import { planningProgress } from './planning-progress'
@@ -108,6 +109,8 @@ export async function creationDetail(id: number) {
         .join('；') || null
     : null
   const runStatus = projection?.progress?.status ?? null
+  // 历史历史轻松创作run 只读标记：前端据此隐藏写控件；真源与工作台同用 isEasyChainRun（run 行唯一事实）
+  const easyChain = !!run && run.projectId === session.projectId && isEasyChainRun(run)
   // 纯反推交付判定：最新一条 assistant 消息携非空 imageAnalysis 或 refsAnalysis（是否抬为右侧成果卡由 computeSideCards 统一按状态门控）
   const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
   const lastAssistantPayload = parseJson<AssistantPayloadShape & { kind?: string; questions?: unknown } | null>(lastAssistant?.payload ?? null, null)
@@ -241,6 +244,7 @@ export async function creationDetail(id: number) {
     progress: projection?.progress ?? null,
     artifacts: projection?.artifacts ?? { shots: [], documents: [] },
     result: projection?.result ?? null,
+    easyChain,
     // 服务端权威卡片流：前端组件注册表按序渲染，显隐裁决权在后端
     sideCards,
     // 预算是否已配置（只读）：确认面据此提示「未受预算熔断保护」，不代写任何配置

@@ -17,6 +17,10 @@ import { recordUsage, resolveUnitPrice } from '../usage'
 import { checkBudget } from '../budget'
 import { requiredEndpoint } from '../creation-chat/preflight'
 import { hashJson } from '../../hash'
+import { eq } from 'drizzle-orm'
+import { db } from '../../db'
+import { pipelineRuns } from '../../db/schema'
+import { EASY_CHAIN_EXECUTE_DENIED_MESSAGE, isEasyChainRun } from '../../pipeline/chain'
 import type { SubtitleChange } from './contract'
 import { assessSubtitleCapability } from './baseline'
 import { buildSubtitlePreview, type SubtitlePreview } from './preview'
@@ -127,6 +131,10 @@ export async function parseSubtitleInstruction(p: {
   sessionId?: number | null
   acceptUnpriced?: boolean
 }): Promise<ParseResult> {
+  const [earlyRun] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, p.runId)).limit(1)
+  if (earlyRun && isEasyChainRun(earlyRun)) {
+    return { outcome: 'blocked', parseRequestId: null, code: 'easy_retired', message: EASY_CHAIN_EXECUTE_DENIED_MESSAGE }
+  }
   const stepKey = p.stepKey ?? 'compose'
   const instruction = typeof p.instruction === 'string' ? p.instruction.trim() : ''
   if (instruction.length < 2 || instruction.length > MAX_INSTRUCTION) {
@@ -137,7 +145,9 @@ export async function parseSubtitleInstruction(p: {
   }
 
   const { capability, baseline } = await assessSubtitleCapability(p.runId, stepKey)
-  if (!baseline) return { outcome: 'blocked', parseRequestId: null, code: capability.code, message: `该成片暂不支持字幕解析返修：${capability.message}` }
+  if (!baseline) {
+    return { outcome: 'blocked', parseRequestId: null, code: capability.code, message: capability.code === 'easy_retired' ? capability.message : `该成片暂不支持字幕解析返修：${capability.message}` }
+  }
 
   const ep = await requiredEndpoint('llm')
   const messages = parseMessages(baseline.cues, instruction)

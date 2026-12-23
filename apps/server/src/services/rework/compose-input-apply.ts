@@ -28,6 +28,7 @@ import { assessComposeInputCapability } from './capability'
 import { compileComposeInputChanges, type ComposeInputChange } from './compose-input'
 import { validateAssetBindings, currentFromBaseline, type ComposeInputPreview, type ComposeInputSelection } from './compose-input-preview'
 import { getReworkRequest } from './ledger'
+import { EASY_CHAIN_EXECUTE_DENIED_MESSAGE, isEasyChainRun } from '../../pipeline/chain'
 
 export interface ComposeInputApplyReceipt {
   runId: number
@@ -94,6 +95,10 @@ export async function applyComposeInputRework(p: { requestId: string; previewHas
   } catch {
     return { outcome: 'rejected', requestId: p.requestId, code: 'not_found', message: '返修请求不存在' }
   }
+  const [earlyRun] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, row.runId)).limit(1)
+  if (earlyRun && isEasyChainRun(earlyRun)) {
+    return { outcome: 'rejected', requestId: row.id, code: 'easy_retired', message: EASY_CHAIN_EXECUTE_DENIED_MESSAGE }
+  }
   // 先查已应用回执（早于任何漂移/busy 判定）：响应丢失重发返回第一次的结果，绝不二次推进
   if (row.state === 'applied') {
     const past = receiptOf(row)
@@ -115,6 +120,9 @@ export async function applyComposeInputRework(p: { requestId: string; previewHas
 
   /* 预飞行重验（全只读）：新鲜依赖指纹 + 重跑资产校验/语义编译，复现同 previewHash，否则 stale */
   const { capability, baseline } = await assessComposeInputCapability(row.runId, row.stepKey)
+  if (capability.code === 'easy_retired') {
+    return { outcome: 'rejected', requestId: row.id, code: 'easy_retired', message: EASY_CHAIN_EXECUTE_DENIED_MESSAGE }
+  }
   if (!capability.supported || !baseline) return stale(row.id, capability.message)
   if (baseline.fingerprint !== row.baseFingerprint || baseline.fingerprint !== preview.baseFingerprint) {
     return stale(row.id, '依赖基准已变化（配置/换绑/选片/媒体或上游重跑）')

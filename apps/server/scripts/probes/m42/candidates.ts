@@ -70,19 +70,28 @@ export async function runCandidates(ctx: M42Ctx): Promise<void> {
         const get = (q: string) => app.request(`/api/v1/creation-sessions/${sessionId}/board?${q}`)
         const boardRes = await get('step=frames')
         const board = await boardRes.json() as { shots?: Array<{ shotId: string; versions: unknown[]; selectedAssetId: number | null }>; repairable?: { ok: boolean } }
-        check(boardRes.status === 200 && board.shots?.[0]?.versions.length === 3 && board.shots[0].selectedAssetId === v1.id && board.repairable?.ok === true, '候选看板直返工作台同一份聚合（版本×在用×可返修）')
+        check(boardRes.status === 200 && board.shots?.[0]?.versions.length === 3 && board.shots[0].selectedAssetId === v1.id && board.repairable?.ok === false, '候选看板直返工作台同一份聚合（历史 easy run 读面仍返回版本×在用，返修判定按链身份退场为不可返修）')
         check((await get('step=compose')).status === 400 && (await get('step=motion')).status === 200, 'step 白名单只放开生成步（合成步无选片语义）')
         check((await app.request('/api/v1/creation-sessions/999999/board?step=frames')).status === 404, '不存在的会话 → 404')
         const [noRunSession] = await db.insert(creationSessions).values({ projectId, requestKey: `m42candnorun${Date.now()}`, status: 'draft', plan: JSON.stringify(plan), runHistory: '[]', createdAt: Date.now(), updatedAt: Date.now() }).returning()
         check((await app.request(`/api/v1/creation-sessions/${noRunSession!.id}/board?step=frames`)).status === 409, '尚未开始制作的会话 → 409（没有可候选版本）')
 
         const postSel = (data: unknown, sid = sessionId) => app.request(`/api/v1/creation-sessions/${sid}/selection`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
+        // —— 历史 easy run 选片：链身份退场闸先于看板/对白候选校验与任何写入 ——
+        const framesBeforeEasySel = String((await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, step('frames').id)))[0]!.output)
+        const easySel = await postSel({ stepKey: 'frames', picks: [{ shot_id: 's1', asset_id: v1.id }], idempotencyKey: 'm42sel-easy' })
+        const easySelBody = await easySel.json() as { error?: { code?: string; message?: string } }
+        const framesAfterEasySel = String((await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, step('frames').id)))[0]!.output)
+        check(
+          easySel.status === 410 && easySelBody.error?.code === 'easy_retired' && framesAfterEasySel === framesBeforeEasySel,
+          `历史 easy run 选片 → 410 easy_retired 且步骤产物未被改写（status=${easySel.status} code=${String(easySelBody.error?.code)} 不变=${framesAfterEasySel === framesBeforeEasySel}）`,
+        )
+        // 专业运行（route 链）选片写面保持原语义：以下成功/业务拒绝断言在 route 链上校验，锚定退场闸未扩到活链。
+        await db.update(pipelineRuns).set({ chainKind: 'route' }).where(eq(pipelineRuns.id, runId))
         // —— 只提一镜，其余镜头服务端补全为全量（子集替换语义不外露） ——
         const sel = await postSel({ stepKey: 'frames', picks: [{ shot_id: 's1', asset_id: v2.id }], idempotencyKey: 'm42sel-1' })
-        const selBody = await sel.json() as { artifacts?: typeof detail0.artifacts }
         const out1 = JSON.parse(String((await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, step('frames').id)))[0]!.output)).asset_ids as number[]
         check(sel.status === 200 && out1.length === 3 && out1[0] === v2.id && out1[1] === others[0]!.id && out1[2] === others[1]!.id, '漏提镜头不被剔除：服务端按在用值补全为全量')
-        check((selBody.artifacts?.shots[0] as unknown as ShotView | undefined)?.image.selected?.assetId === v2.id, '选定返回的最新详情里在用版本已切换')
         // —— 归属与状态守卫 ——
         const foreignProject = await mkProject('m42-cand-foreign')
         ensureProjectDirs(foreignProject)
@@ -104,7 +113,9 @@ export async function runCandidates(ctx: M42Ctx): Promise<void> {
         const activeRes = await bad([{ shot_id: 's1', asset_id: v1.id }])
         const activeCode = String((await activeRes.json() as { error?: { code?: string } }).error?.code)
         check(activeRes.status === 400 && activeCode === 'run_active', '等待审阅/在途期间不得改选版本（run_active 门禁原样透传，不塌成 503）')
-        await db.update(pipelineRuns).set({ status: 'completed' }).where(eq(pipelineRuns.id, runId))
+        await db.update(pipelineRuns).set({ status: 'completed', chainKind: 'easy' }).where(eq(pipelineRuns.id, runId))
+        const afterSelDetail = await creationDetail(sessionId)
+        check((afterSelDetail.artifacts.shots[0] as unknown as ShotView | undefined)?.image.selected?.assetId === v2.id, '选定返回的最新详情里在用版本已切换')
 
         // —— 本地重合成已随批准链退场：easy run 的入口必须 410，且六表逐字节不动、零启动 ——
         // 原钉「重置合成步 / 可见 system 留言 / 返回最新快照 / 同幂等键重放」四枚机器内部行为，

@@ -20,15 +20,8 @@ import { jsonRecord } from './projection'
 import { compileDialogueShot } from './dialogue'
 
 /**
- * 自然语言局部返修：一句话定位镜头 → LLM 解析成预览（第一次调用，只花文本模型小额费用、零媒体计费）
- * → 用户显式确认 → 同事务改写批准链（新分镜版本 + run.input + approvedPlan + planHash）→ 只重置目标镜任务 → 续跑。
- *
- * 可返修范围按模式收口（不猜、不让用户花进不了成片的钱）：
- * - slideshow（图文成片）：改「画面提示词」→ 重做该镜画面；
- * - dynamic（动态成片）：改「动态提示词」→ 重做该镜视频。
- * 动态模式下的首帧不在本入口重做：新首帧必然要求该镜视频随之重做，而引擎的批准任务守卫
- * 会拒绝对已批准 run 静默改写视频任务参数（首帧资产 id 变化即参数变化）。要改动态片的画面，
- * 请复制需求重新规划整版——这与「不削弱批准链权威」的同一条红线一致，故此处不做半步支持。
+ * 历史局部返修机器（入口已退场）：会话侧 planRework / applyRework 现一律先做契约校验再 410 easy_retired，
+ * 本文件的解析与确认机器体仅保留为历史只读/结构守卫对象，生产零调用点，不再对用户宣称可返修或可续跑。
  */
 
 type ReworkField = 'image' | 'motion'
@@ -246,6 +239,7 @@ async function reworkContext(id: number): Promise<{ session: CreationSession; ru
   return { session, run, recipe, planHash: session.planHash }
 }
 
+/** 机器内部历史预览文案（入口已 410，当前零调用；保留机器体时不作为可用能力宣传）。 */
 function describePreview(preview: ReworkPreview): string {
   if (preview.unclear) return `局部返修未定位到镜头：${preview.unclear}`
   const list = preview.targets.map((t) => `第 ${t.index} 镜（${t.imagePrompt ? fieldLabel('image') : fieldLabel('motion')}）`).join('、')

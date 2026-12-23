@@ -4,6 +4,7 @@ import { assets, genTasks, pipelineRuns, pipelineSteps, type PipelineRun, type P
 import { cleanupVersions, type CleanupResult } from '../version-cleanup'
 import { WORKBENCH_ACTIONS, WorkbenchError, parseOutputJson, reuseByShotOf, selectedMapOf, sameIds, toIdArray, requeuePatch, type ShotSpec } from './helpers'
 import { isEasyChainRun } from '../../pipeline/chain'
+import { EASY_CHAIN_REWORK_DENIED_MESSAGE } from '../easy-chain-retire'
 import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 import { assertRepairable, assertChainRepairable } from './inspect'
 
@@ -16,10 +17,9 @@ const REWORK_ACTIONS = ['ai_image', 'ai_video', 'ffmpeg_merge']
  * 已下线批准链的返修写面统一拒绝（链身份真源 pipeline/chain.ts 的 isEasyChainRun，与任务级重试
  * routes/tasks.ts 同 code 同句式登记）：单步重跑 / 镜头返修 / 重新合成三类入口对 easy run 一律在任何写之前 410。
  */
-const EASY_RETIRED_REWORK_MESSAGE = '所属运行来自已下线的轻松创作批准链，不再提供单步重跑、镜头返修或重新合成；历史产物可在运行详情与素材库查看'
 /** 导出给会话侧重新合成入口（creation-chat/candidates.ts）在落任何本层参数改写之前先行拒绝，保证闸体与文案单点 */
 export function assertNotEasyRework(run: PipelineRun): void {
-  if (isEasyChainRun(run)) throw new WorkbenchError('easy_retired', EASY_RETIRED_REWORK_MESSAGE, 410)
+  if (isEasyChainRun(run)) throw new WorkbenchError('easy_retired', EASY_CHAIN_REWORK_DENIED_MESSAGE, 410)
 }
 
 // ---------- 重新合成 ----------
@@ -55,25 +55,6 @@ export async function resetStepForRecompose(runId: number, stepKey: string): Pro
     .update(pipelineRuns)
     .set({ status: 'queued', error: null, completedAt: null, currentStepKey: null, updatedAt: now })
     .where(eq(pipelineRuns.id, run.id))
-  return { runId: run.id }
-}
-
-/**
- * 对白本地重合成零模型重置：同时失效逐镜转写步与合成步（从选中镜头的已校验缓存重建全片字幕、
- * 旧最终审阅作废），但绝不归零或删除 ASR 任务——保留 succeeded 任务以复用原声转写缓存，保证零付费。
- * 若只重置合成会残留陈旧字幕，违反「重新合成不暗改字幕/不暗中付费 ASR」红线，故对白走本专用通道。
- */
-export async function resetDialogueForRecompose(runId: number): Promise<{ runId: number }> {
-  const { run, step: compose } = await assertRepairable(runId, 'compose', ['ffmpeg_merge'])
-  // 批准链已退场：对白通道同样把 run 恢复为 queued，引擎续跑会重做字幕与合成（下游真实计费），
-  // 与通用重合成共用同一单点闸，置于转写步查询与一切写入之前（缺此闸时 easy 对白 run 可整条复活）。
-  assertNotEasyRework(run)
-  const rows = await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, runId))
-  const captions = rows.find((r) => r.actionKey === 'dialogue_subtitle')
-  if (!captions) throw new WorkbenchError('bad_plan', '对白重合成缺少严格原声转写步骤，不能仅重置合成')
-  const now = Date.now()
-  await db.update(pipelineSteps).set({ status: 'pending', error: null, output: null, completedAt: null, updatedAt: now }).where(inArray(pipelineSteps.id, [captions.id, compose.id]))
-  await db.update(pipelineRuns).set({ status: 'queued', error: null, completedAt: null, currentStepKey: null, updatedAt: now }).where(eq(pipelineRuns.id, run.id))
   return { runId: run.id }
 }
 
@@ -130,7 +111,7 @@ export async function resetShotsForRework(
     throw new WorkbenchError('run_active', `run 正在执行/排队（${run.status}），请等待收敛后再返修`)
   }
   if (isEasyChainRun(run)) {
-    throw new WorkbenchError('easy_retired', EASY_RETIRED_REWORK_MESSAGE, 410)
+    throw new WorkbenchError('easy_retired', EASY_CHAIN_REWORK_DENIED_MESSAGE, 410)
   }
   const rows = await executor.select().from(pipelineSteps).where(eq(pipelineSteps.runId, runId))
   const byKey = new Map(rows.map((r) => [r.stepKey, r] as const))

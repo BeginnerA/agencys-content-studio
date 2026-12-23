@@ -203,7 +203,7 @@ runsRoutes.get('/runs/:id', h(async (c) => {
     // 只读预算态：续跑/重出/返修等本页付费入口据此提示是否受熔断保护
     budgetGuard: await budgetGuard(run.projectId),
     creationSessionId,
-    resumeRetired, cascadeTargets: await computeCascadeTargets(run.id),
+    resumeRetired, easyChain: resumeRetired, cascadeTargets: await computeCascadeTargets(run.id),
     resumeNeedsVerification,
     ambiguousTaskIds,
     resumeMode,
@@ -648,6 +648,7 @@ runsRoutes.patch('/runs/:id/params', h(async (c) => {
   const runId = idParam(c)
   const run = await findRun(runId)
   if (!run) return notFound(c, `run ${runId}`)
+  if (isEasyChainRun(run)) throw new HttpError(410, 'easy_retired', EASY_CHAIN_EXECUTE_DENIED_MESSAGE)
   if (!(HOT_TUNABLE_STATUSES as readonly string[]).includes(run.status)) {
     throw new HttpError(409, 'run_settled', `run 已终态（${run.status}）：参数热调仅限排队/运行/等待审阅/失败待重跑的 run`)
   }
@@ -695,7 +696,6 @@ runsRoutes.patch('/runs/:id/params', h(async (c) => {
   const fresh = await findRun(runId)
   return c.json({ run: toRunView(fresh!), applied: changes })
 }))
-
 // POST /runs/:id/quality —— 触发四维评分（引文完整度/角色一致性/剧情连贯度/费用效率），结果写入 quality_scores
 runsRoutes.post('/runs/:id/quality', h(async (c) => {
   const runId = idParam(c)

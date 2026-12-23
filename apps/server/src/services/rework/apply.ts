@@ -21,6 +21,7 @@ import { serializeSubtitleSrt, type SubtitleCue } from './subtitle-text'
 import { assessSubtitleCapability } from './baseline'
 import { ensureSubtitleDisplayAsset, getReworkRequest, recordSubtitleDisplayVersion, SUBTITLE_EDITS_KEY, type SubtitleEditRef } from './ledger'
 import type { SubtitlePreview } from './preview'
+import { EASY_CHAIN_EXECUTE_DENIED_MESSAGE, isEasyChainRun } from '../../pipeline/chain'
 
 export interface SubtitleApplyReceipt {
   runId: number
@@ -81,6 +82,10 @@ export async function applySubtitleRework(p: { requestId: string; previewHash: s
   } catch {
     return { outcome: 'rejected', requestId: p.requestId, code: 'not_found', message: '返修请求不存在' }
   }
+  const [earlyRun] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, row.runId)).limit(1)
+  if (earlyRun && isEasyChainRun(earlyRun)) {
+    return { outcome: 'rejected', requestId: row.id, code: 'easy_retired', message: EASY_CHAIN_EXECUTE_DENIED_MESSAGE }
+  }
   // 先查已应用回执（在 run busy 判定之前）：响应丢失重发返回第一次的结果，绝不二次推进版本
   if (row.state === 'applied') {
     const past = receiptOf(row)
@@ -102,6 +107,9 @@ export async function applySubtitleRework(p: { requestId: string; previewHash: s
 
   /* 重验完整依赖指纹 + 当前基准重算结果必须与确认时逐字节一致 */
   const { capability, baseline } = await assessSubtitleCapability(row.runId, row.stepKey)
+  if (capability.code === 'easy_retired') {
+    return { outcome: 'rejected', requestId: row.id, code: 'easy_retired', message: EASY_CHAIN_EXECUTE_DENIED_MESSAGE }
+  }
   if (!capability.supported || !baseline) return stale(row.id, capability.message)
   if (baseline.fingerprint !== row.baseFingerprint || baseline.fingerprint !== preview.baseFingerprint) {
     return stale(row.id, '依赖基准已变化（选片/媒体/源字幕/时长/配置或品牌改动）')

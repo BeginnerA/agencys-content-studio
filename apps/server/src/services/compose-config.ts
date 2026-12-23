@@ -18,6 +18,7 @@ import { assets, pipelineRuns, type Asset, type PipelineRun } from '../db/schema
 import { WorkbenchError } from './shot'
 import { mergeBrand, normalizeBrandPatch, type BrandConfig } from './brand-config'
 import { isEasyChainRun } from '../pipeline/chain'
+import { EASY_CHAIN_REWORK_DENIED_MESSAGE } from './easy-chain-retire'
 import {
   absPathOf,
   ensureProjectDirs,
@@ -136,10 +137,11 @@ export function readMultiAspect(cfg: ComposeConfig): MultiAspectConfig | null {
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
 
 /** run 可编辑性校验（completed/failed 才可改合成设置） */
-async function requireEditableRun(runId: number): Promise<PipelineRun> {
+async function requireEditableRun(runId: number, denyEasy = false): Promise<PipelineRun> {
   const rows = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId)).limit(1)
   const run = rows[0]
   if (!run) throw new WorkbenchError('not_found', `run ${runId} 不存在`, 404)
+  if (denyEasy && isEasyChainRun(run)) throw new WorkbenchError('easy_retired', EASY_CHAIN_REWORK_DENIED_MESSAGE, 410)
   if (run.status === 'running' || run.status === 'queued' || run.status === 'waiting_input') {
     throw new WorkbenchError('run_active', `run 正在执行/排队（${run.status}），请等待收敛后再操作`)
   }
@@ -304,7 +306,7 @@ export function normalizeComposeConfigPatch(base: ComposeConfig, patch: Record<s
 
 /** 配置合并写（字段白名单 + 枚举 + clamp；只动 _compose 键） */
 export async function updateComposeConfig(runId: number, patch: Record<string, unknown>): Promise<ComposeConfig> {
-  const run = await requireEditableRun(runId)
+  const run = await requireEditableRun(runId, true)
   // Q1：镜头时长覆盖只经受控返修闸（compose-input apply）写入，草稿直写口不放开本键。
   if ('shot_durations' in patch) {
     throw new WorkbenchError('bad_field', 'shot_durations 需经合成返修闸修改，不支持草稿直写')

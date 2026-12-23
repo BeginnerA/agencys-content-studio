@@ -114,7 +114,8 @@ export async function runRework(ctx: M42Ctx): Promise<void> {
         // —— 与被拒机器无关的旁证针（原册同项保留，退场后仍成立） ——
         check((await errOf(async () => assertRecipeSources(await a.runRow(), recipeOf(await a.runRow())!))) === null, '对照基线：拒绝未篡改批准方案——该 easy run 的执行期自校验仍全链通过（三处退场钉不是因为夹具坏）')
         const regen = await app.request(`/api/v1/runs/${a.runId}/shots/regenerate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ step_key: 'images', shot_id: 's2' }) })
-        check(regen.status === 409, '通用工作台单镜重生成对创作 run 仍 409（返修退场不给专业写面开口子）')
+        const regenBody = await errOfRes(regen)
+        check(regen.status === 410 && regenBody.error?.code === 'easy_retired' && regenBody.error?.message === '所属运行来自已下线的轻松创作批准链，不再提供单步重跑、镜头返修或重新合成；历史产物可在运行详情与素材库查看', '通用工作台单镜重生成对历史 easy run → 410 easy_retired 且透出执行侧同一句退场文案（退场闸先于创作模板分档）')
         const gateOrder = await codeOf(() => resetShotsForRework(a.runId, [{ stepKey: 'images', shots: [{ shotId: 's1', prompt: 'x' }] }], { allowCreation: false }))
         check(gateOrder === 'easy_retired', `共享返修原语对 easy run 先落链身份闸，不再走「未显式 allowCreation → creation_confirmation_required」分档（实际 code=${gateOrder}）`)
         check((await a.stepRow('compose')).status === 'succeeded' && (await a.stepRow('images')).status === 'succeeded', '拒绝不把任何步骤打回 pending（原「目标步与合成步一并回 pending」机器一次没跑）')
