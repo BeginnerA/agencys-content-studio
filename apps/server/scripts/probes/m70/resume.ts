@@ -447,7 +447,7 @@ async function runResumeBody(checker: Checker) {
     const { claimContext } = await import('../../../src/services/continuity/run-binding')
     const src = await seedSourceWithStep(f, { brief: '第三集竞争源', episode_number: 3, with_continuity: true })
     const approval = await freezeResumePack(f, ef, src.runId)
-    const [dummy] = await db.insert(pipelineRuns).values({ projectId: f.projectId, templateKey: 'm70-fixture-episode',
+    const [dummy] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: f.projectId, templateKey: 'm70-fixture-episode',
       status: 'queued', input: '{}', createdAt: 1, updatedAt: 1 }).returning()
     await withContinuityIO(ef.io, () => claimContext(db, approval, dummy!))
     resetEngineCalls()

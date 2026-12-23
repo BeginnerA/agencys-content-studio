@@ -146,7 +146,7 @@ await runSections({ log, title: 'M79', checker, cleanup, sections: SECTIONS, reg
     check((await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runAnon))).length === 0, '确认后 run 行已清')
 
     // ⑥ 终态判据未回退：非终态（重开一个 queued 夹具）仍先按 run_active 拒绝
-    const [q] = await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'quick-video', status: 'queued', input: JSON.stringify({ _caller: C1 }), createdAt: now, updatedAt: now } as never).returning()
+    const [q] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: pid, templateKey: 'quick-video', status: 'queued', input: JSON.stringify({ _caller: C1 }), createdAt: now, updatedAt: now } as never).returning()
     const act = await app.request(`/api/v1/runs/${q!.id}`, { method: 'DELETE', headers: hdr(C1) })
     const actBody = (await act.json()) as { error?: { code?: string } }
     check(act.status === 409 && actBody.error?.code === 'run_active', `既有终态判据不回退：queued run 先撞 run_active（实际 ${act.status}/${actBody.error?.code}）`)
@@ -165,7 +165,7 @@ await runSections({ log, title: 'M79', checker, cleanup, sections: SECTIONS, reg
 
     const projRes = await app.request('/api/v1/projects', { method: 'POST', headers: hdr('probe-m79-purge-owner'), body: JSON.stringify({ name: 'm79-purge', template_key: 'quick-video' }) })
     const pid = ((await projRes.json()) as { project: { id: number } }).project.id
-    const [r1] = await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'quick-video', status: 'completed', input: '{}', createdAt: now, updatedAt: now } as never).returning()
+    const [r1] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: pid, templateKey: 'quick-video', status: 'completed', input: '{}', createdAt: now, updatedAt: now } as never).returning()
     const [a1] = await db.insert(assets).values({ projectId: pid, runId: r1!.id, kind: 'text', purpose: 'script', name: 'a.md', createdAt: now, updatedAt: now } as never).returning()
     await db.insert(publications).values({ projectId: pid, runId: r1!.id, platform: 'douyin', title: '探针发布', createdAt: now, updatedAt: now } as never)
     // 磁盘目录夹具：未确认 purge 必须不删
@@ -211,8 +211,8 @@ await runSections({ log, title: 'M79', checker, cleanup, sections: SECTIONS, reg
     const [batch] = await db.insert(batches).values({ projectId: proj!.id, templateKey: 'quick-video', name: '归属批', status: 'partial_failed', schedule: '{"max_concurrent":1}', total: 2, finished: 2, succeeded: 1, failed: 1, createdAt: now, updatedAt: now } as never).returning()
     // 一条归属当前调用方、一条归属不明（存量/扫描器形态）——任一不明即整批默认拒绝
     await db.insert(pipelineRuns).values([
-      { projectId: proj!.id, templateKey: 'quick-video', status: 'completed', input: JSON.stringify({ _caller: 'probe-m79-b-owner' }), batchId: batch!.id, batchSeq: 1, createdAt: now, updatedAt: now },
-      { projectId: proj!.id, templateKey: 'quick-video', status: 'failed', input: '{}', batchId: batch!.id, batchSeq: 2, createdAt: now, updatedAt: now },
+      { chainKind: 'route', projectId: proj!.id, templateKey: 'quick-video', status: 'completed', input: JSON.stringify({ _caller: 'probe-m79-b-owner' }), batchId: batch!.id, batchSeq: 1, createdAt: now, updatedAt: now },
+      { chainKind: 'route', projectId: proj!.id, templateKey: 'quick-video', status: 'failed', input: '{}', batchId: batch!.id, batchSeq: 2, createdAt: now, updatedAt: now },
     ] as never)
     const denied = await app.request(`/api/v1/batches/${batch!.id}`, { method: 'DELETE', headers: hdr('probe-m79-b-owner') })
     const body = (await denied.json()) as { error?: { code?: string; message?: string } }
@@ -240,7 +240,7 @@ await runSections({ log, title: 'M79', checker, cleanup, sections: SECTIONS, reg
     // run 夹具直插终态行（与 project 节同惯例）：夹具创建不经引擎，本节点断言面限定在删除级联；
     // 取消与执行链内存态的联动由 scheduling 节用真实在途 run 单独钉。
     const [proj] = await db.insert(projects).values({ name: 'm79-quality', genre: 'other', templateKey: 'quick-video', status: 'active', settings: JSON.stringify({ _caller: OWNER }), tags: '[]', createdAt: now, updatedAt: now } as never).returning()
-    const [runRow] = await db.insert(pipelineRuns).values({ projectId: proj!.id, templateKey: 'quick-video', status: 'completed', input: JSON.stringify({ _caller: OWNER }), createdAt: now, updatedAt: now } as never).returning()
+    const [runRow] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: proj!.id, templateKey: 'quick-video', status: 'completed', input: JSON.stringify({ _caller: OWNER }), createdAt: now, updatedAt: now } as never).returning()
     const runId = runRow!.id
     await db.insert(qualityScores).values({ runId, episodeIdx: 1, citationScore: 1, consistencyScore: 1, coherenceScore: 1, costScore: 1, overallScore: 1, weights: '{}', metadata: '{}', createdAt: now, updatedAt: now } as never)
     await db.insert(qualityGates).values({ runId, episodeIdx: 1, stage: 'script', status: 'pass' } as never)

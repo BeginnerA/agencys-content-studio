@@ -264,6 +264,7 @@ await runSections({
         seq += 1
         const projectId = (await db.insert(projects).values({ name: `M69-${seq}`, createdAt: now, updatedAt: now }).returning())[0]!.id
         const runId = (await db.insert(pipelineRuns).values({
+          chainKind: 'route',
           projectId, templateKey: 'probe-m69', status: o.status ?? 'completed',
           input: '{}', createdAt: now, updatedAt: now,
         }).returning())[0]!.id
@@ -608,7 +609,7 @@ await runSections({
 
       const now = Date.now()
       const projectId = (await db.insert(projects).values({ name: 'M69-route', createdAt: now, updatedAt: now }).returning())[0]!.id
-      const runId = (await db.insert(pipelineRuns).values({ projectId, templateKey: 'probe-m69', status: 'completed', input: '{}', createdAt: now, updatedAt: now }).returning())[0]!.id
+      const runId = (await db.insert(pipelineRuns).values({ chainKind: 'route', projectId, templateKey: 'probe-m69', status: 'completed', input: '{}', createdAt: now, updatedAt: now }).returning())[0]!.id
       const s1 = await registerAsset(projectId, { name: 'r1', kind: 'video', purpose: 'shot_video', relPath: 'p/r1.mp4', sha256: 'r1', runId, duration: 2 })
       const s2 = await registerAsset(projectId, { name: 'r2', kind: 'video', purpose: 'shot_video', relPath: 'p/r2.mp4', sha256: 'r2', runId, duration: 3 })
       const step = (await db.insert(pipelineSteps).values({ runId, seq: 1, stepKey: 'compose', actionKey: 'ffmpeg_merge', title: '合成', status: 'completed', input: '{}', output: '{}', createdAt: now, updatedAt: now }).returning())[0]!
@@ -696,7 +697,7 @@ await runSections({
       // 建删同源：自建项目盖 _caller 戳（projects.settings 内部键），purge 出示同一 X-Caller-Id 走免确认通道
       const mc69 = 'probe-m69-owner'
       const pid2 = (await db.insert(projects).values({ name: 'M69-purge', settings: JSON.stringify({ _caller: mc69 }), createdAt: now, updatedAt: now }).returning())[0]!.id
-      const rid2 = (await db.insert(pipelineRuns).values({ projectId: pid2, templateKey: 'probe-m69', status: 'completed', input: '{}', createdAt: now, updatedAt: now }).returning())[0]!.id
+      const rid2 = (await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: pid2, templateKey: 'probe-m69', status: 'completed', input: '{}', createdAt: now, updatedAt: now }).returning())[0]!.id
       await db.insert(reviewFindings).values({
         projectId: pid2, runId: rid2, stepKey: 'compose', baseFinalAssetId: 1, scopeKind: 'global',
         category: 'visual', severity: 'minor', note: '孤儿检查', status: 'open', createdAt: now, updatedAt: now,

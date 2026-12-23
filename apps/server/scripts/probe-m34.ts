@@ -67,6 +67,7 @@ async function main(): Promise<void> {
     await initDb()
     const raw = typeof input === 'string' ? input : JSON.stringify(input)
     await db.insert(pipelineRuns).values({
+      chainKind: 'route',
       projectId, templateKey, status: 'completed', input: raw,
       createdAt: at, updatedAt: at,
     } as never)

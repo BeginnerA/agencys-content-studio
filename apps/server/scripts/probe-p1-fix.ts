@@ -71,6 +71,7 @@ async function buildTtsScene(name: string, opts: { lines: LineInput[]; templateK
   const [run] = await db
     .insert(pipelineRuns)
     .values({
+      chainKind: 'route',
       projectId: project!.id,
       templateKey: opts.templateKey ?? 'tts-probe',
       input: '{}',
@@ -345,7 +346,7 @@ await runSections({
       const [project] = await db.insert(projects).values({ name: 'p1-e-identity', createdAt: now, updatedAt: now }).returning()
       const [run] = await db
         .insert(pipelineRuns)
-        .values({ projectId: project!.id, templateKey: 'probe-p1', status: 'completed', input: '{}', createdAt: now, updatedAt: now } as never)
+        .values({ chainKind: 'route', projectId: project!.id, templateKey: 'probe-p1', status: 'completed', input: '{}', createdAt: now, updatedAt: now } as never)
         .returning()
       const sha = 'a'.repeat(64)
       const mkAsset = async (sha256: string | null, params: Record<string, unknown>) =>

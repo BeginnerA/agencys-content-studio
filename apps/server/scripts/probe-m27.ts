@@ -148,7 +148,7 @@ async function main(): Promise<void> {
       const up = (
         await db
           .insert(pipelineRuns)
-          .values({ projectId: pid, templateKey: 'probe-m27-ingest', status: 'completed', input: '{}', createdAt: t, updatedAt: t })
+          .values({ chainKind: 'route', projectId: pid, templateKey: 'probe-m27-ingest', status: 'completed', input: '{}', createdAt: t, updatedAt: t })
           .returning()
       )[0]!
       const briefText = await writeTextAsset(pid, { name: 'b.md', content: '简报正文·上游产出', purpose: 'brief' })
@@ -262,7 +262,7 @@ async function main(): Promise<void> {
       const up = (
         await db
           .insert(pipelineRuns)
-          .values({ projectId: pid, templateKey: 'probe-m27-ingest', status: 'completed', input: '{}', workflowId: wf.id, workflowSeq: 0, createdAt: t, updatedAt: t })
+          .values({ chainKind: 'route', projectId: pid, templateKey: 'probe-m27-ingest', status: 'completed', input: '{}', workflowId: wf.id, workflowSeq: 0, createdAt: t, updatedAt: t })
           .returning()
       )[0]!
       // 链累计成本 5 >= budgetCap 1
@@ -294,7 +294,7 @@ async function main(): Promise<void> {
       const failed = (
         await db
           .insert(pipelineRuns)
-          .values({ projectId: pid, templateKey: 'probe-m27-ingest', status: 'failed', input: '{}', error: 'boom', workflowId: wf.id, workflowSeq: 0, createdAt: t, updatedAt: t })
+          .values({ chainKind: 'route', projectId: pid, templateKey: 'probe-m27-ingest', status: 'failed', input: '{}', error: 'boom', workflowId: wf.id, workflowSeq: 0, createdAt: t, updatedAt: t })
           .returning()
       )[0]!
       await svc.advanceWorkflow(failed.id)
@@ -417,7 +417,7 @@ async function main(): Promise<void> {
       const seg0 = (
         await db
           .insert(pipelineRuns)
-          .values({ projectId: pid, templateKey: 'probe-m27-ingest', status: 'completed', input: '{}', workflowId: wf.id, workflowSeq: 0, createdAt: t, updatedAt: t })
+          .values({ chainKind: 'route', projectId: pid, templateKey: 'probe-m27-ingest', status: 'completed', input: '{}', workflowId: wf.id, workflowSeq: 0, createdAt: t, updatedAt: t })
           .returning()
       )[0]!
       await db.insert(usageRecords).values({ projectId: pid, runId: seg0.id, kind: 'llm', quantity: 1, unit: 'tokens_in', cost: 2.5, createdAt: t })

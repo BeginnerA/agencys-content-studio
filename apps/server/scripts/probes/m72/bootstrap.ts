@@ -135,6 +135,7 @@ async function seedRepairData() {
     params: { temperature: 0.7, maxTokens: 2048 },
   })
   const [run] = await db.insert(pipelineRuns).values({
+    chainKind: 'route',
     projectId: pid,
     templateKey: 'mengbao-episode',
     templateSnapshot,

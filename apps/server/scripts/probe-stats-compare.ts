@@ -92,6 +92,7 @@ async function main(): Promise<void> {
 
     const mkRun = async (status: string, at: number): Promise<void> => {
       await db.insert(pipelineRuns).values({
+        chainKind: 'route',
         projectId: pid,
         templateKey: 'probe-stats-compare',
         status,
@@ -270,6 +271,7 @@ async function main(): Promise<void> {
         ['completed', t - OLD],
       ] as Array<[string, number]>) {
         await db.insert(pipelineRuns).values({
+          chainKind: 'route',
           projectId: pid,
           templateKey: 'probe-stats-compare',
           status,

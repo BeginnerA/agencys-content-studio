@@ -59,7 +59,7 @@ async function main(): Promise<void> {
     return id
   }
   const mkRun = async (projectId: number): Promise<number> =>
-    (await db.insert(pipelineRuns).values({ projectId, templateKey: 'mengbao-episode', status: 'completed', input: '{}', createdAt: T0, updatedAt: T0 }).returning())[0]!.id
+    (await db.insert(pipelineRuns).values({ chainKind: 'route', projectId, templateKey: 'mengbao-episode', status: 'completed', input: '{}', createdAt: T0, updatedAt: T0 }).returning())[0]!.id
   const mkStep = async (runId: number, assetIds: number[]): Promise<void> => {
     await db.insert(pipelineSteps).values({ runId, seq: 1, stepKey: 'compose', actionKey: 'ffmpeg_merge', status: 'succeeded', output: JSON.stringify({ asset_ids: assetIds }), createdAt: T0, updatedAt: T0 })
   }

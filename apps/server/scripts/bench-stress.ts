@@ -94,7 +94,7 @@ export async function seedDataset(db: Db, T: SeedTables, spec: SeedSpec): Promis
   await eachChunk(projectIds, CHUNK, async (chunk) => {
     const rows = await db
       .insert(T.pipelineRuns)
-      .values(chunk.map((pid) => ({ projectId: pid, templateKey: 'mengbao-episode', status: 'completed', input: '{}', createdAt: now, updatedAt: now })))
+      .values(chunk.map((pid) => ({ chainKind: 'route', projectId: pid, templateKey: 'mengbao-episode', status: 'completed', input: '{}', createdAt: now, updatedAt: now })))
       .returning({ id: T.pipelineRuns.id })
     runIds.push(...rows.map((r) => r.id))
   })

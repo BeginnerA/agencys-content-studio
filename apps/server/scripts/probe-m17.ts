@@ -138,6 +138,7 @@ async function main(): Promise<void> {
     const [row] = await db
       .insert(pipelineRuns)
       .values({
+        chainKind: 'route',
         projectId,
         templateKey,
         status,

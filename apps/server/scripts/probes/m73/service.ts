@@ -232,6 +232,7 @@ export async function runService(checker: Checker) {
       name: '门禁文案中文断言项目', createdAt: 1, updatedAt: 1,
     }).returning()
     const [bareRun] = await db.insert(pipelineRuns).values({
+      chainKind: 'route',
       projectId: bareProject!.id,
       templateKey: 'mengbao-episode',
       input: '{}',

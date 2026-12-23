@@ -123,6 +123,7 @@ async function seedQualityCheckData() {
 
   // 流水线 run 行
   const [run] = await db.insert(pipelineRuns).values({
+    chainKind: 'route',
     projectId: pid,
     templateKey: 'mengbao-episode',
     input: JSON.stringify({ episode_number: 1 }),

@@ -248,7 +248,7 @@ export async function seedStory(): Promise<{
   const picks: SourcePick[] = []
   const template = loadTemplate('mengbao-episode')
   for (const [index, episode] of es.entries()) {
-    const [run] = await db.insert(pipelineRuns).values({ projectId: p!.id, templateKey: template.key,
+    const [run] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: p!.id, templateKey: template.key,
       templateSnapshot: JSON.stringify(template), input: JSON.stringify({ episode_number: episode.number }),
       status: 'completed', createdAt: 1, updatedAt: 1 }).returning()
     for (const key of ['write_script', 'script_review']) {
@@ -280,7 +280,7 @@ export async function seedSource(story: Awaited<ReturnType<typeof seedStory>>, n
   const { recordAssetTextVersion } = await import('../../../src/services/provenance')
   const template = loadTemplate('mengbao-episode')
   const [episode] = await db.insert(episodes).values({ projectId: story.projectId, seriesId: story.seriesId, number, createdAt: 1, updatedAt: 1 }).returning()
-  const [run] = await db.insert(pipelineRuns).values({ projectId: story.projectId, templateKey: template.key,
+  const [run] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: story.projectId, templateKey: template.key,
     templateSnapshot: JSON.stringify(template), input: JSON.stringify({ episode_number: number }),
     status: 'completed', createdAt: 1, updatedAt: 1 }).returning()
   const spec = template.steps.find(step => step.key === 'write_script')!

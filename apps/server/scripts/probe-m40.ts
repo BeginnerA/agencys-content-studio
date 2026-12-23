@@ -343,7 +343,7 @@ async function main(): Promise<void> {
       }
       const mkRun = async (projectId: number, status: string): Promise<number> => {
         const at = Date.now()
-        const [r] = await db.insert(pipelineRuns).values({ projectId, templateKey: 'easy-video', status, input: '{}', templateSnapshot: '{}', createdAt: at, updatedAt: at } as never).returning()
+        const [r] = await db.insert(pipelineRuns).values({ chainKind: 'easy', projectId, templateKey: 'easy-video', status, input: '{}', templateSnapshot: '{}', createdAt: at, updatedAt: at } as never).returning()
         return r!.id
       }
       const del = async (sessionId: number): Promise<{ status: number; body: Record<string, unknown> }> => {

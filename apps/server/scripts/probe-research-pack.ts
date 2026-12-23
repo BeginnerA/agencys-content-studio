@@ -133,7 +133,7 @@ await runSections({
       const { packMaterials } = await import('../src/pipeline/actions/research')
       const T0 = 1_800_000_000_000
       const [proj] = await db.insert(projects).values({ name: 'research-manual', genre: 'other', templateKey: 'x', settings: '{}', tags: '[]', createdAt: T0, updatedAt: T0 }).returning()
-      const [run] = await db.insert(pipelineRuns).values({ projectId: proj!.id, templateKey: 'x', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 }).returning()
+      const [run] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: proj!.id, templateKey: 'x', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 }).returning()
       const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'research', actionKey: 'research', status: 'running', createdAt: T0, updatedAt: T0 }).returning()
       const a1 = await writeTextAsset(proj!.id, { name: '首回合.md', content: '佛罗伦萨主场 2:1 取胜。', purpose: 'text', stepId: step!.id })
       const a2 = await writeTextAsset(proj!.id, { name: '伤停.txt', content: '卡利亚里两主力停赛。', purpose: 'text', stepId: step!.id })
@@ -187,7 +187,7 @@ await runSections({
       const { and, eq } = await import('drizzle-orm')
       const T0 = 1_800_000_000_100
       const [proj] = await db.insert(projects).values({ name: 'research-auto', genre: 'other', templateKey: 'x', settings: '{}', tags: '[]', createdAt: T0, updatedAt: T0 }).returning()
-      const [run] = await db.insert(pipelineRuns).values({ projectId: proj!.id, templateKey: 'x', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 }).returning()
+      const [run] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: proj!.id, templateKey: 'x', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 }).returning()
       const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'research', actionKey: 'research', status: 'running', createdAt: T0, updatedAt: T0 }).returning()
 
       const endpoint = { baseUrl: 'https://open.bigmodel.cn/api/paas/v4', apiKey: 'probe-key', model: 'glm-4.6', providerKey: 'zhipu' }

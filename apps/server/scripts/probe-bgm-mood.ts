@@ -100,7 +100,7 @@ await runSections({
         const [proj] = await db.insert(projects).values({ name: 'bgmmood-live', genre: 'other', templateKey: 'mengbao-episode', status: 'active', settings: '{}', tags: '[]', createdAt: now, updatedAt: now }).returning()
         const pid = proj!.id
         ensureProjectDirs(pid)
-        const newRun = async () => (await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'mengbao-episode', templateSnapshot: '{}', status: 'running', input: '{}', createdAt: Date.now(), updatedAt: Date.now() } as never).returning())[0]!
+        const newRun = async () => (await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: pid, templateKey: 'mengbao-episode', templateSnapshot: '{}', status: 'running', input: '{}', createdAt: Date.now(), updatedAt: Date.now() } as never).returning())[0]!
         const paramsOf = (row: { params: string | null }): Record<string, unknown> => {
         try {
           return JSON.parse(row.params ?? '{}') as Record<string, unknown>

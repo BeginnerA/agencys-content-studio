@@ -501,7 +501,7 @@ async function main(): Promise<void> {
     // ================= 6) 音乐生成：受理号落库 / 结果未知不重投 / 成功行复用 / 续跑 / 假上下文 =================
     {
       const now = Date.now()
-      const runId = (await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'probe-kit-resilience', status: 'running', input: '{}', createdAt: now, updatedAt: now }).returning())[0]!.id
+      const runId = (await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: pid, templateKey: 'probe-kit-resilience', status: 'running', input: '{}', createdAt: now, updatedAt: now }).returning())[0]!.id
       const stepId = (await db.insert(pipelineSteps).values({ runId, seq: 0, stepKey: 'music', actionKey: 'bgm_merge', title: '生乐', status: 'running', attempts: 1, createdAt: now, updatedAt: now }).returning())[0]!.id
       const createTask = makeCreateTask({ id: runId, projectId: pid }, { id: stepId })
       const mkCtx = (withCreateTask: boolean) =>

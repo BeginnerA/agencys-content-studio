@@ -464,7 +464,7 @@ await runSections({
 
         // schema 适配：pipelineRuns.input/createdAt/updatedAt 与 pipelineSteps.seq/stepKey/actionKey/createdAt/updatedAt 为 NOT NULL 无默认
         const now = Date.now()
-        const runRows = await db.insert(pipelineRuns).values({ projectId, templateKey: 'probe-m66', status: 'completed', input: '{}', createdAt: now, updatedAt: now }).returning()
+        const runRows = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId, templateKey: 'probe-m66', status: 'completed', input: '{}', createdAt: now, updatedAt: now }).returning()
         const run = runRows[0]!
         await db.insert(pipelineSteps).values({ runId: run.id, seq: 1, stepKey: 'probe-m66', actionKey: 'probe', status: 'succeeded', output: JSON.stringify({ asset_ids: [imgAsset.id, vidAsset.id, txtAsset.id] }), createdAt: now, updatedAt: now })
 

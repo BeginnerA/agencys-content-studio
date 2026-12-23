@@ -73,6 +73,7 @@ async function buildTtsScene(name: string, runStatus: string) {
   const now = Date.now()
   const [project] = await db.insert(projects).values({ name, createdAt: now, updatedAt: now }).returning()
   const [run] = await db.insert(pipelineRuns).values({
+    chainKind: 'route',
     projectId: project!.id, templateKey: 'tts-probe', input: '{}', status: runStatus, createdAt: now, updatedAt: now,
   } as never).returning()
   const [step] = await db.insert(pipelineSteps).values({

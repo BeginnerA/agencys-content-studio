@@ -265,7 +265,7 @@ await runSections({
       // NOT NULL 最小列以 schema.ts 为准（简报 input:null 违反 input NOT NULL，按约束适配，非逻辑变更）
       const runRows = await db
         .insert(pipelineRuns)
-        .values({ projectId, templateKey: 'probe-m67', status: 'succeeded', input: '{}', createdAt: now, updatedAt: now })
+        .values({ chainKind: 'route', projectId, templateKey: 'probe-m67', status: 'succeeded', input: '{}', createdAt: now, updatedAt: now })
         .returning()
       const run = runRows[0]!
       // pipelineSteps NOT NULL：seq/stepKey/actionKey/createdAt/updatedAt（简报骨架仅 runId+output）

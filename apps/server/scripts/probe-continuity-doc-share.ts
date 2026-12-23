@@ -55,6 +55,7 @@ async function makeDraftFixture(label: string) {
   const [run] = await db
     .insert(pipelineRuns)
     .values({
+      chainKind: 'route',
       projectId,
       templateKey: 'probe-continuity',
       status: 'completed',
@@ -169,6 +170,7 @@ await runSections({
       const [run] = await db
         .insert(pipelineRuns)
         .values({
+          chainKind: 'route',
           projectId,
           templateKey: 'probe-continuity',
           status: 'completed',

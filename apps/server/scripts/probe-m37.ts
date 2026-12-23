@@ -68,6 +68,7 @@ async function main(): Promise<void> {
     await initDb()
     const t = Date.now()
     await db.insert(pipelineRuns).values({
+      chainKind: 'route',
       projectId,
       templateKey,
       status: 'completed',

@@ -230,7 +230,7 @@ async function runRunBindingBody(checker: Checker) {
     const approval = await freezePack(f, ef, 'mengbao-episode', '第三集简报K')
     const winner = await withContinuityIO(ef.io, () => createRunRow({ projectId: f.projectId, templateKey: 'mengbao-episode',
       input: enabledRaw(approval, '第三集简报K'), continuityApproval: approval }))
-    const [loser] = await db.insert(pipelineRuns).values({ projectId: f.projectId, templateKey: 'mengbao-episode',
+    const [loser] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: f.projectId, templateKey: 'mengbao-episode',
       status: 'queued', input: '{}', createdAt: 1, updatedAt: 1 }).returning()
     await assert.rejects(claimContext(db, approval, loser!), codeOf(409, 'continuity_context_claimed'))
     const row = await contextRow(approval.contextId)
@@ -495,7 +495,7 @@ async function runRunBindingBody(checker: Checker) {
   await t('6.5 run-prefill：两保留键不复用，with_continuity 重置 false', async () => {
     const { f } = await setupStory()
     const t0 = Date.now() + 60_000 // 保证为同模板最新 run（resolveRunPrefill 按 updatedAt 取最近一条）
-    const [run] = await db.insert(pipelineRuns).values({ projectId: f.projectId, templateKey: 'mengbao-episode', status: 'completed',
+    const [run] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: f.projectId, templateKey: 'mengbao-episode', status: 'completed',
       input: JSON.stringify({ brief: '上次的简报', episode_number: 2, with_continuity: true, continuity_context: [42] }),
       createdAt: t0, updatedAt: t0 }).returning()
     const prefill = await resolveRunPrefill(f.projectId, 'mengbao-episode')

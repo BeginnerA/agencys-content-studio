@@ -244,6 +244,7 @@ export async function runEndpoints(checker: Checker) {
       name: '豁免夹具项目', createdAt: 1, updatedAt: 1,
     }).returning()
     const [exemptionRun] = await db.insert(pipelineRuns).values({
+      chainKind: 'route',
       projectId: exemptionProject!.id,
       templateKey: 'mengbao-episode',
       input: JSON.stringify({ episode_number: 1 }),

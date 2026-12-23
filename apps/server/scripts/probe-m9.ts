@@ -95,6 +95,7 @@ async function main(): Promise<void> {
       await db
         .insert(pipelineRuns)
         .values({
+          chainKind: 'route',
           projectId: pid,
           templateKey: 'novel-adapt',
           status: 'running',

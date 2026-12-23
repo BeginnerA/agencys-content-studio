@@ -71,15 +71,11 @@ async function main(): Promise<void> {
     const { pipelineRuns } = await import('../src/db/schema')
     const { eq } = await import('drizzle-orm')
     await initDb()
-    await db.insert(pipelineRuns).values({
-      projectId,
-      templateKey,
-      status,
-      currentStepKey: currentStepKey ?? null,
-      input: '{}',
-      createdAt: at,
-      updatedAt: at,
-    } as never)
+    await db.insert(pipelineRuns).values(
+      (templateKey === 'easy-video'
+        ? { projectId, templateKey, chainKind: 'easy', status, currentStepKey: currentStepKey ?? null, input: '{}', createdAt: at, updatedAt: at }
+        : { projectId, templateKey, chainKind: 'route', status, currentStepKey: currentStepKey ?? null, input: '{}', createdAt: at, updatedAt: at }) as never,
+    )
     const all = await db
       .select({ id: pipelineRuns.id })
       .from(pipelineRuns)

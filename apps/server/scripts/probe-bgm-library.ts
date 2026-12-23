@@ -115,7 +115,7 @@ await runSections({
         const [proj] = await db.insert(projects).values({ name: 'bgmlib-live', genre: 'other', templateKey: 'photo-montage', status: 'active', settings: '{}', tags: '[]', createdAt: now, updatedAt: now }).returning()
         const pid = proj!.id
         ensureProjectDirs(pid)
-        const [run] = await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'photo-montage', templateSnapshot: '{}', status: 'running', input: '{}', createdAt: now, updatedAt: now } as never).returning()
+        const [run] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: pid, templateKey: 'photo-montage', templateSnapshot: '{}', status: 'running', input: '{}', createdAt: now, updatedAt: now } as never).returning()
         const ctx = { run: { id: run!.id, projectId: pid }, log: () => {} } as never
 
         await resolveAutoBgm(ctx, 20)

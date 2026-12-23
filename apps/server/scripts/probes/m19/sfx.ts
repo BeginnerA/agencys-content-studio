@@ -81,7 +81,7 @@ export async function run(ctx: M19Ctx): Promise<void> {
     const runActive = (
       await db
         .insert(pipelineRuns)
-        .values({ projectId: pid, templateKey: 'mengbao-episode', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 })
+        .values({ chainKind: 'route', projectId: pid, templateKey: 'mengbao-episode', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 })
         .returning()
     )[0]!
     const activeBind = await errOf(async () => bindSfxFromUpload(runActive.id, 'shot-1', { name: 'x.mp3', data: bytesHit }))

@@ -94,6 +94,7 @@ async function main(): Promise<void> {
       await db
         .insert(pipelineRuns)
         .values({
+          chainKind: 'route',
           projectId,
           templateKey: 'mengbao-episode',
           status: 'completed',

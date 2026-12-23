@@ -240,7 +240,7 @@ async function main(): Promise<void> {
         if (url.endsWith('.mp3')) return bytes(MP3_BYTES, 'audio/mpeg')
         throw new Error(`未知 music 请求：${method} ${url}`)
       }
-      const [mrun] = await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'probe-canvas-resume', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 }).returning()
+      const [mrun] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: pid, templateKey: 'probe-canvas-resume', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 }).returning()
       const [mstep] = await db
         .insert(pipelineSteps)
         .values({

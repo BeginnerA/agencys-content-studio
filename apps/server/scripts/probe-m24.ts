@@ -187,7 +187,7 @@ async function main(): Promise<void> {
       (
         await db
           .insert(pipelineRuns)
-          .values({ projectId: pid, templateKey: 'x', status, input: '{}', createdAt: T0, updatedAt: T0 })
+          .values({ chainKind: 'route', projectId: pid, templateKey: 'x', status, input: '{}', createdAt: T0, updatedAt: T0 })
           .returning()
       )[0]!.id
     const runId = await mkRun('completed')
@@ -449,7 +449,7 @@ async function main(): Promise<void> {
     const pid = proj!.id
     const [run] = await db
       .insert(pipelineRuns)
-      .values({ projectId: pid, templateKey: 'x', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 })
+      .values({ chainKind: 'route', projectId: pid, templateKey: 'x', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 })
       .returning()
     const [step] = await db
       .insert(pipelineSteps)

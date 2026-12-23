@@ -88,7 +88,7 @@ await runSections({
         ensureProjectDirs(pid)
         const [run] = await db
           .insert(pipelineRuns)
-          .values({ projectId: pid, templateKey: 'photo-montage', templateSnapshot: '{}', status: 'running', input: '{}', createdAt: now, updatedAt: now } as never)
+          .values({ chainKind: 'route', projectId: pid, templateKey: 'photo-montage', templateSnapshot: '{}', status: 'running', input: '{}', createdAt: now, updatedAt: now } as never)
           .returning()
         const runId = run!.id
         const ctx = { run: { id: runId, projectId: pid }, step: { id: 1, key: 'merge' }, log: () => {}, params: {} } as never
@@ -275,7 +275,7 @@ await runSections({
       const run2Now = Date.now()
       const [run2Row] = await db
         .insert(pipelineRuns)
-        .values({ projectId: share.pid, templateKey: 'photo-montage', templateSnapshot: '{}', status: 'running', input: '{}', createdAt: run2Now, updatedAt: run2Now } as never)
+        .values({ chainKind: 'route', projectId: share.pid, templateKey: 'photo-montage', templateSnapshot: '{}', status: 'running', input: '{}', createdAt: run2Now, updatedAt: run2Now } as never)
         .returning()
       const run2Ctx = { run: { id: run2Row!.id, projectId: share.pid }, step: { id: 1, key: 'merge' }, log: () => {}, params: {} } as never
       const run1Pick = await resolveAutoBgm(share.ctx, 20, { text: null, vec: null })

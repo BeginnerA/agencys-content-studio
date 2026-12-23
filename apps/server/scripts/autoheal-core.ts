@@ -112,6 +112,7 @@ export async function probeRetryExhausted(): Promise<void> {
   const [successor] = await db
     .insert(pipelineRuns)
     .values({
+      chainKind: 'route',
       projectId: rejPid,
       templateKey: 'probe-autoheal-text',
       status: 'completed',

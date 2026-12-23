@@ -219,7 +219,7 @@ export async function runSources(checker: Checker) {
   async function inherit(s: Awaited<ReturnType<typeof seedStory>>, pick: SourcePick): Promise<SourcePick> {
     const run = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, pick.runId)))[0]!
     const step = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, pick.stepId)))[0]!
-    const [r] = await db.insert(pipelineRuns).values({ projectId: s.projectId, templateKey: run.templateKey, templateSnapshot: run.templateSnapshot,
+    const [r] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: s.projectId, templateKey: run.templateKey, templateSnapshot: run.templateSnapshot,
       input: run.input, resumedFromRunId: run.id, status: 'failed', createdAt: 2, updatedAt: 2 }).returning()
     const [st] = await db.insert(pipelineSteps).values({ runId: r!.id, stepKey: step.stepKey, actionKey: step.actionKey, seq: 1,
       title: step.title, status: step.status, output: step.output, createdAt: 2, updatedAt: 2 }).returning()

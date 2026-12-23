@@ -422,7 +422,7 @@ async function main(): Promise<void> {
     const run = (
       await db
         .insert(pipelineRuns)
-        .values({ projectId: pid, templateKey: 'probe-m4-plain', status: 'completed', input: JSON.stringify({ brief: '导出探针' }), createdAt: t, updatedAt: t })
+        .values({ chainKind: 'route', projectId: pid, templateKey: 'probe-m4-plain', status: 'completed', input: JSON.stringify({ brief: '导出探针' }), createdAt: t, updatedAt: t })
         .returning()
     )[0]!
     ensureProjectDirs(pid)
@@ -570,6 +570,7 @@ async function main(): Promise<void> {
 
     const mkRun = async (status: string): Promise<void> => {
       await db.insert(pipelineRuns).values({
+        chainKind: 'route',
         projectId: pid,
         templateKey: 'probe-m4-plain',
         status,

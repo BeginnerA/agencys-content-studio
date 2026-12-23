@@ -392,13 +392,13 @@ async function main(): Promise<void> {
     const inserted = await db
       .insert(pipelineRuns)
       .values([
-        mkRun({ batchId: b1!.id, batchSeq: 1, templateSnapshot: '{"version":3}', startedAt: T0, completedAt: T0 + 100 }),
-        mkRun({ batchId: b1!.id, batchSeq: 2, status: 'failed', error: 'boom' }),
-        mkRun({ batchId: b1!.id, batchSeq: 3, status: 'running' }),
-        mkRun({ batchId: b2!.id, batchSeq: 1, templateSnapshot: '{"version":2}' }),
-        mkRun({ batchId: b2!.id, batchSeq: 2 }),
-        mkRun({}),
-        mkRun({ status: 'cancelled' }),
+        mkRun({ chainKind: 'route', batchId: b1!.id, batchSeq: 1, templateSnapshot: '{"version":3}', startedAt: T0, completedAt: T0 + 100 }),
+        mkRun({ chainKind: 'route', batchId: b1!.id, batchSeq: 2, status: 'failed', error: 'boom' }),
+        mkRun({ chainKind: 'route', batchId: b1!.id, batchSeq: 3, status: 'running' }),
+        mkRun({ chainKind: 'route', batchId: b2!.id, batchSeq: 1, templateSnapshot: '{"version":2}' }),
+        mkRun({ chainKind: 'route', batchId: b2!.id, batchSeq: 2 }),
+        mkRun({ chainKind: 'route' }),
+        mkRun({ chainKind: 'route', status: 'cancelled' }),
       ])
       .returning({ id: pipelineRuns.id })
     const [r1, , , r4, , r6, r7] = inserted

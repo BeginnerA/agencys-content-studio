@@ -172,12 +172,32 @@ export async function runCandidates(ctx: M42Ctx): Promise<void> {
           `easy run 带 subtitleBurn 重新合成 → 链闸先于字幕烧录开关落库：410 easy_retired 且六表逐字节不变（run.input 的 _compose 未被抢写）、零启动、零留言（status=${burn.status} code=${String(burnBody.error?.code)} 不变=${burnBefore === burnAfter} starts=${starts}/${burnStarted}）`,
         )
         check(netCalls === 0, '选片与重新合成全程零外部请求（本地合成，不调用付费模型）')
-        // 结构针：easy 写面的链身份咽喉站点清单按真源源码数出来，站点增减即红（漏一个入口=一条未退场的付费写面）
+        // 结构针：已下线批准链的返修写面按「消费文件清单」逐面数链身份咽喉，站点增减即红（漏一个入口=一条未退场的付费写面）。
+        // 扫描域不能只放原语定义所在的那一个文件：拒绝原语定义在 services/shot/reset.ts，会话侧的重新合成入口在自己的
+        // 文件里 import 并调用它，只扫定义文件就会把跨包消费方的咽喉数成缺位——计数对、判据错，红的是针而不是闸。
         const { REPO_ROOT } = await import('../../probe-lib')
         const { join } = await import('node:path')
-        const resetSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/shot/reset.ts'), 'utf8')
-        const chokeSites = (resetSrc.match(/assertNotEasyRework\(run\)/g) ?? []).length
-        check(chokeSites === 3 && /if \(isEasyChainRun\(run\)\)/.test(resetSrc), `通用重新合成/对白重新合成/单步重跑/镜头返修四类的链身份咽喉计数 = 登记常量（assertNotEasyRework 调用点 ${chokeSites}/3 + resetShotsForRework 内联闸 ${/if \(isEasyChainRun\(run\)\)/.test(resetSrc)}）`)
+        const CHOKES: Array<{ rel: string; calls: number }> = [
+          { rel: 'apps/server/src/services/shot/reset.ts', calls: 2 },
+          { rel: 'apps/server/src/services/creation-chat/candidates.ts', calls: 1 },
+        ]
+        const chokeSites = CHOKES.map((c) => {
+          const src = readFileSync(join(REPO_ROOT, c.rel), 'utf8')
+          return { ...c, got: (src.match(/\bassertNotEasyRework\(run\)/g) ?? []).length, src }
+        })
+        const totalCalls = chokeSites.reduce((n, c) => n + c.got, 0)
+        // 镜头返修走的是同文件里的内联闸（不经原语），按函数体切片判，避免同文件的其它 isEasyChainRun 顶替它过关
+        const resetBody = (() => {
+          const src = chokeSites[0]!.src
+          const from = src.indexOf('export async function resetShotsForRework(')
+          const next = src.indexOf('\nexport ', from + 1)
+          return from < 0 ? '' : src.slice(from, next < 0 ? src.length : next)
+        })()
+        const shotGate = /if \(isEasyChainRun\(run\)\)/.test(resetBody)
+        check(
+          totalCalls === 3 && chokeSites.every((c) => c.got === c.calls) && shotGate,
+          `通用重新合成/单步重跑/会话侧重新合成三处 + 镜头返修内联闸的链身份咽喉计数 = 登记清单（${chokeSites.map((c) => `${c.rel.replace('apps/server/src/services/', '')} 调用 ${c.got}/${c.calls}`).join('；')}，合计 ${totalCalls}/3；扫描域 ${chokeSites.length} 个消费文件；resetShotsForRework 体内 isEasyChainRun 内联闸 ${shotGate}）`,
+        )
         const finalRel = relPathOf(projectId, 'exports', 'new-final.txt')
         writeFileSync(absPathOf(finalRel), 'offline-fixture')
         const newerFinal = await registerAsset(projectId, { name: 'new-final', kind: 'video', purpose: 'final_video', relPath: finalRel, runId, params: { delivery_checked: true } })

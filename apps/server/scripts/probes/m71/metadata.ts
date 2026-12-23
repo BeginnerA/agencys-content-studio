@@ -74,6 +74,7 @@ export async function runMetadata(checker: Checker) {
     // 创建一条 templateSnapshot=null 的 run
     const [project] = await db.select({ id: pipelineRuns.projectId }).from(pipelineRuns).limit(1)
     const [newRun] = await db.insert(pipelineRuns).values({
+      chainKind: 'route',
       projectId: project!.id,
       templateKey: 'bare-run',
       templateSnapshot: null,

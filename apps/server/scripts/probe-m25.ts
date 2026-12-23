@@ -391,7 +391,7 @@ async function main(): Promise<void> {
     const readManifest = async (manifestId: number): Promise<Manifest> => JSON.parse(await readTextAsset(manifestId)) as Manifest
 
     // —— 构造真实 run + text_split 步骤（succeeded）+ 3 章 manifest ——
-    const [run] = await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'novel-adapt', status: 'waiting_input', input: '{}', createdAt: T0, updatedAt: T0 }).returning()
+    const [run] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: pid, templateKey: 'novel-adapt', status: 'waiting_input', input: '{}', createdAt: T0, updatedAt: T0 }).returning()
     const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'split_chapters', actionKey: 'text_split', title: '章节切分', status: 'succeeded', createdAt: T0, updatedAt: T0 }).returning()
     const src = await writeTextAsset(pid, { name: '连载原文.md', purpose: 'source', content: [chap('一', '起风', '风从河谷吹上来'), chap('二', '山路', '两个人上了山'), chap('三', '灯火', '山下亮起了灯')].join(NL + NL) })
     const sp = await textSplit(await mkSplitCtx({ min_chapters: 1 }, [src.id], { runId: run!.id, stepId: step!.id }))
@@ -444,7 +444,7 @@ async function main(): Promise<void> {
       }
     }
     check((await codeOf(() => appendNovelChapters(pid, 999_999, []))) === 'not_found', 'run 不存在 → not_found(404)')
-    const [bareRun] = await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'novel-adapt', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 }).returning()
+    const [bareRun] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: pid, templateKey: 'novel-adapt', status: 'running', input: '{}', createdAt: T0, updatedAt: T0 }).returning()
     check((await codeOf(() => appendNovelChapters(pid, bareRun!.id, []))) === 'no_split', 'run 无切分步骤 → no_split(400)')
   }
 

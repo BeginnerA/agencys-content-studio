@@ -44,6 +44,7 @@ await runSections({ log, title: 'M51', checker, cleanup, sections: SECTIONS, reg
     const [project] = await db.insert(projects).values({ name: 'm51-run', genre: 'other', templateKey: 'quick-video', status: 'active', settings: JSON.stringify({ _caller: MC }), tags: '[]', createdAt: now, updatedAt: now }).returning()
     const pid = project!.id
     const [run] = await db.insert(pipelineRuns).values({
+      chainKind: 'route',
       projectId: pid, templateKey: 'quick-video', status: 'queued', input: JSON.stringify({ _caller: MC }), createdAt: now, updatedAt: now,
     } as never).returning()
     const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'draft', actionKey: 'ai_text', status: 'failed', createdAt: now, updatedAt: now } as never).returning()
@@ -65,7 +66,7 @@ await runSections({ log, title: 'M51', checker, cleanup, sections: SECTIONS, reg
     const [sr] = await db.insert(series).values({ projectId: pid, name: '探针剧', createdAt: now, updatedAt: now } as never).returning()
     const [ep] = await db.insert(episodes).values({ projectId: pid, seriesId: sr!.id, number: 1, status: 'locked', latestRunId: run!.id, createdAt: now, updatedAt: now } as never).returning()
     // 预建一个同项目存活 run（id 更大）：② 删除 run! 时会话应回落到它（不先置 NULL）
-    const [survivor] = await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'quick-video', status: 'failed', input: JSON.stringify({ recipe: survivorRecipe, _caller: MC }), createdAt: now, updatedAt: now } as never).returning()
+    const [survivor] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: pid, templateKey: 'quick-video', status: 'failed', input: JSON.stringify({ recipe: survivorRecipe, _caller: MC }), createdAt: now, updatedAt: now } as never).returning()
 
     const okRes = await app.request(`/api/v1/runs/${run!.id}`, { method: 'DELETE', headers: mcHdr })
     const okBody = await okRes.json() as { ok?: boolean; runs?: number; steps?: number; tasks?: number }
@@ -98,7 +99,7 @@ await runSections({ log, title: 'M51', checker, cleanup, sections: SECTIONS, reg
     const [batchRow] = await db.insert(batches).values({ projectId: pid, templateKey: 'quick-video', name: '计数批', status: 'partial_failed', schedule: '{"max_concurrent":1}', total: 3, finished: 3, succeeded: 1, failed: 2, createdAt: now, updatedAt: now } as never).returning()
     const ids: number[] = []
     for (let i = 1; i <= 3; i++) {
-      const [r] = await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'quick-video', status: i === 1 ? 'completed' : 'failed', input: JSON.stringify({ _caller: MC }), batchId: batchRow!.id, batchSeq: i, createdAt: now, updatedAt: now } as never).returning()
+      const [r] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: pid, templateKey: 'quick-video', status: i === 1 ? 'completed' : 'failed', input: JSON.stringify({ _caller: MC }), batchId: batchRow!.id, batchSeq: i, createdAt: now, updatedAt: now } as never).returning()
       ids.push(r!.id)
     }
     await app.request(`/api/v1/runs/${ids[0]!}`, { method: 'DELETE', headers: mcHdr })
@@ -116,8 +117,8 @@ await runSections({ log, title: 'M51', checker, cleanup, sections: SECTIONS, reg
     const now = Date.now()
     const [project] = await db.insert(projects).values({ name: 'm51-batch', genre: 'other', templateKey: 'quick-video', status: 'active', settings: JSON.stringify({ _caller: MC }), tags: '[]', createdAt: now, updatedAt: now }).returning()
     const [b1] = await db.insert(batches).values({ projectId: project!.id, templateKey: 'quick-video', name: '在途批', status: 'running', schedule: '{"max_concurrent":1}', total: 2, finished: 1, succeeded: 1, failed: 0, createdAt: now, updatedAt: now } as never).returning()
-    const [done] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'quick-video', status: 'completed', input: JSON.stringify({ _caller: MC }), batchId: b1!.id, batchSeq: 1, createdAt: now, updatedAt: now } as never).returning()
-    const [pending] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'quick-video', status: 'queued', input: JSON.stringify({ _caller: MC }), batchId: b1!.id, batchSeq: 2, createdAt: now, updatedAt: now } as never).returning()
+    const [done] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: project!.id, templateKey: 'quick-video', status: 'completed', input: JSON.stringify({ _caller: MC }), batchId: b1!.id, batchSeq: 1, createdAt: now, updatedAt: now } as never).returning()
+    const [pending] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: project!.id, templateKey: 'quick-video', status: 'queued', input: JSON.stringify({ _caller: MC }), batchId: b1!.id, batchSeq: 2, createdAt: now, updatedAt: now } as never).returning()
 
     // ① 守卫：批内存在非终态 run → 409（先取消批次）
     const denied = await app.request(`/api/v1/batches/${b1!.id}`, { method: 'DELETE' })
@@ -155,8 +156,8 @@ await runSections({ log, title: 'M51', checker, cleanup, sections: SECTIONS, reg
     const [p] = await db.insert(projects).values({ name: `m51neg${now}`, genre: 'other', templateKey: 'quick-video', status: 'active', settings: JSON.stringify({ _caller: MC }), tags: '[]', createdAt: now, updatedAt: now } as never).returning()
     const oldRecipe = JSON.stringify({ v: 1, plan: { script: 'B' }, sources: [{ id: 1, hash: 'x' }], templateHash: 'th', endpoints: { image: { model: 'OLD' } } })
     const newRecipe = JSON.stringify({ v: 1, plan: { script: 'A' }, sources: [{ id: 1, hash: 'x' }], templateHash: 'th', endpoints: { image: { model: 'NEW' } } })
-    const [runOld] = await db.insert(pipelineRuns).values({ projectId: p!.id, templateKey: 'quick-video', status: 'failed', input: JSON.stringify({ recipe: oldRecipe, _caller: MC }), createdAt: now, updatedAt: now } as never).returning()
-    const [runNew] = await db.insert(pipelineRuns).values({ projectId: p!.id, templateKey: 'quick-video', status: 'failed', input: JSON.stringify({ recipe: newRecipe, _caller: MC }), createdAt: now + 1, updatedAt: now + 1 } as never).returning()
+    const [runOld] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: p!.id, templateKey: 'quick-video', status: 'failed', input: JSON.stringify({ recipe: oldRecipe, _caller: MC }), createdAt: now, updatedAt: now } as never).returning()
+    const [runNew] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: p!.id, templateKey: 'quick-video', status: 'failed', input: JSON.stringify({ recipe: newRecipe, _caller: MC }), createdAt: now + 1, updatedAt: now + 1 } as never).returning()
     const [s2] = await db.insert(creationSessions).values({ projectId: p!.id, requestKey: `m51neg${now}`, status: 'started', plan: '{}', planRevision: 1, planHash: 'h', preflight: '{}', runHistory: '[]', approvedPlan: newRecipe, runId: runNew!.id, createdAt: now, updatedAt: now } as never).returning()
     const res = await app.request(`/api/v1/runs/${runNew!.id}`, { method: 'DELETE', headers: mcHdr })
     check(res.status === 200, `负向场景删除会话当前 run 200（实际 ${res.status}）`)
