@@ -1,10 +1,14 @@
 /**
  * 门禁装配一致性节——由 probe-arch.ts 的规则十整节搬出，断言逐条保留、顺序不变。
  *
- * 钉住门禁「装配面」的四处互相对账：推送前钩子实际执行的五环命令与顺序、统一 runner 的探针发现面
+ * 钉住门禁「装配面」的四处互相对账：推送前钩子实际执行的六环命令、条数等式与顺序、统一 runner 的探针发现面
  * 与夹具隔离、绿态谓词与汇总表判红原因、注释门禁的扫描面下限，以及 package.json / README / AGENTS.md
  * 写给读者的命令清单。文档与钩子说的是两套命令时，读者照文档执行会以为已经跑过门禁；夹具混进发现面时，
  * 它占着「全绿」名额却什么都没验证。
+ *
+ * 环清单按「token 能被哪条命令命中」判定，token 因此必须写成可区分的完整写法：格式两枚各带包名。
+ * 泛写成一枚无包名的 token 时，双端任一命令都能顶替另一枚，整行删掉服务端格式环后缺环与顺序两枚断言仍判绿；
+ * 集合大小另由「钩子命令条数 == 环枚数」的等式钉住，扩环必须清单与钩子两侧同步改。
  *
  * 退码噪声复跑分顶层 runner 与嵌套 helper 两层：判定类断言喂合成输入直接跑判定本身，并对已删除的旧判定
  * 形态做负向钉——文本存在性只证明代码在，证明不了判定成立。子进程站点靠枚举全脚本目录得到，不写死清单。
@@ -38,7 +42,9 @@ export async function runGateAssembly(checker: Checker): Promise<void> {
   // （绿态谓词、判红原因、扫描面下限、退码复跑触发）。退码复跑的**触发语义**由本节的假 spawn 闭包覆盖
   // （执行次数 / 判绿结果），真实子进程崩在收尾段的端到端形态只到嵌套层与顶层 runner 各一处，
   // 由套件自身运行实证，本节不假装能替代它。
-  const GATE_RINGS = ['-r typecheck', 'check:schema', 'format:check', 'check:comments', 'validate:templates']
+  // 格式两枚环必须写成带包名的完整 token。写成泛写 'format:check' 时双端任一命令都能命中同一枚 token，
+  // 整行删掉服务端格式环后「缺环」与「顺序」两枚断言都仍判绿（实测复现过），钩子少跑一环无人守。
+  const GATE_RINGS = ['-r typecheck', 'check:schema', '@acs/web format:check', '@acs/server format:check', 'check:comments', 'validate:templates']
   const inOrder = (text: string, tokens: string[]): boolean => {
     let prev = -1
     for (const token of tokens) {
@@ -52,8 +58,12 @@ export async function runGateAssembly(checker: Checker): Promise<void> {
   const hook = readFileSync(join(REPO_ROOT, '.githooks', 'pre-push'), 'utf8')
   const hookCommands = hook.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('pnpm '))
   const missingRings = GATE_RINGS.filter((ring) => !hookCommands.some((cmd) => cmd.includes(ring)))
-  check(missingRings.length === 0, `pre-push 执行推送前静态五环（缺：${missingRings.join('、') || '无'}）`)
-  check(inOrder(hookCommands.join('\n'), GATE_RINGS), `pre-push 五环顺序为「类型 → schema → 格式 → 注释 → 模板」（实得 ${hookCommands.length} 条命令）`)
+  check(missingRings.length === 0, `pre-push 执行推送前静态六环（缺：${missingRings.join('、') || '无'}）`)
+  // 条数等式：缺环断言按「每枚 token 是否被任一命令命中」判定，同一命令被两枚 token 共用、或多出一条
+  // 不在清单里的环时它仍可判绿。等式把两侧集合的大小也钉上，扩环必须两侧同步改；回显两侧实际内容，
+  // 让下一次加环的人不必先读实现就知道对账的是哪两张清单。
+  check(hookCommands.length === GATE_RINGS.length, `pre-push 的 pnpm 命令条数与环清单逐枚对应（钩子 ${hookCommands.length} 条：${hookCommands.join(' ｜ ') || '无'} ／ 清单 ${GATE_RINGS.length} 枚：${GATE_RINGS.join('、')}）`)
+  check(inOrder(hookCommands.join('\n'), GATE_RINGS), `pre-push 六环顺序为「类型 → schema → 前端格式 → 服务端格式 → 注释 → 模板」（实得 ${hookCommands.length} 条命令）`)
   check(!hookCommands.some((cmd) => cmd.includes('probe:') || cmd.includes('build')), 'pre-push 保持轻量：不跑前端构建与全量探针')
 
   const runnerSrc = readFileSync(join(SERVER_SCRIPTS, 'run-probes.ts'), 'utf8')
@@ -222,12 +232,15 @@ export async function runGateAssembly(checker: Checker): Promise<void> {
   check(!/--fail-fast/.test(pkg.scripts?.['probe:ci'] ?? ''), '全量门禁脚本走默认并发，不再串行 fail-fast')
   check((pkg.scripts?.['probe:ci'] ?? '').includes('run-probes'), `apps/server 的 probe:ci 指向统一 runner（实得：${pkg.scripts?.['probe:ci'] ?? '缺失'}）`)
 
-  const CI_RING = ['typecheck', 'check:schema', 'web:build', 'check:comments', 'format:check', 'validate:templates', 'probe:ci']
+  // 与钩子同理：格式两枚环在 ci:check 里也是两条独立命令，泛写一枚 token 会被任一侧命中。
+  const CI_RING = ['typecheck', 'check:schema', 'web:build', 'check:comments', '@acs/web format:check', '@acs/server format:check', 'validate:templates', 'probe:ci']
   const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')) as { scripts?: Record<string, string> }
   const ciCmd = rootPkg.scripts?.['ci:check'] ?? ''
   check(!!rootPkg.scripts?.['ci:check'], '根 package.json 定义了 ci:check（README 的描述才有真源可对账）')
   const absentCiCmdRings = CI_RING.filter((ring) => !ciCmd.includes(ring))
-  check(absentCiCmdRings.length === 0 && inOrder(ciCmd, CI_RING), `ci:check 实际执行七个环节且顺序固定（缺：${absentCiCmdRings.join('、') || '无'}）`)
+  const ciSegments = ciCmd.split('&&').length
+  check(ciSegments === CI_RING.length, `ci:check 的命令条数与环节清单逐枚对应（实得 ${ciSegments} 条 ／ 清单 ${CI_RING.length} 枚）`)
+  check(absentCiCmdRings.length === 0 && inOrder(ciCmd, CI_RING), `ci:check 实际执行八个环节且顺序固定（缺：${absentCiCmdRings.join('、') || '无'}）`)
 
   const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8')
   const ciLine = readme.split(/\r?\n/).find((l) => l.trim().startsWith('pnpm ci:check')) ?? ''
@@ -237,7 +250,7 @@ export async function runGateAssembly(checker: Checker): Promise<void> {
   const agents = readFileSync(join(REPO_ROOT, 'AGENTS.md'), 'utf8')
   const commitSection = agents.split(/\n#{2,3} /).find((s) => s.startsWith('提交前必须跑')) ?? ''
   const absentDocRings = GATE_RINGS.filter((ring) => !commitSection.includes(ring))
-  check(commitSection.length > 0 && absentDocRings.length === 0, `AGENTS.md「提交前必须跑」列出钩子五环（缺：${absentDocRings.join('、') || '无'}）`)
+  check(commitSection.length > 0 && absentDocRings.length === 0, `AGENTS.md「提交前必须跑」列出钩子六环（缺：${absentDocRings.join('、') || '无'}）`)
   check(inOrder(commitSection, GATE_RINGS), 'AGENTS.md「提交前必须跑」的命令顺序与钩子一致（读者照抄即等价于跑过钩子）')
 
   // 运行态三态契约：前置缺失必须显式成行，既不得伪装成通过，也不得改由退出码表达。

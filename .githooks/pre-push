@@ -5,12 +5,15 @@
 # 启用（一次性，文档化 —— 不自动改写用户 git 配置）：
 #   git config core.hooksPath .githooks
 #
-# 定位：仅做「快速、离线、零计费」的推送前拦截，覆盖 `pnpm ci:check` 的五个静态检查环：
-#   双端类型检查 → 数据库 schema 对账 → 前端格式检查 → 注释自解释检查 → 模板静态校验。
-# 顺序与 `pnpm ci:check` 不完全相同：ci:check 先跑注释检查再跑格式检查，钩子按「最快反馈」排列。
+# 定位：仅做「快速、离线、零计费」的推送前拦截，覆盖 `pnpm ci:check` 的六个静态检查环：
+#   双端类型检查 → 数据库 schema 对账 → 前端格式检查 → 服务端脚本格式棘轮 → 注释自解释检查 → 模板静态校验。
+# 顺序与 `pnpm ci:check` 不完全相同：ci:check 先跑注释检查再跑格式检查，钩子按「最快反馈」排列；
+# 两枚格式环同组相邻，按快→慢排（前端 prettier 秒级，服务端棘轮约十秒）。
 # 前端构建与全量探针（含实弹/网络面成本）不进钩子，交由手动 `pnpm probe:all` 或
 # `pnpm ci:check` 覆盖，避免每次 push 阻塞开发者。任一失败即非零退出，阻断 push。
-# `probe-arch` 的装配检查节钉住本文件的五环命令与顺序。
+# `probe-arch` 的装配检查节钉住本文件的六环命令、条数等式与顺序。
+# 本仓库不自动改写任何人的 git 配置；本机已按上面的命令启用过一次（2026-12-23，用户授权），
+# 换机器或新克隆仍需自行启用一次，未启用时本文件不会被 git 调用。
 set -e
 
 echo "▶ [pre-push] 双端 typecheck…"
@@ -21,6 +24,9 @@ pnpm check:schema
 
 echo "▶ [pre-push] 前端格式检查…"
 pnpm --filter @acs/web format:check
+
+echo "▶ [pre-push] 服务端脚本格式棘轮…"
+pnpm --filter @acs/server format:check
 
 echo "▶ [pre-push] 注释自解释检查…"
 pnpm check:comments
