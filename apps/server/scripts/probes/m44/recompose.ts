@@ -4,10 +4,18 @@ import type { CreationPlan } from '../../../src/services/creation-chat/contract'
 import { seedDialogueRun } from './fixture'
 
 /**
- * 对白本地重合成（服务层）：改选已校验候选后重合成必须同时失效逐镜转写与合成、
- * 清空陈旧字幕与旧最终审阅，且绝不归零/删除 ASR 任务（保持缓存复用 → 零模型零付费）。
- * engine.startRun 打桩，只验重置决策不跑媒体。
+ * 会话侧对白重新合成退场针（服务层）。
+ *
+ * 该入口的拒绝闸在工作台写面单点（src/services/shot/reset.ts 的 assertNotEasyRework，经会话侧
+ * 重新合成入口的 shot 层适配抛出）：批准链已下线，重合成会把已交付的 run 恢复排队并让下游真实计费，
+ * 故一律在任何写之前 410 easy_retired。文案与单步重跑、镜头返修同句同码。
+ *
+ * 原五枚针钉的是「重合成真的重置了字幕与合成、清了旧审阅、复用 ASR、触发一次续跑」，
+ * 现按退场态改写：种子态仍必须是真的已交付现场，否则 410 只是夹具不完整的假绿；
+ * 其余钉拒绝形状、五表零写（含运行 input 未被预写）、零续跑、零联网、带参数与重放同落 410。
  */
+const RETIRED_MESSAGE = '所属运行来自已下线的轻松创作批准链，不再提供单步重跑、镜头返修或重新合成；历史产物可在运行详情与素材库查看'
+
 async function seedDeliveredDialogue(plan: CreationPlan) {
   const { db } = await import('../../../src/db')
   const { genTasks, pipelineSteps } = await import('../../../src/db/schema')
@@ -28,14 +36,14 @@ async function seedDeliveredDialogue(plan: CreationPlan) {
     projectId: f.project.id, runId: f.run.id, stepId: captions.id, kind: 'asr', provider: 'openai_audio', model: 'whisper-1',
     prompt: '', params: JSON.stringify({ shotId: s.id }), status: 'succeeded', attempts: 1, resultAssetId: clip, createdAt: now, updatedAt: now,
   })))
-  return { f, db, genTasks, pipelineSteps, captions, compose }
+  return { f, db, genTasks, pipelineSteps, captions, compose, clip }
 }
 
 export async function probeDialogueRecompose({ check }: Checker, plan: CreationPlan): Promise<void> {
   const { recomposeCreation } = await import('../../../src/services/creation-chat/candidates')
   const { engine } = await import('../../../src/pipeline/engine')
   const { db } = await import('../../../src/db')
-  const { pipelineRuns, genTasks, pipelineSteps } = await import('../../../src/db/schema')
+  const { creationMessages, creationSessions, genTasks, pipelineRuns, pipelineSteps } = await import('../../../src/db/schema')
   const startRun = engine.startRun
   let starts = 0
   engine.startRun = ((runId: number) => { void runId; starts++; return 'started' }) as typeof engine.startRun
@@ -43,22 +51,40 @@ export async function probeDialogueRecompose({ check }: Checker, plan: CreationP
   let netCalls = 0
   globalThis.fetch = async (...a: Parameters<typeof fetch>) => { netCalls++; return fetch0(...a) }
   try {
-    const { f, captions, compose } = await seedDeliveredDialogue(plan)
-    await db.update(pipelineRuns).set({ status: 'completed' }).where(eq(pipelineRuns.id, f.run.id))
-    const before = netCalls
-    await recomposeCreation(f.session.id, { idempotencyKey: 'm44-rc-1' })
-    const capStep = (await db.select().from(pipelineSteps).where(and(eq(pipelineSteps.runId, f.run.id), eq(pipelineSteps.stepKey, 'captions'))))[0]!
-    const compStep = (await db.select().from(pipelineSteps).where(and(eq(pipelineSteps.runId, f.run.id), eq(pipelineSteps.stepKey, 'compose'))))[0]!
-    const asr = await db.select().from(genTasks).where(and(eq(genTasks.runId, f.run.id), eq(genTasks.kind, 'asr')))
-    const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, f.run.id))
-    // 转写与合成同时失效、陈旧字幕与旧审阅产出清空
-    check(!!captions && !!compose && capStep.status === 'pending' && capStep.output === null && compStep.status === 'pending' && compStep.output === null, '对白重合成同时失效逐镜转写与合成，清空陈旧字幕产出与旧最终审阅')
-    // 零模型：ASR 任务保持成功未归零/未删除，供缓存复用
-    check(asr.length === plan.shots.length && asr.every((t) => t.status === 'succeeded' && t.attempts === 1), '重合成不归零或删除 ASR 任务，确保复用缓存零重付费')
-    check(run!.status === 'queued' && starts === 1, '重合成触发达一次续跑并置 run 排队')
-    // 幂等：同 idempotencyKey 重放不再二次重置/续跑
-    const replay = await recomposeCreation(f.session.id, { idempotencyKey: 'm44-rc-1' })
-    check(replay.runId === null && starts === 1, '同幂等键重放不重复重置或续跑')
-    check(netCalls === before, '重合成决策阶段零联网')
+    const { f, clip } = await seedDeliveredDialogue(plan)
+    const [seedRun] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, f.run.id))
+    const seedSteps = await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, f.run.id))
+    const seedAsr = await db.select().from(genTasks).where(and(eq(genTasks.runId, f.run.id), eq(genTasks.kind, 'asr')))
+    const capStep = seedSteps.find((s) => s.stepKey === 'captions')!
+    const compStep = seedSteps.find((s) => s.stepKey === 'compose')!
+    check(seedRun!.status === 'failed' && f.run.chainKind === 'easy' && seedSteps.every((s) => (s.stepKey === 'frames' ? s.status === 'skipped' : s.status === 'succeeded'))
+      && capStep.output !== null && compStep.output !== null,
+      `种子态：对白批准链已交付（链型=${String(f.run.chainKind)}，转写与合成步都带已批准产出），重合成入口面对的是可合成的完整现场`)
+    check(seedAsr.length === plan.shots.length && seedAsr.every((t) => t.status === 'succeeded' && t.attempts === 1 && t.resultAssetId === clip),
+      `种子态：${seedAsr.length} 枚逐镜转写任务全部成功并挂着原声资产，重合成若真跑会保留它们、返修类入口则会失效它们（退场后两者都不该发生）`)
+    const snap = async () => JSON.stringify({
+      session: await db.select().from(creationSessions).where(eq(creationSessions.id, f.session.id)),
+      run: await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, f.run.id)),
+      steps: await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, f.run.id)),
+      tasks: await db.select().from(genTasks).where(eq(genTasks.runId, f.run.id)),
+      messages: await db.select().from(creationMessages).where(eq(creationMessages.sessionId, f.session.id)),
+    })
+    const before = await snap()
+    const beforeNet = netCalls
+    const errOf = async (p: Promise<unknown>) => await p.then(() => null, (e: unknown) => e as { code?: string; status?: number; message?: string; name?: string })
+    const rej = await errOf(recomposeCreation(f.session.id, { idempotencyKey: 'm44-rc-1' }))
+    const afterRej = await snap()
+    const [runAfter] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, f.run.id))
+    check(rej?.code === 'easy_retired' && rej?.status === 410 && rej?.message === RETIRED_MESSAGE,
+      `重新合成入口退场：抛 ${String(rej?.name)} code=${String(rej?.code)} status=${String(rej?.status)}，文案与工作台写面单点真源整句逐字相等（长度 ${String(rej?.message ?? '').length}）`)
+    check(before === afterRej && runAfter!.status !== 'queued',
+      `拒绝零写：会话/运行/步骤/任务/留言五表快照逐字节相等（不变=${String(before === afterRej)}），运行状态停在 ${String(runAfter!.status)} 而非排队，转写与合成的已批准产出与审阅门未被剥离`)
+    // 带可选合成参数的请求 + 同幂等键重放：拒绝前预写与拒绝回执都不得留下差异，且全程零联网零续跑
+    const burn = await errOf(recomposeCreation(f.session.id, { idempotencyKey: 'm44-rc-2', subtitleBurn: false }))
+    const replay = await errOf(recomposeCreation(f.session.id, { idempotencyKey: 'm44-rc-2', subtitleBurn: false }))
+    const afterBurn = await snap()
+    check(burn?.code === 'easy_retired' && burn?.status === 410 && burn?.message === RETIRED_MESSAGE && replay?.status === 410
+      && before === afterBurn && starts === 0 && netCalls === beforeNet,
+      `字幕烧录开关不再先写后拒：带可选参数的请求与同幂等键重放都落同一 410（code=${String(burn?.code)} status=${String(burn?.status)}/${String(replay?.status)} 不变=${String(before === afterBurn)}），退场决策阶段零联网（联网 ${netCalls - beforeNet} 次）零启动（starts=${starts}）`)
   } finally { engine.startRun = startRun; globalThis.fetch = fetch0 }
 }

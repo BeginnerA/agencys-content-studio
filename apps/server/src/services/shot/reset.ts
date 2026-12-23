@@ -1,14 +1,26 @@
 import { and, asc, eq, inArray, ne } from 'drizzle-orm'
 import { db } from '../../db'
-import { assets, genTasks, pipelineRuns, pipelineSteps, type PipelineStep } from '../../db/schema'
+import { assets, genTasks, pipelineRuns, pipelineSteps, type PipelineRun, type PipelineStep } from '../../db/schema'
 import { cleanupVersions, type CleanupResult } from '../version-cleanup'
 import { WORKBENCH_ACTIONS, WorkbenchError, parseOutputJson, reuseByShotOf, selectedMapOf, sameIds, toIdArray, requeuePatch, type ShotSpec } from './helpers'
-import { isCreationTemplate } from '../creation-chat/recipe'
+import { isEasyChainRun } from '../../pipeline/chain'
 import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 import { assertRepairable, assertChainRepairable } from './inspect'
 
 /** 返修可重置的步骤形态（生成步按镜重置 + 合成步整步重置） */
 const REWORK_ACTIONS = ['ai_image', 'ai_video', 'ffmpeg_merge']
+
+// ---------- 轻松创作批准链退场闸（写面统一文案） ----------
+
+/**
+ * 已下线批准链的返修写面统一拒绝（链身份真源 pipeline/chain.ts 的 isEasyChainRun，与任务级重试
+ * routes/tasks.ts 同 code 同句式登记）：单步重跑 / 镜头返修 / 重新合成三类入口对 easy run 一律在任何写之前 410。
+ */
+const EASY_RETIRED_REWORK_MESSAGE = '所属运行来自已下线的轻松创作批准链，不再提供单步重跑、镜头返修或重新合成；历史产物可在运行详情与素材库查看'
+/** 导出给会话侧重新合成入口（creation-chat/candidates.ts）在落任何本层参数改写之前先行拒绝，保证闸体与文案单点 */
+export function assertNotEasyRework(run: PipelineRun): void {
+  if (isEasyChainRun(run)) throw new WorkbenchError('easy_retired', EASY_RETIRED_REWORK_MESSAGE, 410)
+}
 
 // ---------- 重新合成 ----------
 
@@ -18,6 +30,7 @@ const REWORK_ACTIONS = ['ai_image', 'ai_video', 'ffmpeg_merge']
  * 非合成步不受本不变量约束（其 gate 由各自批准链管理）→ 返回空补丁，不触碰 output。
  * 一处收口：通用 recompose（resetStepForRecompose）、轻松创作 recomposeCreation、单步重跑（resetStepForRerun）
  * 皆经此，避免任一本地重合成入口沿用过期成片终审批。parseOutputJson 对 null/损坏返 {}，无需额外兵底。
+ * 注：三个入口现统一先过 isEasyChainRun 退场闸，easy run 到不了本补丁。
  */
 function gateStrip(step: PipelineStep): { output?: string } {
   if (step.actionKey !== 'ffmpeg_merge') return {}
@@ -30,6 +43,9 @@ function gateStrip(step: PipelineStep): { output?: string } {
 /** 重新合成：校验 + 重置 ffmpeg_merge 步骤 / run。路由层随后 engine.startRun（succeeded 镜头步骤全跳过）。 */
 export async function resetStepForRecompose(runId: number, stepKey: string): Promise<{ runId: number }> {
   const { run, step } = await assertRepairable(runId, stepKey, ['ffmpeg_merge'])
+  // 批准链已退场：easy run 的重新合成会把 run 恢复为 queued，下游步骤随引擎续跑真实产生付费调用，
+  // 故在一切写入之前拦截（本函数是工作台与 creation 层 recomposeCreation 的共同落点，单点覆盖全部入口）。
+  assertNotEasyRework(run)
   const now = Date.now()
   await db
     .update(pipelineSteps)
@@ -49,6 +65,9 @@ export async function resetStepForRecompose(runId: number, stepKey: string): Pro
  */
 export async function resetDialogueForRecompose(runId: number): Promise<{ runId: number }> {
   const { run, step: compose } = await assertRepairable(runId, 'compose', ['ffmpeg_merge'])
+  // 批准链已退场：对白通道同样把 run 恢复为 queued，引擎续跑会重做字幕与合成（下游真实计费），
+  // 与通用重合成共用同一单点闸，置于转写步查询与一切写入之前（缺此闸时 easy 对白 run 可整条复活）。
+  assertNotEasyRework(run)
   const rows = await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, runId))
   const captions = rows.find((r) => r.actionKey === 'dialogue_subtitle')
   if (!captions) throw new WorkbenchError('bad_plan', '对白重合成缺少严格原声转写步骤，不能仅重置合成')
@@ -86,7 +105,10 @@ function shotIdOfTask(t: { params: string | null }): string | null {
 }
 
 /**
- * 局部返修的批量状态重置（与批准链改写同事务，由 creation 层 rework 传入 allowCreation）：
+ * 局部返修的批量状态重置：
+ * - 轻松创作批准链已退场：chainKind='easy' 的 run 一律在任何写之前 410 easy_retired（链身份真源见
+ *   pipeline/chain.ts 的 isEasyChainRun）；入参 allowCreation 不再参与该判定，仅保留签名兼容会话侧既有调用，
+ *   会话侧入口的收口属后续改动，此处不随之删除参数（未使用故加下划线前缀）；
  * - 门禁与 assertRepairable 同语义，但 failed 判定按「本次全部目标步」整体做（逐单步复用会把兄弟目标步误判成 other_failed）；
  * - 只重置目标镜任务（attempts 归零、resultAssetId 保留作历史候选），同镜其他任务仍 succeeded → 被引擎跳过；
  * - 一并把任务 prompt 同步为重新批准后的提示词：ai_image/ai_video 的「已批准任务参数发生变化」守卫比对的是任务快照，
@@ -96,7 +118,8 @@ function shotIdOfTask(t: { params: string | null }): string | null {
 export async function resetShotsForRework(
   runId: number,
   steps: ReworkStepReset[],
-  opts: { allowCreation: boolean },
+  // 兼容会话侧既有调用保留的入参：批准链退场判定已改由链身份（isEasyChainRun）单独决定，本参数不再参与该判定
+  _opts: { allowCreation: boolean },
   executor: Pick<typeof db, 'select' | 'update' | 'delete'> = db,
 ): Promise<{ runId: number; resetTaskIds: number[]; resetStepKeys: string[] }> {
   if (steps.length === 0) throw new WorkbenchError('bad_plan', '返修未指定任何步骤')
@@ -106,8 +129,8 @@ export async function resetShotsForRework(
   if (run.status !== 'completed' && run.status !== 'failed') {
     throw new WorkbenchError('run_active', `run 正在执行/排队（${run.status}），请等待收敛后再返修`)
   }
-  if (isCreationTemplate(run.templateKey) && !opts.allowCreation) {
-    throw new WorkbenchError('creation_confirmation_required', '轻松创作批准链的镜头返修须经会话内费用确认通道，不能从工作台直接重置', 409)
+  if (isEasyChainRun(run)) {
+    throw new WorkbenchError('easy_retired', EASY_RETIRED_REWORK_MESSAGE, 410)
   }
   const rows = await executor.select().from(pipelineSteps).where(eq(pipelineSteps.runId, runId))
   const byKey = new Map(rows.map((r) => [r.stepKey, r] as const))
@@ -217,7 +240,8 @@ export async function resetStepForRerun(
   tasksReset: number
 }> {
   const { run, step } = await assertRepairable(runId, stepKey)
-  if (isCreationTemplate(run.templateKey)) throw new WorkbenchError('creation_confirmation_required', '已批准制作链请在轻松创作中恢复；额外生成需新方案确认', 409)
+  // 批准链已退场：历史 easy run 的单步重跑会重新入队并真实产生付费调用，一律 410（同 resetStepForRecompose 的闸）。
+  assertNotEasyRework(run)
   const tasks = await db
     .select({ id: genTasks.id, status: genTasks.status })
     .from(genTasks)

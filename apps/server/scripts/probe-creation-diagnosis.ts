@@ -15,7 +15,7 @@ import { isolatedEnv, makeChecker, runSections, REPO_ROOT, type Checker } from '
 
 const { cleanup: envCleanup } = isolatedEnv('creation-diagnosis', { bridge: ['templates', 'prompts'] })
 
-const SECTIONS = ['diagnosis', 'start-key'] as const
+const SECTIONS = ['diagnosis', 'start-key', 'task-retry', 'rework-gates'] as const
 
 const DAY = 24 * 60 * 60 * 1000
 const HOUR = 60 * 60 * 1000
@@ -40,7 +40,7 @@ async function main(): Promise<void> {
     status: string
     updatedAt?: number
     templateSnapshot?: string
-    steps?: Array<{ stepKey: string; status: string; title?: string; output?: string; updatedAt?: number }>
+    steps?: Array<{ stepKey: string; status: string; title?: string; output?: string; updatedAt?: number; actionKey?: string }>
   }): Promise<{ runId: number; stepIds: number[] }> => {
     const { db } = await import('../src/db')
     const { pipelineRuns, pipelineSteps } = await import('../src/db/schema')
@@ -52,7 +52,7 @@ async function main(): Promise<void> {
     let seq = 1
     for (const s of opts.steps ?? []) {
       const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: seq++, stepKey: s.stepKey,
-        actionKey: 'literal', title: s.title ?? s.stepKey, status: s.status, output: s.output ?? null,
+        actionKey: s.actionKey ?? 'literal', title: s.title ?? s.stepKey, status: s.status, output: s.output ?? null,
         createdAt: t, updatedAt: s.updatedAt ?? t }).returning()
       stepIds.push(step!.id)
     }
@@ -293,6 +293,335 @@ async function main(): Promise<void> {
       } catch { nullOk = false }
       check(nullOk, 'start_key 为空的多个会话可共存（部分索引不误伤）')
       void owner
+    },
+
+    // ================= task-retry：任务级重试的退场闸与画布读侧同源 =================
+    'task-retry': async () => {
+      const { app } = await import('../src/app')
+      const { db } = await import('../src/db')
+      const { genTasks, pipelineRuns, pipelineSteps } = await import('../src/db/schema')
+      const { eq } = await import('drizzle-orm')
+      const { engine } = await import('../src/pipeline/engine')
+      const startRun = engine.startRun
+      let started = 0
+      engine.startRun = ((runId: number) => { void runId; started += 1; return 'started' }) as typeof engine.startRun
+      try {
+        const projectId = await mkProject(`probe-task-retry-${Date.now()}`)
+        const readSix = async (taskId: number, stepId: number, runId: number) => {
+          const [task] = await db.select().from(genTasks).where(eq(genTasks.id, taskId))
+          const [step] = await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, stepId))
+          const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId))
+          return {
+            taskStatus: task?.status ?? null,
+            attempts: task?.attempts ?? null,
+            errorMsg: task?.errorMsg ?? null,
+            stepStatus: step?.status ?? null,
+            runStatus: run?.status ?? null,
+            currentStepKey: run?.currentStepKey ?? null,
+          }
+        }
+
+        // easy 失败 run 的 failed 任务：任务级重试必须在任何写之前 410 easy_retired，六值保持不变
+        const easy = await mkRun(projectId, { chainKind: 'easy', status: 'failed', steps: [{ stepKey: 'images', status: 'failed' }] })
+        await db.update(pipelineRuns).set({ currentStepKey: 'images' }).where(eq(pipelineRuns.id, easy.runId))
+        const easyTaskId = await mkTask(projectId, easy.runId, easy.stepIds[0]!, { status: 'failed', attempts: 2, errorMsg: 'probe easy task failed' })
+        const before = await readSix(easyTaskId, easy.stepIds[0]!, easy.runId)
+        const easyRes = await app.request(`/api/v1/tasks/${easyTaskId}/retry`, { method: 'POST' })
+        const easyBody = await easyRes.json() as { error?: { code?: string; message?: string } }
+        const after = await readSix(easyTaskId, easy.stepIds[0]!, easy.runId)
+        const unchanged = JSON.stringify(before) === JSON.stringify(after)
+        check(
+          easyRes.status === 410 &&
+            easyBody.error?.code === 'easy_retired' &&
+            easyBody.error?.message === '所属运行来自已下线的轻松创作批准链，不再提供任务级重试；历史产物可在运行详情与素材库查看' &&
+            unchanged &&
+            started === 0,
+          `easy 失败 run 的 failed 任务重试 → 410 easy_retired 且零写入（before=${JSON.stringify(before)} after=${JSON.stringify(after)} started=${started}）`,
+        )
+
+        // 反向对照：非 easy route 失败 run 的 failed 任务不返回 410，原路径照常重置任务/步骤/run
+        const routeRun = await mkRun(projectId, { chainKind: 'route', status: 'failed', steps: [{ stepKey: 'say', status: 'failed' }] })
+        const routeTaskId = await mkTask(projectId, routeRun.runId, routeRun.stepIds[0]!, { status: 'failed', attempts: 1, errorMsg: 'probe route task failed' })
+        const startedBefore = started
+        const routeRes = await app.request(`/api/v1/tasks/${routeTaskId}/retry`, { method: 'POST' })
+        const routeBody = await routeRes.json() as { ok?: boolean; error?: { code?: string } }
+        const routeAfter = await readSix(routeTaskId, routeRun.stepIds[0]!, routeRun.runId)
+        check(
+          routeRes.status === 200 &&
+            routeBody.ok === true &&
+            routeBody.error?.code !== 'easy_retired' &&
+            routeAfter.taskStatus === 'pending' &&
+            routeAfter.attempts === 0 &&
+            routeAfter.errorMsg === null &&
+            routeAfter.stepStatus === 'pending' &&
+            routeAfter.runStatus === 'queued' &&
+            started === startedBefore + 1,
+          `非 easy route 失败 run 任务重试不返回 410，原路径照常执行（status=${routeRes.status} state=${JSON.stringify(routeAfter)} started=${started}）`,
+        )
+
+        // 画布读侧同源：easy 节点不给出 taskRetry；route 对照组仍给出 taskRetry
+        const easyCanvasRun = await mkRun(projectId, { chainKind: 'easy', status: 'failed', steps: [{ stepKey: 'images', status: 'failed' }] })
+        // 带真实第三方 taskId 的 failed 任务明确不命中「受理状态不明」判据（真源见 creation-chat/recipe.ts 的 isAmbiguousSubmitted），
+        // 否则它会同时被 runAllowsRetry 末尾的 ambiguous 分支关掉，本枚针就验不到轻松创作批准链退场那半条谓词。
+        await mkTask(projectId, easyCanvasRun.runId, easyCanvasRun.stepIds[0]!, {
+          status: 'failed', attempts: 1, errorMsg: 'probe', taskId: 'probe-easy-canvas-submitted',
+        })
+        const easyCanvasRes = await app.request(`/api/v1/runs/${easyCanvasRun.runId}/canvas`)
+        const easyCanvasBody = await easyCanvasRes.json() as {
+          runActions?: Record<string, unknown>
+          nodes?: Array<{
+            key: string
+            actions?: { taskRetry?: { count?: number } | null }
+            tasks?: { total?: number; failed?: number; cancelled?: number; ambiguous?: number }
+          }>
+        }
+        const easyCanvasNode = easyCanvasBody.nodes?.find((n) => n.key === 'images')
+        check(
+          easyCanvasRes.status === 200 && easyCanvasNode?.actions?.taskRetry === null,
+          `画布：easy 失败 run 节点 actions.taskRetry === null（实际 ${JSON.stringify(easyCanvasNode?.actions?.taskRetry ?? null)}）`,
+        )
+
+        // 同一条任务的反向对照：证明它确实落在可重试集合内（retryables = failed + cancelled 计到 1、ambiguous 计到 0），
+        // 于是上一枚 null 只能由轻松创作批准链退场那半条谓词得出，而不是「压根没有可重试任务」或「受理状态不明」顺带关掉。
+        const easyCanvasAgg = easyCanvasNode?.tasks
+        check(
+          easyCanvasRes.status === 200 &&
+            easyCanvasAgg?.failed === 1 &&
+            easyCanvasAgg?.cancelled === 0 &&
+            easyCanvasAgg?.ambiguous === 0,
+          `画布：easy 失败 run 节点确有 1 条非状态不明的可重试任务（实际 tasks=${JSON.stringify(easyCanvasAgg ?? null)}）`,
+        )
+
+        // 画布 runActions 形状钉：链型代理标记 isCreation 与孤儿字段 resumeNeedsVerification 已从两个读模型收敛掉，
+        // 计费确认只由节点自身 tasks.ambiguous 表达、退场态只由 resumeRetired 表达。
+        // resumeNeedsVerification 的同名口径仍属于运行详情响应体（由 GET 详情探针钉住），此处只约束画布不再重复下发。
+        const easyRunActions = easyCanvasBody.runActions ?? {}
+        const raKeys = Object.keys(easyRunActions).sort()
+        check(
+          easyCanvasRes.status === 200 &&
+            !('isCreation' in easyRunActions) &&
+            !('resumeNeedsVerification' in easyRunActions) &&
+            easyRunActions.resumeRetired === true,
+          `画布 runActions 不再下发 isCreation / resumeNeedsVerification，且保留 resumeRetired=true（实际键 [${raKeys.join(',')}]）`,
+        )
+
+        const routeCanvasRun = await mkRun(projectId, { chainKind: 'route', status: 'failed', steps: [{ stepKey: 'say', status: 'failed' }] })
+        await mkTask(projectId, routeCanvasRun.runId, routeCanvasRun.stepIds[0]!, { status: 'failed', attempts: 1, errorMsg: 'probe' })
+        const routeCanvasRes = await app.request(`/api/v1/runs/${routeCanvasRun.runId}/canvas`)
+        const routeCanvasBody = await routeCanvasRes.json() as { nodes?: Array<{ key: string; actions?: { taskRetry?: { count?: number } | null } }> }
+        const routeCanvasNode = routeCanvasBody.nodes?.find((n) => n.key === 'say')
+        check(
+          routeCanvasRes.status === 200 && routeCanvasNode?.actions?.taskRetry?.count === 1,
+          `画布：route 失败 run 节点仍给出 taskRetry（实际 ${JSON.stringify(routeCanvasNode?.actions?.taskRetry ?? null)}）`,
+        )
+      } finally {
+        engine.startRun = startRun
+      }
+    },
+
+    // ============ rework-gates：返修写面四道链闸（单步重跑 / 镜头返修 / 重新合成 / 级联）+ 画布同源 ============
+    'rework-gates': async () => {
+      const { app } = await import('../src/app')
+      const { db } = await import('../src/db')
+      const { genTasks, pipelineRuns, pipelineSteps } = await import('../src/db/schema')
+      const { eq } = await import('drizzle-orm')
+      const { engine } = await import('../src/pipeline/engine')
+      const startRun = engine.startRun
+      let started = 0
+      engine.startRun = ((runId: number) => { void runId; started += 1; return 'started' }) as typeof engine.startRun
+      try {
+        const projectId = await mkProject(`probe-rework-gates-${Date.now()}`)
+        // 行级快照（不含 updatedAt：拦截成功路径本就不得触碰任何行，放行对照则必然刷新 updatedAt，零写入断言只用于 easy 侧）
+        const rowOf = async (table: typeof pipelineRuns | typeof pipelineSteps | typeof genTasks, id: number): Promise<string> => {
+          const [row] = await db.select().from(table).where(eq((table as typeof pipelineRuns).id, id))
+          const { updatedAt: _u, ...rest } = (row ?? {}) as Record<string, unknown>
+          return JSON.stringify(rest)
+        }
+        const snapshot = async (runId: number, stepIds: number[], taskIds: number[]): Promise<string> =>
+          JSON.stringify({
+            run: await rowOf(pipelineRuns, runId),
+            steps: await Promise.all(stepIds.map((s) => rowOf(pipelineSteps, s))),
+            tasks: await Promise.all(taskIds.map((t) => rowOf(genTasks, t))),
+          })
+        /** 退场拒绝的形状钉：410 + easy_retired + 「所属运行来自已下线的轻松创作批准链…历史产物可在运行详情与素材库查看」句式 */
+        const retired410 = (status: number, body: { error?: { code?: string; message?: string } }): boolean =>
+          status === 410 &&
+          body.error?.code === 'easy_retired' &&
+          String(body.error?.message).startsWith('所属运行来自已下线的轻松创作批准链') &&
+          String(body.error?.message).endsWith('；历史产物可在运行详情与素材库查看')
+        // 夹具统一带真实第三方 taskId：轻松创作 run 的失败任务因此明确不命中「受理状态不明」判据
+        // （真源见 creation-chat/recipe.ts 的 isAmbiguousSubmitted），针只测链身份那半条谓词。
+        const snapOf = (key: string) => JSON.stringify({
+          key, version: 1, name: 'rework-gates fixture', genre: 'other', inputs: [], defaults: {},
+          steps: [
+            { key: 'images', action: 'ai_image', title: '生成画面', inputs: {} },
+            { key: 'compose', action: 'ffmpeg_merge', title: '合成', inputs: {}, after: ['images'] },
+          ],
+        })
+        // route 对照分两类：POST 重跑/重新合成类不带快照（模板不可读时路由级预检跳过，针只测链闸差异）；
+        // 级联预览与画布类必须带可解析快照（computeChainKeys 无快照直接 bad_chain）。
+        const mkGateRun = async (
+          chainKind: 'easy' | 'route',
+          opts: { snapshot?: boolean } = {},
+        ): Promise<{ runId: number; imageStepId: number; composeStepId: number; taskId: number }> => {
+          const snapshot = chainKind === 'easy' ? (opts.snapshot ?? true) : (opts.snapshot ?? false)
+          const { runId, stepIds } = await mkRun(projectId, {
+            chainKind, status: 'completed',
+            templateSnapshot: snapshot ? snapOf(chainKind === 'easy' ? 'easy-video' : 'm70-fixture-episode') : undefined,
+            steps: [
+              { stepKey: 'images', status: 'succeeded', actionKey: 'ai_image' },
+              { stepKey: 'compose', status: 'succeeded', actionKey: 'ffmpeg_merge' },
+            ],
+          })
+          const taskId = await mkTask(projectId, runId, stepIds[0]!, {
+            status: 'succeeded', attempts: 1, taskId: `probe-gates-${chainKind}-submitted`, params: JSON.stringify({ shotId: 's1' }),
+          })
+          return { runId, imageStepId: stepIds[0]!, composeStepId: stepIds[1]!, taskId }
+        }
+
+        // ---- 闸一：单步重跑 POST /runs/:id/steps/:stepKey/rerun ----
+        const g1 = await mkGateRun('easy')
+        const g1Before = await snapshot(g1.runId, [g1.imageStepId, g1.composeStepId], [g1.taskId])
+        const g1Started = started
+        const g1Res = await app.request(`/api/v1/runs/${g1.runId}/steps/images/rerun`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+        const g1Body = await g1Res.json() as { error?: { code?: string; message?: string } }
+        const g1After = await snapshot(g1.runId, [g1.imageStepId, g1.composeStepId], [g1.taskId])
+        check(
+          retired410(g1Res.status, g1Body) && g1Before === g1After && started === g1Started,
+          `闸一 easy 单步重跑 → 410 easy_retired 且 run/步骤/任务全行不变、零启动（status=${g1Res.status} code=${String(g1Body.error?.code)} started=${started}/${g1Started} 不变=${g1Before === g1After}）`,
+        )
+        const r1 = await mkGateRun('route')
+        const r1Started = started
+        const r1Res = await app.request(`/api/v1/runs/${r1.runId}/steps/images/rerun`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+        const r1Run = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, r1.runId)))[0]!
+        const r1Step = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, r1.imageStepId)))[0]!
+        check(
+          r1Res.status === 200 && r1Run.status === 'queued' && r1Step.status === 'pending' && started === r1Started + 1,
+          `闸一反向对照 route 单步重跑照常放行（status=${r1Res.status} run=${r1Run.status} step=${r1Step.status} started=${started}）`,
+        )
+
+        // ---- 闸二：重新合成 POST /runs/:id/recompose ----
+        const g2 = await mkGateRun('easy')
+        const g2Before = await snapshot(g2.runId, [g2.imageStepId, g2.composeStepId], [g2.taskId])
+        const g2Started = started
+        const g2Res = await app.request(`/api/v1/runs/${g2.runId}/recompose`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ step_key: 'compose' }) })
+        const g2Body = await g2Res.json() as { error?: { code?: string; message?: string } }
+        const g2After = await snapshot(g2.runId, [g2.imageStepId, g2.composeStepId], [g2.taskId])
+        check(
+          retired410(g2Res.status, g2Body) && g2Before === g2After && started === g2Started,
+          `闸二 easy 重新合成 → 410 easy_retired 且全行不变、零启动（status=${g2Res.status} code=${String(g2Body.error?.code)} started=${started}/${g2Started} 不变=${g2Before === g2After}）`,
+        )
+        const r2 = await mkGateRun('route')
+        const r2Started = started
+        const r2Res = await app.request(`/api/v1/runs/${r2.runId}/recompose`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ step_key: 'compose' }) })
+        const r2Run = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, r2.runId)))[0]!
+        const r2Step = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, r2.composeStepId)))[0]!
+        check(
+          r2Res.status === 200 && r2Run.status === 'queued' && r2Step.status === 'pending' && started === r2Started + 1,
+          `闸二反向对照 route 重新合成照常放行（status=${r2Res.status} run=${r2Run.status} step=${r2Step.status} started=${started}）`,
+        )
+
+        // ---- 闸三：级联重跑 GET/POST /runs/:id/steps/:stepKey/rerun-cascade ----
+        const g3 = await mkGateRun('easy')
+        const g3Before = await snapshot(g3.runId, [g3.imageStepId, g3.composeStepId], [g3.taskId])
+        const g3Started = started
+        const g3Get = await app.request(`/api/v1/runs/${g3.runId}/steps/images/rerun-cascade`, { method: 'GET' })
+        const g3GetBody = await g3Get.json() as { error?: { code?: string; message?: string } }
+        const g3Post = await app.request(`/api/v1/runs/${g3.runId}/steps/images/rerun-cascade`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+        const g3PostBody = await g3Post.json() as { error?: { code?: string; message?: string } }
+        const g3After = await snapshot(g3.runId, [g3.imageStepId, g3.composeStepId], [g3.taskId])
+        check(
+          retired410(g3Get.status, g3GetBody) && retired410(g3Post.status, g3PostBody) && g3Before === g3After && started === g3Started,
+          `闸三 easy 级联预览与执行同落点 → 双 410 easy_retired 且全行不变（get=${g3Get.status}/${String(g3GetBody.error?.code)} post=${g3Post.status}/${String(g3PostBody.error?.code)} started=${started}/${g3Started} 不变=${g3Before === g3After}）`,
+        )
+        const r3 = await mkGateRun('route', { snapshot: true })
+        const r3Get = await app.request(`/api/v1/runs/${r3.runId}/steps/images/rerun-cascade`, { method: 'GET' })
+        const r3GetBody = await r3Get.json() as { chain?: Array<{ stepKey: string }> }
+        check(
+          r3Get.status === 200 && JSON.stringify(r3GetBody.chain?.map((c) => c.stepKey)) === JSON.stringify(['images', 'compose']),
+          `闸三反向对照 route 级联预览照常给出级联集合（status=${r3Get.status} chain=${JSON.stringify(r3GetBody.chain?.map((c) => c.stepKey) ?? null)}）`,
+        )
+
+        // ---- 闸四：镜头批量返修 resetShotsForRework（会话侧入口属后续单，此处钉共享原语本身）----
+        const g4 = await mkGateRun('easy')
+        const g4Before = await snapshot(g4.runId, [g4.imageStepId, g4.composeStepId], [g4.taskId])
+        const { resetShotsForRework } = await import('../src/services/shot/reset')
+        const g4Err = await resetShotsForRework(g4.runId, [{ stepKey: 'images', shots: [{ shotId: 's1', prompt: 'x' }] }], { allowCreation: true }).then(() => null, (e: unknown) => e as { code?: string; status?: number; message?: string })
+        const g4After = await snapshot(g4.runId, [g4.imageStepId, g4.composeStepId], [g4.taskId])
+        check(
+          g4Err?.code === 'easy_retired' && g4Err?.status === 410 && String(g4Err?.message).startsWith('所属运行来自已下线的轻松创作批准链') && g4Before === g4After,
+          `闸四 easy 批量返修在 allowCreation=true 下仍 410 easy_retired 且全行不变（code=${String(g4Err?.code)} status=${String(g4Err?.status)} 不变=${g4Before === g4After}）`,
+        )
+        const r4 = await mkGateRun('route')
+        const r4Err = await resetShotsForRework(r4.runId, [{ stepKey: 'images', shots: [{ shotId: 'ghost', prompt: 'x' }] }], { allowCreation: true }).then(() => null, (e: unknown) => e as { code?: string })
+        check(r4Err?.code === 'no_task', `闸四反向对照 route 返修过链闸后继续走既有校验（幽灵镜头得 no_task，实际 ${String(r4Err?.code)}）`)
+
+        // ---- 闸五：对白重新合成 resetDialogueForRecompose（easy 拒绝 + route 原语对照）----
+        // 会话侧 recomposeCreation 的对白分支要求 recipeOf(run) 非空，而 recipeOf 对 route run 按链身份恒 null
+        // （真源 creation-chat/recipe.ts），故「会话侧对白重合成 + 引擎启动一次」在 route 链上没有可达夹具——此面登记无覆盖；
+        // 本针直接钉共享原语：easy 在任何写之前 410，route 的重置语义（转写/合成双 pending、清产出、run 回 queued、
+        // ASR 任务保留不归零）逐位不变。原语自身从不启动引擎，started 计数只钉「拒绝路径零启动」一侧。
+        const mkDialogueRun = async (chainKind: 'easy' | 'route'): Promise<{ runId: number; captionsStepId: number; composeStepId: number; taskId: number }> => {
+          const { runId, stepIds } = await mkRun(projectId, {
+            chainKind, status: 'completed',
+            steps: [
+              { stepKey: 'captions', status: 'succeeded', actionKey: 'dialogue_subtitle' },
+              { stepKey: 'compose', status: 'succeeded', actionKey: 'ffmpeg_merge' },
+            ],
+          })
+          const taskId = await mkTask(projectId, runId, stepIds[0]!, { kind: 'asr', status: 'succeeded', attempts: 1, resultAssetId: null, params: JSON.stringify({ shotId: 's1' }) })
+          return { runId, captionsStepId: stepIds[0]!, composeStepId: stepIds[1]!, taskId }
+        }
+        const { resetDialogueForRecompose } = await import('../src/services/shot/reset')
+        const g6 = await mkDialogueRun('easy')
+        const g6Before = await snapshot(g6.runId, [g6.captionsStepId, g6.composeStepId], [g6.taskId])
+        const g6Started = started
+        const g6Err = await resetDialogueForRecompose(g6.runId).then(() => null, (e: unknown) => e as { code?: string; status?: number; message?: string })
+        const g6After = await snapshot(g6.runId, [g6.captionsStepId, g6.composeStepId], [g6.taskId])
+        check(
+          g6Err?.code === 'easy_retired' && g6Err?.status === 410 && String(g6Err?.message).startsWith('所属运行来自已下线的轻松创作批准链') && g6Before === g6After && started === g6Started,
+          `闸五 easy 对白重合成 → 410 easy_retired 且 run/步骤/任务全行不变、零启动（code=${String(g6Err?.code)} status=${String(g6Err?.status)} 不变=${g6Before === g6After} started=${started}/${g6Started}）`,
+        )
+        const r6 = await mkDialogueRun('route')
+        const r6Ok = await resetDialogueForRecompose(r6.runId).then((v) => v, () => null)
+        const r6Run = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, r6.runId)))[0]!
+        const r6Captions = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, r6.captionsStepId)))[0]!
+        const r6Compose = (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, r6.composeStepId)))[0]!
+        const r6Task = (await db.select().from(genTasks).where(eq(genTasks.id, r6.taskId)))[0]!
+        check(
+          r6Ok?.runId === r6.runId && r6Run.status === 'queued' && r6Captions.status === 'pending' && r6Captions.output === null && r6Compose.status === 'pending' && r6Task.status === 'succeeded' && r6Task.attempts === 1,
+          `闸五反向对照 route 对白重置逐位不变：转写/合成双 pending 且清产出、run 回 queued、ASR 任务保留不归零（run=${r6Run.status} captions=${r6Captions.status}/${String(r6Captions.output)} compose=${r6Compose.status} asr=${r6Task.status}/${r6Task.attempts}）`,
+        )
+
+        // ---- 画布读模型同源：easy 节点 rerun/recompose 关闭并带退场文案；route 对照保持放行 ----
+        const g5 = await mkGateRun('easy')
+        const g5Canvas = await app.request(`/api/v1/runs/${g5.runId}/canvas`)
+        const g5Body = await g5Canvas.json() as { nodes?: Array<{ key: string; actions?: { rerun?: { allowed?: boolean; reason?: string | null } | null; recompose?: { allowed?: boolean; reason?: string | null } | null } }> }
+        const g5Node = g5Body.nodes?.find((n) => n.key === 'images')
+        const g5ComposeNode = g5Body.nodes?.find((n) => n.key === 'compose')
+        check(
+          g5Canvas.status === 200 &&
+            g5Node?.actions?.rerun?.allowed === false &&
+            String(g5Node?.actions?.rerun?.reason).includes('已下线的轻松创作批准链') &&
+            String(g5Node?.actions?.rerun?.reason).includes('不再提供单步重跑或重新合成'),
+          `画布同源 easy 节点 rerun 关闭并给退场文案（allowed=${String(g5Node?.actions?.rerun?.allowed)} reason=${String(g5Node?.actions?.rerun?.reason)}）`,
+        )
+        check(
+          g5ComposeNode?.actions?.recompose?.allowed === false && String(g5ComposeNode?.actions?.recompose?.reason).includes('已下线的轻松创作批准链'),
+          `画布同源 easy ffmpeg_merge 节点 recompose 同步关闭（allowed=${String(g5ComposeNode?.actions?.recompose?.allowed)} reason=${String(g5ComposeNode?.actions?.recompose?.reason)}）`,
+        )
+        const r5 = await mkGateRun('route', { snapshot: true })
+        const r5Canvas = await app.request(`/api/v1/runs/${r5.runId}/canvas`)
+        const r5Body = await r5Canvas.json() as { nodes?: Array<{ key: string; actions?: { rerun?: { allowed?: boolean } | null; recompose?: { allowed?: boolean } | null } }> }
+        const r5Node = r5Body.nodes?.find((n) => n.key === 'images')
+        const r5ComposeNode = r5Body.nodes?.find((n) => n.key === 'compose')
+        check(
+          r5Canvas.status === 200 && r5Node?.actions?.rerun?.allowed === true && r5ComposeNode?.actions?.recompose?.allowed === true,
+          `画布同源反向对照 route 节点 rerun/recompose 仍放行（rerun=${String(r5Node?.actions?.rerun?.allowed)} recompose=${String(r5ComposeNode?.actions?.recompose?.allowed)}）`,
+        )
+      } finally {
+        engine.startRun = startRun
+      }
     },
   }
 

@@ -3,6 +3,7 @@ import { and, desc, eq, inArray } from 'drizzle-orm'
 import { db } from '../db'
 import { assets, genTasks, pipelineRuns, pipelineSteps } from '../db/schema'
 import { engine } from '../pipeline/engine'
+import { isEasyChainRun } from '../pipeline/chain'
 import { isAmbiguousSubmitted, isCreationTemplate } from '../services/creation-chat/recipe'
 import { formatChainIssues, preflightExistingRun } from '../services/chain-preflight'
 import { resumeCanvasTask } from '../services/creation/gen'
@@ -64,8 +65,12 @@ tasksRoutes.post('/tasks/:id/retry', h(async (c) => {
   const runRows = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, t.runId)).limit(1)
   const run = runRows[0]
   if (!run) return notFound(c, `run ${t.runId}`)
-  // 轻松创作 run：「受理状态不明」任务（已提交无任务号/产物，可能已计费）默认阻断就地重试；
-  // 前端成本确认弹窗后带 confirm_ambiguous=true 则放行（用户显式接受可能重复计费），与 resume 委派 retryCreation 同口径。
+  // 轻松创作批准链已退场：该链 run 的任务级重试一律显式只读拒绝（链身份真源 isEasyChainRun），任何写之前拦截
+  if (isEasyChainRun(run)) {
+    throw new HttpError(410, 'easy_retired', '所属运行来自已下线的轻松创作批准链，不再提供任务级重试；历史产物可在运行详情与素材库查看')
+  }
+  // 其余 run 的「受理状态不明」任务（已提交无任务号/产物，可能已计费）默认阻断就地重试；
+  // 前端成本确认弹窗后带 confirm_ambiguous=true 则放行（用户显式接受可能重复计费），行为与文案保持原样。
   if (isCreationTemplate(run.templateKey) && isAmbiguousSubmitted(t)) {
     const raw = await c.req.text()
     let confirm = false
