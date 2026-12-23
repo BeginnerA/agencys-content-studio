@@ -10,8 +10,9 @@ import {
 import { useStudio } from '../../lib/socket'
 import type { StudioEventMap } from '../../lib/socket'
 import {
-  cascadeRepairAllowed,
+  cascadeRepairGate,
   stepRerunAllowed,
+  type CascadeGateDecision,
   type RepairGateFacts,
 } from '../../lib/step-repair-gates'
 import type {
@@ -502,7 +503,7 @@ export function useRunDetail(deps: {
   const rerunAllowSingle = ref(false)
   const rerunAllowCascade = ref(false)
 
-  /** 喂给返修判据的事实：链型与受理不明都取服务端标记，页面只补行本身的状态 */
+  /** 喂给单步重跑门的事实：链型与受理不明都取服务端标记，页面只补行本身的状态 */
   function repairFacts(s: RunStep): RepairGateFacts {
     return {
       runStatus: run.value?.status ?? null,
@@ -510,7 +511,6 @@ export function useRunDetail(deps: {
       hasOtherFailedStep: steps.value.some(
         (x) => x.id !== s.id && x.status === 'failed',
       ),
-      hasDownstreamStep: steps.value.some((x) => x.seq > s.seq),
       chainRetired: resumeRetired.value,
       hasAmbiguousTask: resumeNeedsVerification.value,
     }
@@ -521,9 +521,22 @@ export function useRunDetail(deps: {
     return stepRerunAllowed(repairFacts(s))
   }
 
-  /** 可级联重跑（入口可见性）：run 收敛 + 目标步 succeeded/failed + 存在下游步；已下线批准链的已完成态与含受理不明任务的态由服务端拒，更细的门禁以服务端 preview 为准 */
+  /**
+   * 级联门判定（可见性 + 一句原因）：范围规则不在前端重算，只吃服务端详情下发的 cascadeTargets 里
+   * 本步骤键的那条目标；下发缺失时判不可级联并给出可见说明（读模型装配腐化在这里唯一暴露）。
+   */
+  function cascadeGate(s: RunStep): CascadeGateDecision {
+    return cascadeRepairGate(detail.value?.cascadeTargets, s.stepKey)
+  }
+
+  /** 可级联重跑（入口可见性）：服务端允许且该步真有下游；链退场时整体关闭（预览与执行同闸） */
   function canCascadeStep(s: RunStep): boolean {
-    return cascadeRepairAllowed(repairFacts(s))
+    return cascadeGate(s).allowed
+  }
+
+  /** 不可级联时给用户看的原因（可级联 → 空串）；文案单点住在判据模块，页面不抄第二份 */
+  function cascadeStepNotice(s: RunStep): string {
+    return cascadeGate(s).notice
   }
 
   function openRerun(s: RunStep) {
@@ -604,6 +617,7 @@ export function useRunDetail(deps: {
     notice,
     canRerunStep,
     canCascadeStep,
+    cascadeStepNotice,
     openRerun,
     onRerunDone,
   }

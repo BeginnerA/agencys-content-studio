@@ -124,6 +124,28 @@ export interface ResumeTaskItem {
   error: string | null
 }
 
+/**
+ * 服务端级联返修目标（GET /runs/:id 的 cascadeTargets.targets 元素，与画布 runActions.cascadeTargets 同一形状）。
+ * 字段名与服务端读模型逐字同形；显隐判据与拒绝码文案都在 lib/step-repair-gates.ts 单点消费，页面不自己推范围。
+ */
+export interface CascadeTarget {
+  stepKey: string
+  allowed: boolean
+  /** 拒绝码，allowed 为 true 时恒为 'ok'；九枚码的中文说明见 CASCADE_REASON_TEXTS */
+  reason: string
+  /** 该目标的级联闭包（含自身）；模板依赖图解析不出时为空数组 */
+  chainKeys: string[]
+  /** 该目标在模板图里是否真有下游（末步 false；前端对末步有意更严，不开级联入口） */
+  hasDownstream: boolean
+  title: string
+}
+
+/** 级联返修目标视图：chainRetired 命中时 targets 仍全量下发（每条 reason 为 easy_retired），前端按标记整体隐藏 */
+export interface CascadeTargetsView {
+  chainRetired: boolean
+  targets: CascadeTarget[]
+}
+
 export interface RunDetail {
   run: Run
   steps: RunStep[]
@@ -131,6 +153,8 @@ export interface RunDetail {
   creationSessionId?: number | null
   /** 轻松创作批准链 run：续跑能力已随该链退场（判定真源在服务端链身份，与画布 runActions 同源） */
   resumeRetired?: boolean
+  /** 级联返修目标集（服务端与写闸同一份判定下发；缺失即按不可级联处理，见 lib/step-repair-gates.ts） */
+  cascadeTargets?: CascadeTargetsView
   /** 轻松创作 run 因存在「受理状态不明」任务而无法就地续跑（需回会话核验） */
   resumeNeedsVerification?: boolean
   /** 受理状态不明的任务 id 清单（供核验引导） */

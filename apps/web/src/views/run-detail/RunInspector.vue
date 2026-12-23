@@ -39,8 +39,18 @@ const emit = defineEmits<{
   'open-relay': [key: string]
 }>()
 
-const { run, steps, tpl, hasTasks, active, resumeRetired, loadDetail, err } =
-  props.u
+const {
+  run,
+  steps,
+  tpl,
+  hasTasks,
+  active,
+  resumeRetired,
+  loadDetail,
+  err,
+  canCascadeStep,
+  cascadeStepNotice,
+} = props.u
 const { costUsage, exportsList, publications, nextOptions, showPubsPanel } =
   props.e
 
@@ -144,6 +154,20 @@ const qualityPlan = computed(() =>
 const hiddenCardLabels = computed(() =>
   qualityPlan.value.hidden.map((c) => c.label).join(' · '),
 )
+
+/**
+ * 选中步骤「为什么不能级联返修」的一行说明。判据与文案都住在 lib/step-repair-gates.ts：
+ * 范围规则由服务端逐目标下发（可级联与否、不可级联的原因码），前端只翻成人话、不再自己推一遍，
+ * 于是末步、级联范围外的失败步、上游未就绪、依赖图解析不出这几种拒绝都各有可见中文，
+ * 而不是留下一个点下去才被服务端打回的入口。只在「这步本来可能是返修起点」（成功 / 失败）时占位：
+ * 还没跑到的步骤解释不能级联，是噪音不是信息。
+ */
+const cascadeNote = computed(() => {
+  const s = steps.value.find((x) => x.id === props.selectedStepId)
+  if (!s) return ''
+  if (s.status !== 'succeeded' && s.status !== 'failed') return ''
+  return canCascadeStep(s) ? '' : cascadeStepNotice(s)
+})
 </script>
 
 <template>
@@ -222,6 +246,12 @@ const hiddenCardLabels = computed(() =>
         />
       </div>
       <div v-else class="empty">该 run 尚无步骤记录</div>
+
+      <!-- 选中步骤不可级联的原因（服务端逐目标下发的拒绝码翻成中文；可级联时不占位） -->
+      <div v-if="cascadeNote" class="cascade-note" role="status">
+        <Icon name="alert" :size="12" />
+        <span>{{ cascadeNote }}</span>
+      </div>
 
       <div v-if="steps.length" class="hint">
         竖线自上而下＝执行顺序（绿已走过 / 靛执行中 / 黄待人审 /
@@ -468,6 +498,16 @@ const hiddenCardLabels = computed(() =>
   font-size: 11px;
   color: var(--text-3);
   line-height: 1.7;
+}
+
+.cascade-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  line-height: 1.6;
 }
 
 .plan-note {

@@ -1,4 +1,4 @@
-import type { RunStatus, StepStatus } from './base'
+import type { CascadeTargetsView, RunStatus, StepStatus } from './base'
 import type { Batch } from './batch'
 import type { BudgetGuard } from './creation-diagnosis'
 import type { WorkflowStatus } from './workflow'
@@ -114,6 +114,10 @@ export interface RunCanvas {
     canResume: boolean
     /** 轻松创作批准链 run：续跑能力已随该链退场（判定真源在服务端链身份），前端据此隐藏续跑入口 */
     resumeRetired?: boolean
+    /** 级联返修目标集：与运行详情顶层同字段同真源（服务端写闸与只读目标集共用一份判定）。
+     *  画布抽屉当前只呈现单步重跑（级联入口按设计仅在运行详情页开放），本字段先行镜像读模型，
+     *  消费面一旦扩到画布必须走 lib/step-repair-gates.ts 的同一道门，不得在抽屉里另推范围规则。 */
+    cascadeTargets?: CascadeTargetsView
     // 画布不再下发链型代理标记：退场态只由 resumeRetired 表达，计费确认只由节点自身的 tasks.ambiguous 表达。
     // 同名的 resumeNeedsVerification 只属于运行详情读模型（GET /api/v1/runs/:id），判据是任意链的 ambiguous>0；
     // 画布曾按「仅创作模板」口径重复下发一份，语义不同且无消费者，保留会让下一个读者拿错口径。
