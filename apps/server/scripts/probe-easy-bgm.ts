@@ -186,12 +186,19 @@ async function main(): Promise<void> {
 
       const cfg = await getComposeConfig(easy.run.id)
       check(cfg.easyChain === true, '合成配置读面透出 easyChain=true（前端据此隐藏假承诺入口）')
-      const vol = await updateComposeConfig(easy.run.id, { bgm_volume: 0.15 })
-      check(vol.bgm_volume === 0.15, '轻松创作 run 音量微调仍开放（严格合成确实读取该键）')
+      // 写面对称退场：音量微调严格来说只是配置键，但已下线的批准链不再重新合成，改它不会有任何效果——
+      // 读面用 easyChain 隐藏入口，写面就必须真拒，否则前端漏一层就是一个改完不生效的假承诺。
+      const cfgBefore = JSON.stringify(cfg.config)
+      const volWrite = await errOf(() => updateComposeConfig(easy.run.id, { bgm_volume: 0.15 }))
+      check(volWrite.code === 'easy_retired' && volWrite.status === 410, '轻松创作 run 写合成配置 → 410（返修写面同族拒绝，不给假承诺）')
+      check(JSON.stringify((await getComposeConfig(easy.run.id)).config) === cfgBefore, '410 拒绝发生在写入之前：落库配置逐键未变')
 
       const pro = await makeProRun(easy.projectId)
       const proCfg = await getComposeConfig(pro.id)
       check(proCfg.easyChain === false, '非创作链 run 透出 easyChain=false')
+      // 阳性对照：同一读面在开放 run 上确实反映写入，上面的「逐键未变」才不是空值恒等式（写面一旦整体失效也会在此判红）。
+      await updateComposeConfig(pro.id, { bgm_volume: 0.15 })
+      check((await getComposeConfig(pro.id)).config.bgm_volume === 0.15, '开放 run 写 bgm_volume 后读面即时反映（上一条零预写断言的阳性对照）')
       const proBgm = await bindBgmFromAsset(pro.id, assetId)
       check(proBgm.id > 0 && proBgm.purpose === 'bgm', '非严格 run 绑定 BGM 仍成功（既有能力不回退）')
       const proSfx = await bindSfxFromAsset(pro.id, 's1', assetId)
@@ -413,9 +420,22 @@ async function main(): Promise<void> {
       check(badErr instanceof ZodError, '档外值被契约拒绝（ZodError，而不是静默通过）')
       check(afterBad.planHash === r2.planHash && JSON.parse(afterBad.plan!).music === 'generated', '档外值被拒后方案与哈希未被改写')
 
-      // 存量对白方案（无 music 键、带 cast）：改档后键序仍须是契约序，确认期重解析不重排、哈希不漂移。
+      // 存量方案（无 music 键）改档后键序仍须是契约序、确认期重解析不重排、哈希不漂移。
+      // 对白通道已正式退场（预检入口 410），这条不变量不再有对白承载路径，改由仍合法的旁白存量形状承载同一语义。
       const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
-      const legacyDialogue = await makeReadySession('dynamic', {
+      const legacyNarration = await makeReadySession('slideshow', {}, projectId)
+      const nRowOf = async () => (await db.select().from(creationSessions).where(eq(creationSessions.id, legacyNarration.sessionId)))[0]!
+      check(!('music' in JSON.parse((await nRowOf()).plan!)), '前置：存量旁白方案不带 music 键')
+      await bindCreationMusic(legacyNarration.sessionId, { music: 'off' })
+      const nAfter = await nRowOf()
+      const nPlan = creationPlanSchema.parse(JSON.parse(nAfter.plan!))
+      check(JSON.stringify(nPlan) === nAfter.plan, '存量方案改档后落库键序仍为契约序（确认期不重排）')
+      check(hashJson({ plan: nPlan, execution: JSON.parse(nAfter.preflight!).execution }) === nAfter.planHash, '改档后按确认期口径重算哈希与落库一致（首次确认不误判配置漂移）')
+
+      // 退场前落库的存量对白行：配乐改档入口不是对白退场的绕道。会话行直插（预检入口已拒绝该形状，历史行只读），
+      // 拒绝必须发生在写库之前——方案、预检快照、哈希、修订号逐字段不得被改档写面提前动过。
+      const dlgPlan = creationPlanSchema.parse({
+        ...makePlan('dynamic'),
         performance: 'dialogue',
         lines: [{ id: 'l1', text: '第一段', speaker: 'a' }, { id: 'l2', text: '第二段', speaker: 'b' }, { id: 'l3', text: '第三段', speaker: 'a' }],
         shots: [
@@ -424,14 +444,22 @@ async function main(): Promise<void> {
           { id: 's3', duration: 10, image_prompt: '特写三', motion_prompt: '缓推', lines: ['l3'], characters: ['a'] },
         ],
         cast: [{ id: 'a', name: '甲', appearance: '短发自容', voice: '青年女' }, { id: 'b', name: '乙', appearance: '长发少年', voice: '青年男' }],
-      }, projectId)
-      const dRowOf = async () => (await db.select().from(creationSessions).where(eq(creationSessions.id, legacyDialogue.sessionId)))[0]!
-      check(!('music' in JSON.parse((await dRowOf()).plan!)), '前置：存量对白方案不带 music 键')
-      await bindCreationMusic(legacyDialogue.sessionId, { music: 'off' })
-      const dAfter = await dRowOf()
-      const dPlan = creationPlanSchema.parse(JSON.parse(dAfter.plan!))
-      check(JSON.stringify(dPlan) === dAfter.plan, '存量对白方案改档后落库键序仍为契约序（确认期不重排）')
-      check(hashJson({ plan: dPlan, execution: JSON.parse(dAfter.preflight!).execution }) === dAfter.planHash, '改档后按确认期口径重算哈希与落库一致（首次确认不误判配置漂移）')
+      })
+      const dlgT = Date.now()
+      const dlgPf = { ready: true, issues: [], execution: null }
+      const [dlgRow] = await db.insert(creationSessions).values({
+        projectId, requestKey: `easybgmdlg${dlgT}`, status: 'ready', plan: JSON.stringify(dlgPlan),
+        planRevision: 1, planHash: hashJson({ plan: dlgPlan, execution: dlgPf.execution }), preflight: JSON.stringify(dlgPf), runHistory: '[]', createdAt: dlgT, updatedAt: dlgT,
+      }).returning()
+      const dlgFetch = async () => (await db.select().from(creationSessions).where(eq(creationSessions.id, dlgRow!.id)))[0]!
+      const dlgBefore = await dlgFetch()
+      const dlgErr = await errOf(() => bindCreationMusic(dlgRow!.id, { music: 'off' }))
+      check(dlgErr.code === 'dialogue_retired' && dlgErr.status === 410 && dlgErr.message.includes('退场'), `存量对白行改配乐档 → 410 dialogue_retired（不给「可改档」的假承诺）：实际 ${dlgErr.code}/${dlgErr.status}`)
+      const dlgAfter = await dlgFetch()
+      check(
+        dlgAfter.plan === dlgBefore.plan && dlgAfter.preflight === dlgBefore.preflight && dlgAfter.planHash === dlgBefore.planHash && dlgAfter.planRevision === dlgBefore.planRevision,
+        '410 拒绝发生在写入之前：对白行的方案/预检/哈希/修订号逐字段未变'
+      )
 
       const easy = await makeHistoricalEasyRun('slideshow', { music: 'library' }, projectId)
       const locked = await errOf(() => bindCreationMusic(easy.sessionId, { music: 'off' }))
