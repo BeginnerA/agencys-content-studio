@@ -7,12 +7,17 @@ import { taskStatus, fmtTime } from '../../lib/format'
 import AssetPreviewer from '../asset/previewer/index.vue'
 import { studioOff, studioOn } from '../../lib/socket'
 import type { StudioEventMap } from '../../lib/socket'
+import {
+  retryCostConfirmNeeded,
+  taskRetryAllowed,
+  taskRetryRetiredNotice,
+} from '../../lib/step-repair-gates'
 
 const props = defineProps<{
   runId: number
   active: boolean
-  /** 轻松创作 run：仅「受理状态不明」任务(t.ambiguous)隐藏就地重试（引导会话核验），其余仍可重试 */
-  isCreation?: boolean
+  /** 所属运行已随轻松创作批准链退场（真源为服务端详情的 resumeRetired）：任务级重试停用并在面板内说明 */
+  retryRetired?: boolean
 }>()
 const emit = defineEmits<{ changed: []; err: [message: string] }>()
 
@@ -41,12 +46,26 @@ const sum = computed(() => ({
   total: tasks.value.length,
   done: doneCount.value,
   failed: tasks.value.filter((t) => t.status === 'failed').length,
+  retryable: tasks.value.filter(
+    (t) => t.status === 'failed' || t.status === 'cancelled',
+  ).length,
   processing: tasks.value.filter((t) => t.status === 'processing').length,
 }))
 
+/** 行内「重试」是否呈现：判据与级联/单步入口同源于 lib/step-repair-gates */
+function showRetry(t: GenTask): boolean {
+  return taskRetryAllowed(props.retryRetired === true, t.status)
+}
+
+/** 重试入口被停用时的一行说明（计数口径与 showRetry 同集合：failed 与 cancelled；一枚都没有时不占位） */
+const retiredNotice = computed(() =>
+  taskRetryRetiredNotice(props.retryRetired === true, sum.value.retryable),
+)
+
 async function retry(t: GenTask) {
-  // 轻松创作 run 的「受理状态不明」任务：重试=可能重复计费，先弹成本确认，确认后带 confirm_ambiguous
-  const needConfirm = props.isCreation === true && t.ambiguous === true
+  // 「受理状态不明」（已提交却无回执）= 可能已被供应商计费，重试前先弹成本确认，确认后带 confirm_ambiguous；
+  // 该风险来自任务自身状态，与运行属于哪条链无关，故闸只看 t.ambiguous
+  const needConfirm = retryCostConfirmNeeded(t.ambiguous === true)
   if (needConfirm) {
     const ok = await confirmDialog({
       title: '重试任务',
@@ -167,6 +186,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="err" class="err-text">{{ err }}</div>
+    <div v-if="retiredNotice" class="retired-note">{{ retiredNotice }}</div>
     <div v-if="loading && !tasks.length" class="empty">加载中…</div>
     <div v-else-if="!tasks.length" class="empty">
       该运行没有任务（文本类步骤同步执行，不产生 task）
@@ -204,7 +224,7 @@ onBeforeUnmount(() => {
           >
             {{ previewBusyId === t.resultAsset.id ? '载入中…' : '查看' }}
           </button>
-          <button v-if="t.status === 'failed'" class="btn sm" @click="retry(t)">
+          <button v-if="showRetry(t)" class="btn sm" @click="retry(t)">
             重试
           </button>
           <button
@@ -367,5 +387,17 @@ onBeforeUnmount(() => {
   .spin {
     animation: none;
   }
+}
+
+/* 重试入口停用说明：描边胶囊贴在列表上方，按钮消失时必须有可读原因 */
+.retired-note {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--warn);
+  background: var(--accent-weak);
+  border: 1px solid rgb(251 191 36 / 28%);
+  border-radius: 6px;
+  padding: 5px 8px;
+  margin-bottom: 6px;
 }
 </style>

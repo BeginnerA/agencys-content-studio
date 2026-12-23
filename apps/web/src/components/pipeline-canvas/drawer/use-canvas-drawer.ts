@@ -12,6 +12,7 @@ import type {
 } from '../../../lib/types'
 import { assetApi, runApi, shotApi, taskApi } from '../../../lib/api'
 import { confirmDialog } from '../../../lib/confirm'
+import { retryCostConfirmNeeded } from '../../../lib/step-repair-gates'
 
 export type DrawerSel =
   | { mode: 'run'; node: RunCanvasNode }
@@ -22,8 +23,6 @@ export interface DrawerProps {
   sel: DrawerSel
   log: string
   projectId: number | null
-  /** 轻松创作批准链 run：受理状态不明任务(t.ambiguous)的重试需成本确认（与 TaskPanel 同口径），真源为服务端 runActions.isCreation */
-  isCreation?: boolean
 }
 
 export interface DrawerEmits {
@@ -205,9 +204,9 @@ export function useCanvasDrawer(props: DrawerProps, emit: DrawerEmitFn) {
   }
 
   async function retryTask(t: GenTask): Promise<void> {
-    // 与 TaskPanel 同口径：轻松创作 run 的「受理状态不明」任务重试=可能重复计费，服务端必 409，
-    // 不先弹窗确认就会把原始 409 文案直接甩给用户（此处曾漏接，画布抽屉是唯一没接确认的重试入口）
-    const needConfirm = props.isCreation === true && t.ambiguous === true
+    // 与 TaskPanel 同口径（判据在 lib/step-repair-gates.ts）：「受理状态不明」的任务重试=可能重复计费，
+    // 确认闸只看任务自身是否 ambiguous——该风险与运行属于哪条链无关；不先确认就会把服务端的 409 文案甩给用户
+    const needConfirm = retryCostConfirmNeeded(t.ambiguous === true)
     if (needConfirm) {
       const ok = await confirmDialog({
         title: '重试任务',

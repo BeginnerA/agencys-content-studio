@@ -112,10 +112,11 @@ export interface RunCanvas {
   runActions: {
     canCancel: boolean
     canResume: boolean
-    /** 轻松创作批准链 run：续跑/重试真源在创作会话，顶栏改呈现直达链接 */
-    isCreation?: boolean
-    /** 存在受理状态不明任务 → 无法就地续跑，顶栏呈现会话核验链接 */
-    resumeNeedsVerification?: boolean
+    /** 轻松创作批准链 run：续跑能力已随该链退场（判定真源在服务端链身份），前端据此隐藏续跑入口 */
+    resumeRetired?: boolean
+    // 画布不再下发链型代理标记：退场态只由 resumeRetired 表达，计费确认只由节点自身的 tasks.ambiguous 表达。
+    // 同名的 resumeNeedsVerification 只属于运行详情读模型（GET /api/v1/runs/:id），判据是任意链的 ambiguous>0；
+    // 画布曾按「仅创作模板」口径重复下发一份，语义不同且无消费者，保留会让下一个读者拿错口径。
   }
 }
 

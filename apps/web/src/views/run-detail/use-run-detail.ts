@@ -9,6 +9,11 @@ import {
 } from '../../lib/delete-ownership'
 import { useStudio } from '../../lib/socket'
 import type { StudioEventMap } from '../../lib/socket'
+import {
+  cascadeRepairAllowed,
+  stepRerunAllowed,
+  type RepairGateFacts,
+} from '../../lib/step-repair-gates'
 import type {
   Asset,
   RunDetail,
@@ -62,22 +67,27 @@ export function useRunDetail(deps: {
     const s = run.value?.status
     return s === 'queued' || s === 'running' || s === 'waiting_input'
   })
+  // 链身份只吃服务端事实：详情按链身份返回 resumeRetired（与画布 runActions 同真源），前端不复写链型判定。
+  // 「有无创作会话」不能当链型——route 运行也可能挂着会话，退场链的历史运行也可能查不到会话。
+  const creationSessionId = computed(
+    () => detail.value?.creationSessionId ?? null,
+  )
+  const resumeRetired = computed(() => detail.value?.resumeRetired === true)
+  const resumeLinkTitle = computed(() =>
+    resumeRetired.value
+      ? '批准链已下线，仅可查看历史产物'
+      : '查看发起该运行的创作会话与历史产物',
+  )
   const canResume = computed(() => {
     const s = run.value?.status
-    return s === 'failed' || s === 'cancelled'
+    return (s === 'failed' || s === 'cancelled') && !resumeRetired.value
   })
   // 删除仅限终态（与服务端守卫同口径）；queued/running/waiting_input 先取消
   const canDelete = computed(() => {
     const s = run.value?.status
     return s === 'completed' || s === 'failed' || s === 'cancelled'
   })
-  // 轻松创作 run：专业端 resume/task-retry 服务端必 409（真源在会话核验恢复），
-  // 入口统一换成直达会话链接；会话反查由 GET /runs/:id 的 creationSessionId 提供
-  const creationSessionId = computed(
-    () => detail.value?.creationSessionId ?? null,
-  )
-  const isCreationRun = computed(() => creationSessionId.value != null)
-  // 轻松创作 run 且存在受理状态不明任务 → 就地续跑需成本确认（confirm_ambiguous），服务端据核验后重发
+  // 轻松创作 run 且存在受理状态不明任务 → 节点级重试/级联入口收敛，引导回会话只读查看
   const resumeNeedsVerification = computed(
     () => detail.value?.resumeNeedsVerification === true,
   )
@@ -302,7 +312,7 @@ export function useRunDetail(deps: {
       if (payload.textOverride) body.text_override = payload.textOverride
       if (payload.shotIds?.length) body.shot_ids = payload.shotIds
       await runApi.gate(runId, body)
-      // gate 只回 `{run}`（无 steps/会话反查/漂移信息）：直接赋值会抹掉步骤列表与恢复入口，
+      // gate 只回 `{run}`（无 steps/会话反查/漂移信息）：直接赋值会抹掉步骤列表与会话查看入口，
       // 故与取消分支一致重载全量视图（loadDetail 内部已触发 loadGate/loadBadges）
       await loadDetail()
     } catch (e) {
@@ -485,33 +495,35 @@ export function useRunDetail(deps: {
     }
   }
 
-  // ===== 引擎级单步重跑（显示条件对齐服务端 assertRepairable） =====
+  // ===== 引擎级单步重跑 / 级联返修（显隐判据在 lib/step-repair-gates.ts，逐门对齐服务端拒绝条件） =====
   const rerunStep = ref<RunStep | null>(null)
   const notice = ref('')
   // 弹窗内级联/单步两个入口的可用性（openRerun 时快照，避免模板对可空 rerunStep 的窄化问题）
   const rerunAllowSingle = ref(false)
   const rerunAllowCascade = ref(false)
 
-  /** 可单步重跑：run 收敛（completed/failed）+ 目标步 succeeded/failed + 除目标外无 failed */
-  function canRerunStep(s: RunStep): boolean {
-    const rs = run.value?.status
-    if (rs !== 'completed' && rs !== 'failed') return false
-    // 轻松创作批准链：服务端 resetStepForRerun 对全部 easy-* 一律拒绝单步重跑（须回会话或走级联救援）→ 前端同步隐藏单步入口
-    if (isCreationRun.value) return false
-    if (s.status !== 'succeeded' && s.status !== 'failed') return false
-    return !steps.value.some((x) => x.id !== s.id && x.status === 'failed')
+  /** 喂给返修判据的事实：链型与受理不明都取服务端标记，页面只补行本身的状态 */
+  function repairFacts(s: RunStep): RepairGateFacts {
+    return {
+      runStatus: run.value?.status ?? null,
+      stepStatus: s.status,
+      hasOtherFailedStep: steps.value.some(
+        (x) => x.id !== s.id && x.status === 'failed',
+      ),
+      hasDownstreamStep: steps.value.some((x) => x.seq > s.seq),
+      chainRetired: resumeRetired.value,
+      hasAmbiguousTask: resumeNeedsVerification.value,
+    }
   }
 
-  /** 可级联重跑（入口可见性启发式）：run 收敛 + 目标步 succeeded/failed + 存在下游步；真实门禁（范围外 failed / 上游未就绪）以服务端 preview 为准 */
+  /** 可单步重跑：run 收敛 + 目标步 succeeded/failed + 除目标外无 failed；已下线批准链的运行服务端一律拒 */
+  function canRerunStep(s: RunStep): boolean {
+    return stepRerunAllowed(repairFacts(s))
+  }
+
+  /** 可级联重跑（入口可见性）：run 收敛 + 目标步 succeeded/failed + 存在下游步；已下线批准链的已完成态与含受理不明任务的态由服务端拒，更细的门禁以服务端 preview 为准 */
   function canCascadeStep(s: RunStep): boolean {
-    const rs = run.value?.status
-    if (rs !== 'completed' && rs !== 'failed') return false
-    // 已完成的轻松创作 run：级联=额外生成，服务端 assertChainRepairable 拦截（覆盖全 4 个 easy-* 键，不再硬编码单键）→ 隐藏入口；failed 仍放行救援
-    if (isCreationRun.value && rs === 'completed') return false
-    // 轻松创作 run 存在受理状态不明任务：级联会重新提交该任务=重复计费，服务端同源拒绝 → 隐藏级联入口，统一引导回会话核验
-    if (isCreationRun.value && resumeNeedsVerification.value) return false
-    if (s.status !== 'succeeded' && s.status !== 'failed') return false
-    return steps.value.some((x) => x.seq > s.seq)
+    return cascadeRepairAllowed(repairFacts(s))
   }
 
   function openRerun(s: RunStep) {
@@ -551,7 +563,8 @@ export function useRunDetail(deps: {
     canResume,
     canDelete,
     creationSessionId,
-    isCreationRun,
+    resumeRetired,
+    resumeLinkTitle,
     resumeNeedsVerification,
     hasTasks,
     active,

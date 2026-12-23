@@ -293,12 +293,12 @@ const waitingCount = computed(
         <span class="sep" />
 
         <RouterLink
-          v-if="canResume && creationSessionId"
+          v-if="creationSessionId"
           class="btn"
           :to="`/create/${creationSessionId}`"
-          title="查看发起该运行的轻松创作会话（完整方案 / 对话 / 供应商核验）"
+          :title="u.resumeLinkTitle.value"
         >
-          轻松创作会话
+          {{ u.resumeRetired.value ? '历史会话（仅查看）' : '轻松创作会话' }}
         </RouterLink>
         <button
           v-if="canCancel"

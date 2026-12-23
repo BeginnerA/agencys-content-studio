@@ -39,7 +39,7 @@ const emit = defineEmits<{
   'open-relay': [key: string]
 }>()
 
-const { run, steps, tpl, hasTasks, active, isCreationRun, loadDetail, err } =
+const { run, steps, tpl, hasTasks, active, resumeRetired, loadDetail, err } =
   props.u
 const { costUsage, exportsList, publications, nextOptions, showPubsPanel } =
   props.e
@@ -204,7 +204,7 @@ const hiddenCardLabels = computed(() =>
         <TaskPanel
           :run-id="run?.id ?? 0"
           :active="active"
-          :is-creation="isCreationRun"
+          :retry-retired="resumeRetired"
           @changed="loadDetail()"
           @err="err = $event"
         />

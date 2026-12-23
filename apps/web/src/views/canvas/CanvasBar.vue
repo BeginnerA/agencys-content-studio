@@ -56,12 +56,10 @@ const selTplKey = defineModel<string>('tplSel', { required: true })
 const selProject = defineModel<string>('project', { required: true })
 // 顶栏「选模板→启动运行」不呈现轻松创作批准链模板（无 recipe 无法启动）；CanvasGuide 浏览设计不受影响
 const selectableTpls = computed(() => filterSelectable(props.tplMetas))
-// 批准链 run：仅当存在受理状态不明任务（resumeNeedsVerification）时才不能就地续跑，顶栏改呈现直达会话链接；
-// 无状态不明任务的轻松创作 run canResume 已为 true → 上面的「断点续跑」按钮直接可用（专业端 resume 委派 retryCreation）
-const showCreationRecover = computed(
+// 轻松创作批准链已退场：服务端按链身份标记 resumeRetired，失败/取消态隐藏断点续跑并保留只读会话入口
+const showCreationSessionLink = computed(
   () =>
-    props.runCanvas?.runActions.isCreation === true &&
-    props.runCanvas?.runActions.resumeNeedsVerification === true &&
+    props.runCanvas?.runActions.resumeRetired === true &&
     ['failed', 'cancelled'].includes(props.curRun?.status ?? ''),
 )
 </script>
@@ -138,7 +136,10 @@ const showCreationRecover = computed(
         {{ cancelBusy ? '处理中…' : '取消运行' }}
       </button>
       <button
-        v-if="runCanvas?.runActions.canResume"
+        v-if="
+          runCanvas?.runActions.canResume &&
+          !runCanvas?.runActions.resumeRetired
+        "
         type="button"
         class="btn sm primary"
         :disabled="resumeBusy"
@@ -148,12 +149,12 @@ const showCreationRecover = computed(
         {{ resumeBusy ? '处理中…' : '断点续跑' }}
       </button>
       <RouterLink
-        v-else-if="showCreationRecover"
-        class="btn sm primary"
+        v-else-if="showCreationSessionLink"
+        class="btn sm"
         to="/create"
-        title="该运行由轻松创作发起，到会话中核验失败任务后恢复制作（专业端续跑/重试会被拦截，防重复计费）"
+        title="查看发起该运行的轻松创作会话与历史产物（仅查看；该批准链已下线，不再提供恢复或重投）"
       >
-        <Icon name="play" :size="12" /> 去轻松创作恢复
+        <Icon name="doc" :size="12" /> 查看轻松创作会话
       </RouterLink>
     </template>
 

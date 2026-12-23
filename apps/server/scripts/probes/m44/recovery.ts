@@ -311,6 +311,8 @@ export async function probeRecoveryClient({ check }: Checker): Promise<void> {
 
     // 全景目标解析是画布页的真实依赖：该件只 import type，装载的是同一份生产实现，页面里的派生 computed 才跑得动。
     const overviewTarget = await import('../../../../web/src/views/canvas/overview-target')
+    // 步骤返修闸是 run 详情页的真实依赖：装载同一份生产实现，空壳满足不了页面在依赖图里对它的真实取用。
+    const stepRepairGates = await import('../../../../web/src/lib/step-repair-gates')
 
     // 两个页面使用真实恢复回调；仅挂载副作用、路由导航和无关画布域打桩。
     for (const entry of ['run-detail/use-run-detail.ts', 'canvas/index.vue']) {
@@ -337,6 +339,8 @@ export async function probeRecoveryClient({ check }: Checker): Promise<void> {
         if (id === './use-canvas-realtime') return { useCanvasRealtime: () => ({ logText: vue.ref('') }) }
         // 全景项目 query 解析（画布页真实依赖）：页面取 id / needsNormalize / rawText / reason 四个返回字段，此处给同一实现而非空壳。
         if (id === './overview-target') return overviewTarget
+        // 步骤返修闸（run 详情页真实依赖）：此处给同一实现而非空壳，与上方 overview-target / delete-ownership 同一约定。
+        if (id.endsWith('/step-repair-gates')) return stepRepairGates
         throw new Error(`页面意外依赖：${id}`)
       }, module)
       const entryScope = vue.effectScope()
