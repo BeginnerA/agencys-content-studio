@@ -129,6 +129,8 @@ export interface RunDetail {
   steps: RunStep[]
   /** 归属轻松创作会话 id（非创作 run 为 null；旧服务端缺字段时回退 undefined） */
   creationSessionId?: number | null
+  /** 轻松创作批准链 run：续跑能力已随该链退场（判定真源在服务端链身份，与画布 runActions 同源） */
+  resumeRetired?: boolean
   /** 轻松创作 run 因存在「受理状态不明」任务而无法就地续跑（需回会话核验） */
   resumeNeedsVerification?: boolean
   /** 受理状态不明的任务 id 清单（供核验引导） */

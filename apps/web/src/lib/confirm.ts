@@ -12,8 +12,9 @@ import { reactive } from 'vue'
 import { runApi } from './api/runs'
 import { continuityApi, freezeBody } from './api/continuity'
 import { resumePlanOf, resumeRun, resumeTarget } from './continuity-entry'
+import { taskStatus } from './format'
 import type { Acceptance } from './types/continuity'
-import type { ResumeConfigDrift, Run } from './types/base'
+import type { ResumeConfigDrift, Run, TaskStatus } from './types/base'
 
 export interface ConfirmOptions {
   /** 弹窗标题 */
@@ -163,7 +164,10 @@ export async function confirmRunResume(
   if (resubmittable.length) {
     notes.push(
       `以下任务已提交但失败，重新提交可能再次产生费用：${resubmittable
-        .map((t) => `${t.label}（${t.status}；${t.error ?? '无错误信息'}）`)
+        .map(
+          (t) =>
+            `${t.label}（${taskStatus(t.status as TaskStatus).text}；${t.error ?? '无错误信息'}）`,
+        )
         .join('；')}。`,
     )
   }

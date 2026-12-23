@@ -1,7 +1,7 @@
 /**
  * 前端纯逻辑回归探针（node:vm + 假 DOM，零新增依赖）
  *
- * 要拦的改坏：显隐与仲裁类决策函数被改坏后，当前没有任何自动化会判红。四族具体病灶：
+ * 要拦的改坏：显隐与仲裁类决策函数被改坏后，当前没有任何自动化会判红。五族具体病灶：
  * - 覆盖层 Escape 只应由最顶层消费（层级仲裁退化成「谁都在顶」或「永远看栈底」时，
  *   一次按键会把两层一起关掉，或者一层都关不掉）；
  * - 快捷键匹配被放宽（忽略 shift、忽略输入法组合态）会让中文选词的回车误触发全局动作；
@@ -10,6 +10,8 @@
  * - 模板速查字典是给使用者看的唯一字段真源：服务端加了动作或输入类型而字典没跟上，
  *   页面照旧渲染、没有任何报错，只有使用者按字典写完模板后被加载器一句「未注册」挡回来。
  *   字典自身的分组标题重复、条目缺正文、筛选判据被改宽或改窄，也都是「看不见的坏」。
+ * - 运行返修入口（单步重跑 / 级联返修 / 任务重试）：判据一旦拿「有无创作会话」这类代理猜链型，
+ *   在跑的正常运行会被整体误关写入口，而已退场链的入口反而漏关——点下去只剩服务端一句拒绝。
  *
  * 手法：apps/web/src/lib 下的模块经 node:vm 加载，而不是宿主直接 import，理由三条：
  * 1) apps/server 的编译基线没有 DOM 类型库，服务端也不该为测试在前端之外引入 vue 运行时依赖；
@@ -19,7 +21,8 @@
  * TypeScript 编译器与 vue 运行时都从 apps/web 已装好的 node_modules 取，本探针不新增任何依赖。
  *
  * 未纳入的模块与原因：canvas-history.ts（撤销/重做栈）判红要先有跨多次异步提交的时间基准夹具；
- * composables 目录的显隐决策与 ./api 网络取数耦合，要先造取数层假件才有断言面。
+ * composables 目录的显隐决策与 ./api 网络取数耦合，要先造取数层假件才有断言面——返修入口那批判据
+ * 已抽成 lib 下的纯函数进断言面，取数部分仍留在 composable。
  * 两者的共同点是桩化成本高于本探针能拦的改坏，需要时另立带夹具的探针，不算这里的漏项。
  */
 import { readFileSync } from 'node:fs'
@@ -35,6 +38,8 @@ import { makeMemorySection } from './web-memory-audit'
 import { makeAgentLoopSection } from './web-agent-loop-audit'
 import { makeRunParamsSection, type RunParamsServerDeps } from './web-run-params-audit'
 import { makeEmotionSection } from './web-emotion-audit'
+import { makeRepairSection } from './web-repair-gates-audit'
+import { makeConfirmSection } from './web-confirm-audit'
 
 const { cleanup: envCleanup } = isolatedEnv('weblogic')
 
@@ -85,6 +90,13 @@ function loadWebModule<T>(relPath: string, opts: LoadOptions = {}): T {
   }
   vm.runInContext(emitted, vm.createContext(context), { filename })
   return moduleObj.exports as T
+}
+
+/** 装载 lib/format.ts 时注入真 template-dict 模块：全探针 format.ts 消费点 3 处（format/agent-loop/confirm）；apps/web/src/lib 导入 ./template-dict 的只有 format.ts 1 处 */
+function loadWebModuleWithTemplateDict<T>(relPath: string, opts: LoadOptions = {}): T {
+  if (relPath !== 'lib/format.ts') return loadWebModule<T>(relPath, opts)
+  const templateDict = loadWebModule<Record<string, unknown>>('lib/template-dict.ts')
+  return loadWebModule<T>(relPath, { ...opts, stubs: { './template-dict': templateDict, ...(opts.stubs ?? {}) } })
 }
 
 /** 只取代码视图（注释已原位抹空）里的静态依赖说明符，注释里举例写的 import 不算依赖 */
@@ -330,7 +342,7 @@ interface ViewportModule {
   useBoardViewport(opts?: unknown): ViewportApi
 }
 
-const TARGETS = ['lib/esc-layer.ts', 'lib/hotkeys.ts', 'lib/quality-gate-labels.ts', 'lib/template-dict.ts', 'lib/board-viewport.ts', 'lib/template-visible.ts', 'lib/template-sample.ts', 'lib/memory-context.ts', 'lib/usage-scope.ts', 'lib/run-params-ui.ts', 'lib/emotion-map.ts'] as const
+const TARGETS = ['lib/esc-layer.ts', 'lib/hotkeys.ts', 'lib/quality-gate-labels.ts', 'lib/template-dict.ts', 'lib/board-viewport.ts', 'lib/template-visible.ts', 'lib/template-sample.ts', 'lib/memory-context.ts', 'lib/usage-scope.ts', 'lib/run-params-ui.ts', 'lib/emotion-map.ts', 'lib/step-repair-gates.ts'] as const
 
 /* ------------------------------------------------------------------ */
 /* 分节实现                                                            */
@@ -659,8 +671,9 @@ function makeViewportSection(check: Checker['check']): () => Promise<void> {
 /** run 输入摘要与项目危险弹窗两条界面契约：`_` 前缀内部键不上屏；purge 取消路径按已归档口径关窗刷新 */
 function makeFormatSection(check: Checker['check']): () => Promise<void> {
   return async () => {
-    const fmt = loadWebModule<{
+    const fmt = loadWebModuleWithTemplateDict<{
       inputSummary: (i: Record<string, unknown> | null | undefined) => string
+      tagText: (v: string | undefined) => string
     }>('lib/format.ts')
     const uiRun = fmt.inputSummary({
       idea: '赛事口播第 3 期',
@@ -674,6 +687,13 @@ function makeFormatSection(check: Checker['check']): () => Promise<void> {
     check(three === 'a=1 · b=2 · c=3', `前 3 键截断不变（实得「${three}」）`)
     const long = fmt.inputSummary({ t: 'x'.repeat(100) })
     check(long.length === 81 && long.endsWith('…'), '超 80 字截断补省略号不变')
+    let actionLabel = '<异常>'
+    try {
+      actionLabel = fmt.tagText('ai_video')
+    } catch {
+      actionLabel = '<异常>'
+    }
+    check(actionLabel === 'AI 生成视频', `format.tagText 经真 template-dict 把动作键转写为中文（实得「${actionLabel}」）`)
     // 探针不执行 Vue 组件，取消接线以源码形态钉住（lexSource 代码视图排除注释误配）：
     // 首删被归属护栏拦下时服务端已归档，二次确认点「取消」若仍只报错不刷新，列表会停在活跃态
     const sfcCode = lexSource(readFileSync(join(REPO_ROOT, 'apps/web/src/components/project/ProjectDangerModal.vue'), 'utf8')).code
@@ -693,7 +713,7 @@ void (async () => {
 
   log.info(`前端纯逻辑回归：模块 ${TARGETS.length} 个，全部经 node:vm 加载（假 DOM 与假定时器，不进真时钟）`)
 
-  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'visible', 'sample', 'viewport', 'format', 'memory', 'agent-loop', 'run-params', 'emotion'] as const
+  const sections = ['esc-layer', 'hotkeys', 'labels', 'dict', 'visible', 'sample', 'viewport', 'format', 'memory', 'agent-loop', 'run-params', 'emotion', 'confirm', 'repair'] as const
   const rp = await import('../src/services/run-params')
   const vc = await import('../src/adapters/video-capabilities')
   // 服务端一侧只递真出口：白名单、校验闸、像素与档位解析都在 run-params / video-capabilities 里，探针不另抄规则
@@ -724,11 +744,14 @@ void (async () => {
       // 记忆注入开关是跨包内部键，判据面在 web-memory-audit.ts（本文件已逼近单文件行数上限）
       memory: makeMemorySection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
       // 自主循环前端入口判据在 web-agent-loop-audit.ts（本文件已逼近单文件行数上限）
-      'agent-loop': makeAgentLoopSection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
+      'agent-loop': makeAgentLoopSection(check, (rel, opts) => loadWebModuleWithTemplateDict(rel, opts ?? {})),
       // 热调面板的界面措辞与控件选型判据在 web-run-params-audit.ts
       'run-params': makeRunParamsSection(check, (rel, opts) => loadWebModule(rel, opts ?? {}), runParamsDeps),
       // 项目级情绪映射入口判据在 web-emotion-audit.ts
       emotion: makeEmotionSection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
+      confirm: makeConfirmSection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
+      // 返修入口显隐判据在 lib/step-repair-gates.ts（纯函数，零桩化）
+      repair: makeRepairSection(check, (rel, opts) => loadWebModule(rel, opts ?? {})),
     },
     cleanup: envCleanup,
   })
