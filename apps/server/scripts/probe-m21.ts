@@ -76,7 +76,7 @@ async function main(): Promise<void> {
     (
       await db
         .insert(pipelineRuns)
-        .values({ projectId: pid, templateKey: 'mengbao-episode', status, input, createdAt: Date.now(), updatedAt: Date.now() })
+        .values({ projectId: pid, templateKey: 'mengbao-episode', chainKind: 'route', status, input, createdAt: Date.now(), updatedAt: Date.now() })
         .returning()
     )[0]!.id
 

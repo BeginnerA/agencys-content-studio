@@ -193,13 +193,15 @@ async function seededFixture(): Promise<SeededFixture> {
 }
 
 /** 经真实端点创建一条运行记录没有服务形态（运行由编排引擎产生），故直建：它是被消费的历史输入，不是被测状态。 */
+/** 造一枚专业链 run 供门禁/端点驱动：链身份必须显式声明——写面闸按 chain_kind 判定归属，
+ *  缺键或非法值一律抛错，生产形态里经启动期存量回填后全表不存在无身份 run。 */
 export async function newRunFixture(projectId: number): Promise<number> {
   const { db } = await import('../../../src/db')
   const { pipelineRuns } = await import('../../../src/db/schema')
   const now = Date.now()
   const [row] = await db
     .insert(pipelineRuns)
-    .values({ projectId, templateKey: 'mengbao-episode', input: JSON.stringify({ episode_number: 1, _caller: M74_CALLER }), status: 'completed', createdAt: now, updatedAt: now })
+    .values({ projectId, templateKey: 'mengbao-episode', chainKind: 'route', input: JSON.stringify({ episode_number: 1, _caller: M74_CALLER }), status: 'completed', createdAt: now, updatedAt: now })
     .returning()
   if (!row) throw new Error('运行记录创建失败')
   return row.id

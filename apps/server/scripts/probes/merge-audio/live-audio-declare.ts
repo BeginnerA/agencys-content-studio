@@ -159,7 +159,7 @@ export async function runLiveAudioDeclare(checker: Checker, deps: DeclareDeps): 
   const [proj] = await db.insert(schema.projects).values({ name: 'live-audio-declare', genre: 'other', status: 'active', settings: '{}', tags: '[]', createdAt: now, updatedAt: now }).returning()
   const [run] = await db
     .insert(schema.pipelineRuns)
-    .values({ projectId: proj!.id, templateKey: 'narration-video', chainKind: 'declare', templateSnapshot: '{}', status: 'completed', currentStepKey: null, input: JSON.stringify({}), startedAt: now, completedAt: now, createdAt: now, updatedAt: now })
+    .values({ projectId: proj!.id, templateKey: 'narration-video', chainKind: 'route', templateSnapshot: '{}', status: 'completed', currentStepKey: null, input: JSON.stringify({}), startedAt: now, completedAt: now, createdAt: now, updatedAt: now })
     .returning()
   /** 前端 payload 原样打到产品端点，再从 run.input 走合成动作的读取路径拼出货命令 */
   const shipFromUi = async (patch: unknown) => {

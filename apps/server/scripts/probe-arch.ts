@@ -53,11 +53,22 @@
  *          给出不同结论。另以全仓 import 图的强连通分量集合做循环依赖棘轮：当前环必须逐项落在冻结基线内，
  *          新增环即红。断言体住在 probes/arch/dependency.ts，基线数据住在 probes/arch/dependency-cycles.ts。
  *
- * 全部规则都不维护手工豁免清单：违规集合由扫描/实跑断言算出，期望值是空集。
+ * 除按冻结基线做「只减不增」棘轮的两条外，全部规则都不维护手工豁免清单：违规集合由扫描/实跑断言
+ * 算出，期望值是空集。棘轮条目不是豁免——基线内超原值、基线外新命中都判红，能判的只有「变好」。
  *
  *   规则十二 event-surface WebSocket 事件面闭环：services/events.ts 联合分支名与 apps/web
  *          lib/socket.ts 的 StudioEventMap 键集合必须互为子集（双向差集判空）。推送面加事件而前端表
  *          漏项时消费方拿不到 payload 类型、事件静默丢弃；前端多出的事件对应不存在的推送，属死钩子。
+ *
+ *   规则十三 fixture-chain-identity 探针造数必须显式声明运行链身份：启动期存量回填后全表无 chain_kind=NULL，
+ *          而链身份判定对缺值与 easy|route 之外的值一律抛错（该抛错是被在册探针钉死的契约，不是缺陷），
+ *          所以缺声明的夹具等于造出生产形态里不存在的 run——按链身份判定的写面闸先在它身上抛错，
+ *          一次 PATCH 或一次门禁触发得到 400，被测功能本身没坏；抛错落在探针正文时整节中止、断言归零。
+ *          本节扫 apps/server/scripts 下所有插入 pipelineRuns 的 values，按顶层对象逐条分合法/缺键/非法/
+ *          静态不可判四档：非法字面量恒判红，缺键与不可判按逐文件冻结基线做只减不增棘轮（存量 78 条 / 46 件
+ *          与 5 条 / 4 件，本轮已修的 5 件夹具另立不回退清单），并以合成样例钉住判定式自身——含折行不变量
+ *          （识别窗口按字符距离取）与「注释里的链身份不算声明」。判定式与基线表住在
+ *          probes/arch/fixture-chain-identity.ts。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。
  */
@@ -512,13 +523,18 @@ async function main(): Promise<void> {
       const extra = webEvents.filter((e) => !serverEvents.includes(e))
       check(extra.length === 0, `前端事件表不得凭空多出服务端不推的事件（多 ${extra.length}：${extra.join('、') || '无'}）`)
     },
+
+    // 规则十三的判定式、基线表与合成样例自证住在 probes/arch/fixture-chain-identity.ts（按文件长度红线做的
+    // 泄压拆分），入口保留同名 runner 注册：夹具链身份一旦缺声明，写面闸会先在探针身上抛错，
+    // 表现是被测功能没坏而 PATCH/门禁触发得到 400，节内断言归零——覆盖塌方被读成「少跑了几行」。
+    'fixture-chain-identity': async () => (await import('./probes/arch/fixture-chain-identity')).runFixtureChainIdentity(checker),
   }
 
   await runSections({
     log,
     title: 'ARCH',
     checker,
-    sections: ['dependency-direction', 'product-action-ownership', 'utility-ownership', 'provider-error-ownership', 'srt-ownership', 'frame-ownership', 'registry-inversion', 'canvas-chain-boundary', 'gate-derivation-single-source', 'gate-assembly', 'base-dependency', 'event-surface'] as const,
+    sections: ['dependency-direction', 'product-action-ownership', 'utility-ownership', 'provider-error-ownership', 'srt-ownership', 'frame-ownership', 'registry-inversion', 'canvas-chain-boundary', 'gate-derivation-single-source', 'gate-assembly', 'base-dependency', 'event-surface', 'fixture-chain-identity'] as const,
     runners,
     cleanup,
   })

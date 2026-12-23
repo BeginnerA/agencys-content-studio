@@ -670,6 +670,7 @@ async function runHttpStatusSection(checker: Checker): Promise<void> {
       .values({
         projectId: seedPid,
         templateKey: 'probe-http-error',
+        chainKind: 'route',
         status: 'completed',
         input: '{}',
         createdAt: t0,
