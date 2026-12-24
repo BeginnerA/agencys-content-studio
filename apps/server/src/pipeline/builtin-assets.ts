@@ -13,7 +13,7 @@ import { isCreationTemplate } from '../services/creation-chat/retired-easy-templ
  * 提示词暂仍以下面的路径集合维护（新增一份出厂提示词时把相对路径同步进来）。
  */
 
-/** 出厂内置提示词相对路径（workspace/prompts/*.md，POSIX 斜杠，共 55 份） */
+/** 出厂内置提示词相对路径（workspace/prompts/*.md，POSIX 斜杠，共 60 份） */
 export const BUILTIN_PROMPT_NAMES: ReadonlySet<string> = new Set<string>([
   'adapt-audit.md',
   'adapt-script.md',
@@ -49,10 +49,15 @@ export const BUILTIN_PROMPT_NAMES: ReadonlySet<string> = new Set<string>([
   'ref-prompts.md',
   'restock-topics.md',
   'review-data.md',
+  'roles/compliance.md',
+  'roles/editor.md',
   'roles/operator.md',
   'roles/planner.md',
+  'roles/producer.md',
+  'roles/qc.md',
   'roles/screenwriter.md',
   'roles/storyboard.md',
+  'roles/voice.md',
   'script-audit.md',
   'script-ep.md',
   'series-setup.md',

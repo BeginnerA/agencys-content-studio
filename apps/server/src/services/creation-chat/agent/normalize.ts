@@ -15,14 +15,87 @@ export interface NormalizeContext {
   sessionId: number
   /** 本会话可用资产 id（已编译 refs ∪ 本轮上传附件）：inputSpec 的 asset/assets 引用只能落在此集合，禁止 LLM 编造 */
   allowedAssetIds: Set<number>
+  /**
+   * 模板调度范围闸是否生效，缺省生效。一句话任务把目录锁在用户已经点选的那一枚模板上、
+   * 模型只补必填输入不做选型，此时按角色范围拉回只会产出一条用户无从行动的越界备注。
+   */
+  roleScope?: boolean
 }
 
-/** 未注册角色 → 回落策划（兜底角色能力最全）；能力越界 → 由 planner（全能）承接并留痕 */
-function applyCapability(role: RoleCard, mode: AgentMode, targetKeys: string[], notes: string[]): RoleCard {
-  if (roleCan(role, mode)) return role
+/**
+ * 未注册角色 → 回落策划（兜底角色能力最全）；执行模式或模板调度范围越界 → 由 planner（全能）承接并留痕。
+ * 除声明面范围（modes / templateKeys）外，还核验从目录事实取数的附加调度闸：
+ * - reviewGateOnly：目标模板必须真的自带不可免审的人工审阅闸口（审片质检的问责前提）；
+ * - voiceTrackOnly：目标模板必须真的有配音步骤（声音设计的问责前提——无人声轨就无声线可设计）；
+ * - postEditOnly：目标模板必须真的有成片合成或字幕步骤（剪辑合成的问责前提——无时间线就无镜长可返修）；
+ * - complianceOnly：目标模板必须真的跑合规核验步骤（合规审校的问责前提——不跑核验就没有命中记录可指认）；
+ * - chainNextOnly：链式排产逐段必须落在前一段登记的推荐下游内（制片的可复算前提）。
+ * 范围闸按整条决策生效：一条决策只有一个署名位，链式逐段换角会把问责面撕开，
+ * 所以任一段越界即整链改由兜底角色承接（留痕点名具体越界模板，读者不必回看代码即知为何换人）。
+ */
+function applyCapability(
+  role: RoleCard,
+  mode: AgentMode,
+  targetKeys: string[],
+  catalog: CatalogEntry[],
+  ctx: NormalizeContext,
+  notes: string[],
+): RoleCard {
   const planner = getRole(FALLBACK_ROLE)!
-  notes.push(`${role.name}不具备「${mode}」执行能力，已由${planner.name}承接本次规划`)
-  return planner
+  if (!roleCan(role, mode)) {
+    notes.push(`${role.name}不具备「${mode}」执行能力，已由${planner.name}承接本次规划`)
+    return planner
+  }
+  if (ctx.roleScope === false) return role
+  // 空串是「模板键缺失」形态，由目录核验点名，不在这里冒充一枚越界模板
+  const offenders = [...new Set(targetKeys.filter((key) => key && !roleCan(role, mode, key)))]
+  if (offenders.length) {
+    notes.push(`${role.name}的调度范围不含模板「${offenders.join('、')}」，已由${planner.name}承接本次规划`)
+    return planner
+  }
+  const entryOf = (key: string): CatalogEntry | undefined => (key ? catalog.find((t) => t.key === key) : undefined)
+  // 事实型调度闸同形（注册表旗标 × 目录能力字段 × 留痕措辞）：再加一枚同类闸只动这张表和角色声明，
+  // 不复制判定分支——缺目录事实的角色保守放行，与 templateOrigin 的宽松口径一致。
+  const factGates: Array<{ on?: boolean; field: 'reviewGate' | 'voiceTrack' | 'postEdit' | 'complianceCheck'; reason: (keys: string[]) => string }> = [
+    {
+      on: role.reviewGateOnly, field: 'reviewGate',
+      reason: (k) => `${role.name}只接自带「不可免审人工审阅闸口」的产线，模板「${k.join('、')}」跑完不会停下来等人工审`,
+    },
+    {
+      on: role.voiceTrackOnly, field: 'voiceTrack',
+      reason: (k) => `${role.name}只接链上真有配音环节的产线，模板「${k.join('、')}」不产人声轨、运行期声线在它身上没有作用点`,
+    },
+    {
+      on: role.postEditOnly, field: 'postEdit',
+      reason: (k) => `${role.name}只接链上真有成片合成或字幕环节的产线，模板「${k.join('、')}」不产时间线与字幕、镜长与字幕时序在它身上没有返修入口`,
+    },
+    {
+      on: role.complianceOnly, field: 'complianceCheck',
+      reason: (k) => `${role.name}只接链上真跑合规核验的产线，模板「${k.join('、')}」不跑词库核验、没有命中与分级记录可供指认`,
+    },
+  ]
+  for (const gate of factGates) {
+    if (!gate.on) continue
+    const misses = [...new Set(targetKeys.filter((key) => (entryOf(key)?.[gate.field] ?? true) === false))]
+    if (misses.length) {
+      notes.push(`${gate.reason(misses)}，已由${planner.name}承接本次规划`)
+      return planner
+    }
+  }
+  if (role.chainNextOnly && mode === 'chain') {
+    const unregistered: string[] = []
+    for (let i = 1; i < targetKeys.length; i++) {
+      const prev = entryOf(targetKeys[i - 1]!)
+      const cur = targetKeys[i]!
+      if (!prev || !cur) continue
+      if (!prev.next?.includes(cur)) unregistered.push(`${targetKeys[i - 1]}→${cur}`)
+    }
+    if (unregistered.length) {
+      notes.push(`${role.name}的排产须沿目录登记的推荐下游衔接，未登记的衔接（${unregistered.join('、')}）已由${planner.name}承接本次规划`)
+      return planner
+    }
+  }
+  return role
 }
 
 /** 模板引用核验：必须命中目录（conversationOnly 天然不在目录内） */
@@ -108,14 +181,12 @@ export function normalizeAgentReply(reply: AgentReply, catalog: CatalogEntry[], 
   // plan 形态不再派生 easy 决策：由 planning.ts 改道自主循环执行
   if (reply.kind === 'plan') return null
   // route：mode 决定载荷形态，逐形归一；所有失败都是「可见拒绝」（抛错→draft 态透出，不静默执行）
-  const requested = resolveRole(reply.roleKey)
-  let role = requested
   let mode = reply.mode
   const templateKeys: string[] = []
   if (mode === 'template') templateKeys.push(typeof reply.templateRun?.templateKey === 'string' ? reply.templateRun.templateKey : '')
   if (mode === 'chain') reply.chain?.forEach((seg) => templateKeys.push(typeof seg?.templateKey === 'string' ? seg.templateKey : ''))
-  role = applyCapability(role, mode, templateKeys, notes)
-  if (role.key !== requested.key) notes.push(`原定发言角色「${requested.name}」能力不覆盖本次执行，已改由「${role.name}」负责`)
+  // 越界的具体原因（缺执行能力 / 模板不在调度范围）由 applyCapability 逐条留痕，不再叠一条同义复述
+  const role = applyCapability(resolveRole(reply.roleKey), mode, templateKeys, catalog, ctx, notes)
   const escalateTo = reply.escalateTo
     ? (() => {
       const key = typeof reply.escalateTo?.templateKey === 'string' ? reply.escalateTo.templateKey : ''
