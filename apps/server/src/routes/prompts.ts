@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync,
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { Hono } from 'hono'
 import { PROMPTS_DIR } from '../env'
-import { isBuiltinPrompt } from '../pipeline/builtin-assets'
+import { isBuiltinPrompt, promptOrigin, type PromptOrigin } from '../pipeline/builtin-assets'
 import { HttpError, h } from './helpers'
 
 export const promptsRoutes = new Hono()
@@ -45,6 +45,13 @@ interface PromptItem {
   updatedAt: number
   /** [内置保护] 系统出厂内置提示词（BUILTIN_PROMPT_NAMES 真源）：用户只读，不可修改/删除 */
   builtin?: boolean
+  /** 来源分类（promptOrigin 真源）：role 角色人设 / builtin 内置 / custom 自定义，供列表筛选与徽标消费；与 builtin 只读守卫正交 */
+  origin?: PromptOrigin
+}
+
+/** 只读拒绝文案里的分类称呼：与列表徽标共用 promptOrigin 真源，避免报错说「内置」而界面标「角色」 */
+function readonlyKindLabel(rel: string): string {
+  return promptOrigin(rel) === 'role' ? '系统角色提示词' : '系统内置提示词'
 }
 
 /** 递归收集目录内文件（相对路径统一 POSIX 斜杠） */
@@ -63,18 +70,18 @@ function walk(dir: string, base = ''): PromptItem[] {
 }
 
 // GET /prompts —— 提示词文件清单（相对路径）
-// ?origin=builtin|custom 按来源过滤；缺省与未知值一律视为全量（与模板列表同一归一语义），
+// ?origin=role|builtin|custom 按来源过滤；缺省与未知值一律视为全量（与模板列表同一归一语义），
 // total 恒为过滤前条数，供列表头显示「当前档 / 全部」。
-const PROMPT_ORIGINS = ['builtin', 'custom'] as const
+const PROMPT_ORIGINS: readonly string[] = ['role', 'builtin', 'custom']
 
 promptsRoutes.get('/prompts', h((c) => {
   if (!existsSync(PROMPTS_DIR)) return c.json({ items: [], total: 0 })
   const rawOrigin = c.req.query('origin')
-  const originFilter = (PROMPT_ORIGINS as readonly string[]).includes(rawOrigin ?? '') ? rawOrigin : 'all'
+  const originFilter = PROMPT_ORIGINS.includes(rawOrigin ?? '') ? rawOrigin : 'all'
   const all = walk(PROMPTS_DIR)
     .sort((a, b) => a.name.localeCompare(b.name))
-    .map((it) => ({ ...it, builtin: isBuiltinPrompt(it.name) }))
-  const items = originFilter === 'all' ? all : all.filter((it) => it.builtin === (originFilter === 'builtin'))
+    .map((it) => ({ ...it, builtin: isBuiltinPrompt(it.name), origin: promptOrigin(it.name) }))
+  const items = originFilter === 'all' ? all : all.filter((it) => it.origin === originFilter)
   return c.json({ items, total: all.length })
 }))
 
@@ -89,8 +96,8 @@ promptsRoutes.get('/prompts/*', h((c) => {
   }
   if (!isFile) throw new HttpError(404, 'prompt_not_found', `提示词「${rel}」不存在`)
   const content = readFileSync(abs, 'utf8')
-  // 单项读取同时给出内置身份：模板页的提示词弹窗据此决定是否只读，不依赖列表筛选后的内存状态
-  return c.json({ name: rel, content, builtin: isBuiltinPrompt(rel) })
+  // 单项读取同时给出内置身份与来源分类：模板页的提示词弹窗据此决定是否只读、徽标写哪一档，不依赖列表筛选后的内存状态
+  return c.json({ name: rel, content, builtin: isBuiltinPrompt(rel), origin: promptOrigin(rel) })
 }))
 
 // POST /prompts —— 仅创建空文件 {path}；同名已存在 → 409（覆盖走 PUT，由调用方确认后发起）
@@ -101,7 +108,7 @@ promptsRoutes.post('/prompts', h(async (c) => {
   const raw = body['path']
   if (typeof raw !== 'string') throw new HttpError(400, 'bad_path', 'path 需为字符串')
   const { abs, rel } = safeJoin(raw)
-  if (isBuiltinPrompt(rel)) throw new HttpError(409, 'prompt_builtin', `提示词「${rel}」是系统内置提示词，不可修改；如需定制请新建自定义文件并在模板中改引用`)
+  if (isBuiltinPrompt(rel)) throw new HttpError(409, 'prompt_builtin', `提示词「${rel}」是${readonlyKindLabel(rel)}，不可修改；如需定制请新建自定义文件并在模板中改引用`)
   if (existsSync(abs)) throw new HttpError(409, 'prompt_exists', `提示词「${rel}」已存在`)
   mkdirSync(dirname(abs), { recursive: true })
   writeFileSync(abs, '', 'utf8')
@@ -111,7 +118,7 @@ promptsRoutes.post('/prompts', h(async (c) => {
 // PUT /prompts/* —— 覆盖写 {content}（父目录自动创建；新建请用 POST，避免静默清空已有内容）
 promptsRoutes.put('/prompts/*', h(async (c) => {
   const { abs, rel } = resolvePromptPath(c.req.path)
-  if (isBuiltinPrompt(rel)) throw new HttpError(409, 'prompt_builtin', `提示词「${rel}」是系统内置提示词，不可修改；如需定制请新建自定义文件并在模板中改引用`)
+  if (isBuiltinPrompt(rel)) throw new HttpError(409, 'prompt_builtin', `提示词「${rel}」是${readonlyKindLabel(rel)}，不可修改；如需定制请新建自定义文件并在模板中改引用`)
   const body = await c.req.json().catch(() => {
     throw new HttpError(400, 'bad_json', '请求体非合法 JSON')
   })
@@ -135,7 +142,7 @@ promptsRoutes.delete('/prompts/*', h((c) => {
     // 不存在按 404 处理
   }
   if (!isFile) throw new HttpError(404, 'prompt_not_found', `提示词「${rel}」不存在`)
-  if (isBuiltinPrompt(rel)) throw new HttpError(409, 'prompt_builtin', `提示词「${rel}」是系统内置提示词，不可删除`)
+  if (isBuiltinPrompt(rel)) throw new HttpError(409, 'prompt_builtin', `提示词「${rel}」是${readonlyKindLabel(rel)}，不可删除`)
   unlinkSync(abs)
   return c.json({ ok: true })
 }))

@@ -2,10 +2,18 @@
 import { computed, ref } from 'vue'
 import { promptApi } from '../../lib/api'
 import { confirmDialog } from '../../lib/confirm'
-import { msg } from './internals'
-import type { PromptItem } from '../../lib/types'
+import { msg, personaSkeleton } from './internals'
+import type { PromptItem, PromptOrigin } from '../../lib/types'
 
-export type PromptOriginFilter = 'all' | 'builtin' | 'custom'
+export type PromptOriginFilter = 'all' | 'role' | 'builtin' | 'custom'
+
+/** 角色人设的名字部分：剥掉目录前缀与 .md 后缀，用户只写名字，路径与后缀由界面补齐 */
+function roleStem(raw: string): string {
+  return raw
+    .replace(/^roles\//i, '')
+    .replace(/\.md$/i, '')
+    .trim()
+}
 
 export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
   const { refreshMetas } = deps
@@ -33,6 +41,17 @@ export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
     () =>
       prompts.value.find((p) => p.name === pSelected.value)?.builtin === true,
   )
+
+  /** 当前选中提示词的来源分类（真源取服务端 prompts.origin）：只读看 builtin，徽标措辞看它——出厂角色人设两者同时为真 */
+  const currentPromptOrigin = computed<PromptOrigin | undefined>(
+    () => prompts.value.find((p) => p.name === pSelected.value)?.origin,
+  )
+
+  /** 只读拒绝文案里的分类称呼：与列表徽标同一真源，避免界面标「角色」而报错说「内置」 */
+  function readonlyKindLabel(name: string): string {
+    const hit = prompts.value.find((p) => p.name === name)
+    return hit?.origin === 'role' ? '系统角色提示词' : '系统内置提示词'
+  }
 
   async function refreshPrompts() {
     pLoading.value = true
@@ -99,7 +118,7 @@ export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
     if (!pSelected.value || pSaving.value) return
     // [内置保护] 内置提示词不可保存（UI 已只读，此处防御性兼顶）
     if (currentPromptBuiltin.value) {
-      pErr.value = '系统内置提示词不可修改，请新建自定义提示词并在模板中改引用'
+      pErr.value = `${readonlyKindLabel(pSelected.value)}不可修改，请新建自定义提示词并在模板中改引用`
       return
     }
     pSaving.value = true
@@ -118,7 +137,7 @@ export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
   async function removePrompt(name: string) {
     // [内置保护] 内置提示词不可删除（UI 已隐藏删除按钮，此处防御性兼顶）
     if (prompts.value.find((p) => p.name === name)?.builtin === true) {
-      pErr.value = `提示词「${name}」是系统内置提示词，不可删除`
+      pErr.value = `提示词「${name}」是${readonlyKindLabel(name)}，不可删除`
       return
     }
     const ok = await confirmDialog({
@@ -147,6 +166,8 @@ export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
   const newPromptName = ref('')
   const newPromptErr = ref('')
   const newPromptCreating = ref(false)
+  /** 新建档位：勾上即按「角色人设」建——路径补 roles/ 前缀、起始内容用三段人设骨架。连建多枚时保留上次勾选 */
+  const newPromptRole = ref(false)
 
   function openNewPrompt() {
     newPromptDlg.value = true
@@ -155,15 +176,18 @@ export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
   }
 
   async function doCreatePrompt() {
-    const name = newPromptName.value.trim().replace(/\\/g, '/')
+    const raw = newPromptName.value.trim().replace(/\\/g, '/')
+    const stem = roleStem(raw)
+    const name = newPromptRole.value ? (stem ? `roles/${stem}.md` : '') : raw
     if (!name) {
-      newPromptErr.value =
-        '请输入文件相对路径（如 cover-talking.md 或 sub/dir/name.md）'
+      newPromptErr.value = newPromptRole.value
+        ? '请输入人设名字（如 drama-critic），会自动建到 roles/ 目录并补 .md 后缀'
+        : '请输入文件相对路径（如 cover-talking.md 或 sub/dir/name.md）'
       return
     }
     const clash = prompts.value.find((p) => p.name === name)
     if (clash?.builtin) {
-      newPromptErr.value = `「${name}」是系统内置提示词，不可覆盖；请改用其他名字`
+      newPromptErr.value = `「${name}」是${readonlyKindLabel(name)}，不可覆盖；请改用其他名字`
       return
     }
     if (clash) {
@@ -179,7 +203,12 @@ export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
     newPromptCreating.value = true
     try {
       if (clash) await promptApi.put(name, '')
-      else await promptApi.create(name)
+      else {
+        await promptApi.create(name)
+        // 角色人设预填三段骨架：空文件会让人对着光标不知写什么，出厂人设也是同一形状
+        if (newPromptRole.value)
+          await promptApi.put(name, personaSkeleton(stem))
+      }
       newPromptDlg.value = false
       await refreshPrompts()
       await openPrompt(name)
@@ -204,6 +233,7 @@ export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
     pErr,
     pDirty,
     currentPromptBuiltin,
+    currentPromptOrigin,
     refreshPrompts,
     openPrompt,
     savePrompt,
@@ -212,6 +242,7 @@ export function usePrompts(deps: { refreshMetas: () => Promise<void> }) {
     newPromptName,
     newPromptErr,
     newPromptCreating,
+    newPromptRole,
     openNewPrompt,
     doCreatePrompt,
   }

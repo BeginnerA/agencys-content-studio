@@ -86,6 +86,9 @@ export interface TemplateValidation {
   template?: TemplateDetail
 }
 
+/** 提示词来源：roles/ 目录下的人设优先归角色；其余按出厂清单二分为内置/自定义 */
+export type PromptOrigin = 'role' | 'builtin' | 'custom'
+
 /** GET /prompts 清单项 */
 export interface PromptItem {
   name: string
@@ -93,6 +96,8 @@ export interface PromptItem {
   updatedAt: number
   /** [内置保护] 系统出厂内置提示词：用户只读，不可修改/删除（服务端 isBuiltinPrompt 真源注入） */
   builtin?: boolean
+  /** 来源分类（服务端 promptOrigin 真源注入）：决定筛选与徽标，与 builtin 只读守卫正交 */
+  origin?: PromptOrigin
 }
 
 export interface TemplateDetail {

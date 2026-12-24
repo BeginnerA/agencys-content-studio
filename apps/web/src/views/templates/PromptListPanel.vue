@@ -22,7 +22,17 @@ const ORIGIN_FILTERS: {
   title: string
 }[] = [
   { value: 'all', label: '全部', title: '全部提示词' },
-  { value: 'builtin', label: '内置', title: '系统出厂内置提示词（只读）' },
+  {
+    value: 'role',
+    label: '角色',
+    title:
+      'Agent 角色人设提示词（prompts/roles/ 目录）：驱动智能创作各角色的说话方式，出厂者只读',
+  },
+  {
+    value: 'builtin',
+    label: '内置',
+    title: '系统出厂内置提示词（只读，不含角色人设）',
+  },
   { value: 'custom', label: '自定义', title: '用户新建的提示词' },
 ]
 </script>
@@ -72,7 +82,13 @@ const ORIGIN_FILTERS: {
       <div class="r1">
         <span class="k mono">{{ p.name }}</span>
         <span
-          v-if="p.builtin"
+          v-if="p.origin === 'role'"
+          class="chip role"
+          title="Agent 角色人设提示词：改它会改变该角色的说话方式与产物风格"
+          >角色</span
+        >
+        <span
+          v-else-if="p.origin === 'builtin'"
           class="chip builtin"
           title="系统内置提示词·只读，不可修改/删除"
           >内置</span
@@ -191,12 +207,22 @@ const ORIGIN_FILTERS: {
   font-size: 11px;
 }
 
-.item .chip.builtin {
+.item .chip.builtin,
+.item .chip.role {
   flex: none;
   padding: 1px 6px;
   font-size: 10.5px;
-  color: var(--text-3);
   border: 1px solid var(--border);
   border-radius: 999px;
+}
+
+.item .chip.builtin {
+  color: var(--text-3);
+}
+
+/* 角色档用台面起点紫：与内置的中性灰区分，提示它改的是 Agent 人格而非单点产物 */
+.item .chip.role {
+  color: var(--accent-h);
+  border-color: rgb(139 92 246 / 38%);
 }
 </style>

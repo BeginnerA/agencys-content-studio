@@ -10,7 +10,8 @@ import { isCreationTemplate } from '../services/creation-chat/retired-easy-templ
  * 模板的「是否内置 / 是否轻松创作专用 / 审阅变体」已下沉为各出厂 YAML 顶层的
  * builtin/visibility/review_variant 标记（单一真源在模板文件自身，由 loader.templateFlags 派生）：
  * 新增或下架一份出厂模板只需改该模板自身文件，无需再维护中心清单——这正是本次架构根治的动机。
- * 提示词暂仍以下面的路径集合维护（新增一份出厂提示词时把相对路径同步进来）。
+ * 提示词的只读身份仍以下面的路径集合维护（新增一份出厂提示词时把相对路径同步进来）。
+ * 来源分类是与之正交的另一维度（见 promptOrigin）：只读判据不变，角色人设另归独立一档供列表筛选与徽标消费。
  */
 
 /** 出厂内置提示词相对路径（workspace/prompts/*.md，POSIX 斜杠，共 60 份） */
@@ -98,9 +99,30 @@ export function templateOrigin(key: string): TemplateOrigin {
   return templateFlags(key).builtin ? 'builtin' : 'custom'
 }
 
-/** 是否系统内置提示词（相对路径统一 POSIX 斜杠 + 去前缀 ./ + 小写后比对；用户不可改删）。
+/** 提示词相对路径归一（内置判定与来源归类共用同一口径，避免两处分叉）：反斜杠→斜杠、去前缀 ./、转小写。
  *  注：调用方应传入由真实落点反推的规范相对路径，不含 . / .. 冗余段（见 routes 层 resolvePromptPath）。*/
+function normalizePromptRel(relName: string): string {
+  return relName.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase()
+}
+
+/** 是否系统内置提示词（出厂清单登记过，用户不可改删）——只读守卫的唯一判据。 */
 export function isBuiltinPrompt(relName: string): boolean {
-  const norm = relName.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase()
-  return BUILTIN_PROMPT_NAMES.has(norm)
+  return BUILTIN_PROMPT_NAMES.has(normalizePromptRel(relName))
+}
+
+/** 提示词来源三值分类：列表筛选与来源徽标共用同一归类结果（与只读守卫正交）。 */
+export type PromptOrigin = 'role' | 'builtin' | 'custom'
+
+/** 角色人设提示词的目录前缀：与角色人设下拉（routes/roles.ts）同一判据，新增一枚人设无需再登记分类。 */
+const ROLE_PROMPT_DIR = 'roles/'
+
+/**
+ * 提示词来源归类（单一真源）：roles/ 目录下的人设提示词优先归「角色」，其余按出厂清单二分为「内置 / 自定义」。
+ * 与 isBuiltinPrompt 正交：origin 只决定归类展示，builtin 决定可否改删——
+ * 出厂角色人设既是「角色」档又受内置只读保护，用户在 roles/ 下自建的人设则是可编辑的「角色」档。
+ */
+export function promptOrigin(relName: string): PromptOrigin {
+  const norm = normalizePromptRel(relName)
+  if (norm.startsWith(ROLE_PROMPT_DIR)) return 'role'
+  return BUILTIN_PROMPT_NAMES.has(norm) ? 'builtin' : 'custom'
 }

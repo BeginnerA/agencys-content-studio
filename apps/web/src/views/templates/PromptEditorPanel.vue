@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import type { PromptsApi } from './use-prompts'
 
@@ -10,9 +11,15 @@ const {
   pErr,
   pDirty,
   currentPromptBuiltin,
+  currentPromptOrigin,
   savePrompt,
   removePrompt,
 } = props.p
+
+/** 只读文案的分类措辞：出厂角色人设走「角色」，其余出厂提示词走「内置」；只读判据仍是 builtin */
+const kindWord = computed(() =>
+  currentPromptOrigin.value === 'role' ? '角色' : '内置',
+)
 </script>
 
 <template>
@@ -26,8 +33,12 @@ const {
         <span
           v-if="currentPromptBuiltin"
           class="badge"
-          title="系统内置提示词·只读，不可修改/删除"
-          >内置·只读</span
+          :title="
+            kindWord === '角色'
+              ? '出厂角色人设·只读，改动会影响该角色的产出风格'
+              : '系统内置提示词·只读，不可修改/删除'
+          "
+          >{{ kindWord }}·只读</span
         >
         <span v-else class="badge" :class="pDirty ? 'queued' : 'succeeded'">{{
           pDirty ? '未保存' : '已同步'
@@ -57,7 +68,7 @@ const {
       <div class="ebar">
         <span class="muted">{{
           currentPromptBuiltin
-            ? '系统内置提示词只读；如需定制请新建自定义提示词并在模板中改引用'
+            ? `${kindWord}提示词只读；如需定制请新建自定义提示词并在模板中改引用`
             : 'Markdown 文本 · 保存后模板引用即时指向新内容'
         }}</span>
         <button

@@ -5,6 +5,7 @@ import Modal from '../../components/common/Modal.vue'
 import { promptApi } from '../../lib/api'
 import { confirmDialog } from '../../lib/confirm'
 import { msg } from './internals'
+import type { PromptOrigin } from '../../lib/types'
 
 const props = defineProps<{ name: string }>()
 const emit = defineEmits<{ close: [] }>()
@@ -14,11 +15,15 @@ const loadErr = ref('')
 const content = ref('')
 const baseline = ref('')
 const builtin = ref(false)
+const origin = ref<PromptOrigin>('custom')
 const saving = ref(false)
 const saveErr = ref('')
 const savedFlash = ref(false)
 
 const dirty = computed(() => !loading.value && content.value !== baseline.value)
+
+/** 只读徽章与提示的分类措辞：出厂角色人设走「角色」，其余出厂提示词走「内置」；只读判据仍是 builtin */
+const kindWord = computed(() => (origin.value === 'role' ? '角色' : '内置'))
 
 watch(
   () => props.name,
@@ -28,6 +33,7 @@ watch(
     saveErr.value = ''
     savedFlash.value = false
     builtin.value = false
+    origin.value = 'custom'
     content.value = ''
     baseline.value = ''
     try {
@@ -35,6 +41,7 @@ watch(
       content.value = r.content
       baseline.value = r.content
       builtin.value = r.builtin === true
+      origin.value = r.origin
     } catch (e) {
       loadErr.value = msg(e)
     } finally {
@@ -79,8 +86,12 @@ async function requestClose() {
       <span
         v-if="builtin"
         class="badge"
-        title="系统内置提示词·只读，不可修改/删除"
-        >内置·只读</span
+        :title="
+          kindWord === '角色'
+            ? '出厂角色人设·只读，改动会影响该角色的产出风格'
+            : '系统内置提示词·只读，不可修改/删除'
+        "
+        >{{ kindWord }}·只读</span
       >
       <span
         v-else-if="!loading && !loadErr"
@@ -101,7 +112,9 @@ async function requestClose() {
       ></textarea>
       <div class="muted note">
         <template v-if="builtin"
-          >系统内置提示词只读；如需定制请在提示词页新建自定义文件，并在模板中改引用。</template
+          >{{
+            kindWord
+          }}提示词只读；如需定制请在提示词页新建自定义文件，并在模板中改引用。</template
         >
         <template v-else-if="savedFlash && !dirty"
           >已保存，下一个新运行立即生效。</template

@@ -35,6 +35,7 @@ const {
   newPromptName,
   newPromptErr,
   newPromptCreating,
+  newPromptRole,
   doCreatePrompt,
   refreshPrompts,
 } = p
@@ -182,17 +183,29 @@ onMounted(() => {
       :width="460"
       @close="newPromptDlg = false"
     >
+      <label class="sample-row">
+        <input v-model="newPromptRole" type="checkbox" />
+        建成角色人设（起始内容用三段人设骨架）
+      </label>
+
       <label class="fld">
-        文件相对路径（支持子目录）
+        {{ newPromptRole ? '人设名字' : '文件相对路径（支持子目录）' }}
         <input
           v-model="newPromptName"
           type="text"
-          placeholder="cover-talking.md"
+          :placeholder="newPromptRole ? 'drama-critic' : 'cover-talking.md'"
           @keydown.enter="doCreatePrompt"
         />
       </label>
       <div class="muted" style="margin-bottom: 8px">
-        模板按这个名字原样引用（含 .md），对不上会在运行时失败。
+        <template v-if="newPromptRole">
+          只写名字即可，会自动补成 roles/名字.md
+          并归入「角色」档；这份文件可自由改写和删除，不会动到出厂人设。建好后到「系统设置
+          → 角色」把它指派给某个角色即可生效。
+        </template>
+        <template v-else>
+          模板按这个名字原样引用（含 .md），对不上会在运行时失败。
+        </template>
       </div>
       <div v-if="newPromptErr" class="err-text">{{ newPromptErr }}</div>
       <template #footer>

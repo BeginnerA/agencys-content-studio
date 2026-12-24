@@ -219,7 +219,7 @@ await runSections({
     // ================= template：photo-montage v3 静态面 + 出厂提示词 =================
     template: async () => {
       const { loadTemplate, templateFlags } = await import('../src/pipeline/loader')
-      const { BUILTIN_PROMPT_NAMES, isBuiltinPrompt } = await import('../src/pipeline/builtin-assets')
+      const { BUILTIN_PROMPT_NAMES, isBuiltinPrompt, promptOrigin } = await import('../src/pipeline/builtin-assets')
       const { loadPromptTemplate } = await import('../src/services/llm')
       const t = loadTemplate('photo-montage')
       check(t.version === 3, `photo-montage version=3（实际 ${t.version}）`)
@@ -255,16 +255,16 @@ await runSections({
       const { ROLE_CARDS } = await import('../src/services/creation-chat/agent/roles')
       const personaNames = ROLE_CARDS.map((r) => r.personaFile)
       check(personaNames.length >= 4 && ['agent-route.md', 'continuity-extract.md', ...personaNames].every((n) => isBuiltinPrompt(n)), `出厂自带提示词（Agent 路由 + ${personaNames.length} 枚角色人设 + 连续性提取）已登记内置清单：角色人设显「角色」、其余显「内置」，两者都不可改删`)
+      // 只读守卫与来源分类是两条正交判据：出厂角色人设要同时「登记清单」与「归角色档」——
+      // 漏前者等于把 Agent 人格放开改删，漏后者会在列表里与内置档混显、角色筛选少一枚。
+      const offRole = personaNames.filter((n) => promptOrigin(n) !== 'role')
+      check(offRole.length === 0, `每枚出厂角色人设都归「角色」档（漂在其他档：${offRole.join(', ') || '无'}）`)
       // 清单里写错路径 = 徽章静默不出现（比漏登记更难发现）：逐份确认真实落盘。
       const { PROMPTS_DIR } = await import('../src/env')
       const unlanded = [...BUILTIN_PROMPT_NAMES].filter((n) => !existsSync(`${PROMPTS_DIR}/${n}`))
       check(unlanded.length === 0, `出厂清单每份都真实落盘（未落盘：${unlanded.join(', ') || '无'}）`)
-      // 反方向同查：roles/ 目录下已落盘的人设若漏登记清单，会以「可改删的角色」形态出现，直到被 Agent 引用才暴露。
-      const rolesDir = `${PROMPTS_DIR}/roles`
-      const unlisted = existsSync(rolesDir)
-        ? readdirSync(rolesDir).filter((f) => f.endsWith('.md') && !isBuiltinPrompt(`roles/${f}`))
-        : []
-      check(unlisted.length === 0, `roles/ 目录每份人设都已登记出厂清单（未登记：${unlisted.join(', ') || '无'}）`)
+      // 不反查「roles/ 目录每份都登记清单」：该目录同时承载用户自建的可改删人设，反查会把正常资产判成缺陷。
+      // 出厂人设的登记完整性由上面那条断言经 ROLE_CARDS 派生覆盖，加一位角色只改注册表即可。
       const tpl = loadPromptTemplate('title-style.md')
       check(tpl.includes('"styles"') && tpl.includes('"assign"') && tpl.includes('0.008'), 'title-style.md 契约键与取值范围在文')
       const bgTpl = loadPromptTemplate('title-card-bg.md')

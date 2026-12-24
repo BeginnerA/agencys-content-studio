@@ -11,6 +11,16 @@ export function msg(e: unknown): string {
       : String(e)
 }
 
+/** 角色人设骨架：与出厂 roles/*.md 同形（身份 · 语气 · 职责边界三段）。空文件会让人对着光标不知从何写起。 */
+export function personaSkeleton(name: string): string {
+  return `你是「${name}」，负责……（这位角色管哪条链、对什么产物负责）
+
+语气：……（说话方式：先讲什么、对什么较真、什么坚决不做）
+
+职责边界：你调度……；……不归你，遇到时交给……（写清交接对象，避免多头问责）
+`
+}
+
 /** 最小合法骨架（manual_ingest 在 KNOWN_ACTIONS 内） */
 export function skeleton(key: string): string {
   return `key: ${key}

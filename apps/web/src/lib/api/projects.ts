@@ -11,6 +11,7 @@ import type {
   Project,
   ProjectDetail,
   PromptItem,
+  PromptOrigin,
   PrefillResult,
   RecommendResult,
   Run,
@@ -150,14 +151,17 @@ export const templateApi = {
 
 /** 提示词文件（workspace/prompts 内相对路径，子目录用 / 分隔） */
 export const promptApi = {
-  /** 提示词清单；params 透传 `?origin=builtin|custom`，total 为过滤前条数 */
+  /** 提示词清单；params 透传 `?origin=role|builtin|custom`，total 为过滤前条数 */
   list: (params = '') =>
     api.get<Items<PromptItem> & { total: number }>(`/api/v1/prompts${params}`),
-  /** 单项读取：builtin 为服务端内置身份，编辑器据此锁定只读 */
+  /** 单项读取：builtin 为服务端内置身份（据此锁定只读），origin 为来源分类（据此写徽标措辞） */
   get: (name: string) =>
-    api.get<{ name: string; content: string; builtin: boolean }>(
-      `/api/v1/prompts/${encodePromptPath(name)}`,
-    ),
+    api.get<{
+      name: string
+      content: string
+      builtin: boolean
+      origin: PromptOrigin
+    }>(`/api/v1/prompts/${encodePromptPath(name)}`),
   /** 仅创建空文件：同名已存在 → 409 prompt_exists（覆盖走 put） */
   create: (name: string) =>
     api.post<{ ok: boolean; name: string; size: number }>('/api/v1/prompts', {
