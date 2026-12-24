@@ -82,8 +82,10 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 90 = 96 − 镜头工作台六条写端点（编辑 / 结构编辑 / 选片 / 上传 / 版本清理 / 单镜重生成）：
  * 历史 easy 写面退场分节以真实 HTTP 请求逐一打齐这些入口的 410 拒绝与七表零写，端点顺带走通；
  * 声明面总数不变，覆盖 249 + 余量 90 = 339。
+ * 89 = 90 − POST /api-configs/fetch-models（probe-extra-headers 以真实请求覆盖在线列模型路径：实例
+ * extra.headers 随列模型请求发出；声明面总数不变，覆盖 257 + 余量 89 = 346）。
  */
-const GAP_BASELINE = 90
+const GAP_BASELINE = 89
 /**
  * 声明面总数基线：covered + gap === total 在扫描面漏项时仍能自洽（两侧同时少计），
  * 故总数另钉一条，路由文件读不到或声明形态变化都会判红。

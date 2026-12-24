@@ -670,7 +670,8 @@ async function pollVideoTask(
   pinned: boolean,
 ): Promise<VideoSourcePayload | null> {
   const deadline = Date.now() + POLL_TIMEOUT_MS
-  const endpoint = { baseUrl: request.baseUrl, apiKey: request.apiKey }
+  // 轮询请求同样带实例扩展参数：extra.headers 自定义请求头对查询与领回通道生效
+  const endpoint = { baseUrl: request.baseUrl, apiKey: request.apiKey, extra: request.extra }
   for (;;) {
     if (await runCancelled(ctx.run.id)) {
       await db

@@ -37,6 +37,7 @@ export const VENDOR_SEEDS: VendorSeed[] = [
   { vendor: 'aliyun', name: '阿里百炼' },
   { vendor: 'deepseek', name: 'DeepSeek' },
   { vendor: 'openai', name: 'OpenAI' },
+  { vendor: 'anthropic', name: 'Anthropic' },
   { vendor: 'google', name: 'Google' },
   { vendor: 'volcengine', name: '火山方舟' },
   { vendor: 'minimax', name: 'MiniMax' },
@@ -80,6 +81,7 @@ export const SEED_VENDOR_KEYS = new Set(VENDOR_SEEDS.map((v) => v.vendor))
 export const PROVIDER_SEEDS: ProviderSeed[] = [
   { key: 'deepseek_llm', name: 'DeepSeek（LLM）', serviceType: 'llm', vendor: 'deepseek', description: 'OpenAI 兼容（官方端点内置，模型可在线获取）', defaultUrl: 'https://api.deepseek.com/v1', presetModels: JSON.stringify(['deepseek-flash', 'deepseek-v4-pro']), overwritePresetModels: true },
   { key: 'openai_llm', name: 'OpenAI（LLM）', serviceType: 'llm', vendor: 'openai', description: 'OpenAI Chat Completions 协议族入口：官方端点内置，任意兼容网关把实例 Base URL 改成网关地址即可，模型在实例中配置', defaultUrl: 'https://api.openai.com/v1' },
+  { key: 'anthropic_llm', name: 'Anthropic（LLM）', serviceType: 'llm', vendor: 'anthropic', description: 'Anthropic 原生 Messages 协议（/messages）：官方端点内置，支持服务端联网检索；模型在实例中配置', defaultUrl: 'https://api.anthropic.com/v1' },
   { key: 'google_llm', name: 'Google（LLM）', serviceType: 'llm', vendor: 'google', description: 'Gemini 文本模型（OpenAI 兼容协议），模型可在线获取', defaultUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', presetModels: JSON.stringify(['gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash', 'gemini-3.7-flash']), overwritePresetModels: true },
   { key: 'aliyun_bailian_llm', name: '阿里百炼（LLM）', serviceType: 'llm', vendor: 'aliyun', description: '阿里百炼文本模型（Qwen 等），支持在线拉取模型。建议改用业务空间专属域 Base URL（第三方托管模型只在专属域提供）', defaultUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', presetModels: JSON.stringify(['qwen4-max', 'qwen3.7-plus', 'qwen3.8-flash', 'qwen3.8-max']), overwritePresetModels: true },
   { key: 'volcengine_llm', name: '火山方舟（LLM）', serviceType: 'llm', vendor: 'volcengine', description: '豆包 Seed 系列文本模型。快速迭代型号 ID 不带版本后缀，快照型号带；均需先在方舟控制台开通', defaultUrl: 'https://ark.cn-beijing.volces.com/api/v3', presetModels: JSON.stringify(['doubao-seed-evolving', 'doubao-seed-2-1-pro-260915', 'doubao-seed-2-1-turbo-260628']), overwritePresetModels: true },
@@ -98,7 +100,7 @@ export const PROVIDER_SEEDS: ProviderSeed[] = [
   // 候选名单从依赖包的官方型号 enum 派生：型号与逐型号档位都在 kit 登记，这里再抄一份就会漂移
   { key: 'minimax_video', name: 'MiniMax 视频', serviceType: 'video', vendor: 'minimax', description: 'MiniMax 视频生成；时长 / 分辨率档位由能力背书表自动带出，无需手填', defaultUrl: 'https://api.minimax.cn', presetModels: JSON.stringify([...MINIMAX_H3_MODEL_IDS]), overwritePresetModels: true, overwriteDefaultUrl: true },
   { key: 'kling_video', name: '可灵视频', serviceType: 'video', vendor: 'kling', description: '可灵（快手）视频生成。API Key 直接填控制台「新建 API Key」复制的密钥（也兼容旧的 AccessKey:SecretKey）；区域端点差异在实例 Base URL 里改，不改本行；表外新型号不再自动套端点，需在「高级 · 其他透传参数」填 endpoint 或 endpointFallback=true', defaultUrl: 'https://api-beijing.klingai.com', presetModels: JSON.stringify(['kling-3.0-turbo', 'kling-3.0', 'kling-3.0-omni', 'kling-2.6', 'kling-2.5-turbo', 'kling-o1']), overwritePresetModels: true, overwriteDefaultUrl: true },
-  { key: 'aliyun_bailian_video', name: '阿里百炼视频', serviceType: 'video', vendor: 'aliyun', description: '百炼视频生成（wan / 可灵 / Vidu 等）。第三方托管模型须用业务空间专属域 Base URL；托管家族的时长 / 分辨率 / 比例按填写原值透传（档位未经厂商核实）', defaultUrl: 'https://dashscope.aliyuncs.com/api/v1', presetModels: JSON.stringify(['wan3.0-video-prime', 'wan3.0-video']) },
+  { key: 'aliyun_bailian_video', name: '阿里百炼视频', serviceType: 'video', vendor: 'aliyun', description: '百炼视频生成（万相 / HappyWan / 可灵 / Vidu 等）。第三方托管模型与 HappyWan 须用业务空间专属域 Base URL；托管家族的时长 / 分辨率 / 比例按填写原值透传（档位未经厂商核实）', defaultUrl: 'https://dashscope.aliyuncs.com/api/v1', presetModels: JSON.stringify(['wan3.0-video-prime', 'wan3.0-video', 'happywan-prime', 'happywan', 'happywan-prime-us']), overwritePresetModels: true },
   { key: 'openai_video', name: 'OpenAI 视频', serviceType: 'video', vendor: 'openai', description: '⚠ Sora 视频生成通道已停用：请求在发出前即报错，不产生计费，建议停用该实例', defaultUrl: 'https://api.openai.com/v1', presetModels: JSON.stringify([]), overwritePresetModels: true },
   { key: 'google_video', name: 'Google 视频', serviceType: 'video', vendor: 'google', description: 'Gemini Omni 视频生成（文生视频 / 图生视频）；未填模型时用内置默认型号。填 veo-* 旧型号会在请求前报错并给出后继型号', defaultUrl: 'https://generativelanguage.googleapis.com', presetModels: JSON.stringify(['gemini-omni-1.2-flash', 'gemini-omni-1.1-flash']), overwritePresetModels: true },
   { key: 'openai_audio', name: 'OpenAI 语音', serviceType: 'audio', vendor: 'openai', description: 'OpenAI /audio/speech 协议族：官方端点内置，兼容网关改实例 Base URL 即可，模型在实例中配置', defaultUrl: 'https://api.openai.com/v1' },

@@ -9,6 +9,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { and, desc, eq } from 'drizzle-orm'
+import { extraHeaders } from '@agencys/ai-provider-kit'
 import { db } from '../db'
 import { apiConfigs, vendorCredentials } from '../db/schema'
 import { createLogger } from '../logger'
@@ -24,6 +25,8 @@ export interface AsrEndpoint {
   apiKey: string
   model: string
   providerKey: string
+  /** 实例原始扩展参数（api_configs.extra 解析产物；消费通用键 headers = 自定义请求头） */
+  extra?: Record<string, unknown>
 }
 
 export interface AsrSegment {
@@ -90,13 +93,15 @@ export async function resolveAsrEndpoint(): Promise<AsrEndpoint | null> {
     if (!apiKey) apiKey = resolveApiKey(cfg.apiKeyRef)
     if (!apiKey) continue
     let model = DEFAULT_ASR_MODEL
+    let extra: Record<string, unknown> = {}
     try {
-      const extra = JSON.parse(cfg.extra ?? '{}') as Record<string, unknown>
-      if (typeof extra.asr_model === 'string' && extra.asr_model.trim()) model = extra.asr_model.trim()
+      const parsed: unknown = JSON.parse(cfg.extra ?? '{}')
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) extra = parsed as Record<string, unknown>
+      if (typeof extra['asr_model'] === 'string' && extra['asr_model'].trim()) model = extra['asr_model'].trim()
     } catch {
       /* extra 非 JSON → 用缺省模型 */
     }
-    return { baseUrl: cfg.baseUrl!.trim().replace(/\/+$/, ''), apiKey, model, providerKey: cfg.providerKey }
+    return { baseUrl: cfg.baseUrl!.trim().replace(/\/+$/, ''), apiKey, model, providerKey: cfg.providerKey, extra }
   }
   return null
 }
@@ -115,9 +120,13 @@ export async function transcribeAudio(absFilePath: string, ep?: AsrEndpoint | nu
     const form = new FormData()
     form.append('file', new Blob([buf], { type: 'audio/mpeg' }), 'audio.mp3')
     form.append('model', endpoint.model)
+    // 自定义请求头（实例 extra.headers）：与其余通道同一合并规则，非法头在 try 内抛错走宽容降级
+    const headers = new Headers({ authorization: `Bearer ${endpoint.apiKey}` })
+    const custom = extraHeaders(endpoint.extra)
+    if (custom) for (const [name, value] of Object.entries(custom)) headers.set(name, value)
     const res = await fetch(`${endpoint.baseUrl}/audio/transcriptions`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${endpoint.apiKey}` },
+      headers,
       body: form,
       signal: AbortSignal.timeout(ASR_TIMEOUT_MS),
     })

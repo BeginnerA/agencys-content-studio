@@ -235,12 +235,15 @@ vendorRoutes.post('/vendor-credentials/:id/balance', h(async (c) => {
   if (plan.state !== 'queryable') return c.json({ credentialId: cred.id, vendor: cred.vendor, state: plan.state, reason: plan.reason, readings: [] })
 
   const apiKey = resolveApiKey(cred.apiKeyRef)
+  // 凭证级扩展参数同样随余额查询下传（kit 消费通用键 headers = 自定义请求头，全通道一致）
+  const credExtra = parseJsonColumn<Record<string, unknown>>(cred.extra, {})
   const readings: BalanceReadingView[] = []
   for (const target of plan.targets) {
     const endpoint = await fetchBalance({
       providerKey: target.providerKey,
       baseUrl: cred.baseUrl?.trim() || providerByKey.get(target.providerKey)?.defaultUrl || '',
       apiKey,
+      extra: credExtra,
     })
     readings.push({
       providerKey: endpoint.providerKey,

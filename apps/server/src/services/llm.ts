@@ -3,9 +3,11 @@ import { join } from 'node:path'
 import { asc, desc, eq, and } from 'drizzle-orm'
 import {
   chatCompleteDetailed as kitChatCompleteDetailed,
+  resolveChatProtocol,
   type ChatContentPart,
   type ChatMessage,
   type ChatOptions,
+  type ChatProtocol,
   type ChatUsage,
 } from '@agencys/ai-provider-kit'
 import { db } from '../db'
@@ -33,6 +35,21 @@ export interface LlmEndpoint {
   model: string
   /** 用量来源标识：api_configs 的 providerKey；env 兜底 'env' */
   providerKey: string
+  /** Chat 协议族：实例 extra.chat_protocol > providerKey 默认表（anthropic_llm → anthropic_compatible）> openai_compatible */
+  protocol?: ChatProtocol
+  /** 实例原始扩展参数（api_configs.extra 解析产物；kit 消费通用键 headers = 自定义请求头） */
+  extra?: Record<string, unknown>
+}
+
+/** api_configs.extra 文本列 → 对象；缺失、损坏或非对象按空对象（非法内容由 kit 在发请求前报错） */
+function parseConfigExtra(raw: string | null | undefined): Record<string, unknown> {
+  if (!raw) return {}
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
 }
 
 /** 供应商目录 defaultUrl 兜底：实例未填 base_url 时回退目录内置端点（base_url 语义为「覆盖 default_url」） */
@@ -76,7 +93,11 @@ export async function resolveLlmEndpoint(selector?: { providerKey?: string }): P
     }
     if (!apiKey) apiKey = resolveApiKey(cfg.apiKeyRef)
     const baseUrl = (cfg.baseUrl?.trim() || credBaseUrl || (await providerDefaultUrl(cfg.providerKey))).replace(/\/+$/, '')
-    return { baseUrl, apiKey, model: cfg.model ?? env.llm.model, providerKey: cfg.providerKey }
+    const extra = parseConfigExtra(cfg.extra)
+    // 协议族解析：显式 extra.chat_protocol 优先，其次 providerKey 默认表；非法值在此抛错，不静默落回 openai
+    const rawProtocol = typeof extra['chat_protocol'] === 'string' ? extra['chat_protocol'].trim() : ''
+    const protocol = resolveChatProtocol({ providerKey: cfg.providerKey, ...(rawProtocol ? { protocol: rawProtocol } : {}) })
+    return { baseUrl, apiKey, model: cfg.model ?? env.llm.model, providerKey: cfg.providerKey, protocol, extra }
   }
   if (selector?.providerKey) {
     const avail = await db
@@ -93,11 +114,13 @@ export async function resolveLlmEndpoint(selector?: { providerKey?: string }): P
     apiKey: env.llm.apiKey,
     model: env.llm.model,
     providerKey: 'env',
+    protocol: 'openai_compatible',
+    extra: {},
   }
 }
 
 /**
- * 多模态内容分片 / 对话消息 / 调用选项：以 kit 的 OpenAI 兼容 Chat 协议为单一真源，
+ * 多模态内容分片 / 对话消息 / 调用选项：以 kit 的 Chat 协议族契约为单一真源，
  * 宿主侧仅 re-export 以保持既有 import 路径（services/llm）零改动。
  */
 export type { ChatContentPart, ChatMessage, ChatOptions }
@@ -157,7 +180,7 @@ export function assertNotTruncated(
 
 /**
  * 非流式 chat 补全（详细版）：内容 + usage + 来源（用量记录用）。
- * 协议层 POST 委派给 kit（openai-compatible chat）；
+ * 协议层 POST 委派给 kit（按协议族派发：openai_compatible / anthropic_compatible，实例 extra 随端点下传）；
  * 宿主保留 resolveLlmEndpoint 兑底与 LlmNotConfiguredError 文案，并将结果映射为携带 provider/model 的 LlmResult。
  */
 export async function chatCompleteDetailed(
@@ -174,7 +197,14 @@ export async function chatCompleteDetailed(
   // （分镜/方案的 64000 长输出档不受影响）；kit 自带默认值会在正文产出前耗尽，报「模型仅输出推理未产出正文」
   const r = await kitChatCompleteDetailed(
     messages,
-    { baseUrl: ep.baseUrl, apiKey: ep.apiKey, model: ep.model },
+    {
+      baseUrl: ep.baseUrl,
+      apiKey: ep.apiKey,
+      model: ep.model,
+      providerKey: ep.providerKey,
+      ...(ep.protocol ? { protocol: ep.protocol } : {}),
+      extra: ep.extra ?? {},
+    },
     { maxTokens: LLM_SAFE_MAX_TOKENS, timeoutMs: 600_000, ...opts },
   )
   return { content: r.content, usage: r.usage, provider: ep.providerKey, model: ep.model, finishReason: r.finishReason }

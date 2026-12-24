@@ -160,10 +160,15 @@ await runSections({
       const attempt = async (providerKey: string, model: string): Promise<{ sent: boolean; error: string }> => {
         calls = 0
         try {
+          // HappyWan 只部署在百炼业务空间专属域：用专属域名过型号门，公共域会被地域约束在出线前拒收
+          const baseUrl =
+            providerKey === 'aliyun_bailian_video' && /^happywan/i.test(model)
+              ? 'https://probe.cn-beijing.maas.aliyuncs.com/api/v1'
+              : cat.get(providerKey)?.url || 'https://probe.invalid/v1'
           await getVideoAdapter(providerKey).generate({
             prompt: 'probe',
             model,
-            baseUrl: cat.get(providerKey)?.url || 'https://probe.invalid/v1',
+            baseUrl,
             apiKey: 'probe-key',
           })
         } catch (err) {
@@ -196,6 +201,15 @@ await runSections({
         check(
           !klingUnknown.sent && klingUnknown.error.includes('endpointFallback'),
           `kling_video 表外型号请求前失败并点名放行出路：${klingUnknown.error.slice(0, 70)}`,
+        )
+        // 反向：HappyWan 走公共 dashscope 域在出线前本地拒收（不把无上下文的远端错误留给用户）
+        calls = 0
+        const happyPublicErr = await getVideoAdapter('aliyun_bailian_video')
+          .generate({ prompt: 'probe', model: 'happywan', baseUrl: 'https://dashscope.aliyuncs.com/api/v1', apiKey: 'probe-key' })
+          .then(() => '', (err: Error) => err.message)
+        check(
+          calls === 0 && happyPublicErr.includes('业务空间专属域名'),
+          `HappyWan 公共域请求前本地拒收并指路专属域：${happyPublicErr.slice(0, 70)}`,
         )
       } finally {
         globalThis.fetch = realFetch

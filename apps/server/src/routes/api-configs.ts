@@ -10,7 +10,7 @@ import { providerDefaultUrl } from '../services/llm'
 import { CAPS_RESOLUTIONS, resolveVideoCaps, resolveVideoResolutionConsumption } from '../adapters/video-capabilities'
 import { resolveModelPricing, type PricingServiceType } from '../adapters/pricing-capabilities'
 // 连通测试用例 + 模型目录拉取直连 kit（协议实现与用例服务已抽包，adapters/ 下不再有对应实现文件）
-import { fetchModelList, listMusicAdapterKeys, resolveExtraSchema, testConnection } from '@agencys/ai-provider-kit'
+import { extraHeaders, fetchModelList, listMusicAdapterKeys, resolveChatProtocol, resolveExtraSchema, testConnection } from '@agencys/ai-provider-kit'
 import { defaultTtsModel, resolveTtsVoice, synthSpeech } from '../services/tts'
 import { gatewayVoiceRetirementMessage, overlayGatewayVoiceSchema } from '../adapters/gateway-voice-catalog'
 import { creationInputExtraIssues, markEmotionFieldsAsChannelFacts, markVoiceFieldAsFallback, pruneCreationInputFields } from '../adapters/instance-extra-policy'
@@ -53,6 +53,32 @@ function assertCreationInputExtraOrThrow(extraJson: string | null): void {
   if (extraJson === null) return
   const issues = creationInputExtraIssues(parseJsonColumn<Record<string, unknown>>(extraJson, {}))
   if (issues.length > 0) throw new HttpError(400, 'bad_extra', issues.join('；'))
+}
+
+/**
+ * 实例自定义请求头（extra.headers）的写侧校验：头名非法、值非字符串或含控制字符在保存时即 400，
+ * 规则复用 kit 的 extraHeaders（与发请求前同一判据），坏配置不等到执行期才把步骤打挂。
+ */
+function assertExtraHeadersOrThrow(extraJson: string | null): void {
+  if (extraJson === null) return
+  try {
+    extraHeaders(parseJsonColumn<Record<string, unknown>>(extraJson, {}))
+  } catch (err) {
+    throw new HttpError(400, 'bad_extra', err instanceof Error ? err.message : String(err))
+  }
+}
+
+/** chat 协议族（extra.chat_protocol）写侧校验：非法值保存时即 400，合法值集合取 kit 注册表 */
+function assertChatProtocolOrThrow(extraJson: string | null): void {
+  if (extraJson === null) return
+  const extra = parseJsonColumn<Record<string, unknown>>(extraJson, {})
+  const raw = typeof extra['chat_protocol'] === 'string' ? extra['chat_protocol'].trim() : ''
+  if (!raw) return
+  try {
+    resolveChatProtocol({ protocol: raw })
+  } catch (err) {
+    throw new HttpError(400, 'bad_extra', err instanceof Error ? err.message : String(err))
+  }
 }
 
 /**
@@ -208,6 +234,8 @@ apiRoutes.post('/api-configs', h(async (c) => {
   if (!modelEx.executable) throw new HttpError(400, 'model_unsupported', `型号不受该供应商适配器支持，拒绝新建：${modelEx.message}`)
   const extraJson = jsonObjectField(body, 'extra')
   assertCreationInputExtraOrThrow(extraJson)
+  assertExtraHeadersOrThrow(extraJson)
+  assertChatProtocolOrThrow(extraJson)
   assertVideoCapsOrThrow(serviceType as string, providerKey, body['model'], extraJson)
 
   // credential_id 优先；否则回退到 per-instance key 逻辑
@@ -273,6 +301,11 @@ apiRoutes.post('/api-configs/fetch-models', h(async (c) => {
   // 端点/密钥优先级：显式传参 > 编辑实例存量（config_id）> 凭证（credential_id）> 目录 defaultUrl
   let baseUrl = typeof body['base_url'] === 'string' && body['base_url'].trim() ? body['base_url'].trim() : ''
   let apiKey = typeof body['api_key'] === 'string' && body['api_key'].trim() ? body['api_key'].trim() : ''
+  // 实例扩展参数（自定义请求头 headers 等）：显式对象 > 编辑实例存量（kit 列模型按 extra.headers 合并请求头）
+  let extra: Record<string, unknown> | undefined =
+    body['extra'] && typeof body['extra'] === 'object' && !Array.isArray(body['extra'])
+      ? (body['extra'] as Record<string, unknown>)
+      : undefined
   const configId = typeof body['config_id'] === 'number' ? body['config_id'] : null
   if (configId !== null) {
     const cfgRows = await db.select().from(apiConfigs).where(eq(apiConfigs.id, configId)).limit(1)
@@ -283,6 +316,7 @@ apiRoutes.post('/api-configs/fetch-models', h(async (c) => {
       // 否则在线拉取会漏掉 Authorization 头导致 401（如阿里千问 compatible-mode）。
       if (!apiKey) apiKey = await resolveConfigApiKey(cfg)
       if (!baseUrl) baseUrl = await resolveConfigBaseUrl(cfg)
+      if (!extra) extra = parseJsonColumn<Record<string, unknown>>(cfg.extra, {})
     }
   }
   // 新建实例尚未落库（无 config_id）：Key 存于前端所选供应商凭证 → 直接按 credential_id 解析。
@@ -304,6 +338,7 @@ apiRoutes.post('/api-configs/fetch-models', h(async (c) => {
     baseUrl,
     apiKey,
     presetModels: preset,
+    ...(extra ? { extra } : {}),
   })
   return c.json(result)
 }))
@@ -391,6 +426,8 @@ apiRoutes.put('/api-configs/:id', h(async (c) => {
   }
   const extraPatch = jsonObjectField(body, 'extra')
   assertCreationInputExtraOrThrow(extraPatch)
+  assertExtraHeadersOrThrow(extraPatch)
+  assertChatProtocolOrThrow(extraPatch)
   if (extraPatch !== null) patch['extra'] = extraPatch
   // 声明闸在 extra 与 model 都定下来之后跑：只改型号也可能让原声明失效（声明按 model 精确匹配才生效）
   if (extraPatch !== null || body['model'] !== undefined) {

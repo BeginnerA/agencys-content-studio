@@ -89,11 +89,13 @@ const pricingSummaryText = computed(() => {
   }
 })
 
-/** 「其他透传参数」说明：已被上方结构化表单托管的 key 不在此重复 */
+/** 「其他透传参数」说明：已被上方结构化表单托管的 key 不在此重复；自定义请求头统一写键 headers */
 const extraJsonHelp = computed(() => {
+  const headersHint =
+    '；自定义请求头写 {"headers":{"X-Header-Name":"值"}}（值须为字符串）'
   if (extraFields.value.length)
-    return '仅填上方未列出的透传参数（如自定义网关参数），无需求可不填'
-  return '留空表示无扩展参数（编辑时清空即移除）'
+    return `仅填上方未列出的透传参数（如自定义网关参数）${headersHint}，无需求可不填`
+  return `留空表示无扩展参数（编辑时清空即移除）${headersHint}`
 })
 
 /** 凭证下拉候选：显示 "厂商名 ****tail" */
@@ -235,6 +237,16 @@ async function fetchModels(silent = false) {
     // 新建实例尚未落库（无 config_id）时，Key 存于所选密钥保管条目 → 需带 credential_id 供服务端解析
     if (credentialId.value != null) body['credential_id'] = credentialId.value
     if (props.config) body['config_id'] = props.config.id
+    // 透传参数里的自定义请求头（extra.headers）同样作用于在线列模型：JSON 能解析成对象就带上，语法错误留到保存时提示
+    if (extraText.value.trim()) {
+      try {
+        const parsed: unknown = JSON.parse(extraText.value.trim())
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+          body['extra'] = parsed
+      } catch {
+        /* JSON 语法错误由保存校验报错 */
+      }
+    }
     const res = await configApi.fetchModels(body)
     modelEntries.value = res.models
     modelOptions.value = res.models.map((e) => e.id)
@@ -452,7 +464,7 @@ async function submit() {
           class="code"
           rows="3"
           spellcheck="false"
-          placeholder='仅上方未列出的适配器透传参数，如 {"custom":"..."}'
+          placeholder='仅上方未列出的适配器透传参数，如 {"custom":"..."} 或 {"headers":{"X-Custom-Header":"..."}}'
           @input="extraErr = ''"
         ></textarea>
       </label>

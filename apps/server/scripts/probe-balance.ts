@@ -62,7 +62,8 @@ async function main(): Promise<void> {
       const url = String(input)
       calls.n += 1
       calls.urls.push(url)
-      calls.auths.push(String((init?.headers as Record<string, string> | undefined)?.Authorization ?? ''))
+      // 请求头统一经 Headers 归一化读取：kit 既可能传普通对象也可能传 Headers 实例
+      calls.auths.push(new Headers(init?.headers).get('authorization') ?? '')
       const r = route(url)
       return new Response(JSON.stringify(r.json), { status: r.status, headers: { 'content-type': 'application/json' } })
     }) as typeof fetch
