@@ -184,6 +184,23 @@ export const publicationApi = {
   }) => api.put<{ ok: boolean }>(`${BASE}/publications/import/presets`, body),
 }
 
+// ===== 本机运行实况（设置 → 关于 的只读探测，服务端无写入） =====
+
+export interface SystemHealthView {
+  ok: boolean
+  db: string
+  /** 合成/字幕/返修都依赖它，缺失时这些入口会在执行期失败 */
+  ffmpeg: 'ok' | 'missing'
+  ffmpegPath: string | null
+  workspace: string
+  ts: number
+}
+
+export const systemApi = {
+  /** 短超时：服务未起时「关于」页要立刻落到未取到态，而不是把页面吊在请求上 */
+  health: () => api.get<SystemHealthView>('/api/v1/health', 5_000),
+}
+
 export const settingsApi = {
   list: () =>
     api.get<{
