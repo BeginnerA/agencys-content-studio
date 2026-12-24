@@ -618,11 +618,7 @@ loadCreation()
   }
 }
 
-/* 通知设置卡片 */
-.sys-notify {
-  max-width: 640px;
-}
-
+/* 各设置 Tab 的卡片随可用屏幕铺满（不设表单宽度上限）：卡片顺序与竖排保持原样 */
 .nf-card {
   padding: 18px 20px;
   display: flex;
@@ -701,11 +697,6 @@ loadCreation()
   font-size: 11.5px;
 }
 
-/* 运行设置卡片 */
-.sys-run {
-  max-width: 640px;
-}
-
 .rc-card {
   padding: 18px 20px;
   display: flex;
@@ -759,29 +750,16 @@ loadCreation()
   font-size: 11.5px;
 }
 
-/* 数据设置卡片 */
-.sys-data {
-  max-width: 640px;
-}
-
-/* 关于卡片 */
-.sys-about {
-  max-width: 640px;
-}
-
 .ab-val {
   font-size: 13px;
   color: var(--text);
 }
 
-/* 创作设置卡片（与数据卡片同宽，复用 rc-card/rc-ck/rc-note 原语） */
+/* 创作 Tab 的三张卡（对白核验 + 两张全局默认）同处一条竖排，间距取 16px */
 .sys-creation {
-  max-width: 640px;
-}
-
-/* 角色人设编辑卡片 */
-.sys-roles {
-  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .rc-ck {

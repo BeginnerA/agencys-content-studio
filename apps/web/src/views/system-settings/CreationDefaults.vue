@@ -238,7 +238,8 @@ onMounted(load)
 .cd-root {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  /* 与「创作」Tab 首张卡到本块的间距同值，三张卡一条节奏 */
+  gap: 16px;
 }
 
 .cd-card {
