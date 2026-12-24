@@ -29,6 +29,8 @@ const props = withDefaults(
     /** 渲染保护：匹配数超过则截断并提示 */
     maxRender?: number
     ariaLabel?: string
+    /** 在途/只读态：禁用输入与展开（提交中不让候选改动飘走，避免回执与实际值脱节） */
+    disabled?: boolean
   }>(),
   {
     placeholder: '搜索…',
@@ -36,6 +38,7 @@ const props = withDefaults(
     creatable: true,
     maxRender: 300,
     ariaLabel: '',
+    disabled: false,
   },
 )
 const emit = defineEmits<{ 'update:modelValue': [string] }>()
@@ -127,6 +130,14 @@ watch(rows, (r) => {
   if (open.value && hi.value >= r.length) hi.value = r.length ? 0 : -1
 })
 
+// 转为禁用时收起：面板还开着就锁输入，会留下「能点选项却不能改值」的半死状态
+watch(
+  () => props.disabled,
+  (d) => {
+    if (d) close()
+  },
+)
+
 /** 最近的纵向滚动祖先（用于判断展开方向；找不到时退化为视口） */
 function scrollParent(el: HTMLElement | null): HTMLElement | null {
   let n = el?.parentElement ?? null
@@ -146,6 +157,7 @@ function scrollHi() {
 }
 
 function openList() {
+  if (props.disabled) return
   open.value = true
   dirty.value = false
   query.value = props.modelValue
@@ -219,6 +231,7 @@ function onInput(e: Event) {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  if (props.disabled) return
   if (e.isComposing) return // 输入法组字中不拦截
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault()
@@ -268,7 +281,7 @@ onBeforeUnmount(() =>
 </script>
 
 <template>
-  <div ref="rootEl" class="ss" :class="{ open }">
+  <div ref="rootEl" class="ss" :class="{ open, disabled }">
     <div class="box">
       <Icon name="search" :size="14" class="lead" />
       <input
@@ -277,6 +290,7 @@ onBeforeUnmount(() =>
         :value="query"
         :placeholder="placeholder"
         :aria-label="ariaLabel || undefined"
+        :aria-disabled="disabled || undefined"
         role="combobox"
         aria-autocomplete="list"
         :aria-expanded="open"
@@ -285,6 +299,7 @@ onBeforeUnmount(() =>
         autocomplete="off"
         autocapitalize="off"
         spellcheck="false"
+        :disabled="disabled"
         @focus="openList"
         @input="onInput"
         @keydown="onKeydown"
@@ -389,6 +404,15 @@ onBeforeUnmount(() =>
 .ss.open .caret {
   transform: rotate(180deg);
   color: var(--text-2);
+}
+
+/* 禁用态自己声明外观：不靠浏览器默认的灰白底（暗色主题下会闪出一块系统色） */
+.ss.disabled .box input {
+  cursor: not-allowed;
+  color: var(--text-3);
+  background: var(--panel-2);
+  border-color: var(--border);
+  opacity: 1;
 }
 
 .drop {

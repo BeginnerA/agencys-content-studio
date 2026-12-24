@@ -1,22 +1,28 @@
 <script setup lang="ts">
 /**
- * 角色人设文件编辑器：列出所有注册角色，支持从可用 .md 文件中选择覆盖默认 personaFile。
- * 数据来源：GET /roles（含数据库覆盖与代码默认合并）；下拉选项：GET /persona-files。
+ * 角色人设文件编辑器：注册角色并排卡片网格，每张卡就地覆盖该角色的默认 personaFile。
+ * 数据来源：GET /roles（含数据库覆盖与代码默认合并）；候选文件：GET /persona-files。
  * 保存走 PATCH /roles/:key（upsert 到 role_configs 表）。
  */
 import { ref, onMounted } from 'vue'
 import Icon from '../common/Icon.vue'
+import SearchSelect from '../common/SearchSelect.vue'
 import { rolesApi, type RoleConfigItem } from '../../lib/api'
+
+/** 卡片脚注：保存回执（ok）与失败原因（bad）都必须可见，失败不自动消失 */
+type Hint = { tone: 'ok' | 'bad'; text: string }
 
 const roles = ref<RoleConfigItem[]>([])
 const personaFiles = ref<string[]>([])
 const defaults = ref<Record<string, string>>({})
 const loading = ref(true)
+const loadError = ref('')
 const saving = ref<Record<string, boolean>>({})
-const hints = ref<Record<string, string>>({})
+const hints = ref<Record<string, Hint | undefined>>({})
 
 async function load() {
   loading.value = true
+  loadError.value = ''
   try {
     const [rolesRes, filesRes, defaultsRes] = await Promise.all([
       rolesApi.list(),
@@ -28,8 +34,9 @@ async function load() {
     defaults.value = Object.fromEntries(
       defaultsRes.items.map((d) => [d.roleKey, d.defaultPersonaFile]),
     )
-  } catch {
-    /* 加载失败保持空列表 */
+  } catch (err) {
+    roles.value = []
+    loadError.value = err instanceof Error ? err.message : '角色列表加载失败'
   } finally {
     loading.value = false
   }
@@ -37,19 +44,22 @@ async function load() {
 
 async function save(roleKey: string, personaFile: string) {
   saving.value = { ...saving.value, [roleKey]: true }
-  hints.value = { ...hints.value, [roleKey]: '' }
+  hints.value = { ...hints.value, [roleKey]: undefined }
   try {
     await rolesApi.update(roleKey, personaFile)
-    hints.value = { ...hints.value, [roleKey]: '已保存' }
+    hints.value = { ...hints.value, [roleKey]: { tone: 'ok', text: '已保存' } }
     window.setTimeout(() => {
-      if (hints.value[roleKey] === '已保存') {
-        hints.value = { ...hints.value, [roleKey]: '' }
+      if (hints.value[roleKey]?.text === '已保存') {
+        hints.value = { ...hints.value, [roleKey]: undefined }
       }
     }, 2000)
   } catch (err) {
     hints.value = {
       ...hints.value,
-      [roleKey]: err instanceof Error ? err.message : '保存失败',
+      [roleKey]: {
+        tone: 'bad',
+        text: err instanceof Error ? err.message : '保存失败',
+      },
     }
   } finally {
     saving.value = { ...saving.value, [roleKey]: false }
@@ -61,6 +71,12 @@ function isOverridden(roleKey: string, currentFile: string): boolean {
     defaults.value[roleKey] !== undefined &&
     defaults.value[roleKey] !== currentFile
   )
+}
+
+/** 卡头字块：取角色名前两个字（中文名缩略即前两字），空名回落 key，不拿问号冒充内容 */
+function initials(role: RoleConfigItem): string {
+  const chars = Array.from(role.name.trim()).slice(0, 2).join('')
+  return chars || role.roleKey.slice(0, 2)
 }
 
 onMounted(load)
@@ -77,58 +93,83 @@ onMounted(load)
 
     <div v-if="loading" class="re-loading">加载中…</div>
 
-    <div v-else class="re-list">
-      <div v-for="role in roles" :key="role.roleKey" class="re-card">
-        <div class="re-info">
-          <span class="re-name">{{ role.name }}</span>
-          <span class="re-key muted">{{ role.roleKey }}</span>
-          <span class="re-blurb muted">{{ role.blurb }}</span>
-        </div>
+    <div v-else-if="!roles.length" class="re-blank">
+      <Icon name="alert" :size="15" />
+      <span>{{ loadError || '未取到注册角色' }}</span>
+      <button class="btn sm" type="button" @click="load">
+        <Icon name="refresh" :size="12" />
+        重试
+      </button>
+    </div>
 
-        <div class="re-field">
-          <label class="re-label">人设文件引用</label>
-          <select
-            v-model="role.personaFile"
-            class="re-select"
-            :class="{
-              overridden: isOverridden(role.roleKey, role.personaFile),
-            }"
-            :disabled="saving[role.roleKey]"
+    <div v-else class="re-grid">
+      <article v-for="role in roles" :key="role.roleKey" class="re-card">
+        <header class="re-top">
+          <span class="re-tile" aria-hidden="true">{{ initials(role) }}</span>
+          <span class="re-title">
+            <span class="re-name">{{ role.name }}</span>
+            <code class="re-key">{{ role.roleKey }}</code>
+          </span>
+          <span
+            class="re-state"
+            :class="{ ov: isOverridden(role.roleKey, role.personaFile) }"
+            :title="
+              isOverridden(role.roleKey, role.personaFile)
+                ? `已覆盖代码默认值（${defaults[role.roleKey]}）`
+                : '正在使用代码注册表里的默认人设文件'
+            "
           >
-            <option v-for="file in personaFiles" :key="file" :value="file">
-              {{ file }}
-            </option>
-          </select>
-          <button
-            class="btn primary btn-sm"
-            type="button"
-            :disabled="saving[role.roleKey]"
-            @click="save(role.roleKey, role.personaFile)"
-          >
-            {{ saving[role.roleKey] ? '保存中…' : '保存' }}
-          </button>
-        </div>
+            {{
+              isOverridden(role.roleKey, role.personaFile) ? '已覆盖' : '默认'
+            }}
+          </span>
+        </header>
 
-        <div class="re-hint muted">
-          <span v-if="hints[role.roleKey]">{{ hints[role.roleKey] }}</span>
-          <span v-else-if="isOverridden(role.roleKey, role.personaFile)">
-            <Icon name="edit" :size="11" :stroke-width="2" />
-            已覆盖默认值（{{ defaults[role.roleKey] }}）
-          </span>
-          <span v-else class="default-hint">
-            使用代码默认：{{ defaults[role.roleKey] || '未配置' }}
-          </span>
+        <p class="re-blurb muted" :title="role.blurb">
+          {{ role.blurb }}
+        </p>
+
+        <div class="re-edit">
+          <!-- 字段名走 SearchSelect 的 aria-label（组件不透出输入框 id），这里只做可见说明，不用无主的 label 假称关联 -->
+          <span class="re-label">人设文件引用</span>
+          <SearchSelect
+            :model-value="role.personaFile"
+            :options="personaFiles"
+            :creatable="false"
+            :disabled="!!saving[role.roleKey]"
+            aria-label="人设文件引用"
+            placeholder="搜索并选择 .md 文件"
+            @update:model-value="role.personaFile = $event"
+          />
+          <div class="re-foot">
+            <span
+              v-if="hints[role.roleKey]"
+              class="re-hint"
+              :class="hints[role.roleKey]!.tone"
+              >{{ hints[role.roleKey]!.text }}</span
+            >
+            <span
+              v-else
+              class="re-hint default-hint"
+              :title="`代码默认：${defaults[role.roleKey] || '未配置'}`"
+              >代码默认：{{ defaults[role.roleKey] || '未配置' }}</span
+            >
+            <button
+              class="btn primary sm"
+              type="button"
+              :disabled="!!saving[role.roleKey]"
+              @click="save(role.roleKey, role.personaFile)"
+            >
+              {{ saving[role.roleKey] ? '保存中…' : '保存' }}
+            </button>
+          </div>
         </div>
-      </div>
+      </article>
     </div>
   </div>
 </template>
 
 <style scoped>
-.role-editor {
-  max-width: 720px;
-}
-
 .re-head {
   margin-bottom: 14px;
 }
@@ -145,93 +186,172 @@ onMounted(load)
   font-size: 13px;
 }
 
-.re-list {
+.re-blank {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  align-items: center;
+  gap: 10px;
+  padding: 30px 24px;
+  color: var(--text-3);
+  font-size: 13px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+}
+
+.re-blank .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* 并排卡片：与素材库同一套自适应网格（窄屏自动退成一列） */
+.re-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(272px, 1fr));
+  gap: 14px;
 }
 
 .re-card {
-  padding: 14px 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--panel-2);
   display: flex;
   flex-direction: column;
+  gap: 8px;
+  padding: 14px 15px 13px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  transition:
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+/* 卡体本身不是点击位（可操作面只有下拉与保存），所以只抬边框与投影，不做整卡位移 */
+.re-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow);
+}
+
+.re-card:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-weak);
+}
+
+.re-top {
+  display: flex;
+  align-items: center;
   gap: 10px;
 }
 
-.re-info {
+.re-tile {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  background: var(--accent-weak);
+  color: var(--accent-h);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+}
+
+.re-title {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  min-width: 0;
+  gap: 1px;
 }
 
 .re-name {
   font-size: 13.5px;
   font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .re-key {
   font-size: 11px;
-  font-family: var(--font-mono, monospace);
+  font-family: var(--mono);
+  color: var(--text-3);
+}
+
+.re-state {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--text-2);
+}
+
+.re-state.ov {
+  background: var(--warn-weak);
+  color: var(--warn);
 }
 
 .re-blurb {
   font-size: 12px;
   line-height: 1.5;
-  margin-top: 2px;
+  /* 定高三行：卡内编辑区因此能在同一水平线对齐，长短介绍不再把按钮顶到各处 */
+  min-height: calc(12px * 1.5 * 3);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
 }
 
-.re-field {
+.re-edit {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 
 .re-label {
-  font-size: 12px;
-  color: var(--text-2);
-  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-3);
 }
 
-.re-select {
-  flex: 1;
-  min-width: 0;
-  padding: 5px 8px;
-  font-size: 12.5px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--panel);
-  color: var(--text);
-  font-family: inherit;
-}
-
-.re-select:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.re-select.overridden {
-  border-color: var(--accent);
-  background: var(--accent-weak, rgb(139 92 246 / 8%));
-}
-
-.btn-sm {
-  padding: 4px 12px;
-  font-size: 12px;
-  border-radius: 6px;
+.re-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
 }
 
 .re-hint {
+  flex: 1;
+  min-width: 0;
   font-size: 11.5px;
-  min-height: 16px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.re-hint.ok {
+  color: var(--ok);
+}
+
+.re-hint.bad {
+  color: var(--bad);
 }
 
 .default-hint {
-  opacity: 0.6;
+  font-family: var(--mono);
+  opacity: 0.7;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .re-card {
+    transition: none;
+  }
 }
 </style>
