@@ -793,7 +793,9 @@ M44 严格对白执行链落地后一直冻结在「未接真实 whisper-1 即 `
 
 ## M57 能力速览（轻松创作「意图驱动的智能载体路由」：方案产出时给一条非阻断的专业链方向建议）
 
-> 痛点：用户的原始心智是「轻松说一句就该得到最合适的载体」，但 `template-recommend`（专业端语义匹配）与轻松创作（只做 easy-* 二选一）双向隔离，连载/多角色质感/反推/超长单条这些**越出轻内容能力**的意图得不出方向。M57 是**前置路由器**（M56 是后置毕业通道，互补不重叠）：命中信号只产**建议**，绝不自动改执行模板。详规：`docs/records/M57-轻松创作智能载体路由-design.md`。**红线**：0 新表 0 新列 / 0 新增 action / 0 新增付费面；不把 `easy-*` 纳入 top-K 竞价。
+> **已退场（2026-12-25 收口）**：本节的运行时机器（`route-hint.ts` 派生器、`probe-m57.ts`、前端 `CreationRouteHint.vue`）已随旧版轻松创作批准链一并删除，没有入口可守，故原设计稿与开工计划表也已清理。以下为交付当时的历史记录；当前承接同一语义的是对话工作区决策契约里的「能力边界外的升级建议」字段（`apps/server/src/services/creation-chat/agent/decision-schema.ts`），判定与文案口径沿用本节当初的「非阻断、不自动改模板」。
+
+> 痛点：用户的原始心智是「轻松说一句就该得到最合适的载体」，但 `template-recommend`（专业端语义匹配）与轻松创作（只做 easy-* 二选一）双向隔离，连载/多角色质感/反推/超长单条这些**越出轻内容能力**的意图得不出方向。M57 是**前置路由器**（M56 是后置毕业通道，互补不重叠）：命中信号只产**建议**，绝不自动改执行模板。详规原为 `docs/records/M57-轻松创作智能载体路由-design.md`，已随上述退场清理。**红线**：0 新表 0 新列 / 0 新增 action / 0 新增付费面；不把 `easy-*` 纳入 top-K 竞价。
 
 - **M57.1 后端纯函数（`services/creation-chat/route-hint.ts`）**：`deriveRouteHint`四类确定性信号（优先级从高到低）：连载措辞（连载/多集/续集/季/第N集）→`series-setup`；多角色短剧质感（对手戏/定妆/形象一致/逐句配音/BGM）→`mengbao-episode`；视频反推（内容参考+vision+反推措辞）→`video-reverse`；超 60s 单条（分钟/秒解析，边界 60s 不误报）→`video-plan`；无信号=null（不猜不打扰）。`sanitizeRouteHint` 白名单收口：target ∈ 专业家族枚举 + `listTemplates()` 真源存在 + 非 `isCreationTemplate` 批准链；label 不采信入参按模板真源回填；reason 非空截断 ≤80 字。
 - **M57.2 接线（`planning.ts`，机制修正见 spec §零）**：不注入 LLM 提示词、不改 `planningReplySchema`——方案产出后由服务端确定性派生，routeHint 存进 assistant 方案消息 payload（有建议才挂键）；经 `store.creationDetail.messages[].payload` 既有通道透出，**store/路由/API 零改动**；`creationPlanSchema` strict 拒 routeHint 键 → 结构上永不进 planHash（改建议不作废已确认方案）。
@@ -845,7 +847,9 @@ M44 严格对白执行链落地后一直冻结在「未接真实 whisper-1 即 `
 
 ## M62 能力速览（轻松创作路由信号扩展：整本小说改编 → `novel-adapt`；现成素材拼片/相册 → `photo-montage`）
 
-> 痛点：M57 建立 routeHint 确定性路由器后白名单仅五目标——对话里「将《X》小说改编成短剧」若不含「连载/多集/第N集」字样无任何方向建议（即使含「连载」，整本改编的正确入口也是先走 `novel-adapt` 切章→事件图谱→分集规划→逐集剧本，其 `next:[series-setup]` 天然接力）；「选 N 张参考图 + 把这些图片合成一个视频」因反推措辞真源不含「合成/拼成」而无建议（对话内参考图只作生成约束/首帧，真正以图拼片是 `photo-montage`）。能力在（两模板真源在位），对话内无桥——本项只补**信号**（方向建议），不搬能力。详规：`docs/records/M62-轻松创作路由信号扩展-design.md`（已批准 2026-10-08）+ 计划 `docs/records/plans/M62-计划.md`。**红线**：0 新表 0 新列 / 0 新增 action / 0 新付费面 / 0 模板改动；本项机制面 0 Web 改动（两新目标天然落入建议条通用分支；另有授权红线恢复拆分 [M62-split]，见附条）；建议仍非阻断（Tier B），不自动建专业项目/起 run。
+> **已退场（2026-12-25 收口）**：本节只是上一条载体路由器的信号表增量，宿主模块与 `probe-m62.ts` 已随旧版轻松创作批准链删除，设计稿与开工计划表一并清理。`novel-adapt` / `photo-montage` 两个专业模板真源本身仍在位，出口改由对话工作区的决策契约给。
+
+> 痛点：M57 建立 routeHint 确定性路由器后白名单仅五目标——对话里「将《X》小说改编成短剧」若不含「连载/多集/第N集」字样无任何方向建议（即使含「连载」，整本改编的正确入口也是先走 `novel-adapt` 切章→事件图谱→分集规划→逐集剧本，其 `next:[series-setup]` 天然接力）；「选 N 张参考图 + 把这些图片合成一个视频」因反推措辞真源不含「合成/拼成」而无建议（对话内参考图只作生成约束/首帧，真正以图拼片是 `photo-montage`）。能力在（两模板真源在位），对话内无桥——本项只补**信号**（方向建议），不搬能力。详规原为 `docs/records/M62-轻松创作路由信号扩展-design.md`（已批准 2026-10-08）+ 计划 `docs/records/plans/M62-计划.md`，均已随上述退场清理。**红线**：0 新表 0 新列 / 0 新增 action / 0 新付费面 / 0 模板改动；本项机制面 0 Web 改动（两新目标天然落入建议条通用分支；另有授权红线恢复拆分 [M62-split]，见附条）；建议仍非阻断（Tier B），不自动建专业项目/起 run。
 
 - **M62.1 信号扩展（`route-hint.ts` 服务端唯一改动点，零新依赖）**：`ROUTE_TARGETS` +2（`novel-adapt` / `photo-montage`）；`detect` +2 信号——① 整本小说改编**置顶于连载**：`wantsNovelAdapt` 复合判定（小说/原著/网文 + 改编动作；片段/梗概/选段/简介排除词守卫，有节选走轻成片即可）；⑥ 现成素材拼片**置于 image-reverse 之后、超时长之前**：`wantsPhotoMontage` 强词表（混剪/电子相册/纪念相册/音乐相册/相册视频/相册短片/照片拼/拼照片/照片配乐/照片配音乐）无须前置 + 弱词句式（`(合成|拼成|做成|变成|合到|拼到).{0,4}(视频|短片|成片)`）双前置（`hasImageRef` × 图/照片/素材，防「把这段文案做成视频」误报）；「3 分钟相册」先于超时长命中不误路由 `video-plan`。原 4 信号位置与文案不动；sanitize 白名单/label 真源回填/≤80 截断/routeHint 不进 planHash 机制原样保持。
 - **M62.2 前端零改动**：`CreationRouteHint.vue` 既有通用分支（非毕业目标 → 引导至专业端建项目）天然覆盖两新目标；`CreationRouteHintView.target: string` 无枚举型；label 由 sanitize 按模板真源回填（`小说改编·切分→图谱→剧本` / `素材混剪成片`）。
@@ -893,7 +897,7 @@ M44 严格对白执行链落地后一直冻结在「未接真实 whisper-1 即 `
 
 ## 轻松创作配乐（智能创作 BGM 三档 + 工作台假承诺收口）（2026-11-10）
 
-> 痛点：轻松创作（含视频反推二次创作）成片恒为「纯视频 + 旁白」——配乐能力（库内自动选曲 / AI 生乐）本来就在专业链，但轻松创作模板未映射配乐参数、严格合成只认批准方案里的 bgm 参考，且工作台 BGM/音效绑定向轻松创作 run 返回成功却从不被合成读取。详规：`docs/records/轻松创作配乐-design.md`（已批准）+ 计划 `docs/superpowers/plans/2026-11-10-easy-creation-bgm.md`。用户四条裁定：配乐模式随批准方案冻结（`plan.music` 进 `planHash`，改档作废旧确认）；库内自动选曲为默认档、AI 生乐可选；空曲库时确认卡显式给三条出路（挂音频参考 / AI 生成（未计价须显式接受）/ 不配乐），绝不静默无 BGM 继续；本轮只做 BGM，音效写面改诚实。
+> 痛点：轻松创作（含视频反推二次创作）成片恒为「纯视频 + 旁白」——配乐能力（库内自动选曲 / AI 生乐）本来就在专业链，但轻松创作模板未映射配乐参数、严格合成只认批准方案里的 bgm 参考，且工作台 BGM/音效绑定向轻松创作 run 返回成功却从不被合成读取。详规：`docs/records/轻松创作配乐-design.md`（已批准）+ 计划 `docs/records/plans/轻松创作配乐-计划.md`。用户四条裁定：配乐模式随批准方案冻结（`plan.music` 进 `planHash`，改档作废旧确认）；库内自动选曲为默认档、AI 生乐可选；空曲库时确认卡显式给三条出路（挂音频参考 / AI 生成（未计价须显式接受）/ 不配乐），绝不静默无 BGM 继续；本轮只做 BGM，音效写面改诚实。
 
 - **契约与预检**：`plan.music ∈ {library, generated, off}`（可选键，缺省零漂移）+ `musicBindSchema`；规划期剥 LLM 自报键、服务端写默认档 `library` 并追加同源说明；`countBgmCandidates` 只读统计；空库 `bgm_library_empty` / 无音乐实例 `missing_music` 两闸；生乐快照进 `execution.endpoints.music`（随 `planHash`），未计价复用 `acceptUnpriced`；`musicPreview` 顶层透出。
 - **执行与成本恢复**：recipe 增 `endpoints.music` + 互斥守卫；严格合成解析顺序 = 批准 bgm 参考 > 本 run 已绑定 > 按冻结档补乐（library 选曲 / generated 生乐失败降级库内）> 缺省 null；`remainingUnpriced` / `remainingCost` 增 `musicPending`，执行续跑、运行详情、会话投影三面同判据；配置漂移与就地重钉补 music。

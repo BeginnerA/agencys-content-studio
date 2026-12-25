@@ -1,5 +1,7 @@
 # 提示词第一批（prompt-core）优化台账
 
+> 后续状态（2026-12-25）：本稿原位于 `docs/analysis/`，按 records 目录约定迁入本目录，文件名未改。正文里的旧路径属起草当时原文，按「历史路径读法」不回改。
+
 - 日期：2026-12-18
 - 依据：`docs/analysis/2026-12-18-prompt-quality-audit.md` §5.2（25 份核心创作类）
 - 范围：仅修改 `workspace/prompts/` 下 20 份核心创作提示词；未增删改名任何文件；未触碰 `workspace/templates/`、`apps/server/`、`apps/web/`、内置清单、`agent-route.md`、`roles/*.md` 及其余非本批提示词；未 commit/push

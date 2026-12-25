@@ -472,7 +472,9 @@ M61「素材混剪模板开场标题智能编排（字号/样式/位置）+ 按�
 
 ## M62 验收快照：轻松创作路由信号扩展（小说改编 / 素材拼片出口）（2026-10-08，探针门禁）
 
-M62「把『混剪/拼照片/纪念相册』和『小说/改编』纳入 route-hint 信号表并指向对应模板」交付（用户「开始立项」→「开始执行」指令）。唯一实现真源存档：规格 `docs/records/M62-轻松创作路由信号扩展-design.md`（已批准 2026-10-08）+ 计划 `docs/records/plans/M62-计划.md`。服务端唯一改动点 `route-hint.ts`：`ROUTE_TARGETS` +2（`novel-adapt`/`photo-montage`）+ `detect` +2 信号（小说改编置顶于连载；混剪置于 image-reverse 之后、超时长之前），弱词双前置防误报；前端本项机制面 0 改动（建议条通用分支天然覆盖）；**红线**：0 新表 0 新列 / 0 新增 action / 0 新付费面 / 0 模板改动；routeHint 不进 planHash 不变式原样保持；建议仍非阻断（Tier B），不自动建专业项目/起 run。
+> **已退场（2026-12-25 收口）**：以下快照是 2026-10-08 当时的验收留痕，其宿主模块 `route-hint.ts` 与 `probe-m62.ts` 已随旧版轻松创作批准链删除，原设计稿与计划表不再存在（本节曾称其为唯一实现真源存档，现以 [records/README](records/README.md) 的 M62 行为准）。
+
+M62「把『混剪/拼照片/纪念相册』和『小说/改编』纳入 route-hint 信号表并指向对应模板」交付（用户「开始立项」→「开始执行」指令）。原存档：规格 `docs/records/M62-轻松创作路由信号扩展-design.md`（已批准 2026-10-08）+ 计划 `docs/records/plans/M62-计划.md`，两份均已随退场清理，不再可达。服务端唯一改动点 `route-hint.ts`：`ROUTE_TARGETS` +2（`novel-adapt`/`photo-montage`）+ `detect` +2 信号（小说改编置顶于连载；混剪置于 image-reverse 之后、超时长之前），弱词双前置防误报；前端本项机制面 0 改动（建议条通用分支天然覆盖）；**红线**：0 新表 0 新列 / 0 新增 action / 0 新付费面 / 0 模板改动；routeHint 不进 planHash 不变式原样保持；建议仍非阻断（Tier B），不自动建专业项目/起 run。
 
 - T1 实现：`wantsNovelAdapt`（小说/原著/网文 × 改编动作，片段/梗概/选段/简介排除）；`MONTAGE_INTENT_WORDS` 强词表（无须前置）+ `MONTAGE_WEAK_RE` 弱词句式 + `wantsPhotoMontage(text, hasImageRef)` 双前置（图片参考 × 图/照片/素材）；detect 注释编号顺延 1–7；文件头注释同步「新增信号必须同步 probe-m57/probe-m62 断言」。新建 `probe-m62.ts`（五节 33 断言）；`run-probes.ts` readdirSync 自动发现零接线。
 - 实施补注（计划外 1 项，已获用户授权）：[M62-split] 既存红线恢复——全量门禁首轮到 m26 红（CanvasBoard.vue 802 行 >800 常红约束），经 git 现场核实非本项引入（`03f64de` 2026-09-30 16:48 由 730 行推入），拆出纯静态图例为 `CanvasLegend.vue`（净 −38 行 → 764 行，行为逐像素零变更），m26 复跑全绿。
@@ -502,7 +504,7 @@ M62「把『混剪/拼照片/纪念相册』和『小说/改编』纳入 route-h
 
 ## 轻松创作配乐：三档配乐、空曲库闸门与假承诺收口（2026-11-10，探针门禁 + 界面走查）
 
-背景：轻松创作（含视频反推二次创作）成片恒为「纯视频 + 旁白」。根因不是模型能力，而是配乐从模板到执行链的三层接线缺口（模板未映射配乐参数且严格交付排除智能补乐；严格合成只认批准方案里的 bgm 参考；工作台 BGM/音效绑定对轻松创作 run 是假承诺）。唯一实现真源存档：设计 `docs/records/轻松创作配乐-design.md` + 计划 `docs/superpowers/plans/2026-11-10-easy-creation-bgm.md`。四条用户裁定：配乐模式随批准方案冻结（`plan.music` 进 `planHash`，改档作废旧确认）；库内自动选曲为默认档、AI 生乐可选；空曲库时确认卡显式给三条出路（挂音频参考 / AI 生成（未计价须显式接受）/ 不配乐），绝不静默无 BGM 继续；本轮只做 BGM，音效写面改诚实。
+背景：轻松创作（含视频反推二次创作）成片恒为「纯视频 + 旁白」。根因不是模型能力，而是配乐从模板到执行链的三层接线缺口（模板未映射配乐参数且严格交付排除智能补乐；严格合成只认批准方案里的 bgm 参考；工作台 BGM/音效绑定对轻松创作 run 是假承诺）。唯一实现真源存档：设计 `docs/records/轻松创作配乐-design.md` + 计划 `docs/records/plans/轻松创作配乐-计划.md`。四条用户裁定：配乐模式随批准方案冻结（`plan.music` 进 `planHash`，改档作废旧确认）；库内自动选曲为默认档、AI 生乐可选；空曲库时确认卡显式给三条出路（挂音频参考 / AI 生成（未计价须显式接受）/ 不配乐），绝不静默无 BGM 继续；本轮只做 BGM，音效写面改诚实。
 
 - 契约与规划：`plan.music ∈ {library, generated, off}`（可选键，缺省零漂移）+ `musicBindSchema`；规划期剥 LLM 自报键、服务端统一写默认档 `library`，回复正文追加同源说明（候选 N 段 / 无候选须在确认卡选择）。
 - 预检：`countBgmCandidates` 只读统计（不入库不落盘不计费）；`library` 空库 → `bgm_library_empty` 422；`generated` 无实例 → `missing_music` 422；未计价进 `estimate.unpriced`（复用 `acceptUnpriced`）；生乐端点快照进 `execution.endpoints.music`（随 `planHash`）；`musicPreview` 顶层透出（不进 execution、不改 planHash）。

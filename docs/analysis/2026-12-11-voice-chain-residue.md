@@ -92,7 +92,7 @@
 
 - **现状**：`apps/web/src/components/run/RunFormModal.vue:139`（`activeGroups` 决定是否含音频组）、`:322`（提交组装 `_params` 的条件）、`:534`（`v-if` 渲染条件）；`apps/server/scripts` 全域无覆盖。
 - **影响**：三处共用一个 computed，任一处改动（例如把渲染条件换成按步骤判定）都会让「配音参数面板不出现」或「未渲染却提交 `audio` 组」，而这类错位不会有任何测试报警——历史上正是同形缺陷（门控字段用错键）导致入口不渲染且误触中止。
-- **建议处置**：补一枚隐藏画布级用例：给定含配音步骤与不含配音步骤的模板各一，挂载表单组件断言 `showAudio` 与 `.rc-*`/音频区块存在性、以及提交体是否含 `_params.audio` 的一致性；口径与 `docs/test-report.md` 既有的「隐藏画布 ≠ 可见表面」标注一致。
+- **建议处置**：补一枚隐藏画布级用例：给定含配音步骤与不含配音步骤的模板各一，挂载表单组件断言 `showAudio` 与 `.rc-*`/音频区块存在性、以及提交体是否含 `_params.audio` 的一致性；口径与 `docs/records/配音声线具式化-验收报告.md` 既有的「隐藏画布 ≠ 可见表面」标注一致。
 - **涉及文件行号**：`apps/web/src/components/run/RunFormModal.vue:139,322,534`
 
 ### R6 `POST /api-configs` 的 `is_default` 只认真布尔

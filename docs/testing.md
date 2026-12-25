@@ -69,4 +69,4 @@ curl "http://127.0.0.1:3001/api/v1/publications?project_id=1"
 
 ## 真机冒烟入口的去处
 
-真机 opt-in 冒烟脚本 `smoke-agent-intents`（要已配好的 AI 实例与真实模型调用）已移除，不再作为回归入口。它验证的确定性行为改由 `apps/server/scripts` 下四枚探针接管：`probe-m62.ts`（路由信号扩展）、`probe-m63.ts`（决策契约 / 归一 / 结构确认闸 / 角色注册表）、`probe-m40.ts`（确认才立项与立项信息填写）、`probe-m41.ts`（阻断外部网络的执行链）。确需真机复验时，按这四枚各自的覆盖面重写脚本，跑法同其他探针（`cd apps/server && npx tsx scripts/probe-mXX.ts`）。
+真机 opt-in 冒烟脚本 `smoke-agent-intents`（要已配好的 AI 实例与真实模型调用）已移除，不再作为回归入口。它验证的确定性行为改由 `apps/server/scripts` 下三枚探针接管：`probe-m63.ts`（决策契约 / 归一 / 动态面板 / 角色注册表）、`probe-m40.ts`（旧会话的确认入口拒绝 / 影子草稿项目可见性 / 删会话级联 / 专业默认模板解析 / 回复解析的容错边界）、`probe-m41.ts`（阻断外部网络的执行链）。原先并列的 `probe-m62.ts`（专业链方向信号扩展）已随方向建议能力一起删除——服务端派生建议信号的那段运行时机器不再存在，没有入口可守。确需真机复验时，按这三枚各自的覆盖面重写脚本，跑法同其他探针（`cd apps/server && npx tsx scripts/probe-mXX.ts`）。

@@ -245,7 +245,7 @@
    - run 159 `chain_kind='route'` → `pipeline/chain.ts:3-12` `actionChainOf()` 映射到 `'pro'` 链；模板 `match-day-brief` 的步骤 action 是基座默认 `tts / subtitle / ai_image / ai_video / ffmpeg_merge`，引擎 `getAction(key, 'pro')` 回落到 default 槽（`action-registry.ts:36-45`）。默认 `ai_video` 的 `policy` 为 `{}` → `approved=undefined` → `audioOptions=null` → **never 下发 `generateAudio`，也不进入 `native_dialogue` 合成分支**。
    - 模板快照与磁盘模板都没有 `dialogue_subtitle`、`strict_delivery`、`performance` 类字段；`creation_sessions` 在项目 86 为 0 行（run 159 不是轻松创作会话产物）。
 3. **是「配置没选中」「型号未命中」「入口没被用到」中的哪一种？**
-   - **入口本身在当前版本没有接到 route 链上**：2026-12-17 的轻松创作退场设计（`docs/superpowers/specs/2026-12-17-easy-template-retirement.md`）已把 easy-* 模板与确认链下线（`creation-chat/route-execution.ts:3` 注释「与已下线的 easy 批准链分道」）；`creation-chat/actions/index.ts:7` 现在只注册 `dialogue_subtitle`；`creation-video.ts / creation-merge.ts / strict-tts.ts` 不在 `src` 内被任何注册点引用（仅探针引用，`probe-action-dispatch.ts` 还断言 easy 槽未注册）。即：原生对白路线的运行入口（easy 批准方案）**在仓库当前代码中被有意摘掉**，route 链模板没有替代入口。
+   - **入口本身在当前版本没有接到 route 链上**：2026-12-17 的轻松创作退场设计（`docs/records/2026-12-17-easy-template-retirement.md`）已把 easy-* 模板与确认链下线（`creation-chat/route-execution.ts:3` 注释「与已下线的 easy 批准链分道」）；`creation-chat/actions/index.ts:7` 现在只注册 `dialogue_subtitle`；`creation-video.ts / creation-merge.ts / strict-tts.ts` 不在 `src` 内被任何注册点引用（仅探针引用，`probe-action-dispatch.ts` 还断言 easy 槽未注册）。即：原生对白路线的运行入口（easy 批准方案）**在仓库当前代码中被有意摘掉**，route 链模板没有替代入口。
    - **同时型号也未命中背书**：`resolveNativeDialogueCaps` 只背书 `volcengine_video` 的 `doubao-seedance-2-0-260128 / 2-0-fast-260128 / 2-0-mini-260615` 与 `aliyun_bailian_video` 的 `wan3.0-video / wan3.0-video-prime`（kit `catalog/video-caps.ts:111-120`）。159 实际产出用的 `minimax_video / MiniMax-H3-Max|H3-Lite` 都不在表内；当时配置的 `volcengine_video / doubao-seedance-2-5-flash-261115` 同样不在表内（且账号 ModelNotOpen）。
    - 因此事实是：**入口没被用到（route 链与模板无该分支，且 easy 批准链已退场）＋型号未命中背书（H3 与 2-5-flash 均不在背书表）**，不是用户在 159 里「有选项但没勾」。
 4. **补充事实（矛盾点）**：MiniMax H3 协议注释说 H3 原生音画同步生成、`generate_audio` 默认 true（kit `minimax-video.ts:17`），6 段 mp4 实测确实带音轨（第 4.2 节）。即「音画同出」在这些 clip 上**已经默认发生**，只是：①它不在仓内原生对白背书表里（未经仓内核验流程）；②它不是本仓 TTS 声线；③当前合成链会丢弃它。这里只报事实，不外推「改用原生对白就好了」。
@@ -301,7 +301,8 @@
 - `apps/server/src/pipeline/action-registry.ts:36-45`、`pipeline/chain.ts:3-12`
 - `apps/server/src/services/provider-error.ts:10`（MiniMax 1008 归因）
 - kit：`apps/server/node_modules/@agencys/ai-provider-kit/src/catalog/video-caps.ts:111-120`；`src/protocols/video/minimax-video.ts:17,129-136`
-- 设计文档：`docs/superpowers/specs/2026-12-17-chain-executability-design.md`（触发即 Run 159 motion 全败）；`docs/superpowers/specs/2026-12-17-easy-template-retirement.md`（easy 批准链/原生对白入口退场）；`docs/records/M68-数字人口播供应商通道-design.md`（另一条「图+音频驱动」数字人通道，不在本 run 链内）
+- 设计文档：`docs/records/2026-12-17-chain-executability-design.md`（触发即 Run 159 motion 全败）；`docs/records/2026-12-17-easy-template-retirement.md`（easy 批准链/原生对白入口退场）；`docs/records/M68-数字人口播供应商通道-design.md`（另一条「图+音频驱动」数字人通道，不在本 run 链内）
+  - 前两份原起草于 `docs/superpowers/specs/`，2026-12-25 按 records 目录约定迁入 `docs/records/`，本节路径已随迁更新。
 
 **实测读数（仓库外 `C:/Users/ooail/qoder-out/run159-forensics/`）**
 - `ffprobe-videos.json`、`measure-videos.json`、`measure-audio-tts.json`、`audio-pauses.json`、`measure-console.txt`、`README.md`（含复跑命令）
