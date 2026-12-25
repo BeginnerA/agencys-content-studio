@@ -1,9 +1,7 @@
-import { engine } from '../../pipeline/engine'
 import { CreationError } from './contract'
 import { sessionRow } from './store'
 import { confirmRoute, routeDecisionOf } from './route-execution'
 import { mapStartKeyConflict } from './start-key'
-import { setWorkflowStatus } from '../workflow'
 
 // 确认产出的三个文本资产里只有已批准脚本归本 run 所有（按 runId 取批准稿的毕业链依赖它）；
 // 台词/分镜 JSON 与方案引用的库内素材保持无归属，避免被按 runId 的版本清理、摘要或聚合范围误收。
@@ -30,13 +28,6 @@ export async function confirmCreation(id: number, raw: unknown): Promise<{ runId
   }
 }
 
-
-export async function cancelCreation(id: number): Promise<void> {
-  const s = await sessionRow(id)
-  if (s.runId) await engine.cancelRun(s.runId)
-  // 链式执行：取消关联编排链（阻断 advanceWorkflow 段间级联；已起 run 由上行 cancelRun 停止）
-  if (s.workflowId) await setWorkflowStatus(s.workflowId, 'cancelled').catch(() => undefined)
-}
 
 export async function retryCreation(id: number, raw: unknown): Promise<{ runId: number; mode: 'same_run' }> {
   await sessionRow(id)

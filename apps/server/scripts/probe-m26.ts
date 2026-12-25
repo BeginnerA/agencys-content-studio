@@ -268,8 +268,7 @@ async function main(): Promise<void> {
         .sort((a, b) => b.n - a.n)
       log.warn(`[split-audit] 当前 >${LINE_LIMIT} 行文件 ${over.length} 个：${over.map((o) => `${basename(o.f)}(${o.n})`).join(' ') || '（无）'}`)
       // 收口门禁：红线存量必须归零（scripts + server/src + web/src 不得有任何 >800 文件）
-      // 本门禁是常红约束：任何文件撞线即红。最近一次回归（CreationArtifacts.vue 998 / probe-m7.ts 944 / use-project-detail.ts 803）已再次归零：
-      // CreationArtifacts.vue 拆 view + use-creation-artifacts.ts；probe-m7.ts 拆主探针 + m7-seed.ts（种子夹具注入）；use-project-detail.ts 拆 use-project-detail + use-resume-chains.ts（均属拆分，行为零变更）。
+      // 本门禁是常红约束：任何文件撞线即红。撞线的修法是按职责拆分（探针拆夹具、页面拆 composable、视图拆样式），行为零变更。
       check(over.length === 0, `split-audit 红线存量归零（当前 ${over.length} 个 >${LINE_LIMIT}：${over.map((o) => basename(o.f)).join(' ') || '无'}）`)
       // [L1 防漂移] action 真源双份：引擎执行经 action-registry 注册表派发（通用实现随 pipeline/actions 注册、
       //   产品专属实现由组合根 bootstrap-actions 注入）、模板加载期校验用 loader.KNOWN_ACTIONS 静态放行；

@@ -1,7 +1,6 @@
 /**
  * 剪辑工程交换导出：Web 端共享逻辑单一真源。
- * 运行详情成片卡（RunStepCard 经 use-run-extras 探测）与轻松创作成片区（CreationResult 本地探测）
- * 两处入口复用同一格式能力表 + 纯函数判定 + 探测/生成下载序列，避免逻辑漂移。
+ * 运行详情成片卡（RunStepCard 经 use-run-extras 探测）在此取格式能力表 + 纯函数判定 + 探测/生成下载序列。
  */
 import { editExchangeApi } from './api'
 import { triggerDownload } from './download'

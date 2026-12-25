@@ -1,6 +1,6 @@
 /**
- * 探针（轻松创作配乐：工作台写面诚实性 / 配乐契约 / 预检闸门 / 默认档 / 改档 / 严格合成选曲 / 成本恢复）——手动执行：
- *   cd apps/server && node --import tsx scripts/probe-easy-bgm.ts [--section=honesty|contract|preflight|plan|bind|compose|resume]
+ * 探针（轻松创作配乐：工作台写面诚实性 / 配乐契约 / 预检闸门 / 默认档 / 严格合成选曲 / 成本恢复）——手动执行：
+ *   cd apps/server && node --import tsx scripts/probe-easy-bgm.ts [--section=honesty|contract|preflight|plan|compose|resume]
  *
  * 隔离策略：isolatedEnv('easy-bgm', { bridge: ['prompts'] }) 一次性临时目录（独立 studio.db + workspace），
  * 必须先于任何 src import；模板目录只读拷贝进隔离区。零网络零付费：fetch 只放行离线 llm 端点，
@@ -21,7 +21,7 @@ process.env.PROBE_EASY_BGM_KEY = 'probe-offline-secret-key-bgm'
 process.env.MONTAGE_BGM_DIR = join(tmp, 'bgm-library')
 mkdirSync(process.env.MONTAGE_BGM_DIR, { recursive: true })
 
-const SECTIONS = ['honesty', 'contract', 'preflight', 'plan', 'bind', 'compose', 'resume'] as const
+const SECTIONS = ['honesty', 'contract', 'preflight', 'plan', 'compose', 'resume'] as const
 
 /** 3 镜 × 10 秒 = 30 秒（与既有创作探针同夹具，最小化漂移） */
 function makePlan(mode: 'dynamic' | 'slideshow') {
@@ -64,7 +64,6 @@ async function main(): Promise<void> {
   const { eq } = await import('drizzle-orm')
   const { hashJson } = await import('../src/hash')
   const { preflightPlan } = await import('../src/services/creation-chat/preflight')
-  const { confirmCreation } = await import('../src/services/creation-chat/execution')
   const { createRunRow } = await import('../src/services/run-create')
 
   const mkProject = async (name: string): Promise<number> => {
@@ -112,15 +111,7 @@ async function main(): Promise<void> {
     }
   }
 
-  /** creationDetail 的 preflight 在类型层按 JSON 兜底推断为 null；探针只取运行时真实形状的两个视图字段 */
-  type ProbePreflightView = {
-    execution: { endpoints: { music?: { model: string } } } | null
-    musicPreview: { mode: string } | null
-  }
-  const pfView = (detail: { session: { preflight: unknown } }): ProbePreflightView | null =>
-    detail.session.preflight as ProbePreflightView | null
-
-  /** 历史 easy run 直插夹具：轻松创作确认写侧已随批次②退场（confirmCreation 统一 410），
+  /** 历史 easy run 直插夹具：轻松创作确认写侧已退场（确认入口统一 410），
    *  按已批准链形状直接落 run 行（chainKind='easy'、recipe、templateSnapshot、会话 runId 绑定），
    *  不开放产品确认入口、不启动引擎；供合成锁/配乐选曲/读侧恢复等仍存活的服务层断言使用。 */
   const makeHistoricalEasyRun = async (mode: 'dynamic' | 'slideshow' = 'slideshow', planOver: Record<string, unknown> = {}, projectId?: number) => {
@@ -385,94 +376,6 @@ async function main(): Promise<void> {
         if (prevAgentMode === undefined) delete process.env.CREATION_AGENT_MODE
         else process.env.CREATION_AGENT_MODE = prevAgentMode
       }
-    },
-    bind: async () => {
-      const { bindCreationMusic } = await import('../src/services/creation-chat/music-bind')
-      const { createSession } = await import('../src/services/creation-chat/planning')
-      await seedEndpoints({ withMusic: true })
-      // 夹具前置：曲库候选来自项目内真实登记的音频，故先建项目、登记音频，再把同一项目交给会话/确认夹具。
-      const projectId = await mkProject(`probe-bgm-bind-${Date.now()}`)
-      await seedAudioAsset(projectId)
-      const ready = await makeReadySession('slideshow', { music: 'library' }, projectId)
-      const rowOf = async () => (await db.select().from(creationSessions).where(eq(creationSessions.id, ready.sessionId)))[0]!
-      const before = await rowOf()
-
-      const off = await bindCreationMusic(ready.sessionId, { music: 'off' })
-      const afterOff = await rowOf()
-      check(afterOff.planRevision === before.planRevision + 1, '改档使 planRevision +1（配乐进 planHash，旧确认作废）')
-      check(afterOff.planHash !== before.planHash && JSON.parse(afterOff.plan!).music === 'off', '改档重写方案与哈希')
-      check(pfView(off)?.musicPreview?.mode === 'off', '返回最新确认卡快照')
-      const stale = await errOf(() => confirmCreation(ready.sessionId, { planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: `easybgmstale${Date.now()}`, acceptUnpriced: false }))
-      check(stale.code === 'easy_retired' && stale.status === 410, '旧确认键改档后统一走已下线确认入口 → 410 easy_retired（原 stale_plan 写链随批次②退场）')
-
-      const gen = await bindCreationMusic(ready.sessionId, { music: 'generated' })
-      check(pfView(gen)?.execution?.endpoints.music?.model === 'fun-music-v1', '改到生乐档即钉端点快照')
-      // 同档重复提交：先读库内修订号，再调用并复读，用「调用前后库值」与「与首次生乐快照同哈希」双重证明没有无谓递增。
-      const r1 = await rowOf()
-      const same = await bindCreationMusic(ready.sessionId, { music: 'generated' })
-      const r2 = await rowOf()
-      check(r2.planRevision === r1.planRevision, '重复改同档不再无谓递增修订号')
-      check(same.session.planHash === gen.session.planHash, '重复改同档方案哈希不变（旧确认不被无谓作废）')
-      // 档外值必须在契约层被拒（ZodError），且拒绝发生在任何写库之前：方案与哈希保持上一次生乐档原样。
-      const { ZodError } = await import('zod')
-      const badErr = await (async () => { try { await bindCreationMusic(ready.sessionId, { music: 'auto' }); return null } catch (e) { return e } })()
-      const afterBad = await rowOf()
-      check(badErr instanceof ZodError, '档外值被契约拒绝（ZodError，而不是静默通过）')
-      check(afterBad.planHash === r2.planHash && JSON.parse(afterBad.plan!).music === 'generated', '档外值被拒后方案与哈希未被改写')
-
-      // 存量方案（无 music 键）改档后键序仍须是契约序、确认期重解析不重排、哈希不漂移。
-      // 对白通道已正式退场（预检入口 410），这条不变量不再有对白承载路径，改由仍合法的旁白存量形状承载同一语义。
-      const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
-      const legacyNarration = await makeReadySession('slideshow', {}, projectId)
-      const nRowOf = async () => (await db.select().from(creationSessions).where(eq(creationSessions.id, legacyNarration.sessionId)))[0]!
-      check(!('music' in JSON.parse((await nRowOf()).plan!)), '前置：存量旁白方案不带 music 键')
-      await bindCreationMusic(legacyNarration.sessionId, { music: 'off' })
-      const nAfter = await nRowOf()
-      const nPlan = creationPlanSchema.parse(JSON.parse(nAfter.plan!))
-      check(JSON.stringify(nPlan) === nAfter.plan, '存量方案改档后落库键序仍为契约序（确认期不重排）')
-      check(hashJson({ plan: nPlan, execution: JSON.parse(nAfter.preflight!).execution }) === nAfter.planHash, '改档后按确认期口径重算哈希与落库一致（首次确认不误判配置漂移）')
-
-      // 退场前落库的存量对白行：配乐改档入口不是对白退场的绕道。会话行直插（预检入口已拒绝该形状，历史行只读），
-      // 拒绝必须发生在写库之前——方案、预检快照、哈希、修订号逐字段不得被改档写面提前动过。
-      const dlgPlan = creationPlanSchema.parse({
-        ...makePlan('dynamic'),
-        performance: 'dialogue',
-        lines: [{ id: 'l1', text: '第一段', speaker: 'a' }, { id: 'l2', text: '第二段', speaker: 'b' }, { id: 'l3', text: '第三段', speaker: 'a' }],
-        shots: [
-          { id: 's1', duration: 10, image_prompt: '特写一', motion_prompt: '缓推', lines: ['l1'], characters: ['a'] },
-          { id: 's2', duration: 10, image_prompt: '特写二', motion_prompt: '缓推', lines: ['l2'], characters: ['b'] },
-          { id: 's3', duration: 10, image_prompt: '特写三', motion_prompt: '缓推', lines: ['l3'], characters: ['a'] },
-        ],
-        cast: [{ id: 'a', name: '甲', appearance: '短发自容', voice: '青年女' }, { id: 'b', name: '乙', appearance: '长发少年', voice: '青年男' }],
-      })
-      const dlgT = Date.now()
-      const dlgPf = { ready: true, issues: [], execution: null }
-      const [dlgRow] = await db.insert(creationSessions).values({
-        projectId, requestKey: `easybgmdlg${dlgT}`, status: 'ready', plan: JSON.stringify(dlgPlan),
-        planRevision: 1, planHash: hashJson({ plan: dlgPlan, execution: dlgPf.execution }), preflight: JSON.stringify(dlgPf), runHistory: '[]', createdAt: dlgT, updatedAt: dlgT,
-      }).returning()
-      const dlgFetch = async () => (await db.select().from(creationSessions).where(eq(creationSessions.id, dlgRow!.id)))[0]!
-      const dlgBefore = await dlgFetch()
-      const dlgErr = await errOf(() => bindCreationMusic(dlgRow!.id, { music: 'off' }))
-      check(dlgErr.code === 'dialogue_retired' && dlgErr.status === 410 && dlgErr.message.includes('退场'), `存量对白行改配乐档 → 410 dialogue_retired（不给「可改档」的假承诺）：实际 ${dlgErr.code}/${dlgErr.status}`)
-      const dlgAfter = await dlgFetch()
-      check(
-        dlgAfter.plan === dlgBefore.plan && dlgAfter.preflight === dlgBefore.preflight && dlgAfter.planHash === dlgBefore.planHash && dlgAfter.planRevision === dlgBefore.planRevision,
-        '410 拒绝发生在写入之前：对白行的方案/预检/哈希/修订号逐字段未变'
-      )
-
-      const easy = await makeHistoricalEasyRun('slideshow', { music: 'library' }, projectId)
-      const locked = await errOf(() => bindCreationMusic(easy.sessionId, { music: 'off' }))
-      check(locked.status === 409 && locked.code === 'music_locked' && locked.message.includes('冻结'), '已起 run 改档 → 409（配乐随批准方案冻结）')
-      // 无方案会话由真实创建入口产出（deferPlanning 草稿态），不直插会话行。
-      const draft = await createSession({ content: '先聊聊要做什么', requestKey: `easybgmnoplan${Date.now()}`, deferPlanning: true })
-      // 状态门先于业务判断：同一无方案会话标为规划中时，拒因必须是 busy 而非 no_plan。
-      await db.update(creationSessions).set({ status: 'planning' }).where(eq(creationSessions.id, draft.session.id))
-      const busy = await errOf(() => bindCreationMusic(draft.session.id, { music: 'off' }))
-      await db.update(creationSessions).set({ status: 'draft' }).where(eq(creationSessions.id, draft.session.id))
-      check(busy.status === 409 && busy.code === 'busy', '规划中改档 → 409 busy（先于无方案判断，与参考绑定同源）')
-      const noPlanErr = await errOf(() => bindCreationMusic(draft.session.id, { music: 'off' }))
-      check(noPlanErr.status === 409 && noPlanErr.code === 'no_plan', '无方案时改档 → 409（先完成对话规划）')
     },
     compose: async () => {
       const { resolveMergeBgm, resolveAutoBgm } = await import('../src/services/smart-bgm')

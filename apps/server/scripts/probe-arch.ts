@@ -451,10 +451,31 @@ async function main(): Promise<void> {
       const productImports = invertedFiles.filter((file) => readFileSync(join(SERVER_SRC, file), 'utf8').includes('services/creation-chat'))
       check(productImports.length === 0, `已反转基座文件不得 import 轻松创作产品（当前 ${productImports.join('、') || '无'}）`)
       check(!existsSync(join(SERVER_SRC, 'pipeline/actions/strict-tts.ts')), '严格配音实现已迁出基座 actions 目录')
-      check(existsSync(join(SERVER_SRC, 'services/creation-chat/actions/strict-subtitle.ts')), '严格字幕实现已迁到轻松创作产品侧')
-      check(existsSync(join(SERVER_SRC, 'services/creation-chat/actions/creation-image.ts')), '轻松创作批准图像实现已迁到产品侧')
-      check(existsSync(join(SERVER_SRC, 'services/creation-chat/actions/creation-video.ts')), '轻松创作批准视频实现已迁到产品侧')
-      check(existsSync(join(SERVER_SRC, 'services/creation-chat/actions/creation-merge.ts')), '轻松创作批准合成实现已迁到产品侧')
+      // 批准链专属动作实现随链一起删除（历史上它们从基座迁到产品侧目录，退场时没有留下第二份）：出现即回潮。
+      // 前四枚是基座同名 action 的产品侧副本（专业侧走基座通用 action）；后两枚只在批准链里存在
+      // （对白分轨字幕与严格对白配音），复活它们等于把对白合成机器接回 easy 链。
+      for (const gone of ['strict-subtitle.ts', 'creation-image.ts', 'creation-video.ts', 'creation-merge.ts', 'dialogue-subtitle.ts', 'strict-tts.ts']) {
+        check(!existsSync(join(SERVER_SRC, 'services/creation-chat/actions', gone)), `批准链专属动作实现 ${gone} 不在盘上（专业侧走基座通用 action）`)
+      }
+      // 会话侧写入口的服务体已整批删除，拒绝只剩路由层 retiredWrite 一处：
+      // 任何一份复活都意味着有人绕过 410 把旧批准链重新接回，而不只是留下无用文件。
+      for (const [gone, role] of [
+        ['chain-advance.ts', '确认后的链推进'],
+        ['gate.ts', '会话侧审阅闸委派'],
+        ['graduate.ts', '毕业通道起专业 run'],
+        ['music-bind.ts', '配乐档位改档'],
+        ['ref-bind.ts', '参考图绑定'],
+        ['rework.ts', '会话侧精确返修'],
+        ['strict-merge.ts', '严格对白合成'],
+      ] as const) {
+        check(!existsSync(join(SERVER_SRC, 'services/creation-chat', `${gone}`)), `旧版会话写入口实现 ${gone} 不在盘上（${role}已退场）`)
+      }
+      // 选片 / 重合成的服务符号同批删除：候选模块只剩读侧穿透与分镜看板两个出口，
+      // 符号复活即「路由已 410 但服务层又被接回」的形状。
+      const candidatesSrc = readFileSync(join(SERVER_SRC, 'services/creation-chat/candidates.ts'), 'utf8')
+      for (const sym of ['selectCreationShots', 'recomposeCreation', 'assertDialogueCandidates']) {
+        check(!candidatesSrc.includes(sym), `读侧候选模块不再出现已退场写符号 ${sym}`)
+      }
       check(!existsSync(join(SERVER_SRC, 'pipeline/actions/ffmpeg-merge/strict.ts')), '严格合成校验已迁出基座')
       for (const file of ['pipeline/actions/ai-image.ts', 'pipeline/actions/ai-video.ts', 'pipeline/actions/ffmpeg-merge/align.ts', 'pipeline/actions/ffmpeg-merge/segments.ts']) {
         const lex = lexSource(readFileSync(join(SERVER_SRC, file), 'utf8'))
@@ -522,7 +543,10 @@ async function main(): Promise<void> {
       const serverEvents = [...serverSrc.matchAll(new RegExp(String.raw`\{\s*type:\s*${quotedSource('[\\w.]+')}`, 'g'))].map((m) => m[1]!)
       const webEvents = [...webSrc.matchAll(new RegExp(String.raw`^\s*${quotedSource('[\\w.]+')}\s*:`, 'gm'))].map((m) => m[1]!)
       check(serverEvents.length >= 16 && webEvents.length >= 16, `两侧事件面均非空且达规模下限（server ${serverEvents.length} / web ${webEvents.length}）`)
-      const missing = serverEvents.filter((e) => !webEvents.includes(e))
+      // 总线内分支（SSE 端点重新投影下发，浏览器侧看不到事件名）登记在 probes/event-surface.ts，
+      // 同一份登记也被 probe-realtime-events 的订阅面与房间面消费，避免两处各写一套豁免名单。
+      const { BUS_ONLY_EVENTS } = await import('./probes/event-surface')
+      const missing = serverEvents.filter((e) => !webEvents.includes(e) && !Object.prototype.hasOwnProperty.call(BUS_ONLY_EVENTS, e))
       check(missing.length === 0, `前端事件表覆盖服务端全部分支（缺 ${missing.length}：${missing.join('、') || '无'}）`)
       const extra = webEvents.filter((e) => !serverEvents.includes(e))
       check(extra.length === 0, `前端事件表不得凭空多出服务端不推的事件（多 ${extra.length}：${extra.join('、') || '无'}）`)

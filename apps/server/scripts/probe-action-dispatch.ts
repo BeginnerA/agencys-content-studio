@@ -429,35 +429,21 @@ async function main(): Promise<void> {
         bootstrapActions()
         const { getAction } = await import(${JSON.stringify(moduleUrl('../src/pipeline/action-registry.ts'))})
         const { tts } = await import(${JSON.stringify(moduleUrl('../src/pipeline/actions/tts.ts'))})
-        const { strictTts } = await import(${JSON.stringify(moduleUrl('../src/services/creation-chat/actions/strict-tts.ts'))})
         const { subtitle } = await import(${JSON.stringify(moduleUrl('../src/pipeline/actions/subtitle.ts'))})
-        const { strictSubtitle } = await import(${JSON.stringify(moduleUrl('../src/services/creation-chat/actions/strict-subtitle.ts'))})
         const { aiImage } = await import(${JSON.stringify(moduleUrl('../src/pipeline/actions/ai-image.ts'))})
         const { aiVideo } = await import(${JSON.stringify(moduleUrl('../src/pipeline/actions/ai-video.ts'))})
         const { ffmpegMerge } = await import(${JSON.stringify(moduleUrl('../src/pipeline/actions/ffmpeg-merge/index.ts'))})
-        let creationImage
-        try {
-          creationImage = (await import(${JSON.stringify(moduleUrl('../src/services/creation-chat/actions/creation-image.ts'))})).creationImage
-        } catch { /* 产品实现尚未创建时保留其余身份断言，easy 身份单独失败 */ }
-        let creationVideo
-        try {
-          creationVideo = (await import(${JSON.stringify(moduleUrl('../src/services/creation-chat/actions/creation-video.ts'))})).creationVideo
-        } catch { /* 产品实现尚未创建时保留其余身份断言，easy 身份单独失败 */ }
-        let creationMerge
-        try {
-          creationMerge = (await import(${JSON.stringify(moduleUrl('../src/services/creation-chat/actions/creation-merge.ts'))})).creationMerge
-        } catch { /* 产品实现尚未创建时保留其余身份断言，easy 身份单独失败 */ }
         console.log(JSON.stringify({
           defaultTts: getAction('tts') === tts,
-          easyTts: getAction('tts', 'easy') === strictTts,
+          easyTts: getAction('tts', 'easy') === tts,
           defaultSubtitle: getAction('subtitle') === subtitle,
-          easySubtitle: getAction('subtitle', 'easy') === strictSubtitle,
+          easySubtitle: getAction('subtitle', 'easy') === subtitle,
           defaultAiImage: getAction('ai_image') === aiImage,
-          easyAiImage: getAction('ai_image', 'easy') === creationImage,
+          easyAiImage: getAction('ai_image', 'easy') === aiImage,
           defaultAiVideo: getAction('ai_video') === aiVideo,
-          easyAiVideo: getAction('ai_video', 'easy') === creationVideo,
+          easyAiVideo: getAction('ai_video', 'easy') === aiVideo,
           defaultFfmpegMerge: getAction('ffmpeg_merge') === ffmpegMerge,
-          easyFfmpegMerge: getAction('ffmpeg_merge', 'easy') === creationMerge,
+          easyFfmpegMerge: getAction('ffmpeg_merge', 'easy') === ffmpegMerge,
         }))
       `,
     ], {
@@ -478,40 +464,40 @@ async function main(): Promise<void> {
       '真实 bootstrapActions 注册 tts 默认实现',
     )
     check(
-      bootstrapCheck.status === 0 && !bootstrapIdentities.easyTts,
-      '真实 bootstrapActions 不再注册 tts/easy 严格实现（轻松创作链写侧已退场）',
+      bootstrapCheck.status === 0 && bootstrapIdentities.easyTts,
+      '真实 bootstrapActions 下 tts 的 easy 槽与默认槽同一实现（严格配音随批准链退场，未留第二份）',
     )
     check(
       bootstrapCheck.status === 0 && bootstrapIdentities.defaultSubtitle,
       '真实 bootstrapActions 注册 subtitle 默认实现',
     )
     check(
-      bootstrapCheck.status === 0 && !bootstrapIdentities.easySubtitle,
-      '真实 bootstrapActions 不再注册 subtitle/easy 严格实现（轻松创作链写侧已退场）',
+      bootstrapCheck.status === 0 && bootstrapIdentities.easySubtitle,
+      '真实 bootstrapActions 下 subtitle 的 easy 槽与默认槽同一实现（严格字幕随批准链退场，未留第二份）',
     )
     check(
       bootstrapCheck.status === 0 && bootstrapIdentities.defaultAiImage,
       '真实 bootstrapActions 注册 ai_image 默认实现',
     )
     check(
-      bootstrapCheck.status === 0 && !bootstrapIdentities.easyAiImage,
-      '真实 bootstrapActions 不再注册 ai_image/easy 批准实现（轻松创作链写侧已退场）',
+      bootstrapCheck.status === 0 && bootstrapIdentities.easyAiImage,
+      '真实 bootstrapActions 下 ai_image 的 easy 槽与默认槽同一实现（批准侧实现随批准链退场，未留第二份）',
     )
     check(
       bootstrapCheck.status === 0 && bootstrapIdentities.defaultAiVideo,
       '真实 bootstrapActions 注册 ai_video 默认实现',
     )
     check(
-      bootstrapCheck.status === 0 && !bootstrapIdentities.easyAiVideo,
-      '真实 bootstrapActions 不再注册 ai_video/easy 批准实现（轻松创作链写侧已退场）',
+      bootstrapCheck.status === 0 && bootstrapIdentities.easyAiVideo,
+      '真实 bootstrapActions 下 ai_video 的 easy 槽与默认槽同一实现（批准侧实现随批准链退场，未留第二份）',
     )
     check(
       bootstrapCheck.status === 0 && bootstrapIdentities.defaultFfmpegMerge,
       '真实 bootstrapActions 注册 ffmpeg_merge 默认实现',
     )
     check(
-      bootstrapCheck.status === 0 && !bootstrapIdentities.easyFfmpegMerge,
-      '真实 bootstrapActions 不再注册 ffmpeg_merge/easy 批准实现（轻松创作链写侧已退场）',
+      bootstrapCheck.status === 0 && bootstrapIdentities.easyFfmpegMerge,
+      '真实 bootstrapActions 下 ffmpeg_merge 的 easy 槽与默认槽同一实现（批准侧实现随批准链退场，未留第二份）',
     )
 
     const { db, initDb } = await import('../src/db')

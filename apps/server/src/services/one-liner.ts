@@ -430,7 +430,7 @@ export async function parseOneLiner(opts: { projectId: number; text: string; cla
     // 写在 try 之外：命中是响亮拒绝，不能被下面的降级 catch 吞成一条「模型补全失败」备注
     await assertBudgetAllows({ projectId: opts.projectId })
     const messages: ChatMessage[] = [
-      ...(await buildAgentSystemMessages({ catalog: [entry], allowedAssetIds: [] })),
+      ...(await buildAgentSystemMessages({ catalog: [entry], allowedAssetIds: [], userText: text })),
       { role: 'system', content: scopeMessage(template.inputs) },
       {
         role: 'user',
@@ -442,7 +442,7 @@ export async function parseOneLiner(opts: { projectId: number; text: string; cla
       await recordLlmUsage({ projectId: opts.projectId, runId: null, provider: res.provider, model: res.model, usage: res.usage })
       base.llm = { used: true, model: res.model }
       const reply = parseAgentReply(res.content, res.finishReason)
-      const decision = normalizeAgentReply(reply, [entry], { sessionId: 0, allowedAssetIds: new Set<number>() })
+      const decision = normalizeAgentReply(reply, [entry], { sessionId: 0, allowedAssetIds: new Set<number>(), roleScope: false })
       if (!decision || decision.mode !== 'template' || !decision.templateRun) {
         throw new CreationError('invalid_plan', '模型没有给出「单条模板启动」的决策，未能确定输入取值', 422)
       }

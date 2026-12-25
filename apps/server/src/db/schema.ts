@@ -12,6 +12,14 @@ export {
   type QualityScore,
   type RepairRun,
 } from './quality-schema'
+export {
+  creationTurns,
+  creationTurnEvents,
+  creationVersions,
+  type CreationTurn,
+  type CreationTurnEvent,
+  type CreationVersion,
+} from './workspace-schema'
 
 /** agencys-content-studio schema —— 通用领域模型；时间戳统一 integer unix ms；JSON 字段统一 text + 应用层校验 */
 
@@ -706,6 +714,12 @@ export const creationSessions = sqliteTable('creation_sessions', {
   decision: text('decision'),
   decisionHash: text('decision_hash'),
   workflowId: integer('workflow_id'),
+  /** 1=旧一次性创作链路（历史只读），2=对话工作区运行时 */
+  runtimeVersion: integer('runtime_version').notNull().default(1),
+  /** 对话工作区：当前执行中的轮次（queued/running/waiting_user） */
+  activeTurnId: integer('active_turn_id'),
+  /** 对话工作区：当前版本指针（creation_versions.id） */
+  currentVersionId: integer('current_version_id'),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 }, (t) => [
@@ -733,6 +747,7 @@ export const creationMessages = sqliteTable('creation_messages', {
 
 export type CreationSession = typeof creationSessions.$inferSelect
 export type CreationMessage = typeof creationMessages.$inferSelect
+
 
 // ---------- 角色人设配置（数据库存 personaFile 覆盖，零代码热更新） ----------
 

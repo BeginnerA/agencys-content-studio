@@ -1,4 +1,4 @@
-import { normalizeDialogueText, resolveNativeDialogueCaps } from '@agencys/ai-provider-kit'
+import { normalizeDialogueText } from '@agencys/ai-provider-kit'
 import { CreationError, PLAN_DURATION_MIN, PLAN_DURATION_MAX, type CreationPlan } from './contract'
 import { hashJson } from '../../hash'
 
@@ -11,13 +11,6 @@ export function assertDialogueCapacity(plan: CreationPlan): void {
       throw new CreationError('dialogue_capacity', `镜头 ${shot.id} 台词过长，请减少台词或增加镜长并保持全片 ${PLAN_DURATION_MIN}–${PLAN_DURATION_MAX} 秒`, 422)
     }
   }
-}
-
-/** 精确型号背书和强制音频选项共源，未知能力不能进入视频提交。 */
-export function dialogueAudioOptions(provider: string, model: string): { generateAudio: true; promptExtend?: false } {
-  const caps = resolveNativeDialogueCaps(provider, model)
-  if (!caps) throw new CreationError('native_dialogue_unsupported', '当前视频型号未核实原生人物对白能力，请配置已支持型号', 422)
-  return { generateAudio: true, ...(caps.promptExtend === false ? { promptExtend: false as const } : {}) }
 }
 
 /** 初次生成、重置返修与候选校验使用同一份批准数据编译，绝不只发送裸运动提示。 */

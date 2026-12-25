@@ -344,7 +344,7 @@ async function runLifecycleBody(checker: Checker) {
     await stampProjectCaller(pid)
     const asset = await writeTextAsset(pid, { name: `${randomUUID()}.md`, purpose: 'script', content: '产物' })
     const version = await recordAssetTextVersion({ asset, content: '产物', source: 'generate' })
-    const [run] = await db.insert(pipelineRuns).values({ projectId: pid, templateKey: 'm70-fixture-episode',
+    const [run] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: pid, templateKey: 'm70-fixture-episode',
       input: '{}', status: 'completed', createdAt: 1, updatedAt: 1 }).returning()
     const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'write_script',
       actionKey: 'ai_text', title: '步', status: 'succeeded', createdAt: 1, updatedAt: 1 }).returning()

@@ -1,4 +1,12 @@
-/** 离线探针：按增量扩展；不读取正式库，不发送付费请求。 */
+/**
+ * 离线探针：按增量扩展；不读取正式库，不发送付费请求。
+ *
+ * 原 `recompose` 分节（probes/m44/recompose.ts）已整档删除：它直调 `candidates.ts` 里的会话侧重新合成
+ * 服务体 `recomposeCreation`，该导出已随旧版轻松创作批准链退场移除，模块缺符号时只会让类型检查报
+ * 「找不到导出」。该分节钉的「所属运行来自已下线的轻松创作批准链…」整句仍由运行侧探针看守
+ * （precision-rework-easy-retired / probe-action-dispatch / probes/m11 cascade / probes/m42 rework），
+ * 那些针打的是 POST /api/v1/runs/:id/shots/** 与 /api/v1/runs/:id/gate，不随会话侧退场。
+ */
 import { isolatedEnv, makeChecker, runSections } from './probe-lib'
 
 const { cleanup } = isolatedEnv('m44', { bridge: ['templates', 'prompts'] })
@@ -24,15 +32,11 @@ export function dialogueFixture() {
   }
 }
 
-await runSections({ log, title: 'M44', checker, cleanup, sections: ['contract', 'providers', 'asr', 'recipe', 'asr-config', 'planning', 'media', 'asr-tasks', 'preflight', 'engine', 'review', 'recovery', 'recovery-client', 'rework', 'recompose'], runners: {
-  recompose: async () => (await import('./probes/m44/recompose')).probeDialogueRecompose(checker, creationPlanSchema.parse(dialogueFixture())),
-  rework: async () => (await import('./probes/m44/rework')).probeDialogueRework(checker, creationPlanSchema.parse(dialogueFixture())),
+await runSections({ log, title: 'M44', checker, cleanup, sections: ['contract', 'providers', 'asr', 'recipe', 'asr-config', 'planning', 'media', 'preflight', 'engine', 'recovery', 'recovery-client'], runners: {
   recovery: async () => (await import('./probes/m44/recovery')).probeDialogueRecovery(checker, creationPlanSchema.parse(dialogueFixture())),
   'recovery-client': async () => (await import('./probes/m44/recovery')).probeRecoveryClient(checker),
-  review: async () => (await import('./probes/m44/review')).probeDialogueReview(checker, creationPlanSchema.parse(dialogueFixture())),
   engine: async () => (await import('./probes/m44/engine')).probeDialogueEngine(checker),
   preflight: async () => (await import('./probes/m44/preflight')).probeDialoguePreflight(checker, creationPlanSchema.parse(dialogueFixture())),
-  'asr-tasks': async () => (await import('./probes/m44/asr-tasks')).probeAsrTasks(checker, creationPlanSchema.parse(dialogueFixture())),
   media: async () => (await import('./probes/m44/media')).probeMedia(checker, creationPlanSchema.parse(dialogueFixture())),
   planning: async () => (await import('./probes/m44/planning')).probePlanning(checker, creationPlanSchema.parse(dialogueFixture())),
   'asr-config': async () => (await import('./probes/m44/asr-config')).probeAsrConfig(checker),

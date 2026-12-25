@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict'
 import type { Checker } from '../../probe-lib'
 import { initDatabase, newAppearingSnapshot, newImageAsset, newRunFixture, newTaskFixture } from './bootstrap'
-import { call, count, flatRefIds, recomputeRefIds, rowsOf, test } from './helpers'
+import { call, count, flatRefIds, M74_CALLER, recomputeRefIds, rowsOf, test } from './helpers'
 import { installStubFetch, replyScore, restoreFetch } from './llm-stub'
 
 async function newProject(name: string): Promise<number> {
@@ -225,13 +225,14 @@ export async function runDeleteCascades(checker: Checker): Promise<void> {
     // ── 六、会话影子项目面：登记过分层行的影子项目仍能整批删除 ────────────────
     // 「删除智能创作会话」是独立入口：未立项的草稿会话会连带硬删其影子项目的资产，
     // 若漏清分层行，被登记过的影子项目会卡在外键上删不掉——本块锁死这条真实删除链。
-    const shadow = await call('POST', '/creation-sessions', {
-      content: '角色一致性回归用的影子项目',
-      requestKey: 'character-consistency-shadow-project',
-      deferPlanning: true,
-    })
-    assert.equal(shadow.status, 201, `创建创作会话应 201，实得 ${shadow.status} ${shadow.body}`)
-    const shadowProjectId = shadow.data?.session?.projectId as number
+    // 旧版会话创建 HTTP 入口已退场；夹具按原落库口径直调服务创建（仍带归属戳，供后续删除端点验证级联）。
+    const { createSession } = await import('../../../src/services/creation-chat/planning')
+    const shadowDetail = await createSession(
+      { content: '角色一致性回归用的影子项目', requestKey: 'character-consistency-shadow-project', deferPlanning: true },
+      M74_CALLER,
+    )
+    const shadowId = shadowDetail.session.id
+    const shadowProjectId = shadowDetail.session.projectId
     const shadowEntity = await newCharacter(shadowProjectId, '影子项目角色')
     const shadowAsset = await newImageAsset(shadowProjectId, '影子参考图')
     const shadowReg = await call('POST', `/entities/${shadowEntity}/references`, { assetId: shadowAsset, role: 'base' })
@@ -241,7 +242,7 @@ export async function runDeleteCascades(checker: Checker): Promise<void> {
 
     await t('删除会话（影子项目整批清）→ 分层行随资产消失、不被外键拒', async () => {
       assert.equal(await refRows(shadowEntity), 1, '删除前分层登记行在位')
-      const del = await call('DELETE', `/creation-sessions/${shadow.data?.session?.id}`)
+      const del = await call('DELETE', `/creation-sessions/${shadowId}`)
       assert.equal(del.status, 200, `删带分层登记的影子项目会话应 200（非外键 400），实得 ${del.status} ${del.body}`)
       assert.equal(del.data?.mode, 'draft_purged', `未立项会话走影子项目整批清，实得 ${JSON.stringify(del.data?.mode)}`)
       assert.equal(await count('SELECT COUNT(*) AS n FROM assets WHERE id = ?', [shadowAsset]), 0, '影子项目资产随会话硬删')
@@ -418,6 +419,8 @@ export async function runDeleteCascades(checker: Checker): Promise<void> {
         ['canvas_groups', 'canvas_id', 'canvases'],
         ['canvas_snapshots', 'canvas_id', 'canvases'],
         ['creation_messages', 'session_id', 'creation_sessions'],
+        ['creation_turns', 'session_id', 'creation_sessions'],
+        ['creation_turn_events', 'session_id', 'creation_sessions'],
         ['quality_issues', 'run_id', 'pipeline_runs'],
         ['quality_scores', 'run_id', 'pipeline_runs'],
         ['quality_gates', 'run_id', 'pipeline_runs'],

@@ -9,9 +9,12 @@ const env = isolatedEnv('m70')
 process.env.CSTUDIO_ROOT = env.tmp
 const originalFetch = globalThis.fetch
 globalThis.fetch = async () => { throw new Error('M70 probe forbids unmocked fetch') }
+// workspace/prompts/creation-plan.md 已随人物对白通道退场从出厂清单与工作区删除；git 索引仍列出该历史路径，
+// 夹具拷贝时显式跳过，不复活已退场提示词资产。
+const RETIRED_PROMPT_PATHS = new Set(['workspace/prompts/creation-plan.md'])
 const paths = execFileSync('git', ['ls-files', '-z', '--', 'apps/server/drizzle', 'workspace/templates', 'workspace/prompts'], {
   cwd: REPO_ROOT, encoding: 'utf8',
-}).split('\0').filter(Boolean)
+}).split('\0').filter(Boolean).filter((rel) => !RETIRED_PROMPT_PATHS.has(rel))
 // 迁移以磁盘为准：新生成的迁移在提交前尚未被 git 跟踪，而 journal 已登记它，缺文件会让临时库整体迁移失败
 for (const rel of localMigrationPaths()) {
   if (!paths.includes(rel)) paths.push(rel)

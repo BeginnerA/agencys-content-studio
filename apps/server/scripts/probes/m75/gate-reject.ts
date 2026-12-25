@@ -213,14 +213,15 @@ export async function runGateReject(checker: Checker): Promise<void> {
   })
 
   // ── 轻松创作会话闸门同样支持定向驳回：走真实 `/creation-sessions/:id/gate` 端点 ──
-  const sessionCreated = await call('POST', '/creation-sessions', {
+  // 旧版会话创建 HTTP 入口已退场；夹具按原落库口径直调服务创建会话。
+  const { createSession } = await import('../../../src/services/creation-chat/planning')
+  const sessionCreated = await createSession({
     content: `定妆照定向驳回-${Date.now()}`,
     requestKey: `m75-cgate-session-${Date.now()}`,
     deferPlanning: true,
   })
-  assert.equal(sessionCreated.status, 201, `建创作会话应 201，实得 ${sessionCreated.status}：${sessionCreated.body}`)
-  const sessionId = Number(sessionCreated.data.session.id)
-  const sessionProjectId = Number(sessionCreated.data.session.projectId)
+  const sessionId = sessionCreated.session.id
+  const sessionProjectId = sessionCreated.session.projectId
 
   const cShots = [
     { id: '鹿宝', image_prompt: '鹿宝正面定妆照' },

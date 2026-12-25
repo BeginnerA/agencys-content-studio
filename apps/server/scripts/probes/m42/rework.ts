@@ -80,12 +80,11 @@ export async function runRework(ctx: M42Ctx): Promise<void> {
           assets: await rowsOf(assets, eq(assets.projectId, projectId)),
         })
       }
-      /** 退场拒绝的形状钉：410 + easy_retired + 与工作台返修写面逐字同句 */
+      /** 退场拒绝的形状钉：410 + easy_retired + retired-entry 导出的写入口整句（会话侧返修机器已随批准链删除） */
       const retired = (status: number, body: { error?: { code?: string; message?: string } }): boolean =>
         status === 410 &&
         body.error?.code === 'easy_retired' &&
-        String(body.error?.message).startsWith('所属运行来自已下线的轻松创作批准链') &&
-        String(body.error?.message).endsWith('；历史产物可在运行详情与素材库查看')
+        body.error?.message === '轻松创作批准链已下线，旧版会话写入口不再受理，请使用智能创作对话工作区；历史产物仍可查看'
 
       try {
         // —— slideshow 夹具：解析与确认各自 410、六表不变、零启动、零模型、零留痕 ——
@@ -142,11 +141,11 @@ export async function runRework(ctx: M42Ctx): Promise<void> {
           `存在未计价项时退场闸先落 410，不再走 409 unpriced / 接受后执行（实际 code=${String(cNoBody.error?.code)}/${String(cYesBody.error?.code)}）`,
         )
 
-        // —— 契约面不变：形状校验与 404 排在退场拒绝之前 ——
+        // —— 退场早于字段契约：形状校验随写侧机器一起删除，任何 body 都只撞同一枚入口拒绝 ——
         const strict = await post(a.sessionId, 'rework', { ...applyPayload, hacker: 1 })
-        check(strict.status === 422, '未知字段被 .strict() 拒（形状校验先于退场拒绝）')
+        check(retired(strict.status, await errOfRes(strict)), '未知字段同样只落 410（原 422 .strict() 校验随返修机器删除，不再存在字段分支）')
         const noKey = await post(a.sessionId, 'rework', { planRevision: 1, planHash: 'x', acceptUnpriced: false, ops: [{ shot_id: 's1', image_prompt: 'x' }] })
-        check(noKey.status === 422, '缺幂等键的返修被拒（拒绝不可重试的计费写操作，422 不被 410 顶掉）')
+        check(retired(noKey.status, await errOfRes(noKey)), '缺幂等键的返修同样只落 410（幂等锚点已不存在，重试安全由拒绝本身承担）')
         check((await post(999999, 'rework/plan', { instruction: '第 1 镜改夜景', requestKey: 'm42rwp-404' })).status === 404, '不存在的会话 → 404（sessionRow 排在退场闸之前）')
         const noRun = await makeReadySession('slideshow')
         check((await post(noRun.sessionId, 'rework/plan', { instruction: '第 1 镜改夜景', requestKey: 'm42rwp-nr' })).status === 410, '尚未开始制作的会话由原 409 no_run 改落 410（入口不再按 run 状态分档，如实登记）')
@@ -168,16 +167,18 @@ export async function runRework(ctx: M42Ctx): Promise<void> {
         const ofBody = await errOfRes(ofRes)
         check(ofRes.status === 410 && String(ofBody.error?.code) === 'easy_retired', `范围外失败步骤 + easy run → 410 easy_retired 覆盖原 400 other_failed 通道（实际 status=${ofRes.status} code=${String(ofBody.error?.code)}）`)
 
-        // —— 结构针：保留机器的活调用点计数按真源源码数出来，重新接线即红 ——
+        // —— 结构针（负向）：会话侧返修机器必须不在盘上，路由不得再引用任何返修领域函数 ——
         const { REPO_ROOT } = await import('../../probe-lib')
         const { join } = await import('node:path')
         const read = async (rel: string): Promise<string> => (await import('node:fs')).readFileSync(join(REPO_ROOT, 'apps/server', rel), 'utf8')
-        const reworkSrc = await read('src/services/creation-chat/rework.ts')
+        const { existsSync } = await import('node:fs')
+        const reworkFileGone = !existsSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/rework.ts'))
         const routeSrc = await read('src/routes/creation-chat.ts')
-        const hits = (src: string, name: string): number => (src.match(new RegExp(`\\b${name}\\(`, 'g')) ?? []).length
+        const reworkEntries = routeSrc.split('\n').filter((l) => l.includes(':id/rework'))
         check(
-          hits(reworkSrc, 'planReworkMachine') === 1 && hits(reworkSrc, 'applyReworkMachine') === 1 && hits(routeSrc, 'planRework') === 1 && hits(routeSrc, 'applyRework') === 1 && hits(reworkSrc, 'assertReworkRetired') === 3,
-          `返修机器的活调用点计数 = 登记常量（两台 Machine 各 1 = 只剩声明零调用方；路由各 1 = 端点保留且只回 410；assertReworkRetired 1 声明 + 2 入口调用）`,
+          reworkFileGone && (routeSrc.match(/\bplanRework\b|\bapplyRework\b/g) ?? []).length === 0 &&
+          reworkEntries.length === 2 && reworkEntries.every((l) => l.includes('retiredWrite(')),
+          `会话侧返修机器已删除：rework.ts 不在盘上=${reworkFileGone}、路由零领域函数引用、两个返修条目都直连退场拒绝（实得 ${reworkEntries.length} 条）`,
         )
         check(llmCalls === 0 && mediaCalls === 0 && starts === startsA, '全册退场拒绝零模型调用、零媒体调用、零引擎启动（返修不再产生任何计费面）')
       } finally {

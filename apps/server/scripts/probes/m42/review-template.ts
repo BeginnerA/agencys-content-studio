@@ -146,30 +146,18 @@ export async function runReviewTemplate(ctx: M42Ctx): Promise<void> {
         const driftAnchorErr = await errOf(() => assertRecipeSources(afterC5, recipeOf(afterC5)!))
         check(driftAnchorErr === null, '配置漂移下历史 run 仍通过执行期 assertRecipeSources 真源锚点校验（读侧完整）')
 
-        // —— 逐段批准续跑入口：easy 历史会话仍走机器自身的 not_chain（行为逐字未变），退场闸按源码顺序钉在编排器写库之前 ——
-        const { advanceChainSegment } = await import('../../../src/services/creation-chat/chain-advance')
+        // —— 逐段批准续跑属旧会话写面：端点保留但一律 410，且拒绝必须早于任何派生 run 与引擎启动 ——
         const advReady = await makeReadySession('slideshow')
         await makeEasyRun(advReady, { templateKey: 'easy-video' })
         await db.update(creationSessions).set({ status: 'started' }).where(eq(creationSessions.id, advReady.sessionId))
         const segBefore = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, advReady.projectId))).length
         const startedBefore = started
-        const advErr = (await errOf(() => advanceChainSegment(advReady.sessionId, { idempotencyKey: 'm42rev-adv-1' }))) as (Error & { code?: unknown; status?: unknown }) | null
+        const advHttp = await app.request(`/api/v1/creation-sessions/${advReady.sessionId}/advance-chain`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idempotencyKey: 'm42rev-adv-2' }) })
+        const advBody = (await advHttp.json()) as { error?: { code?: string } }
+        const derived = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, advReady.projectId))).length
         check(
-          String(advErr?.code) === 'not_chain' && String(advErr?.status) === '409' &&
-            (await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, advReady.projectId))).length === segBefore && started === startedBefore,
-          '对照：easy 历史会话（decision 列为 NULL）调 advance-chain 仍落机器自身的 not_chain 409，非链会话行为逐字未变、零派生 run、零启动（实测 code=' + String(advErr?.code) + ' status=' + String(advErr?.status) + '）',
-        )
-        const advHttp = await app.request('/api/v1/creation-sessions/' + advReady.sessionId + '/advance-chain', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idempotencyKey: 'm42rev-adv-2' }) })
-        const advHttpBody = (await advHttp.json()) as { error?: { code?: string } }
-        check(advHttp.status === 409 && String(advHttpBody.error?.code) === 'not_chain', 'POST /creation-sessions/:id/advance-chain 端点保留且状态语义未改（实测 ' + advHttp.status + '，契约面未删端点）')
-        const { REPO_ROOT } = await import('../../probe-lib')
-        const { join: joinPath } = await import('node:path')
-        const advSrc = (await import('node:fs')).readFileSync(joinPath(REPO_ROOT, 'apps/server/src/services/creation-chat/chain-advance.ts'), 'utf8')
-        const gateAt = advSrc.indexOf('isEasyChainRun(bound)')
-        const callAt = advSrc.indexOf('await requestNextSegment(')
-        check(
-          gateAt > 0 && callAt > 0 && gateAt < callAt && (advSrc.match(/isEasyChainRun\(/g) ?? []).length === 1 && (advSrc.match(/routeDecisionOf\(s0\)/g) ?? []).length === 1,
-          '续跑入口的退场闸按源码顺序钉死：链身份判定 1 处（index ' + gateAt + '）排在编排器 requestNextSegment（index ' + callAt + '）之前，routeDecisionOf 链式判定未被动过（闸只兜底写入面，不接管链型判定）',
+          advHttp.status === 410 && advBody.error?.code === 'easy_retired' && derived === segBefore && started === startedBefore,
+          `POST /creation-sessions/:id/advance-chain 退场：410 easy_retired 且零派生 run、零引擎启动（实测 ${advHttp.status} ${String(advBody.error?.code)}，run 数 ${segBefore}→${derived}）`,
         )
       } finally {
         engine.engine.startRun = origStart as typeof engine.engine.startRun

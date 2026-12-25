@@ -23,9 +23,10 @@ import type { CreationPlan } from '../src/services/creation-chat/contract'
 import type { Template } from '../src/pipeline/types'
 
 const RETIRED_KEYS = ['easy-video', 'easy-dialogue', 'easy-video-review'] as const
-// 退场拒绝文案按句式分侧锚定（会话侧审阅句式 / 工作台与执行侧所属运行句式）：整句命中才算绿，
+// 退场拒绝文案按落点分侧锚定（会话写入口通用句 / 工作台与执行侧所属运行句式）：整句命中才算绿，
 // 任一侧自造或改写文案都判红——两侧句式本就不同，用同一句反而说明接线接错了入口。
-const SESSION_GATE_NOTICE = '轻松创作批准链已下线，历史会话不再受理审阅决策，仅可查看产物'
+// 会话侧的审阅入口随路由层统一退场改用写入口通用句，原先那句「不再受理审阅决策」已不再发出。
+const SESSION_GATE_NOTICE = '轻松创作批准链已下线，旧版会话写入口不再受理，请使用智能创作对话工作区；历史产物仍可查看'
 const CHAIN_EXECUTE_NOTICE = '所属运行来自已下线的轻松创作批准链，不再执行任何步骤；历史产物可在运行详情与素材库查看'
 const { tmp, cleanup: envCleanup } = isolatedEnv('easy-readside-nodisk')
 const TMP_TEMPLATES = join(tmp, 'workspace', 'templates')

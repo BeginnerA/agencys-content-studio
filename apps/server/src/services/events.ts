@@ -22,6 +22,7 @@ export type StudioEvent =
   | { type: 'schedule.failed'; runId: number | null; scheduleId: number; projectId: number; name: string; code: string; message: string }
   | { type: 'repair.updated'; runId: number; repairId: string; episodeIdx: number; status: string }
   | { type: 'autoheal.updated'; runId: number; projectId: number; decision: string; reason: string }
+  | { type: 'creation.event'; sessionId: number; turnId: number; seq: number; eventType: string; payload: Record<string, unknown> }
 
 type Handler = (e: StudioEvent) => void
 

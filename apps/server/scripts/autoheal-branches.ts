@@ -248,25 +248,17 @@ export async function probeEasyBranch(): Promise<void> {
 /** 资产 token 文法对齐：含资产输入的链确认不再 409，资产 id 原样落到 run.input */
 export async function probeAssetToken(): Promise<void> {
   state.mode = 'ok'
-  const created = await postJson('/api/v1/creation-sessions', {
+  // 旧版会话创建/消息/附件 HTTP 写入口已退场；夹具按原落库口径直调服务，链确认仍走活入口。
+  const { createSession, sendCreationMessage } = await import('../src/services/creation-chat/planning')
+  const { addAttachment } = await import('../src/services/creation-chat/attachments')
+  const created = await createSession({
     content: '把这段素材翻译成英文并做多平台适配。',
     requestKey: `autoheal-asset-${Date.now()}`,
     deferPlanning: true,
   })
-  if (created.status >= 400) throw new Error(`会话创建失败：HTTP ${created.status} ${JSON.stringify(created.json)}`)
-  const sid = created.json.session.id
-
-  const att = new FormData()
-  att.set('role', 'bgm')
-  att.set(
-    'file',
-    new File([new Uint8Array([0x49, 0x44, 0x33, 0x04])], 'probe-ref.mp3', {
-      type: 'audio/mpeg',
-    }),
-  )
-  const attached = await postForm(`/api/v1/creation-sessions/${sid}/attachments`, att)
-  if (attached.status >= 400) throw new Error(`附件登记失败：HTTP ${attached.status} ${JSON.stringify(attached.json)}`)
-  const assetId = attached.json.assetId
+  const sid = created.session.id
+  const attached = await addAttachment(sid, { name: 'probe-ref.mp3', data: new Uint8Array([0x49, 0x44, 0x33, 0x04]) }, 'bgm')
+  const assetId = attached.assetId
 
   state.planningReply = {
     kind: 'route',
@@ -294,12 +286,11 @@ export async function probeAssetToken(): Promise<void> {
       },
     ],
   }
-  const msg = await postJson(`/api/v1/creation-sessions/${sid}/messages`, {
+  await sendCreationMessage(sid, {
     content: '按出海翻译链和多平台适配链处理。',
     requestKey: `autoheal-msg-${Date.now()}`,
     attachments: [assetId],
   })
-  if (msg.status >= 400) throw new Error(`规划失败：HTTP ${msg.status} ${JSON.stringify(msg.json)}`)
 
   const detail = await getJson(`/api/v1/creation-sessions/${sid}`)
   const s = detail.json?.session

@@ -260,7 +260,7 @@ export function clampPlanToCaps(
     // 画幅
     if (
       next.aspectRatio &&
-      !caps.aspectRatios.includes(next.aspectRatio as '9:16' | '16:9' | '1:1')
+      !caps.aspectRatios.includes(next.aspectRatio as VideoModelCaps['aspectRatios'][number])
     ) {
       const fallback = caps.aspectRatios[0]
       if (fallback) {

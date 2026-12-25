@@ -1,0 +1,615 @@
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* 分档基准是三栏实际可用宽，不是视口宽：侧栏展开比收起多吃掉 144px，同一条视口线在两种侧栏态下
+   给出的栏宽差着一截，只有量容器自己才量得准。这层壳专做查询锚点，除宽度铺满外不干涉布局。
+   inline-size 含块会把壳变成绝对/固定定位后代的包含块并建立层叠上下文——本页子树里只有挂在
+   自身相对定位祖先上的徽标与读屏节点，浮层组件一律 Teleport 到 body，因此不受影响 */
+.ws-shell {
+  width: 100%;
+  container-type: inline-size;
+  container-name: wsw;
+}
+
+.ws {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  height: calc(100dvh - 44px);
+  /* 地板只留「顶栏 + 一帧视频 + 输入条」的下限；写高到 540 会让 .ws 顶出 .main 的内容区，
+     矮视口上凭空多出一条整页滚动条，和栏内滚动打架 */
+  min-height: 430px;
+}
+
+/* ---------- 顶栏 ---------- */
+.appbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-radius: 12px;
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--accent) 6%, transparent),
+      transparent 60%
+    ),
+    var(--panel);
+}
+
+.back {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 8px 3px 3px;
+  border-radius: 8px;
+  color: var(--text-2);
+  text-decoration: none;
+  font-size: 13px;
+  white-space: nowrap;
+  transition:
+    color 0.16s ease-out,
+    background 0.16s ease-out;
+}
+
+.back:hover {
+  color: var(--text);
+  background: var(--hover);
+  text-decoration: none;
+}
+
+.sep {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  background: var(--border-strong);
+}
+
+.wt {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.wname {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.live.on .live-dot {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent);
+}
+
+.wlinks {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 12.5px;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    border-color 0.16s ease-out,
+    color 0.16s ease-out,
+    background 0.16s ease-out;
+}
+
+.wl:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--text);
+  background: var(--raised);
+  text-decoration: none;
+}
+
+.wl-export {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-weak);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.wl-export:hover {
+  border-color: var(--accent-h);
+}
+
+.wl.disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.wl.disabled:hover {
+  border-color: var(--border);
+  color: var(--text-2);
+  background: var(--panel-2);
+}
+
+.pad {
+  padding: 16px 20px;
+}
+
+/* ---------- 三栏主体 ---------- */
+.cols {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns:
+    minmax(260px, 0.95fr) minmax(0, 1.65fr)
+    minmax(240px, 0.72fr);
+  gap: 14px;
+}
+
+.conv {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+
+.conv-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.conv-ava {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--grad-brand);
+  color: var(--text);
+}
+
+.msgs {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.hello {
+  margin: auto 0;
+  padding: 30px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.hello-ic {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-weak);
+  color: var(--accent-h);
+}
+
+.hello-t {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.hello p.muted {
+  margin: 0;
+  max-width: 320px;
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+/* ---------- 旧版会话提示：服务端对非工作区运行时的会话只回身份桩，没有轮次与版本可渲染 ---------- */
+.legacy-note {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 30px;
+}
+
+.ln-t {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ln-s {
+  margin: 0;
+  max-width: 480px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-3);
+}
+
+/* ---------- 舞台与输入 ---------- */
+.stage {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+
+.err-text {
+  flex: none;
+  margin: 0;
+  padding: 6px 14px 0;
+  color: color-mix(in srgb, var(--bad) 60%, var(--text));
+  font-size: 12.5px;
+}
+
+.composer {
+  flex: none;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--panel) 55%, transparent);
+}
+
+.composer-dock {
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--code-bg) 82%, transparent);
+  overflow: hidden;
+  transition:
+    border-color 0.18s ease-out,
+    box-shadow 0.18s ease-out;
+}
+
+.composer-dock:focus-within {
+  border-color: color-mix(in srgb, var(--accent-h) 62%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.composer-dock.busy {
+  opacity: 0.86;
+}
+
+.att-tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 12px 8px;
+}
+
+.att-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 3px 6px 3px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.att-chip.bad {
+  border-color: color-mix(in srgb, var(--bad) 40%, transparent);
+}
+
+.att-thumb {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+
+.att-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.att-state {
+  flex: none;
+  color: var(--text-3);
+}
+
+.att-state.bad {
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--bad) 60%, var(--text));
+}
+
+.att-x {
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 3px;
+  border-radius: 4px;
+}
+
+.att-x:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.input {
+  display: block;
+  width: 100%;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  padding: 11px 12px 8px;
+  font-size: 13px;
+  line-height: 1.65;
+  font-family: inherit;
+}
+
+.input::placeholder {
+  color: var(--text-3);
+}
+
+.input:disabled {
+  cursor: not-allowed;
+  color: var(--text-2);
+}
+
+.crow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 8px 7px 10px;
+  border-top: 1px solid var(--border);
+}
+
+.crow-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.crow-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.file-in {
+  display: none;
+}
+
+.tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    border-color 0.16s ease-out,
+    background 0.16s ease-out,
+    color 0.16s ease-out;
+}
+
+.tool-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--raised);
+  color: var(--text);
+}
+
+.tool-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.tool-hint {
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kbd-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.kbd-hint kbd {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--panel-2);
+  color: var(--text-2);
+}
+
+.send-cta {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ws-side {
+  min-height: 0;
+  height: 100%;
+}
+
+/* ---------- 矮视口（笔记本单屏 600px 上下）：锁屏成立，但每栏的可滚内容远多于栏高，
+   所以把非必要的纵向装饰收掉，把腾出的高度让给中栏视频 ---------- */
+@media (max-height: 720px) {
+  .ws {
+    gap: 10px;
+  }
+
+  .appbar {
+    padding: 6px 12px;
+  }
+
+  .cols {
+    gap: 10px;
+  }
+
+  .conv-head {
+    padding: 8px 12px;
+  }
+
+  .msgs {
+    padding: 10px 12px;
+    gap: 14px;
+  }
+
+  .composer {
+    padding: 6px 8px 8px;
+  }
+
+  .input {
+    padding: 8px 10px 6px;
+  }
+
+  .tool-hint,
+  .kbd-hint {
+    display: none;
+  }
+}
+
+/* ---------- 可用宽 900–1180 档（笔记本一屏）：三栏仍然并排，只把宽度优先给中栏舞台。
+   竖排会把输入框推到首屏之外，视频也要重新排队占位，反而更看不清。
+   对话栏要给地板：侧栏展开时这条档底部只剩几百像素可分，纯按 0.8:1.95 的份额算
+   会把卡片栏压到读不动，而回答卡与确认卡是这条栏唯一不能读错的东西。
+   地板写成 min(260px, 26%) 而不是定值，是为了让最窄的几档由对话栏自己让位，
+   而不是把画面挤成一条 ---------- */
+@container wsw (min-width: 900px) and (max-width: 1180px) {
+  .cols {
+    grid-template-columns:
+      minmax(min(260px, 26%), 0.8fr) minmax(0, 1.95fr)
+      minmax(240px, 0.6fr);
+  }
+}
+
+/* ---------- 可用宽 <900（手机、分屏、侧栏展开挤掉的窄窗）：改自然文档流，
+   整页只留 .main 一条滚动条。输入条不吸底：它是舞台卡的末位成员，
+   吸底的可移动空间为零，只会留下一条不生效的规则。
+   这条界与上面并排档的下界同值，舞台画面封顶用的也是同一条界。
+   并排档不滚整页、单栏档要滚，而滚动条自身又占掉约 20px 容器宽，所以拖窗口时两态各自稳定、
+   翻转点却相差 20px——这是同一宽度只能选一次的迟滞，不是会来回抖的缺陷 ---------- */
+@container wsw (max-width: 899px) {
+  .ws {
+    height: auto;
+    min-height: calc(100dvh - 44px);
+  }
+
+  .cols {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .conv,
+  .stage,
+  .ws-side {
+    height: auto;
+    overflow: visible;
+  }
+
+  .msgs {
+    overflow: visible;
+  }
+}
+
+@media (max-width: 640px) {
+  .tool-hint,
+  .kbd-hint {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .back,
+  .wl,
+  .composer-dock,
+  .tool-btn {
+    transition: none;
+  }
+}

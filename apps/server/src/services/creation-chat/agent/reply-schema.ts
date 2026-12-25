@@ -31,7 +31,6 @@ export const agentPlanReplySchema = z.object({
 export const agentReplySchema = z.discriminatedUnion('kind', [agentClarifyReplySchema, agentPlanReplySchema, agentRouteReplySchema])
 export type AgentReply = z.infer<typeof agentReplySchema>
 /** clarify/plan 两形即老 PlanningReply 的超集（route 为新增第三形） */
-export type AgentPlanReply = z.infer<typeof agentPlanReplySchema>
 
 /** 失败原因诊断（仅供服务端日志，绝不进用户可见文案）：ZodError 展平前 8 条 issue，JSON 语法错单列，其余回落 error.message。 */
 function describeParseFailure(err: unknown): string {

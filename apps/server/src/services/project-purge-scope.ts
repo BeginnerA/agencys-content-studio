@@ -27,6 +27,9 @@ import {
   contentVersions,
   creationMessages,
   creationSessions,
+  creationTurnEvents,
+  creationTurns,
+  creationVersions,
   episodes,
   execInputs,
   execSnapshots,
@@ -83,6 +86,7 @@ export const PURGE_OWNERSHIP: Record<string, { mode: PurgeOwnership; note: strin
   exec_inputs: { mode: 'project', note: '执行输入留痕' },
   exec_snapshots: { mode: 'project', note: '执行快照留痕' },
   creation_sessions: { mode: 'project', note: '轻松创作会话' },
+  creation_versions: { mode: 'project', note: '对话工作区版本快照' },
   canvases: { mode: 'project', note: '创作画布；节点/边/分组/快照按画布 id 集合随删' },
   series: { mode: 'project-helper', note: '剧集主表；漏删会在系列视图留下无主剧' },
   episodes: { mode: 'project-helper', note: '集表；按 project_id 删（集号唯一索引含项目段，不会串项目）' },
@@ -97,6 +101,8 @@ export const PURGE_OWNERSHIP: Record<string, { mode: PurgeOwnership; note: strin
   canvas_groups: { mode: 'child', note: '按本项目画布 id 集合删' },
   canvas_snapshots: { mode: 'child', note: '按本项目画布 id 集合删' },
   creation_messages: { mode: 'child', note: '按本项目会话 id 集合删' },
+  creation_turns: { mode: 'child', note: '对话工作区轮次；按本项目会话 id 集合删' },
+  creation_turn_events: { mode: 'child', note: '对话工作区事件流；按本项目会话 id 集合删' },
   quality_scores: { mode: 'service', note: 'clearQualityRowsForRuns 按 run 归属清' },
   quality_issues: { mode: 'service', note: 'clearQualityRowsForRuns 按 run 归属清' },
   quality_gates: { mode: 'service', note: 'clearQualityRowsForRuns 按 run 归属清' },
@@ -135,6 +141,9 @@ export async function purgeProjectOwnedRows(executor: Executor, projectId: numbe
   const quality = await clearQualityRowsForRuns(executor, runIds)
   const extras = await purgeProjectOwnedExtras(executor, projectId)
   return {
+    creationTurnEvents: await cnt(executor.delete(creationTurnEvents).where(inArray(creationTurnEvents.sessionId, sessionIds)).returning({ id: creationTurnEvents.id })),
+    creationTurns: await cnt(executor.delete(creationTurns).where(inArray(creationTurns.sessionId, sessionIds)).returning({ id: creationTurns.id })),
+    creationVersions: await cnt(executor.delete(creationVersions).where(eq(creationVersions.projectId, projectId)).returning({ id: creationVersions.id })),
     creationMessages: await cnt(executor.delete(creationMessages).where(inArray(creationMessages.sessionId, sessionIds)).returning({ id: creationMessages.id })),
     creationSessions: await cnt(executor.delete(creationSessions).where(eq(creationSessions.projectId, projectId)).returning({ id: creationSessions.id })),
     // 登记先于资产/版本清理：台账行引用 documentAssetId / documentVersionId，先删资产会让清理保护失效。

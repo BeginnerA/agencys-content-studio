@@ -8,6 +8,7 @@
  *      token，注释和文案里的假调用不计），排除传输通道名 studio.event（它只是 socket 单通道名，
  *      不能充当业务事件覆盖证据）；
  *   3. 每个服务端事件要么有前端订阅方，要么显式登记进 NOT_SUBSCRIBED 并写明理由；
+ *      只在服务端进程内流通、由 SSE 端点重新投影下发的分支登记进 probes/event-surface.ts 的 BUS_ONLY_EVENTS；
  *   4. 反向对账：前端订阅到的事件名与 StudioEventMap 声明的事件名都必须在服务端 StudioEvent 中存在；
  *   5. 字段对账：每个变体的 payload 顶层字段名集合在服务端联合分支与前端 StudioEventMap 之间逐项一致
  *      （服务端分支的 type 判别字段不属于 payload，不参与比较；嵌套对象的内部字段不展开）。
@@ -31,6 +32,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { makeChecker, REPO_ROOT, runSections, type Checker } from './probe-lib'
 import { lexSource } from './lex-source'
+import { BUS_ONLY_EVENTS } from './probes/event-surface'
 
 /** 明确不订阅的前端事件登记：键为服务端事件名，值为不订阅的理由 */
 export const NOT_SUBSCRIBED: Record<string, string> = {}
@@ -276,10 +278,14 @@ async function main(): Promise<void> {
       check(events.length >= 16, `服务端事件定义解析到足量变体（${events.length} 个）`)
       const { subscribed, files } = collectWebSubscriptions()
       check(files >= 20 && subscribed.length >= 8, `前端订阅扫描面非空（${files} 个源文件 / 命中 ${subscribed.length} 个事件名）`)
-      const missing = findUncovered(events, subscribed, NOT_SUBSCRIBED)
-      check(missing.length === 0, `每个服务端事件都有前端订阅方或显式不订阅登记（缺 ${missing.length}：${missing.join('、') || '无'}）`)
+      const busOnly = Object.entries(BUS_ONLY_EVENTS).filter(([name, reason]) => !events.includes(name) || !reason.trim())
+      check(busOnly.length === 0, `总线内投递登记表每条都指向真实服务端事件且理由非空（异常 ${busOnly.length}：${busOnly.map(([k]) => k).join('、') || '无'}）`)
+      const missing = findUncovered(events, subscribed, { ...NOT_SUBSCRIBED, ...BUS_ONLY_EVENTS })
+      check(missing.length === 0, `每个服务端事件都有前端订阅方、显式不订阅登记或总线内投递登记（缺 ${missing.length}：${missing.join('、') || '无'}）`)
       const stale = findStaleRegistry(events, subscribed, NOT_SUBSCRIBED)
       check(stale.length === 0, `不订阅登记表无未知事件或重复占位（问题条目 ${stale.length}：${stale.join('、') || '无'}）`)
+      const doubleBooked = Object.keys(NOT_SUBSCRIBED).filter((k) => Object.prototype.hasOwnProperty.call(BUS_ONLY_EVENTS, k))
+      check(doubleBooked.length === 0, `同一事件不得同时占不订阅登记与总线内投递两格（重叠 ${doubleBooked.length}：${doubleBooked.join('、') || '无'}）`)
       const blankReason = Object.entries(NOT_SUBSCRIBED)
         .filter(([, reason]) => !reason.trim())
         .map(([k]) => k)
@@ -290,7 +296,8 @@ async function main(): Promise<void> {
       const unknownSubscribed = findUnknownEvents(events, subscribed)
       check(unknownSubscribed.length === 0, `前端订阅的事件名都在服务端 StudioEvent 中存在（多 ${unknownSubscribed.length}：${unknownSubscribed.join('、') || '无'}）`)
       const serverFields = collectServerEventFields(eventsSrc)
-      check(Object.keys(serverFields).length === events.length && Object.keys(webFields).length === events.length, `双端字段面解析覆盖全部变体（服务端 ${Object.keys(serverFields).length} / 前端 ${Object.keys(webFields).length} / 事件 ${events.length}）`)
+      const socketEvents = events.filter((e) => !Object.prototype.hasOwnProperty.call(BUS_ONLY_EVENTS, e))
+      check(Object.keys(serverFields).length === events.length && Object.keys(webFields).length === socketEvents.length, `双端字段面解析覆盖全部投递变体（服务端 ${Object.keys(serverFields).length} / 前端 ${Object.keys(webFields).length} / 事件 ${events.length}，其中总线内 ${events.length - socketEvents.length} 条不进前端事件表）`)
       const mismatches = findFieldMismatches(serverFields, webFields)
       check(mismatches.length === 0, `双端每个事件的 payload 顶层字段名逐项一致（不一致 ${mismatches.length}：${mismatches.join('；') || '无'}）`)
     },
@@ -385,6 +392,7 @@ async function main(): Promise<void> {
       const eventsSrc = readFileSync(join(REPO_ROOT, 'apps', 'server', 'src', 'services', 'events.ts'), 'utf8')
       const serverFields = collectServerEventFields(eventsSrc)
       const undeliverable: string[] = []
+      const busOnlyRoomless: string[] = []
       const badRoom: string[] = []
       const lookupRoomsMissing: string[] = []
       let lookupCount = 0
@@ -392,7 +400,8 @@ async function main(): Promise<void> {
         const sample = sampleServerEvent(event, serverFields[event]!)
         const target = resolveStudioRooms(sample as unknown as { type: string; runId?: number | null; projectId?: number; canvasId?: number })
         if (!target) {
-          undeliverable.push(event)
+          if (Object.prototype.hasOwnProperty.call(BUS_ONLY_EVENTS, event)) busOnlyRoomless.push(event)
+          else undeliverable.push(event)
           continue
         }
         const rooms = finalizeStudioRooms(target, projectIdFor(target))
@@ -403,7 +412,8 @@ async function main(): Promise<void> {
         }
         for (const room of rooms) if (!/^(run|project|canvas):\d+$/.test(room)) badRoom.push(`${event}:${room}`)
       }
-      check(Object.keys(serverFields).length >= 16 && undeliverable.length === 0, `每个服务端事件变体都能解析出至少一个投递房间（不可投递 ${undeliverable.length}：${undeliverable.join('、') || '无'}）`)
+      check(Object.keys(serverFields).length >= 16 && undeliverable.length === 0, `每个需 socket 投递的服务端事件变体都能解析出至少一个投递房间（不可投递 ${undeliverable.length}：${undeliverable.join('、') || '无'}）`)
+      check(busOnlyRoomless.length === Object.keys(BUS_ONLY_EVENTS).length, `总线内投递登记的每条分支确实解析不出投递房间（登记 ${Object.keys(BUS_ONLY_EVENTS).length} / 实际无房间 ${busOnlyRoomless.length}）`)
       check(badRoom.length === 0, `解析出的房间都命中前端可加入的白名单形态（越界 ${badRoom.length}：${badRoom.join('、') || '无'}）`)
       check(lookupCount > 0 && lookupRoomsMissing.length === 0, `需回查 projectId 的事件实际追加回查所得 project:42 而非把 runId 当 projectId（回查 ${lookupCount} 枚 / 异常 ${lookupRoomsMissing.length}：${lookupRoomsMissing.join('、') || '无'}）`)
     },

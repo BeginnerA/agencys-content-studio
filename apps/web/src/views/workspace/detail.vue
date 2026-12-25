@@ -1,0 +1,385 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { RouterLink, useRoute } from 'vue-router'
+import Icon from '../../components/common/Icon.vue'
+import StagePanel from './StagePanel.vue'
+import TimelineTurn from './TimelineTurn.vue'
+import Workbench from './Workbench.vue'
+import { pickSelectedVersion } from './selected-version'
+import { useWorkspace } from './use-workspace'
+
+const ws = useWorkspace()
+const route = useRoute()
+const draft = ref('')
+const scroller = ref<HTMLElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const focusShotId = ref<string | null>(null)
+
+const id = computed(() => Number(route.params.id) || 0)
+const detail = computed(() => ws.state.detail)
+// 服务端对非工作区运行时的会话只回身份桩：这类会话没有轮次与版本可渲染，页面给去向提示
+const legacySession = computed(
+  () => !!detail.value && detail.value.runtimeVersion !== 2,
+)
+const turns = computed(() => detail.value?.turns ?? [])
+const activeTurn = computed(
+  () =>
+    turns.value.find(
+      (t) =>
+        t.status === 'queued' ||
+        t.status === 'running' ||
+        t.status === 'waiting_user',
+    ) ?? null,
+)
+const busyRunning = computed(
+  () =>
+    !!activeTurn.value &&
+    (activeTurn.value.status === 'queued' ||
+      activeTurn.value.status === 'running'),
+)
+const waitingInput = computed(() => activeTurn.value?.status === 'waiting_user')
+const inputDisabled = computed(
+  () => ws.state.sending || busyRunning.value || waitingInput.value,
+)
+
+const statusBadge = computed(() => {
+  const d = detail.value
+  if (!d) return { label: '', tone: 'pending' }
+  if (d.session.status === 'working')
+    return { label: '制作中', tone: 'running' }
+  if (d.session.status === 'waiting_user')
+    return { label: '等你确认', tone: 'waiting_input' }
+  if (d.versions.length) return { label: '可继续修改', tone: 'completed' }
+  return { label: '待开始', tone: 'pending' }
+})
+
+const selectedVersion = computed(() =>
+  pickSelectedVersion(detail.value, ws.state.selectedVersionId),
+)
+const exportAssetId = computed(() => {
+  const v = selectedVersion.value
+  if (!v) return null
+  return (
+    v.manifest?.primary_asset_id ??
+    v.assetIds[0] ??
+    v.manifest?.assets?.[0]?.id ??
+    null
+  )
+})
+const exportUrl = computed(() =>
+  exportAssetId.value
+    ? `/api/v1/assets/${exportAssetId.value}/file?download=1`
+    : '',
+)
+const exportLabel = computed(() => {
+  const v = selectedVersion.value
+  return v ? `v${v.versionNo} 成片` : '成片'
+})
+
+function scrollToBottom(): void {
+  void nextTick(() => {
+    const el = scroller.value
+    if (!el) return
+    // 自然文档流档不再内滚，跟读改由整页滚动承担
+    if (el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight
+    else el.lastElementChild?.scrollIntoView({ block: 'end' })
+  })
+}
+
+watch(
+  () => [
+    turns.value.length,
+    turns.value.reduce((n, t) => n + t.events.length, 0),
+    Object.values(ws.state.liveText).reduce((n, s) => n + s.length, 0),
+  ],
+  scrollToBottom,
+)
+
+function load(): void {
+  if (id.value) void ws.load(id.value).then(scrollToBottom)
+}
+
+onMounted(() => {
+  ws.load(id.value).then(scrollToBottom)
+})
+watch(
+  () => route.params.id,
+  () => {
+    draft.value = ''
+    focusShotId.value = null
+    load()
+  },
+)
+onUnmounted(() => ws.leave())
+
+async function submit(): Promise<void> {
+  const text = draft.value.trim()
+  if (!text || inputDisabled.value) return
+  const ok = await ws.send(text)
+  if (ok) draft.value = ''
+}
+
+function pickFiles(): void {
+  fileInput.value?.click()
+}
+async function onFiles(e: Event): Promise<void> {
+  const input = e.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  for (const f of files) await ws.addFile(f)
+}
+
+function onAnswer(
+  turnId: number,
+  callId: string,
+  payload: { answer?: string; approved?: boolean },
+): void {
+  void ws.answer(turnId, callId, payload)
+}
+function onCancel(turnId: number): void {
+  void ws.cancel(turnId)
+}
+function onSelectVersion(versionId: number): void {
+  focusShotId.value = null
+  ws.selectVersion(versionId)
+}
+function onFocusShot(shotId: string): void {
+  if (focusShotId.value === shotId) {
+    focusShotId.value = null
+    void nextTick(() => {
+      focusShotId.value = shotId
+    })
+    return
+  }
+  focusShotId.value = shotId
+}
+
+const composerPlaceholder = computed(() => {
+  if (waitingInput.value) return '请先回答或确认上方的卡片，再继续对话'
+  if (busyRunning.value) return '正在制作中，完成后可继续提出修改…'
+  if (detail.value?.versions.length)
+    return '继续说你想怎么改，比如「第三镜改成夜景」「配乐换轻快一点」'
+  return '描述你想做的视频，或回答助手的问题'
+})
+</script>
+
+<template>
+  <!-- 分档要看三栏实际可用宽而不是视口宽，查询容器只能挂在 .ws 的父级：容器查不到自己的尺寸 -->
+  <div class="ws-shell">
+    <div class="ws">
+      <header class="appbar panel">
+        <RouterLink class="back" to="/create">
+          <Icon name="chevron-left" :size="16" /> 智能创作
+        </RouterLink>
+        <span class="sep" aria-hidden="true" />
+        <div class="wt">
+          <span
+            v-if="statusBadge.label"
+            class="badge"
+            :class="statusBadge.tone"
+          >
+            {{ statusBadge.label }}
+          </span>
+          <span class="wname">{{ detail?.project?.name || '创作会话' }}</span>
+          <span
+            v-if="busyRunning || waitingInput"
+            class="live"
+            :class="{ on: ws.state.connected }"
+            :title="ws.state.connected ? '实时连接中' : '连接重连中'"
+          >
+            <span class="live-dot" />{{
+              ws.state.connected ? '实时' : '重连中'
+            }}
+          </span>
+        </div>
+        <nav class="wlinks" aria-label="工作台入口">
+          <RouterLink
+            v-if="detail?.project?.id"
+            class="wl"
+            :to="`/projects/${detail.project.id}`"
+          >
+            <Icon name="folder" :size="13" /> 项目
+          </RouterLink>
+          <RouterLink class="wl" to="/settings">
+            <Icon name="sliders" :size="13" /> AI 配置
+          </RouterLink>
+          <a
+            v-if="exportUrl"
+            class="wl wl-export"
+            :href="exportUrl"
+            target="_blank"
+            rel="noopener"
+            :title="`导出 ${exportLabel}`"
+          >
+            <Icon name="download" :size="13" /> 导出
+          </a>
+          <span
+            v-else
+            class="wl disabled"
+            aria-disabled="true"
+            title="当前版本暂无可导出的成片"
+          >
+            <Icon name="download" :size="13" /> 导出
+          </span>
+        </nav>
+      </header>
+
+      <div v-if="ws.state.loading && !detail" class="empty pad">加载中…</div>
+
+      <div v-else-if="legacySession" class="panel legacy-note">
+        <p class="ln-t">这条会话由旧版创作流程建立，工作台不再渲染它</p>
+        <p class="ln-s">
+          旧版流程已停用，工作台的对话与版本只服务新版会话。已产出的成片仍按运行记录保存在项目里，
+          从「项目」进入对应项目即可查看该次运行的资产与导出。
+        </p>
+        <RouterLink class="wl" to="/">
+          <Icon name="folder" :size="13" /> 去项目列表
+        </RouterLink>
+      </div>
+
+      <div v-else class="cols">
+        <section class="col conv panel" aria-label="创作对话">
+          <div class="conv-head">
+            <span class="conv-ava" aria-hidden="true">
+              <Icon name="sparkles" :size="13" />
+            </span>
+            <span>智能创作助手</span>
+          </div>
+          <div ref="scroller" class="msgs" role="log" aria-live="polite">
+            <div v-if="!turns.length" class="hello">
+              <span class="hello-ic"><Icon name="sparkles" :size="20" /></span>
+              <p class="hello-t">用一句话描述你想做的视频</p>
+              <p class="muted">
+                助手会边做边说明，做完可以接着说要改哪里；随时可以补充参考素材。
+              </p>
+            </div>
+            <TimelineTurn
+              v-for="t in turns"
+              :key="t.id"
+              :turn="t"
+              :live-text="ws.state.liveText[t.id] ?? ''"
+              :selected-version-id="ws.state.selectedVersionId"
+              :current-version-id="detail?.currentVersionId ?? null"
+              :budget-guard="detail?.budgetGuard"
+              @answer="onAnswer"
+              @cancel="onCancel"
+              @select-version="onSelectVersion"
+            />
+          </div>
+        </section>
+
+        <section class="col stage panel" aria-label="成片预览">
+          <StagePanel
+            :detail="detail"
+            :selected-version-id="ws.state.selectedVersionId"
+            :focus-shot-id="focusShotId"
+            @focus-shot="onFocusShot"
+          />
+
+          <p v-if="ws.state.error" class="err-text" role="alert">
+            {{ ws.state.error }}
+          </p>
+
+          <form class="composer" @submit.prevent="submit">
+            <div
+              class="composer-dock"
+              :class="{ busy: ws.state.sending || busyRunning }"
+            >
+              <label class="sr-only" for="ws-input">创作需求</label>
+              <textarea
+                id="ws-input"
+                v-model="draft"
+                rows="2"
+                maxlength="6000"
+                class="input"
+                :disabled="inputDisabled"
+                :placeholder="composerPlaceholder"
+                aria-label="创作需求"
+                @keydown.enter.exact.prevent="submit"
+              />
+              <div v-if="ws.state.attachments.length" class="att-tray">
+                <div
+                  v-for="(a, i) in ws.state.attachments"
+                  :key="`${a.name}-${i}`"
+                  class="att-chip"
+                  :class="{ bad: !!a.error }"
+                >
+                  <img
+                    v-if="a.thumbUrl"
+                    class="att-thumb"
+                    :src="a.thumbUrl"
+                    alt=""
+                  />
+                  <span class="att-name">{{ a.name }}</span>
+                  <span v-if="a.uploading" class="att-state">上传中…</span>
+                  <span v-else-if="a.error" class="att-state bad">{{
+                    a.error
+                  }}</span>
+                  <button
+                    class="att-x"
+                    type="button"
+                    title="移除参考"
+                    aria-label="移除参考"
+                    @click="ws.removeAttachment(i)"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+              <div class="crow">
+                <div class="crow-tools">
+                  <input
+                    ref="fileInput"
+                    class="file-in"
+                    type="file"
+                    accept="image/*,video/*,audio/*"
+                    multiple
+                    @change="onFiles"
+                  />
+                  <button
+                    class="tool-btn"
+                    type="button"
+                    :disabled="ws.state.sending || busyRunning"
+                    @click="pickFiles"
+                  >
+                    <Icon name="upload" :size="14" /> 添加参考
+                  </button>
+                  <span v-if="waitingInput" class="tool-hint"
+                    >先处理上方卡片</span
+                  >
+                  <span v-else-if="busyRunning" class="tool-hint">制作中…</span>
+                  <span v-else class="tool-hint">可随消息附带参考素材</span>
+                </div>
+                <div class="crow-actions">
+                  <span v-if="!inputDisabled" class="kbd-hint">
+                    <kbd>Enter</kbd> 发送
+                  </span>
+                  <button
+                    class="btn primary send-cta"
+                    type="submit"
+                    :disabled="inputDisabled || !draft.trim()"
+                    :title="!draft.trim() ? '先写下你的想法' : ''"
+                  >
+                    <Icon name="send" :size="13" />
+                    {{ ws.state.sending ? '发送中…' : '发送' }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <Workbench
+          v-if="detail"
+          class="col ws-side"
+          :detail="detail"
+          :selected-version-id="ws.state.selectedVersionId"
+          :focus-shot-id="focusShotId"
+          @select-version="onSelectVersion"
+        />
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped src="./detail.css"></style>

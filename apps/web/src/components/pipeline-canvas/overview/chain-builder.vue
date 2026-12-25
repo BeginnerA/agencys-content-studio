@@ -15,7 +15,7 @@ import {
   startWorkflow,
   workflowTarget,
 } from '../../../lib/continuity-entry'
-import { useCreationContinuity } from '../../../views/easy-create/use-creation-continuity'
+import { useCreationContinuity } from '../../../composables/use-creation-continuity'
 import { filterSelectable } from '../../../lib/scene'
 import type { BudgetGuard, TemplateMeta } from '../../../lib/types'
 

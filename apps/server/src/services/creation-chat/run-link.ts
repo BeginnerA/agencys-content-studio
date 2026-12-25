@@ -22,11 +22,6 @@ export function isCreationChatRun(run: Pick<PipelineRun, 'templateKey' | 'chainK
   return run.chainKind != null || run.workflowId != null || isCreationTemplate(run.templateKey)
 }
 
-/** run 是否挂编排链（有链归属才需要继承段序/链种并恢复链状态）。 */
-export function isChainAttributedRun(run: Pick<PipelineRun, 'workflowId'>): boolean {
-  return run.workflowId != null
-}
-
 function parseHistory(raw: string | null): Array<{ from?: number; to?: number; key?: string }> {
   try {
     const v = JSON.parse(raw ?? '[]') as unknown
@@ -138,9 +133,4 @@ export async function activatePausedWorkflow(workflowId: number | null, ex: Exec
   const [wf] = await ex.select({ status: workflows.status }).from(workflows).where(eq(workflows.id, workflowId)).limit(1)
   if (wf?.status !== 'paused') return
   await ex.update(workflows).set({ status: 'active', updatedAt: Date.now() }).where(eq(workflows.id, workflowId))
-}
-
-/** 源 run 的链归属快照（派生 run 落库时逐字段继承）。 */
-export function attributionOf(src: PipelineRun): { workflowId: number | null; workflowSeq: number | null; chainKind: PipelineRun['chainKind'] } {
-  return { workflowId: src.workflowId, workflowSeq: src.workflowSeq, chainKind: src.chainKind }
 }

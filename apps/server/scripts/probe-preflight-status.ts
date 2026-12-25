@@ -249,10 +249,6 @@ await runSections({
           name: 'ShotSfxModal.vue',
           src: readFileSync(web('components', 'shot', 'ShotSfxModal.vue'), 'utf8'),
         },
-        {
-          name: 'AssetPickerModal.vue',
-          src: readFileSync(web('views', 'easy-create', 'AssetPickerModal.vue'), 'utf8'),
-        },
       ]
       const reworkModalSrc = readFileSync(web('components', 'run', 'compose-input-rework', 'ComposeInputReworkModal.vue'), 'utf8')
       const literalCount = (s: string): number => (s.match(/purpose\s*===\s*['"]bgm['"]/g) ?? []).length
@@ -272,32 +268,8 @@ await runSections({
       const filteredWeb = audioCandidatesMod.filterAudioCandidates([legacyNull, legacyEmpty, legacyZero, legacyStr, bindingRow, sourceRow])
       check(audioCandidatesMod.isBgmBindingAsset(legacyNull) === false && audioCandidatesMod.isBgmBindingAsset(legacyEmpty) === false && audioCandidatesMod.isBgmBindingAsset(legacyZero) === false && audioCandidatesMod.isBgmBindingAsset(legacyStr) === false && audioCandidatesMod.isBgmBindingAsset(bindingRow) === true && audioCandidatesMod.isBgmBindingAsset(sourceRow) === false && filteredWeb.hiddenBgmBindings === 1 && filteredWeb.candidates.map((x) => x.id).join(',') === '1,2,3,4,6', 'web 过滤判定与服务端同源：仅 purpose=bgm 且 params.source_asset_id 为合法正整数的绑定行才从候选清单隐藏，无回指历史 bgm 行保持可见可选')
       check(fetchSurfaces.every((f) => (f.src.match(/filterAudioCandidates\(/g) ?? []).length === 1) && fetchSurfaces.every((f) => !f.src.includes('purpose ===')), '全部音频候选取数面均调用同一过滤工具而非自行实现')
-      check([fetchSurfaces[0]!.src, fetchSurfaces[2]!.src, fetchSurfaces[3]!.src, reworkModalSrc].every((s) => s.includes('audioCandidatesEmptyHint(')) && [fetchSurfaces[0]!.src, fetchSurfaces[2]!.src, reworkModalSrc].every((s) => s.includes('hiddenBgmBindings')), '候选过滤后为空时统一走共享中文空态文案（含隐藏绑定行计数）')
+      check([fetchSurfaces[0]!.src, fetchSurfaces[2]!.src, reworkModalSrc].every((s) => s.includes('audioCandidatesEmptyHint(')) && [fetchSurfaces[0]!.src, fetchSurfaces[2]!.src, reworkModalSrc].every((s) => s.includes('hiddenBgmBindings')), '候选过滤后为空时统一走共享中文空态文案（含隐藏绑定行计数）')
       check(fetchSurfaces[0]!.src.includes('isBgmBindingAsset(bgm.value)') && fetchSurfaces[2]!.src.includes('isBgmBindingAsset(current.value)') && fetchSurfaces[1]!.src.includes('isBgmBindingAsset(bgmRes.bgm)') && fetchSurfaces[1]!.src.includes('isBindingRow: isBgmBindingAsset(x.asset)') && reworkModalSrc.includes('baseBgm.isBindingRow') && reworkModalSrc.includes('s.isBindingRow'), '已选中的历史绑定行在三处界面均可见且标明保留当前选择')
-
-      const chatSrc = readFileSync(web('lib', 'types', 'creation-chat.ts'), 'utf8')
-      const fnBody = (name: string, src: string): string => {
-        const m = src.match(new RegExp(`export function ${name}\\([\\s\\S]*?\\n\\}`))
-        return m ? m[0] : ''
-      }
-      const pendingBody = fnBody('isPendingConfiguration', chatSrc)
-      const labelBody = fnBody('creationStatusLabel', chatSrc)
-      const toneBody = fnBody('creationStatusTone', chatSrc)
-      check((chatSrc.match(/export function isPendingConfiguration\(/g) ?? []).length === 1 && pendingBody.includes('hasExecutable && !confirmable') && !pendingBody.includes("'ready'") && labelBody.includes('isPendingConfiguration(status, hasExecutable, confirmable)') && toneBody.includes('isPendingConfiguration(status, hasExecutable, confirmable)') && !labelBody.includes("status === 'ready'") && (chatSrc.match(/return '待完善配置'/g) ?? []).length === 1, '「待完善配置」文案与色调共用唯一判定表达式（有可执行方案且不可确认），不退回 status===ready')
-      check(chatSrc.includes('hasExecutable: boolean') && chatSrc.includes('confirmable: boolean') && (chatSrc.match(/hasExecutable: boolean/g) ?? []).length >= 2, '会话详情与列表类型均带 hasExecutable/confirmable 字段供徽标调用方取值')
-      const detailSrc = readFileSync(web('views', 'easy-create', 'detail.vue'), 'utf8')
-      const indexSrc = readFileSync(web('views', 'easy-create', 'index.vue'), 'utf8')
-      check((detailSrc.match(/creationStatusLabel\(/g) ?? []).length === 1 && (detailSrc.match(/creationStatusTone\(/g) ?? []).length === 1 && /creationStatusLabel\([\s\S]{0,160}?hasExecutable\.value/.test(detailSrc) && /creationStatusTone\([\s\S]{0,160}?hasExecutable\.value/.test(detailSrc) && (indexSrc.match(/creationStatusTone\(/g) ?? []).length === 2 && (indexSrc.match(/creationStatusLabel\(/g) ?? []).length === 1 && (indexSrc.match(/creationStatusTone\([\s\S]{0,160}?c\.hasExecutable/g) ?? []).length === 2 && /creationStatusLabel\([\s\S]{0,160}?c\.hasExecutable/.test(indexSrc) && !/creationStatusLabel\([\s\S]{0,80}?status === 'ready'/.test(detailSrc), '徽标文案与色调全部调用点同批传入 hasExecutable/confirmable（无遗留旧签名调用）')
-      check(detailSrc.includes('session.value.zeroRunDelivery') && (indexSrc.match(/c\.zeroRunDelivery/g) ?? []).length === 3, '零 run 交付标记随徽标同批进入详情与列表的全部调用点（强调条 + 徽标色 + 文案）')
-
-      // 徽标语义分列：状态列说「立项/制作走到哪」，本轮只出文本产物时由 zeroRunDelivery 接管措辞，状态机本身不被改写
-      const badgeMod = (await import(pathToFileURL(web('lib', 'types', 'creation-chat.ts')).href)) as {
-        creationStatusLabel: (s: string, he: boolean, cf: boolean, rs: string | null, zd: string | null) => string
-        creationStatusTone: (s: string, he: boolean, cf: boolean, rs: string | null, zd: string | null) => string
-      }
-      check(badgeMod.creationStatusLabel('draft', false, false, null, 'reverse') === '已出提示词包' && badgeMod.creationStatusTone('draft', false, false, null, 'reverse') === 'completed', '反推交付：草稿态徽标改说「已出提示词包」并走完成色（会话控制态仍是 draft）')
-      check(badgeMod.creationStatusLabel('draft', false, false, null, 'text_only') === '等你补充' && badgeMod.creationStatusLabel('draft', false, false, null, 'declined_media') === '等你补充' && badgeMod.creationStatusTone('draft', false, false, null, 'text_only') === 'pending', '纯文本/否定式交付：徽标「等你补充」走待办色，与右侧「等你补充一下」卡同一措辞')
-      check(badgeMod.creationStatusLabel('draft', false, false, null, null) === '草稿' && badgeMod.creationStatusLabel('started', false, false, 'completed', 'reverse') === '已完成' && badgeMod.creationStatusLabel('draft', true, false, null, 'reverse') === '待完善配置', '零 run 标记不越权：无标记仍显草稿、已起 run 仍按 run 态派生、「待完善配置」优先级更高')
     },
   },
 })

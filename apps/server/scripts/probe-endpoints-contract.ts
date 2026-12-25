@@ -84,8 +84,25 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 声明面总数不变，覆盖 249 + 余量 90 = 339。
  * 89 = 90 − POST /api-configs/fetch-models（probe-extra-headers 以真实请求覆盖在线列模型路径：实例
  * extra.headers 随列模型请求发出；声明面总数不变，覆盖 257 + 余量 89 = 346）。
+ * 85 = 89 − 旧版创作写入口四条（POST /creation-sessions/from-pack、POST /creation-sessions/:id/reverse-pack、
+ * POST /creation-sessions/:id/attachments/from-asset、PATCH /creation-sessions/:id/music）：退场显式化探针
+ * probe-creation-chat-retired 的 410 拒绝钉以真实 HTTP 请求逐条打齐这些入口，端点顺带进覆盖。同一探针的
+ * 「旧版拒绝 / 工作区受理」双分支还打回 POST /creation-sessions/:id/attachments——该端点在 HEAD 由
+ * autoheal-branches 与 probe-m41 的附件夹具以 HTTP 请求覆盖，那两处改成服务直调后一度掉出覆盖，由这条补回，
+ * 故净减只此四条（HEAD 快照同节复跑与去掉该探针的工作树复跑两条清单逐条比对，除这一条外完全一致）。
+ * 84 = 85 − POST /creation-sessions/:id/advance-chain：会话审阅复盘那组分节以真实 HTTP 请求打这条入口的退场拒绝
+ * （410 easy_retired、零派生 run、零引擎启动）。此前该请求的路径写成字符串拼接，扫描器拼不出整串才一直没计进
+ * 覆盖；改写成模板字面量后同一个请求即被记账，判据本身没有放宽。
+ * 同日旧版会话运维修复入口改到路由层统一 retiredWrite 之后，preflight / graduate / rework/plan / rework 四条
+ * 只剩路由挂载、服务体不再可达，按旧落点写的整句针已撤销，这四条仍留在余量里——覆盖要按新落点另补真实请求，
+ * 这里不虚记。退场入口仍以 410 处理器挂在路由上，声明面总数不变。
+ * 83 = 84 − POST /creation-sessions/:id/graduate：probe-m56 的毕业分节原先直调已删除的毕业服务体，改写成以真实
+ * HTTP 请求打这条入口的退场形状（410 整句 / 畸形 JSON 仍 400 / 会话不存在仍 404 / 零新增 run 与零引擎启动）后，
+ * 同一个请求即被记账——判据未放宽，只是原先没法静态还原的落点换成了路由形态。实测对账：把该路径字面量前面加一个
+ * 空格让扫描器认不出整串，台账回到 覆盖 262 + 余量 84 = 346（写侧余量 57）；还原后为 263 + 83 = 346（写侧 56），
+ * 差集只这一条，故基线按实跑取值下调一枚。其余三条（preflight / rework/plan / rework）仍无真实请求，留在余量里。
  */
-const GAP_BASELINE = 89
+const GAP_BASELINE = 83
 /**
  * 声明面总数基线：covered + gap === total 在扫描面漏项时仍能自洽（两侧同时少计），
  * 故总数另钉一条，路由文件读不到或声明形态变化都会判红。
@@ -93,8 +110,10 @@ const GAP_BASELINE = 89
  * 337 = 336 + 自主 Agent 循环端点 POST /agent-loops（由探针 agent-loop 的 HTTP 入口真实请求覆盖，余量未升）。
  * 339 = 337 + GET /vendor-credentials/balance-capabilities + POST /vendor-credentials/:id/balance
  * （厂商账户余额两枚端点，均由 probe-balance 以真实请求覆盖：能力面纯本地读、查询面 fetch 全程打桩，余量未升）。
+ * 346 = 339 + 对话工作区七枚端点（准备/列表/详情/事件流/发起轮次/回答/取消，均由 probe-workspace 的 routes
+ * 分节以真实 HTTP 请求覆盖；余量不变，声明面总数随新运行时增加）。
  */
-const DECLARED_BASELINE = 339
+const DECLARED_BASELINE = 346
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const
 

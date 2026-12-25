@@ -293,6 +293,6 @@ onMounted(load)
   align-items: center;
   gap: 10px;
   font-size: 12.5px;
-  color: var(--danger, #e5484d);
+  color: var(--bad);
 }
 </style>

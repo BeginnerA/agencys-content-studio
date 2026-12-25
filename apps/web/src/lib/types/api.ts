@@ -36,7 +36,7 @@ export type VideoResolutionConsumption = 'tier' | 'wh' | 'ignored'
 export interface VideoModelCaps {
   modes: Array<'i2v' | 't2v'>
   durations: number[]
-  aspectRatios: Array<'9:16' | '16:9' | '1:1'>
+  aspectRatios: Array<'9:16' | '16:9' | '1:1' | '4:3' | '3:4' | '21:9'>
   /** 该模型背书档位集（canonical 小写）；不按档位消费的端点为空数组 */
   resolutions: string[]
   defaultDuration: number

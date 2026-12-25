@@ -17,7 +17,7 @@ import { creationWrite, readyStatusFromPreflight } from './store'
 import type { AgentDecision } from './agent/decision-schema'
 import { normalizeAgentReply, decisionHashOf, type NormalizeContext } from './agent/normalize'
 import { buildTemplateCatalog, renderCatalogForPrompt, type CatalogEntry } from './agent/template-catalog'
-import { getRole, renderRolesForPrompt, resolveRole, rolePersonaBundle } from './agent/roles'
+import { getRole, renderRolesForPrompt, resolveRole, rolePersonaBundle, selectPersonaCandidates } from './agent/roles'
 import type { AgentReply } from './agent/reply-schema'
 
 /** 新会话是否默认进入 agent 模式（回退开关：CREATION_AGENT_MODE=0|off|false 即整体关闭，逐字回到 legacy 硬编码二选一） */
@@ -26,17 +26,22 @@ export function agentModeEnabled(): boolean {
   return !(v === '0' || v === 'off' || v === 'false')
 }
 
-/** agent 模式追加的路由上下文注入（四模式判定提示 + 可调度目录 + 角色注册表 + 角色人设 + 本会话可用素材 id） */
-export async function buildAgentSystemMessages(opts: { catalog: CatalogEntry[]; allowedAssetIds: number[] }): Promise<ChatMessage[]> {
+/**
+ * agent 模式追加的路由上下文注入（四模式判定提示 + 可调度目录 + 角色注册表 + 候选角色人设 + 本会话可用素材 id）。
+ * 角色注册表全量进 system（key/定位/能力/模板范围），人设正文只注入按 userText 预选的候选（兜底角色恒在），
+ * 所以加角色只加一行注册表，不线性抬高每轮 prompt 成本。
+ */
+export async function buildAgentSystemMessages(opts: { catalog: CatalogEntry[]; allowedAssetIds: number[]; userText: string }): Promise<ChatMessage[]> {
   const ids = opts.allowedAssetIds.length ? opts.allowedAssetIds.join(', ') : '（本会话暂无可用素材，route 的 asset/assets 不得引用任何 id）'
-  const personas = await rolePersonaBundle()
+  const candidates = selectPersonaCandidates(opts.userText, opts.catalog)
+  const personas = await rolePersonaBundle(candidates)
   return [
     { role: 'system', content: loadPromptTemplate('agent-route.md') },
     { role: 'system', content: `【可调度模板目录】route 形态的 templateKey 必须逐字取自下方 key：\n${renderCatalogForPrompt(opts.catalog)}` },
     { role: 'system', content: `【角色注册表】roleKey 必须是下列已登记 key 之一（拿不准用 planner）：\n${renderRolesForPrompt()}` },
     ...(personas.length ? [{
       role: 'system' as const,
-      content: `${personas.map((p) => `【角色人设｜${p.roleKey}】${p.name}\n${p.content}`).join('\n\n')}\n\n输出 roleKey 必须与上方某个角色对应；人设只影响语气与关注点，不扩张能力声明（能力仍以角色注册表与模板目录为准）。`,
+      content: `${personas.map((p) => `【角色人设｜${p.roleKey}】${p.name}\n${p.content}`).join('\n\n')}\n\n以上是按本轮话语预选的候选角色人设（兜底角色恒在）；全部可登记角色只看上方角色注册表，roleKey 可任选其中一员。人设只影响语气与关注点，不扩张能力声明（能力仍以角色注册表与模板目录为准）。`,
     }] : []),
     { role: 'system', content: `【本会话可用素材 id】route 的 inputSpec 中 asset / assets 只能引用以下素材 id，绝不编造其它 id：${ids}` },
   ]

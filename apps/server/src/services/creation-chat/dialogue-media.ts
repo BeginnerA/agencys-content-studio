@@ -1,7 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { normalizeDialogueText, parseTimestampedTranscript, type TimestampedTranscript } from '@agencys/ai-provider-kit'
 import { probeMediaDuration, resolveFfmpeg, resolveFfprobe } from '../ffmpeg'
-import { absPathOf } from '../storage'
 import { compileDialogueShot } from './dialogue'
 import { type CreationPlan } from './contract'
 import { hashJson } from '../../hash'
@@ -121,23 +120,6 @@ export function estimatedDialogueSrt(plan: CreationPlan, clips: Array<{ shotId: 
 
 /** 估算镜 clips 形态：timing 供合成原声混流与出口守卫，字幕与哈希只消费 {shotId, duration, videoDuration}。 */
 export interface EstimatedDialogueClip { shotId: string; duration: number; videoDuration: number; timing: DialogueTiming }
-
-/** 估算路线的来源校验（与 strict dialogueSource 同源语义）：视频必须属于当前批准角色与台词（dialogueHash 一致）。 */
-export function assertEstimatedClipSource(plan: CreationPlan, shotId: string, asset: { kind: string; relPath: string | null; params: string | null }): void {
-  if (plan.performance !== 'dialogue') throw new Error('估算对白仅适用人物对白方案')
-  if (asset.kind !== 'video' || !asset.relPath) throw new Error(`镜头 ${shotId} 原声视频不可用`)
-  const compiled = compileDialogueShot(plan, shotId)
-  const params = JSON.parse(asset.params ?? '{}')
-  if (params.shotId !== shotId || params.dialogueHash !== compiled.dialogueHash) throw new Error(`镜头 ${shotId} 视频不属于当前批准角色和台词`)
-}
-
-/** 合成步同源重算入口：来源校验 + 实测视频（含原声轨存在与可解码守卫，零付费）。 */
-export function estimateDialogueClip(plan: CreationPlan, shotId: string, asset: { kind: string; relPath: string | null; params: string | null; projectId: number }, projectId: number): EstimatedDialogueClip {
-  if (asset.projectId !== projectId) throw new Error(`镜头 ${shotId} 视频不属于本项目`)
-  assertEstimatedClipSource(plan, shotId, asset)
-  const timing = inspectDialogueMedia(absPathOf(asset.relPath!))
-  return { shotId, duration: plan.shots.find((s) => s.id === shotId)!.duration, videoDuration: timing.videoDuration, timing }
-}
 
 /** 字幕步与合成步共用同一函数计哈希，保证两侧同源可比对。 */
 export function estimatedValidationHash(clips: EstimatedDialogueClip[]): string {

@@ -21,6 +21,7 @@ import { recoverContinuityOperations } from './services/continuity/recovery'
 import { onStudioEvent } from './services/events'
 import { finalizeStudioRooms, resolveStudioRooms } from './services/studio-rooms'
 import { notifyCreationSettled, reconcileCreationSessions } from './services/creation-chat/store'
+import { recoverWorkspaceTurns } from './services/creation-workspace/turn-engine'
 import { backfillLegacyRunChains } from './services/creation-chat/chain-backfill'
 import { refreshTemplateVectors } from './services/template-recommend'
 
@@ -56,6 +57,10 @@ async function main(): Promise<void> {
   } catch (err) { log.error('continuity 恢复失败（不阻塞启动）', err) }
 
   await reconcileCreationSessions()
+  try {
+    const recovered = await recoverWorkspaceTurns()
+    if (recovered) log.info(`workspace recover: turns=${recovered}`)
+  } catch (err) { log.error('对话工作区轮次恢复失败（不阻塞启动）', err) }
   onRunSettled((runId) => { void notifyCreationSettled(runId).catch(() => log.warn('创作会话时间更新失败，可通过 HTTP 重拉状态')) })
 
   const httpServer = serve(

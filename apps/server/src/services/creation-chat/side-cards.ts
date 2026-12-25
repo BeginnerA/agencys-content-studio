@@ -83,7 +83,7 @@ export function computeSideCards(i: SideCardsInput): SideCard[] {
   }
 
   // 已有 run：制作中 / 审阅 / 完成，按 run 真实状态派生（控制态 started 不回写，run 态才是真相）。
-  // 失败/取消的 issue 与恢复操作由 progress 卡（CreationProgress）自带，不单列 recovery 卡避免重复。
+  // 失败/取消的 issue 与恢复操作随 progress 卡数据一并下发，不单列 recovery 卡避免重复。
   const cards: SideCard[] = []
   if (i.hasReview) cards.push({ key: 'review', props: {} })
   if (i.workflowId) cards.push({ key: 'chainProgress', props: { workflowId: i.workflowId } })

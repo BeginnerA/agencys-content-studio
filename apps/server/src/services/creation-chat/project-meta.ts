@@ -86,20 +86,6 @@ export function deriveProjectMeta(plan: CreationPlan): ProjectMeta {
   }
 }
 
-/** 把 projects 行现值投影为严格形（非法/缺失逐字段回落规则派生） */
-export function projectMetaFromRow(row: { name: string; genre: string; templateKey: string; tags: string[]; brief: string | null }, plan: CreationPlan): ProjectMeta {
-  const fb = deriveProjectMeta(plan)
-  const genre = PROJECT_GENRE_VALUES.includes(row.genre as ProjectGenre) ? (row.genre as ProjectGenre) : fb.genre
-  const tags = uniqueTags(row.tags ?? [])
-  return projectMetaSchema.parse({
-    name: row.name?.trim().slice(0, PROJECT_NAME_MAX) || fb.name,
-    genre,
-    templateKey: row.templateKey?.trim() || fb.templateKey,
-    tags: tags.length ? tags : fb.tags,
-    brief: row.brief?.trim().slice(0, PROJECT_BRIEF_MAX) || fb.brief,
-  })
-}
-
 /**
  * 归一立项信息建议值。
  * - `input` 为 undefined/null 的字段：静默用 fallback（本就是「系统自动填」，无需打扰用户）

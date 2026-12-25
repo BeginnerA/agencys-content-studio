@@ -2,19 +2,16 @@ import { Hono, type Context } from 'hono'
 import { ZodError } from 'zod'
 import { CreationError } from '../services/creation-chat/contract'
 import { ContinuityError } from '../services/continuity/contract'
-import { createSession, refreshPreflight, sendCreationMessage } from '../services/creation-chat/planning'
-import { addAttachment, addAttachmentFromAsset } from '../services/creation-chat/attachments'
-import { bindCreationRef } from '../services/creation-chat/ref-bind'
-import { bindCreationMusic } from '../services/creation-chat/music-bind'
-import { cancelCreation, confirmCreation, retryCreation } from '../services/creation-chat/execution'
-import { advanceChainSegment } from '../services/creation-chat/chain-advance'
-import { graduateCreation } from '../services/creation-chat/graduate'
-import { decideCreationGate } from '../services/creation-chat/gate'
-import { creationShotBoard, recomposeCreation, selectCreationShots } from '../services/creation-chat/candidates'
-import { applyRework, planRework } from '../services/creation-chat/rework'
+import { addAttachment } from '../services/creation-chat/attachments'
+import { creationShotBoard } from '../services/creation-chat/candidates'
 import { deleteCreationSession } from '../services/creation-chat/session-delete'
-import { creationDetail, pageCreationSessions } from '../services/creation-chat/store'
-import { applyReversePack, pageReversePacks, saveReversePack } from '../services/creation-chat/reverse-pack-store'
+import { creationDetail, pageCreationSessions, sessionRow } from '../services/creation-chat/store'
+import { pageReversePacks } from '../services/creation-chat/reverse-pack-store'
+import {
+  OLD_CREATION_CREATE_RETIRED_MESSAGE,
+  OLD_CREATION_WRITE_RETIRED_MESSAGE,
+  retiredOldCreation,
+} from '../services/creation-chat/retired-entry'
 import { InvalidRunInputError } from '../services/run-create'
 import { jsonError } from '../services/http-error'
 import { createAgentLoopRun } from '../services/creation-chat/agent-loop'
@@ -31,10 +28,26 @@ const id = (c: Context) => {
   if (!Number.isInteger(value) || value <= 0) throw new CreationError('bad_id', '会话编号非法')
   return value
 }
+/** 旧创作链路的会话级入口只服务 runtime_version=1 的历史会话；工作区会话（version=2）由新接口独占。 */
+const legacyId = async (c: Context): Promise<number> => {
+  const sessionId = id(c)
+  const session = await sessionRow(sessionId)
+  if (session.runtimeVersion !== 1) {
+    throw new CreationError('legacy_only', '该会话属于新对话工作区，旧创作接口不再适用', 410)
+  }
+  return sessionId
+}
 const body = async (c: Context) => {
   const text = await c.req.text()
   if (text.length > 16000) throw new CreationError('too_large', '请求过长，最多 6000 字创作需求', 422)
   try { return JSON.parse(text) as unknown } catch { throw new CreationError('bad_json', '请求不是有效 JSON') }
+}
+/** 旧版会话写入口统一退场：先保编号校验与 404（不存在的会话仍回 404），再 410 easy_retired。 */
+const retiredWrite = async (c: Context, message = OLD_CREATION_WRITE_RETIRED_MESSAGE, withBody = false): Promise<never> => {
+  const sessionId = id(c)
+  await sessionRow(sessionId)
+  if (withBody) await body(c)
+  return retiredOldCreation(message)
 }
 /** 未分类异常的定位线索：异常名 + 消息 + 抛出栈前若干帧。栈帧只含源码路径与行列号（V8 不写入实参值），
  *  因此透出它不会带出密钥或请求体内容；消息按长度截断，避免超长上游回包整段进日志。 */
@@ -110,22 +123,24 @@ creationChatRoutes.post('/agent-loops', route(async (c) => {
 // 一次领域调用即同一读快照里的本页 + 总数；这里不再分两条查询取，否则并发删除会让 total 比 items 多一，
 // 界面亮出的「还有更早的」永远清不掉。
 creationChatRoutes.get(path, route(async (c) => c.json(await pageCreationSessions(pageQuery(c)))))
-// 反推参考包：跨项目列出 / 从包开新创作（deferred，不自动规划、零计费）。声明在 /:id 之前，避免被会话编号路由吞掉。
+// 反推参考包只保留读列表；从包新建会话属于旧版会话创建入口，统一退场。
 creationChatRoutes.get(`${path}/reverse-packs`, route(async (c) => c.json(await pageReversePacks(pageQuery(c)))))
 creationChatRoutes.post(`${path}/from-pack`, route(async (c) => {
-  const callerId = readCallerId(c.req.header(CALLER_HEADER)) ?? undefined
-  return c.json(await applyReversePack(await body(c), callerId), 201)
+  await body(c)
+  retiredOldCreation(OLD_CREATION_CREATE_RETIRED_MESSAGE)
 }))
 creationChatRoutes.post(path, route(async (c) => {
-  const callerId = readCallerId(c.req.header(CALLER_HEADER)) ?? undefined
-  return c.json(await createSession(await body(c), callerId), 201)
+  await body(c)
+  retiredOldCreation(OLD_CREATION_CREATE_RETIRED_MESSAGE)
 }))
-creationChatRoutes.get(`${path}/:id`, route(async (c) => c.json(await creationDetail(id(c)))))
-// 把本会话反推结果保存为可复用参考包（零模型调用、零计费；同内容去重）
-creationChatRoutes.post(`${path}/:id/reverse-pack`, route(async (c) => c.json(await saveReversePack(id(c)), 201)))
-// 附件上传（multipart file+role）：落会话所属项目、核验类型/大小、记 attachment 消息；不触发规划、不计费。
+creationChatRoutes.get(`${path}/:id`, route(async (c) => c.json(await creationDetail(await legacyId(c)))))
+// 把本会话反推结果保存为可复用参考包（旧版会话写入口，随旧会话创建一并退场）
+creationChatRoutes.post(`${path}/:id/reverse-pack`, route(async (c) => retiredWrite(c)))
+// 附件上传：新对话工作区复用此入口上传参考素材；旧版会话（runtime_version=1）不再受理写入。
 creationChatRoutes.post(`${path}/:id/attachments`, route(async (c) => {
   const sessionId = id(c)
+  const session = await sessionRow(sessionId)
+  if (session.runtimeVersion !== 2) retiredOldCreation(OLD_CREATION_WRITE_RETIRED_MESSAGE)
   const form = await c.req.formData().catch(() => { throw new CreationError('bad_form', '非 multipart/form-data 请求') })
   const fileVal = form.get('file')
   if (!(fileVal instanceof File) || fileVal.size === 0) throw new CreationError('no_file', '未收到参考文件')
@@ -133,39 +148,32 @@ creationChatRoutes.post(`${path}/:id/attachments`, route(async (c) => {
   const buf = new Uint8Array(await fileVal.arrayBuffer())
   return c.json(await addAttachment(sessionId, { name: fileVal.name || `reference-${Date.now()}`, data: buf }, typeof roleVal === 'string' ? roleVal : undefined), 201)
 }))
-// 从素材选取：存量资产登记为参考（跨项目自动复制进会话项目）；规则与上传一致，不触发规划、不计费。
-creationChatRoutes.post(`${path}/:id/attachments/from-asset`, route(async (c) => {
-  const sessionId = id(c)
-  const req = (await body(c)) as { assetId?: unknown; role?: unknown }
-  if (typeof req.assetId !== 'number') throw new CreationError('bad_asset', 'assetId 需为数字', 400)
-  return c.json(await addAttachmentFromAsset(sessionId, req.assetId, typeof req.role === 'string' ? req.role : undefined), 201)
-}))
-// 参考绑定：用途 + 逐镜 shotId 共用写入口（双写 payload + plan.refs，hash 变则需重新确认）；零 LLM、零计费。
+// 从素材选取 / 参考绑定 / 配乐档位：旧版会话写入口统一退场。
+creationChatRoutes.post(`${path}/:id/attachments/from-asset`, route(async (c) => retiredWrite(c, OLD_CREATION_WRITE_RETIRED_MESSAGE, true)))
 creationChatRoutes.patch(`${path}/:id/attachments/:assetId/ref`, route(async (c) => {
   const sessionId = id(c)
+  await sessionRow(sessionId)
   const assetId = Number(c.req.param('assetId'))
   if (!Number.isInteger(assetId) || assetId <= 0) throw new CreationError('bad_asset', '素材编号非法', 400)
-  return c.json(await bindCreationRef(sessionId, assetId, await body(c)))
+  await body(c)
+  retiredOldCreation(OLD_CREATION_WRITE_RETIRED_MESSAGE)
 }))
-// 配乐档位：确认卡三档单选的唯一写入口（重写 plan.music + 重跑预检，哈希变则需重新确认）；零 LLM、零计费。
-creationChatRoutes.patch(`${path}/:id/music`, route(async (c) => c.json(await bindCreationMusic(id(c), await body(c)))))
-creationChatRoutes.post(`${path}/:id/messages`, route(async (c) => c.json(await sendCreationMessage(id(c), await body(c)))))
-creationChatRoutes.post(`${path}/:id/preflight`, route(async (c) => c.json(await refreshPreflight(id(c)))))
-creationChatRoutes.post(`${path}/:id/confirm`, route(async (c) => c.json(await confirmCreation(id(c), await body(c)), 202)))
-// chain 段间批准续跑（G1）：对话内「继续下一段」→ 编排器单段推进（预算/输入/幂等同源）→ 回读最新快照（chainAwaiting 自然回落）。
-creationChatRoutes.post(`${path}/:id/advance-chain`, route(async (c) => { const r = await advanceChainSegment(id(c), await body(c)); return c.json({ ...(await creationDetail(id(c))), advance: r }, 202) }))
-creationChatRoutes.post(`${path}/:id/cancel`, route(async (c) => { await cancelCreation(id(c)); return c.json(await creationDetail(id(c))) }))
-creationChatRoutes.post(`${path}/:id/retry`, route(async (c) => c.json(await retryCreation(id(c), await body(c)), 202)))
-// 毕业通道：把已确认方案升级到专业链——建 queued 专业 run（不自动 start、零计费），批准剧本经 setting_docs/plan_doc 锚定。
-creationChatRoutes.post(`${path}/:id/graduate`, route(async (c) => c.json(await graduateCreation(id(c), await body(c)), 202)))
-// 中途审阅：approve 继续制作 / reject 整阶段重做（会再次计费，前端已二次确认）。幂等由 idempotencyKey 保证。
-creationChatRoutes.post(`${path}/:id/gate`, route(async (c) => { await decideCreationGate(id(c), await body(c)); return c.json(await creationDetail(id(c))) }))
-// 候选版本：看板只读聚合 / 选定在用版本（零计费）/ 本地重新合成（不调用付费模型，但会重跑合成）。
-creationChatRoutes.get(`${path}/:id/board`, route(async (c) => c.json(await creationShotBoard(id(c), c.req.query('step')))))
-creationChatRoutes.post(`${path}/:id/selection`, route(async (c) => { await selectCreationShots(id(c), await body(c)); return c.json(await creationDetail(id(c))) }))
-creationChatRoutes.post(`${path}/:id/recompose`, route(async (c) => { await recomposeCreation(id(c), await body(c)); return c.json(await creationDetail(id(c)), 202) }))
-// 局部返修：第一步只解析（零媒体计费，返回预览 + 当前会话快照）；第二步用户显式确认后才重置目标镜并续跑。
-creationChatRoutes.post(`${path}/:id/rework/plan`, route(async (c) => c.json({ ...(await creationDetail(id(c))), reworkPreview: await planRework(id(c), await body(c)) })))
-creationChatRoutes.post(`${path}/:id/rework`, route(async (c) => { await applyRework(id(c), await body(c)); return c.json(await creationDetail(id(c)), 202) }))
-// 删除会话：未立项时连影子项目一并清除；已立项只删会话记录（项目保留），mode/reason 如实回传。
-creationChatRoutes.delete(`${path}/:id`, route(async (c) => c.json(await deleteCreationSession(id(c), { callerHeader: c.req.header(CALLER_HEADER), confirmed: c.req.query(CONFIRM_FOREIGN_QUERY) === '1' }))))
+creationChatRoutes.patch(`${path}/:id/music`, route(async (c) => retiredWrite(c, OLD_CREATION_WRITE_RETIRED_MESSAGE, true)))
+creationChatRoutes.post(`${path}/:id/messages`, route(async (c) => retiredWrite(c, OLD_CREATION_WRITE_RETIRED_MESSAGE, true)))
+// 立项预检 / 确认执行 / 段间续跑 / 中止 / 重试 / 毕业 / 中途审阅 / 选片 / 重新合成 / 局部返修：
+// 全部属旧版会话写入口，会话已无法新建（创建入口 410），历史行也不存在，统一按写入口退场口径拒绝。
+creationChatRoutes.post(`${path}/:id/preflight`, route(async (c) => retiredWrite(c)))
+creationChatRoutes.post(`${path}/:id/confirm`, route(async (c) => retiredWrite(c, OLD_CREATION_WRITE_RETIRED_MESSAGE, true)))
+creationChatRoutes.post(`${path}/:id/advance-chain`, route(async (c) => retiredWrite(c, OLD_CREATION_WRITE_RETIRED_MESSAGE, true)))
+creationChatRoutes.post(`${path}/:id/cancel`, route(async (c) => retiredWrite(c)))
+creationChatRoutes.post(`${path}/:id/retry`, route(async (c) => retiredWrite(c, OLD_CREATION_WRITE_RETIRED_MESSAGE, true)))
+creationChatRoutes.post(`${path}/:id/graduate`, route(async (c) => retiredWrite(c, OLD_CREATION_WRITE_RETIRED_MESSAGE, true)))
+creationChatRoutes.post(`${path}/:id/gate`, route(async (c) => retiredWrite(c, OLD_CREATION_WRITE_RETIRED_MESSAGE, true)))
+// 候选版本看板为只读聚合，保留检视；选定在用版本与本地重新合成属写入口，随旧会话一并退场。
+creationChatRoutes.get(`${path}/:id/board`, route(async (c) => c.json(await creationShotBoard(await legacyId(c), c.req.query('step')))))
+creationChatRoutes.post(`${path}/:id/selection`, route(async (c) => retiredWrite(c, OLD_CREATION_WRITE_RETIRED_MESSAGE, true)))
+creationChatRoutes.post(`${path}/:id/recompose`, route(async (c) => retiredWrite(c, OLD_CREATION_WRITE_RETIRED_MESSAGE, true)))
+creationChatRoutes.post(`${path}/:id/rework/plan`, route(async (c) => retiredWrite(c, OLD_CREATION_WRITE_RETIRED_MESSAGE, true)))
+creationChatRoutes.post(`${path}/:id/rework`, route(async (c) => retiredWrite(c, OLD_CREATION_WRITE_RETIRED_MESSAGE, true)))
+// 删除会话：历史会话清理保留（工作区会话由 legacyId 拒绝，不能从这里删除）。
+creationChatRoutes.delete(`${path}/:id`, route(async (c) => c.json(await deleteCreationSession(await legacyId(c), { callerHeader: c.req.header(CALLER_HEADER), confirmed: c.req.query(CONFIRM_FOREIGN_QUERY) === '1' }))))

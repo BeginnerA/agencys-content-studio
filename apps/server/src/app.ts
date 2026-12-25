@@ -15,6 +15,7 @@ import { composeRoutes } from './routes/compose'
 import { continuityRoutes } from './routes/continuity'
 import { creationRoutes } from './routes/creation'
 import { creationChatRoutes } from './routes/creation-chat'
+import { workspaceRoutes } from './routes/creation-workspace'
 import { exportsRoutes } from './routes/exports'
 import { evalRoutes } from './routes/eval'
 import { globalPoolRoutes } from './routes/global-pool'
@@ -82,6 +83,7 @@ api.route('/', vendorRoutes)
 api.route('/', canvasRoutes)
 api.route('/', creationRoutes)
 api.route('/', creationChatRoutes)
+api.route('/', workspaceRoutes)
 api.route('/', searchRoutes)
 api.route('/', evalRoutes)
 api.route('/', complianceRoutes)

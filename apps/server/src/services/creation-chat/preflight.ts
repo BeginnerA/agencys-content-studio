@@ -8,7 +8,7 @@ import { defaultTtsModel, resolveTtsVoice } from '../tts'
 import { checkBudget } from '../budget'
 import { resolveBrandConfig } from '../brand-config'
 import { resolveUnitPrice, type UsageKind, type UsageUnit } from '../usage'
-import { CreationError, resolutionTierSchema, isDialoguePlan, DIALOGUE_RETIRED_CODE, DIALOGUE_RETIRED_MESSAGE, type CreationPlan, type CreationRef } from './contract'
+import { CreationError, resolutionTierSchema, isDialoguePlan, DIALOGUE_RETIRED_CODE, DIALOGUE_RETIRED_MESSAGE, CREATION_ASPECTS, type CreationPlan, type CreationRef } from './contract'
 import { hashJson } from '../../hash'
 import type { CreationRecipe, EndpointSnapshot } from './recipe'
 import { countBgmCandidates } from '../smart-bgm'
@@ -19,7 +19,7 @@ export const videoCapabilitiesSchema = z.object({
   model: z.string().min(1), verified: z.literal(true),
   modes: z.array(z.enum(['i2v', 't2v'])).min(1),
   durations: z.array(z.number().int().min(1).max(30)).min(1).max(30),
-  aspectRatios: z.array(z.enum(['9:16', '16:9', '1:1'])).min(1),
+  aspectRatios: z.array(z.enum(CREATION_ASPECTS)).min(1),
   resolution: resolutionTierSchema.optional(),
 }).strict()
 type DeclaredCaps = z.infer<typeof videoCapabilitiesSchema>
@@ -37,7 +37,8 @@ function modelCapsOfDeclared(caps: EffectiveVideoCaps): VideoModelCaps {
   return {
     modes: caps.modes,
     durations,
-    aspectRatios: caps.aspectRatios,
+    // 声明值域比 kit 背书档类型宽（协议接受 4:3 / 3:4 / 21:9）：声明态按实例实际声明值原样交下游使用
+    aspectRatios: caps.aspectRatios as VideoModelCaps['aspectRatios'],
     resolutions: caps.resolution ? [caps.resolution] : [],
     defaultDuration: durations.find((d) => d >= 5) ?? durations[durations.length - 1] ?? 5,
     defaultResolution: caps.resolution,

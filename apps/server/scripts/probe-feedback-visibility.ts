@@ -1,52 +1,22 @@
 /**
- * 轻松创作「创作过程」反馈可见性六缺口探针——离线零付费、隔离数据目录。
+ * 轻松创作「创作过程」反馈可见性探针——离线零付费、隔离数据目录。
  * 覆盖：规划建 run 即盖 session.runId（含失败清空反例）/ planning 有 run 侧栏进度卡 /
- * easy-create 房间 join-leave 事件序列（保留轮询与 studioOn）/ 成果墙空态分流 /
- * agent 工具步骤标题人话映射（含真实 bind_bgm 落库步骤行）/ 交付消息只落可核验事实。
+ * agent 工具步骤标题人话映射（含真实 bind_bgm 落库步骤行）/ 交付消息只落可核验事实 /
+ * 步骤健康度与降级判定（历史 delivered 反例、存储快照单点化、跨 run 资产拒绝）。
+ * 房间订阅与成果墙空态两条前端针随旧版页面退场删除；新版工作台的流生命周期没有等价静态针。
  * 手动执行：cd apps/server && npx tsx scripts/probe-feedback-visibility.ts
  */
 import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import vm from 'node:vm'
 import { isolatedEnv, makeChecker, runSections, REPO_ROOT } from './probe-lib'
 
 const { cleanup } = isolatedEnv('feedback-visibility', { bridge: ['templates', 'prompts'] })
-const SECTIONS = ['run-binding', 'side-cards', 'socket-rooms', 'artifacts-empty', 'tool-titles', 'delivery-summary', 'review-19'] as const
+const SECTIONS = ['run-binding', 'side-cards', 'tool-titles', 'delivery-summary', 'review-19'] as const
 
 const { createLogger } = await import('../src/logger')
 const log = createLogger('probe-feedback-visibility')
 const checker = makeChecker(log)
 const check = checker.check
-
-const webRequire = createRequire(join(REPO_ROOT, 'apps/web/package.json'))
-const tsLib = webRequire('typescript') as {
-  ModuleKind: { CommonJS: number }
-  ScriptTarget: { ES2022: number }
-  transpileModule: (src: string, opts: unknown) => { outputText: string }
-}
-
-function loadWeb<T>(relPath: string, stubs: Record<string, unknown>): T {
-  const filename = join(REPO_ROOT, 'apps/web/src', relPath)
-  const source = readFileSync(filename, 'utf8')
-  const emitted = tsLib.transpileModule(source, {
-    compilerOptions: { module: tsLib.ModuleKind.CommonJS, target: tsLib.ScriptTarget.ES2022 },
-    fileName: filename,
-  }).outputText
-  const moduleObj = { exports: {} as Record<string, unknown> }
-  const context: Record<string, unknown> = {
-    module: moduleObj,
-    exports: moduleObj.exports,
-    window: {},
-    console,
-    require: (id: string): unknown => {
-      if (id in stubs) return stubs[id]
-      throw new Error(`探针未桩化依赖 ${id}（来自 ${relPath}）`)
-    },
-  }
-  vm.runInContext(emitted, vm.createContext(context), { filename })
-  return moduleObj.exports as T
-}
 
 let sequence = 0
 type LoopSummary = {
@@ -155,91 +125,6 @@ await runSections({
       check(keysOf(routeCard) === 'decisionCard' && routeCard[0]?.props.confirmable === false && routeCard[0]?.props.reason === '预检未过', '待确认 route 契约不回退：decisionCard 透传 confirmable=false/reason')
       const easyCard = computeSideCards({ ...base, status: 'ready', hasPlan: true })
       check(keysOf(easyCard) === 'guide', 'ready 历史 easy 方案契约不回退（guide）')
-    },
-
-    'socket-rooms': async () => {
-      const emitted: Array<[string, string]> = []
-      const subscribed: string[] = []
-      const polling = loadWeb<{
-        createRoomJoiner: (emit: (event: 'join' | 'leave', room: string) => void) => { sync: (d: unknown) => void; leave: () => void }
-        createPolling: (opts: { detailOf: () => unknown; currentIdOf: () => number; refresh: (id: number) => void }) => {
-          ensurePolling: () => void
-          stopPolling: () => void
-          wireSocket: () => void
-          syncRooms: () => void
-        }
-      }>('views/easy-create/use-creation-polling.ts', {
-        '../../lib/socket': {
-          getSocket: () => ({ emit: (event: string, room: string) => emitted.push([event, room]) }),
-          studioOn: (event: string) => subscribed.push(event),
-        },
-      })
-      const joiner = polling.createRoomJoiner((event, room) => emitted.push([event, room]))
-      const detail = (runId: number, projectId: number) => ({ session: { runId, projectId, status: 'planning' }, progress: { runId, status: 'running' } })
-      joiner.sync(detail(7, 3))
-      check(
-        JSON.stringify(emitted) ===
-          JSON.stringify([
-            ['join', 'run:7'],
-            ['join', 'project:3'],
-          ]),
-        '首次详情进入 run/project 房间（真实 emit join run:7 + project:3）',
-      )
-      joiner.sync(detail(7, 3))
-      check(emitted.length === 2, '同一房间重复同步不重复 join（去重）')
-      joiner.sync(detail(8, 3))
-      check(
-        JSON.stringify(emitted.slice(2)) ===
-          JSON.stringify([
-            ['leave', 'run:7'],
-            ['join', 'run:8'],
-          ]),
-        '运行切换先 leave 旧 run 再 join 新 run',
-      )
-      joiner.leave()
-      check(
-        JSON.stringify(emitted.slice(4)) ===
-          JSON.stringify([
-            ['leave', 'run:8'],
-            ['leave', 'project:3'],
-          ]),
-        '离开/终态 leave 全部已加入房间',
-      )
-      joiner.leave()
-      check(emitted.length === 6, '重复 leave 幂等（不产生多余事件）')
-
-      let current: unknown = null
-      const p = polling.createPolling({ detailOf: () => current, currentIdOf: () => 9, refresh: () => {} })
-      p.wireSocket()
-      check(
-        ['run.completed', 'run.failed', 'run.step', 'run.gate', 'task.updated'].every((e) => subscribed.includes(e)),
-        '既有 studioOn 事件订阅保留（事件到达即时重拉）',
-      )
-      p.syncRooms()
-      current = detail(11, 4)
-      p.syncRooms()
-      check(emitted.slice(-2).some(([e, r]) => e === 'join' && r === 'run:11') && emitted.slice(-2).some(([e, r]) => e === 'join' && r === 'project:4'), 'createPolling.syncRooms 按详情实际加入 run:11/project:4')
-      p.stopPolling()
-      check(emitted.slice(-2).some(([e, r]) => e === 'leave' && r === 'run:11') && emitted.slice(-2).some(([e, r]) => e === 'leave' && r === 'project:4'), 'stopPolling 成对 leave 房间（离开/删除/终态不空订阅）')
-      const pollSrc = readFileSync(join(REPO_ROOT, 'apps/web/src/views/easy-create/use-creation-polling.ts'), 'utf8')
-      const chatSrc = readFileSync(join(REPO_ROOT, 'apps/web/src/views/easy-create/use-creation-chat.ts'), 'utf8')
-      check(pollSrc.includes('setInterval(tickPoll, 4000)') && chatSrc.includes('polling.syncRooms()'), '既有 4s 轮询兜底保留，commit 写入详情后同步房间')
-    },
-
-    'artifacts-empty': async () => {
-      const mod = loadWeb<{ artifactEmptyState: (shots: number, docs: number, shown: number) => string | null }>('views/easy-create/use-creation-artifacts.ts', {
-        vue: {},
-        '../../lib/api': { assetApi: {}, creationChatApi: {} },
-        '../../lib/confirm': { confirmDialog: async () => true },
-      })
-      const state = mod.artifactEmptyState
-      check(state(0, 0, 0) === 'none', '空态正例：无镜头无文档 → 还没产出（none）')
-      check(state(0, 2, 0) === 'no-shots', '空态反例：有文档无镜头 → no-shots（不得误报筛选无命中）')
-      check(state(3, 0, 0) === 'filter', '筛选无命中有镜头 → filter（仅此路径显示「没有命中该筛选的镜头」）')
-      check(state(3, 2, 2) === null, '有命中镜头 → 不渲染空态')
-      const sfc = readFileSync(join(REPO_ROOT, 'apps/web/src/views/easy-create/CreationArtifacts.vue'), 'utf8')
-      check(sfc.includes("emptyState === 'none'") && sfc.includes("emptyState === 'no-shots'") && sfc.includes("emptyState === 'filter'"), '成果墙模板按三态分流渲染')
-      check(!sfc.includes('v-if="!artifacts?.shots.length && !artifacts?.documents.length"') && !sfc.includes('v-else-if="!shownShots.length"'), '旧二段式假空态条件（芯片隐藏仍报筛选无命中）已移除')
     },
 
     'tool-titles': async () => {
@@ -362,7 +247,6 @@ await runSections({
       const { eq } = await import('drizzle-orm')
       const { creationDetail } = await import('../src/services/creation-chat/store')
       const { stepHealthLabel } = await import('../../web/src/lib/format')
-      const { creationStatusLabel } = await import('../../web/src/lib/types/creation-chat')
       const { supportedDeliveryNarration, groundedDeliveryText, persistAgentDelivery } = await import('../src/services/creation-chat/planning-agent-delivery')
       const { classifyReverseIntent, classifyTextOnlyIntent, wantsPhotoMontage } = await import('../src/services/creation-chat/route-hint')
       const { persistTextOnlyDelivery } = await import('../src/services/creation-chat/reverse-delivery')
@@ -394,8 +278,7 @@ await runSections({
       const rRun = await mkRun(p1.id, 'running')
       const sRun = await mkSession(p1.id, 'started', rRun.id)
       const dRun = await creationDetail(sRun.id)
-      check(dRun.progress?.stepHealth === null && stepHealthLabel(dRun.progress?.stepHealth) === null && creationStatusLabel('started', false, false, 'running') === '制作中', 'F1 在途正例：running + 0 失败 + 0 产物 → stepHealth=null、无「已降级」、会话状态仍「制作中」')
-      check(creationStatusLabel('started', false, false, 'waiting_input') === '等待审阅' && creationStatusLabel('started', false, false, 'completed') === '已完成', 'F1 状态正例：等待审阅/已完成标签独立可读（不被降级位替换）')
+      check(dRun.progress?.stepHealth === null && stepHealthLabel(dRun.progress?.stepHealth) === null, 'F1 在途正例：running + 0 失败 + 0 产物 → stepHealth=null、无「已降级」')
       const rBlock = await mkRun(p1.id, 'completed')
       await addStep(rBlock.id, 1, 'generate_video:bad', 'ai_video', 'failed')
       const sBlock = await mkSession(p1.id, 'started', rBlock.id)
@@ -415,10 +298,6 @@ await runSections({
       const sStored = await mkSession(p1.id, 'started', rStored.id)
       const dStored = await creationDetail(sStored.id)
       check(dStored.progress?.stepHealth?.has_usable_artifact === false && dStored.progress?.stepHealth?.degraded === true && !!stepHealthLabel(dStored.progress?.stepHealth)?.includes('无可用产物'), 'F8 单点化：stored 快照与 live 回算共用本 run 产出谓词（无本 run 产出时快照假 true 被归一为 false/降级）')
-      const detailSrc = readFileSync(join(REPO_ROOT, 'apps/web/src/views/easy-create/detail.vue'), 'utf8')
-      const progressSrc = readFileSync(join(REPO_ROOT, 'apps/web/src/views/easy-create/CreationProgress.vue'), 'utf8')
-      check(detailSrc.includes('v-if="degradedLabel" class="badge partial_failed"') && !/const statusLabel = computed\(\(\) =>\s*degradedLabel/.test(detailSrc), 'F1 徽标附加：detail.vue 状态标签独立，降级另挂并列 badge')
-      check(progressSrc.includes('v-if="degradedLabel" class="badge partial_failed"') && !/if \(degradedLabel\.value\)\s*return \{ text: degradedLabel\.value/.test(progressSrc), 'F1 徽标附加：CreationProgress runMeta 不再被降级替换（等待审阅/运行态可读）')
 
       // ---- 跨 run 资产拒绝 + 本 run 归属计数 ----
       const p2 = await mkProject('owned')

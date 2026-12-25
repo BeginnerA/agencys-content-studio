@@ -220,7 +220,10 @@ async function main(): Promise<void> {
       const delivery = readSrc(join('services', 'creation-chat', 'planning-agent-delivery.ts'))
       const usageSrc = readSrc(join('services', 'usage.ts'))
       check(usageSrc.includes('export const PLANNING_TURN_META_KEY') && usageSrc.includes('export async function attachPlanningTurnUsageToRun'), '用量服务单点导出回合标记常量与按回合回填 run 的入口')
-      check(channel.includes('export async function chatWithTools') && (channel.match(/fetch\(/g)?.length ?? 0) === 1, '共享工具通道单点实现，唯一 fetch 出口')
+      // 通道两档入口（整段 / SSE 流式）各自持一处出站 fetch，计数钉死为 2：新增第三处即意味着
+      // 有人绕开共享通道自建请求，必须先在此登记理由，否则请求头、超时与错误塌码规则会各写一套。
+      const channelOutlets = channel.match(/fetch\(/g)?.length ?? 0
+      check(channel.includes('export async function chatWithTools') && channel.includes('export async function chatWithToolsStream') && channelOutlets === 2, `共享工具通道单点实现，出站 fetch 只住在两档入口里（实得 ${channelOutlets} 处）`)
       check(channel.includes('options.tools !== undefined') && channel.includes('options.toolChoice !== undefined') && !channel.includes('AGENT_TOOL_SCHEMAS'), '工具面只按调用方显式声明下发，通道不再内置第二份工具清单')
       check(loop.includes('export async function runAgentToolLoop') && loop.includes('export async function createAgentLoopRun') && loop.includes('const core = await runAgentToolLoop({'), '自主循环入口复用共享循环核心')
       check(loop.includes("from './agent-tool-channel'") && !loop.includes('fetch('), 'agent-loop 经共享通道发模型请求，不另发 fetch')
@@ -271,17 +274,19 @@ async function main(): Promise<void> {
       }
       return { status: res.status, json }
     }
+    // 旧版会话创建/消息 HTTP 写入口已退场；规划轮行为回归按同一服务实现直调。
+    const { createSession, sendCreationMessage } = await import('../src/services/creation-chat/planning')
     const createDraftSession = async (content = '做一个 30 秒科普短片。'): Promise<{ sid: number; pid: number }> => {
-      const created = await post('/api/v1/creation-sessions', { content, requestKey: nextKey('pt-create'), deferPlanning: true })
-      const sid = created.json?.session?.id ?? created.json?.id
-      const pid = created.json?.session?.projectId
-      if (typeof sid !== 'number' || typeof pid !== 'number') throw new Error(`会话创建失败：HTTP ${created.status} ${JSON.stringify(created.json)}`)
+      const detail = await createSession({ content, requestKey: nextKey('pt-create'), deferPlanning: true })
+      const sid = Number(detail.session?.id)
+      const pid = Number(detail.session?.projectId)
+      if (!Number.isInteger(sid) || !Number.isInteger(pid)) throw new Error(`会话创建失败：${JSON.stringify(detail?.session)}`)
       return { sid, pid }
     }
     const send = async (sid: number, content: string): Promise<{ status: number; json: any; requestKey: string }> => {
       const requestKey = nextKey('pt-msg')
-      const sent = await post(`/api/v1/creation-sessions/${sid}/messages`, { content, requestKey })
-      return { status: sent.status, json: sent.json, requestKey }
+      const detail = await sendCreationMessage(sid, { content, requestKey })
+      return { status: 200, json: detail, requestKey }
     }
     const outerRequests = (): RecordedRequest[] => requests.filter((r) => Array.isArray(r.body.tools))
     const seedSourceAudio = async (projectId: number, name = 'source-track.mp3'): Promise<number> => {

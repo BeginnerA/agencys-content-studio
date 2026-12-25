@@ -65,6 +65,8 @@ export type { CanvasDocNode } from '../types'
 
 // 对话式「一句话成片」
 export { creationChatApi, newRequestKey } from './creation-chat'
+// 对话工作区（持续对话创作）
+export { workspaceApi } from './workspace'
 
 export {
   statsApi,

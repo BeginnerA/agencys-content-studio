@@ -101,6 +101,7 @@ async function endpointFace(): Promise<void> {
     const { db } = await import('../src/db')
     const { memories, creationSessions } = await import('../src/db/schema')
     const { MEMORY_CONTEXT_HEADER, MEMORY_CONTEXT_MAX_BYTES, MEMORY_CONTEXT_MAX_ROWS, renderMemoryContext } = await import('../src/services/creation-chat/memory-context')
+    const { createSession, sendCreationMessage } = await import('../src/services/creation-chat/planning')
     const { eq } = await import('drizzle-orm')
 
     // ---- 渲染预算（单元） ----
@@ -158,11 +159,10 @@ async function endpointFace(): Promise<void> {
     /** 新会话（deferPlanning）→ 可选写入记忆/开关 → 发一条同文案消息，返回该次规划请求的消息序列 */
     const planOnce = async (opts: { memories?: Array<{ type: string; content: string; name?: string | null; at?: number }>; off?: boolean; forceOn?: boolean; unlisted?: boolean; globalOnly?: boolean }): Promise<any[]> => {
       const stamp = Date.now()
-      const created = await post('/api/v1/creation-sessions', { content: TURN_CONTENT, requestKey: `memctx${stamp}${Math.floor(Math.random() * 1e6)}`, deferPlanning: true })
-      const sid = created.json?.session?.id ?? created.json?.id
-      if (typeof sid !== 'number') throw new Error(`会话创建失败：HTTP ${created.status} ${JSON.stringify(created.json)}`)
-      const [row] = await db.select({ projectId: creationSessions.projectId }).from(creationSessions).where(eq(creationSessions.id, sid))
-      const projectId = row!.projectId!
+      // 旧版会话创建/消息 HTTP 写入口已退场；规划注入回归按服务层级直调同一实现。
+      const created = await createSession({ content: TURN_CONTENT, requestKey: `memctx${stamp}${Math.floor(Math.random() * 1e6)}`, deferPlanning: true })
+      const sid = created.session.id
+      const projectId = created.session.projectId
       for (const m of opts.memories ?? []) await insertMemory(projectId, m.type, m.content, m.name ?? null, m.at)
       if (opts.unlisted) await insertMemory(projectId, 'topics', `${UNLISTED_TYPE_SENTINEL} 选题清单`)
       if (opts.globalOnly) await insertMemory(null, 'summary', `${GLOBAL_SENTINEL} 全局设定`)
@@ -175,8 +175,7 @@ async function endpointFace(): Promise<void> {
         if (r.status >= 400) throw new Error(`重新打开开关失败：HTTP ${r.status} ${JSON.stringify(r.json)}`)
       }
       const before = bodies.length
-      const sent = await post(`/api/v1/creation-sessions/${sid}/messages`, { content: TURN_CONTENT, requestKey: `memmsg${stamp}${Math.floor(Math.random() * 1e6)}` })
-      if (sent.status >= 400) throw new Error(`规划请求失败：HTTP ${sent.status} ${JSON.stringify(sent.json)}`)
+      await sendCreationMessage(sid, { content: TURN_CONTENT, requestKey: `memmsg${stamp}${Math.floor(Math.random() * 1e6)}` })
       const fresh = bodies.slice(before)
       if (fresh.length !== 1) throw new Error(`本次规划应恰好一次模型请求（实得 ${fresh.length}）`)
       return (JSON.parse(fresh[0]!) as { messages: any[] }).messages

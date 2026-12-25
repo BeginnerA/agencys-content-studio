@@ -1,6 +1,6 @@
 /**
  * 离线探针：免 ASR 核验对白执行链（路 B，huobao 式原生出声 + 估算字幕）——手动执行：
- *   cd apps/server && npx tsx scripts/probe-m47.ts [--section=recipe|preflight|execution|srt|action|merge|plan]
+ *   cd apps/server && npx tsx scripts/probe-m47.ts [--section=recipe|preflight|execution|srt|motion|plan|fframe]
  *
  * 隔离策略：isolatedEnv('m47', bridge templates/prompts) 一次性临时目录（独立 studio.db + workspace），
  * 必须在任何 src 动态 import 前调用。零网络、零付费：除 plan 节 stub 回放 LLM 响应外，
@@ -13,23 +13,23 @@
  *    + dialogueMode 顶层透出不进 execution → planHash 逐字不变；
  *  - execution：冻结闸条件放行（estimated 对白可开始制作并冻结免核验 recipe；strict 对白仍 dialogue_unavailable）；
  *  - srt：estimatedDialogueSrt 纯函数（字数占比分配/跨镜单调连续/越界与空台词拒绝）；
- *  - action：dialogue_subtitle estimated 分支零网络零计费 + params 诚实标注 + 重入复用 + 静音守卫（动作 key 已无派发通道，按直接 import 驱动本体）；
- *  - merge：ffmpeg-merge estimated 分支同源重算匹配 / 陈旧字幕拒绝 / 成片 params 标注 + 缺原声轨拒绝；
+ *  - motion：轻松创作产品侧动作实现的负向结构针（动作文件必须不在盘上 + easy 链槽无专属实现 + 退场 key 不在注册表）；
  *  - plan：规划注入三段式（ON 逐字现状 / OFF+背书免核验指令 / OFF+未背书降级旁白）；
  *  - fframe：首帧画幅归一的端到端判据（真跑 ai_video 动作，反解下发请求体的首帧字节；零真实网络出口）。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元（保 parseProbeOutput 精确）。
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { easyFixtureTemplate } from './probes/easy-fixture'
-import { isolatedEnv, makeChecker, runSections } from './probe-lib'
+import { isolatedEnv, makeChecker, REPO_ROOT, runSections } from './probe-lib'
 import type { Asset } from '../src/db/schema'
 
 const { cleanup } = isolatedEnv('m47', { bridge: ['templates', 'prompts'] })
 process.env.PROBE_M47_KEY = 'offline-m47'
 
-const SECTIONS = ['recipe', 'preflight', 'execution', 'srt', 'action', 'motion', 'merge', 'plan', 'fframe'] as const
+const SECTIONS = ['recipe', 'preflight', 'execution', 'srt', 'motion', 'plan', 'fframe'] as const
 
 const { createLogger } = await import('../src/logger')
 /** 多角色对白 fixture（与此前探针同一份现场数据，零回归对照）。 */
@@ -96,115 +96,6 @@ const parseSrt = (srt: string): Array<{ id: number; start: number; end: number; 
     return { id: Number(rows[0]), start: srtMs(start!), end: srtMs(end!), text: rows.slice(2).join(' ') }
   })
 
-/** 构造免核验对白「逐镜原声视频已生成」现场：真实 FFmpeg 合成样片 + estimated recipe run/step + StepContext。 */
-async function buildEstimatedHarness(name: string, opts: { audioSource?: string; stripAudio?: boolean } = {}) {
-  const { db } = await import('../src/db')
-  const { inArray } = await import('drizzle-orm')
-  const { projects, pipelineRuns, pipelineSteps, assets: assetsTbl } = await import('../src/db/schema')
-  const { ensureProjectDirs, registerAsset, relPathOf, absPathOf, readTextAsset } = await import('../src/services/storage')
-  const { resolveFfmpeg } = await import('../src/services/ffmpeg')
-  const { recipeSchema } = await import('../src/services/creation-chat/recipe')
-  const { compileDialogueShot } = await import('../src/services/creation-chat/dialogue')
-  const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
-  const { hashJson } = await import('../src/hash')
-  const now = Date.now()
-  const plan = creationPlanSchema.parse(dialogueFixture())
-  const [project] = await db.insert(projects).values({ name, createdAt: now, updatedAt: now }).returning()
-  const recipe = recipeSchema.parse({ sessionId: 1, plan, endpoints: { video: pin(1, 'volcengine_video', 'doubao-seedance-2-0-260128') },
-    videoMode: 't2v', requestDurations: reqDurations(plan), imageSize: '1024x1024', resolution: '720p',
-    templateHash: hashJson(await easyFixtureTemplate('easy-dialogue')), sources: [1, 2, 3].map((id) => ({ id, hash: 'c'.repeat(64) })), refs: [], estimatedDialogue: true })
-  const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'easy-dialogue', chainKind: 'easy',
-    input: JSON.stringify({ recipe: JSON.stringify(recipe), motion: true, i2v: false }), createdAt: now, updatedAt: now }).returning()
-  const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'captions', actionKey: 'dialogue_subtitle', createdAt: now, updatedAt: now }).returning()
-  ensureProjectDirs(project!.id)
-  const clips: Asset[] = []
-  for (const [i, shot] of plan.shots.entries()) {
-    const relPath = relPathOf(project!.id, 'shot_video', `${name}-${shot.id}`.replace(/[^\w.-]/g, '_') + '.mp4')
-    const path = absPathOf(relPath)
-    const audio = opts.audioSource ?? `sine=frequency=${440 + i * 100}:duration=7`
-    const gen = spawnSync(resolveFfmpeg()!, ['-n', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=160x240:r=25:d=8',
-      '-f', 'lavfi', '-i', audio, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', path], { encoding: 'utf8', timeout: 60_000, windowsHide: true })
-    if (gen.status !== 0) throw new Error(gen.stderr)
-    if (opts.stripAudio) {
-      const stripped = `${path}.noaudio.mp4`
-      const cut = spawnSync(resolveFfmpeg()!, ['-n', '-v', 'error', '-i', path, '-an', '-c:v', 'copy', stripped], { encoding: 'utf8', timeout: 60_000, windowsHide: true })
-      if (cut.status !== 0) throw new Error(cut.stderr ?? '去音轨失败')
-      writeFileSync(path, readFileSync(stripped))
-    }
-    clips.push(await registerAsset(project!.id, { name: shot.id, kind: 'video', purpose: 'shot_video', relPath,
-      params: { shotId: shot.id, dialogueHash: compileDialogueShot(plan, shot.id).dialogueHash }, runId: run!.id }))
-  }
-  const ctx = { run: run!, step: step!, template: { key: 'easy-dialogue', version: 1, name: '探针', genre: 'story', inputs: [], steps: [] },
-    def: { key: 'captions', action: 'dialogue_subtitle', title: '估算字幕', inputs: {} }, input: {}, settings: {}, log: () => {},
-    assetIdsOf: (key: string) => key === 'motion_clips' ? clips.map((c) => c.id) : [], readText: readTextAsset,
-    pathOf: async (id: number) => absPathOf(clips.find((c) => c.id === id)!.relPath!),
-    assetsOf: async (ids: number[]) => {
-      if (!ids.length) return []
-      const rows = await db.select().from(assetsTbl).where(inArray(assetsTbl.id, ids))
-      return ids.map((id) => rows.find((r) => r.id === id)).filter((r): r is NonNullable<typeof r> => !!r)
-    } }
-  return { plan, recipe, run: run!, ctx: ctx as never }
-}
-
-/**
- * 构造免核验/严格对白「motion 步已全镜成功」现场，直供 ai_video 动作离线复跑（queue 空→只走生成后原声核验块）。
- * 专为补上 execution 节 stub startRun 从未真实执行 ai_video 的覆盖盲区（dialogueSource 误调 bug 因此逃逸）。
- */
-async function buildMotionHarness(name: string, opts: { stripAudio?: boolean; strict?: boolean; tamperHash?: boolean } = {}) {
-  const { db } = await import('../src/db')
-  const { inArray } = await import('drizzle-orm')
-  const { projects, pipelineRuns, pipelineSteps, assets: assetsTbl, genTasks } = await import('../src/db/schema')
-  const { ensureProjectDirs, registerAsset, relPathOf, absPathOf } = await import('../src/services/storage')
-  const { resolveFfmpeg } = await import('../src/services/ffmpeg')
-  const { recipeSchema } = await import('../src/services/creation-chat/recipe')
-  const { compileDialogueShot } = await import('../src/services/creation-chat/dialogue')
-  const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
-  const { hashJson } = await import('../src/hash')
-  const now = Date.now()
-  const plan = creationPlanSchema.parse(dialogueFixture())
-  const [project] = await db.insert(projects).values({ name, createdAt: now, updatedAt: now }).returning()
-  const recipe = recipeSchema.parse({ sessionId: 1, plan, endpoints: { video: pin(1, 'volcengine_video', 'doubao-seedance-2-0-260128') },
-    videoMode: 't2v', requestDurations: reqDurations(plan), imageSize: '1024x1024', resolution: '720p',
-    templateHash: hashJson(await easyFixtureTemplate('easy-dialogue')), sources: [1, 2, 3].map((id) => ({ id, hash: 'c'.repeat(64) })), refs: [],
-    ...(opts.strict ? { asr: asrPin } : { estimatedDialogue: true }) })
-  const [run] = await db.insert(pipelineRuns).values({ projectId: project!.id, templateKey: 'easy-dialogue', chainKind: 'easy',
-    input: JSON.stringify({ recipe: JSON.stringify(recipe), motion: true, i2v: false }), createdAt: now, updatedAt: now }).returning()
-  const [step] = await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'motion', actionKey: 'ai_video', status: 'running', createdAt: now, updatedAt: now }).returning()
-  ensureProjectDirs(project!.id)
-  const clips: Asset[] = []
-  for (const [i, shot] of plan.shots.entries()) {
-    const relPath = relPathOf(project!.id, 'shot_video', `${name}-${shot.id}`.replace(/[^\w.-]/g, '_') + '.mp4')
-    const path = absPathOf(relPath)
-    const audio = `sine=frequency=${440 + i * 100}:duration=7`
-    const gen = spawnSync(resolveFfmpeg()!, ['-n', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=160x240:r=25:d=8',
-      '-f', 'lavfi', '-i', audio, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', path], { encoding: 'utf8', timeout: 60_000, windowsHide: true })
-    if (gen.status !== 0) throw new Error(gen.stderr)
-    if (opts.stripAudio) {
-      const stripped = `${path}.noaudio.mp4`
-      const cut = spawnSync(resolveFfmpeg()!, ['-n', '-v', 'error', '-i', path, '-an', '-c:v', 'copy', stripped], { encoding: 'utf8', timeout: 60_000, windowsHide: true })
-      if (cut.status !== 0) throw new Error(cut.stderr ?? '去音轨失败')
-      writeFileSync(path, readFileSync(stripped))
-    }
-    const dialogueHash = opts.tamperHash && i === 0 ? 'deadbeef' : compileDialogueShot(plan, shot.id).dialogueHash
-    clips.push(await registerAsset(project!.id, { name: shot.id, kind: 'video', purpose: 'shot_video', relPath,
-      params: { shotId: shot.id, dialogueHash }, runId: run!.id }))
-    await db.insert(genTasks).values({ projectId: project!.id, runId: run!.id, stepId: step!.id, kind: 'video', status: 'succeeded',
-      params: JSON.stringify({ shotId: shot.id }), attempts: 1, resultAssetId: clips[clips.length - 1]!.id, createdAt: now, updatedAt: now, completedAt: now } as never)
-  }
-  const clipIds = clips.map((c) => c.id)
-  const ctx = { run: run!, step: step!, template: { key: 'easy-dialogue', version: 1, name: '探针', genre: 'story', inputs: [], steps: [] },
-    def: { key: 'motion', action: 'ai_video', title: '对白视频', inputs: {}, batch: { field: 'shots', maxConcurrent: 1, retry: 0 }, params: { prompt_field: 'image_prompt' } },
-    input: {}, settings: { video: { provider: 'volcengine_video', model: 'doubao-seedance-2-0-260128' } }, log: () => {},
-    assetIdsOf: (key: string) => key === 'shots' ? [clipIds[0]!] : [], readText: async () => JSON.stringify(plan.shots),
-    pathOf: async (id: number) => absPathOf(clips.find((c) => c.id === id)!.relPath!),
-    assetsOf: async (ids: number[]) => {
-      if (!ids.length) return []
-      const rows = await db.select().from(assetsTbl).where(inArray(assetsTbl.id, ids))
-      return ids.map((id) => rows.find((r) => r.id === id)).filter((r): r is NonNullable<typeof r> => !!r)
-    } }
-  return { plan, recipe, run: run!, clips, ctx: ctx as never }
-}
-
 await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, runners: {
   // ============ recipe：estimatedDialogue 三分支 + 存量哈希逐字不变 ============
   recipe: async () => {
@@ -263,24 +154,20 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
         preflight: '{}', runHistory: '[]', createdAt: now, updatedAt: now })
       const runLike = { ...row!, input: JSON.stringify({ recipe: JSON.stringify(frozen), motion: true, i2v: false,
         script: [sources[0]!.id], lines: [sources[1]!.id], shots: [sources[2]!.id] }) }
-      const settings = await frozenSettings(runLike as never, 'dialogue_subtitle')
-      check(!!settings, 'frozenSettings：estimated 字幕步零 ASR 解析即放行（端点与素材批准链照常核验）')
-      // 对照：strict 对白 recipe（带 asr 无标记）仍走 resolveStrictAsrEndpoint——本节未配 ASR 实例即拒绝（不静默零 ASR 放行）
-      // 两侧哈希都取 recipeSchema.parse 归一形态，键序与 recipeOf 重解析逐字一致（assertRecipeSources 方能通过）
-      const strictRecipe = recipeSchema.parse({ ...frozen, estimatedDialogue: undefined, asr: asrPin })
-      await db.update(creationSessions).set({ approvedPlan: JSON.stringify(strictRecipe) }).where(eq(creationSessions.id, 1))
-      const strictRun = { ...runLike, input: JSON.stringify({ ...JSON.parse(runLike.input), recipe: JSON.stringify(strictRecipe) }) }
-      const strictErr = await errOf(() => frozenSettings(strictRun as never, 'dialogue_subtitle'))
-      check(!!strictErr && String(strictErr).includes('whisper-1'), 'strict 字幕步仍强制解析 ASR 快照：无 ASR 实例即拒绝（estimated 零 ASR 分流不误放）')
+      const retiredFrozen = await errOf(() => frozenSettings(runLike as never, 'dialogue_subtitle'))
+      check(!!retiredFrozen && String(retiredFrozen).includes('退场'), 'frozenSettings 已随对白通道退场：历史调用一律响亮 throw 而非继续解析执行设置')
+      const { resolveRunSettings } = await import('../src/pipeline/run-settings')
+      const resolverResult = await resolveRunSettings('easy', runLike as never, 'dialogue_subtitle', {})
+      check(resolverResult === null, 'easy 链未注册 run-settings 解析器：frozenSettings 零生产调用面（解析入口回落 null）')
     })
   },
 
-  // ============ preflight：策略分流 + dialogueMode 顶层透出不改哈希 ============
+  // ============ preflight：对白预检入口退场（策略消费已摘；历史读侧只读兼容） ============
   preflight: async () => {
     const { db, initDb } = await import('../src/db')
-    const { apiConfigs, projects, settings } = await import('../src/db/schema')
+    const { apiConfigs, assets, creationSessions, genTasks, pipelineRuns, pipelineSteps, projects, settings, usageRecords } = await import('../src/db/schema')
     const { eq } = await import('drizzle-orm')
-    const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+    const { creationPlanSchema, CreationError, DIALOGUE_RETIRED_CODE, DIALOGUE_RETIRED_MESSAGE } = await import('../src/services/creation-chat/contract')
     const { preflightPlan } = await import('../src/services/creation-chat/preflight')
     await initDb()
     await db.delete(apiConfigs)
@@ -294,51 +181,49 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
     await insertCfg({ name: 'llm', providerKey: 'deepseek_llm', serviceType: 'llm', model: 'probe-llm' })
     await insertCfg({ name: 'video', providerKey: 'volcengine_video', serviceType: 'video', model: 'doubao-seedance-2-0-260128', pricing: { second: 0.1 } })
     await insertCfg({ name: 'image', providerKey: 'openai_image', serviceType: 'image', model: 'probe-img', pricing: { image: 0.1 } })
-    await insertCfg({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'tts-1', pricing: { char: 0.01 } })
+    await insertCfg({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'tts-1', extra: { voice: 'alloy' }, pricing: { char: 0.01 } })
     const [project] = await db.insert(projects).values({ name: 'M47 预检', createdAt: now, updatedAt: now }).returning()
     const plan = creationPlanSchema.parse(dialogueFixture())
-    await noNetwork(async () => {
-      let pf = await preflightPlan(project!.id, plan)
-      check(pf.dialogueMode === 'strict' && !pf.ready && pf.issues.some((i) => i.code === 'missing_asr'),
-        '默认严格（未配 ASR）：missing_asr 拒绝语义零回归，dialogueMode=strict')
+    const narration = creationPlanSchema.parse(narrationFixture())
+    const snap = async (): Promise<string> => JSON.stringify(await Promise.all([
+      db.select().from(apiConfigs), db.select().from(pipelineRuns), db.select().from(pipelineSteps), db.select().from(genTasks),
+      db.select().from(assets), db.select().from(usageRecords), db.select().from(creationSessions),
+    ]))
+    const originalFetch = globalThis.fetch
+    let calls = 0
+    globalThis.fetch = (async () => { calls++; throw new Error('探针禁止网络请求') }) as typeof fetch
+    try {
+      check(creationPlanSchema.safeParse(dialogueFixture()).success, '历史对白方案仍可按只读 schema 解析（入口拒绝不靠收紧契约）')
+      const before = await snap()
+      const rej = await errOf(() => preflightPlan(project!.id, plan))
+      check(rej instanceof CreationError && rej.code === DIALOGUE_RETIRED_CODE && rej.status === 410 && rej.message === DIALOGUE_RETIRED_MESSAGE,
+        `对白方案进 preflight 入口单点拒绝：dialogue_retired / 410 / 整句（实得 ${String((rej as { code?: string } | null)?.code)}/${String((rej as { status?: number } | null)?.status)}）`)
+      check(await snap() === before && calls === 0, '对白预检拒绝零写入、零外部请求（零模型/零媒体/零 ASR）')
       await db.update(projects).set({ settings: JSON.stringify({ dialogue_asr: { strict: false } }) }).where(eq(projects.id, project!.id))
-      pf = await preflightPlan(project!.id, plan)
-      check(pf.ready && pf.dialogueMode === 'estimated' && pf.execution?.estimatedDialogue === true && !pf.execution.asr && !pf.execution.voice && !pf.execution.endpoints.audio,
-        '项目覆盖 OFF + 背书模型：免核验快照（零 ASR、零 TTS），dialogueMode=estimated')
-      check(pf.estimate.asrSeconds === undefined && pf.estimate.voiceChars === 0 && pf.estimate.videoSeconds === 32,
-        '免核验费用预估不含 ASR 秒数与 TTS 字符，仅视频秒数')
-      check(pf.dialogueMode === 'estimated' && !('dialogueMode' in pf.execution!),
-        'dialogueMode 仅顶层透出：不进 execution → 免核验不改 planHash（顶层加法先例）')
-      await db.update(projects).set({ settings: '{}' }).where(eq(projects.id, project!.id))
-      await db.insert(settings).values({ key: 'dialogue_asr', value: JSON.stringify({ strict: false }), updatedAt: now })
-      pf = await preflightPlan(project!.id, plan)
-      check(pf.dialogueMode === 'estimated', '全局 OFF（无项目覆盖）→ 继承走免核验')
-      const [project2] = await db.insert(projects).values({ name: 'M47 预检-项目开', settings: JSON.stringify({ dialogue_asr: { strict: true } }), createdAt: now, updatedAt: now }).returning()
-      pf = await preflightPlan(project2!.id, plan)
-      check(pf.dialogueMode === 'strict' && !pf.ready && pf.issues.some((i) => i.code === 'missing_asr'), '项目覆盖 ON 压过全局 OFF → 维持现状严格路线')
-      await db.delete(settings)
-      await db.update(projects).set({ settings: JSON.stringify({ dialogue_asr: { strict: false } }) }).where(eq(projects.id, project2!.id))
-      await db.update(apiConfigs).set({ model: 'doubao-seedance-1-0-pro-250528' }).where(eq(apiConfigs.serviceType, 'video'))
-      pf = await preflightPlan(project2!.id, plan)
-      check(!pf.ready && pf.issues.some((i) => i.code === 'native_dialogue_unsupported'), 'OFF 但未命中原生对白背书 → 422 可行动拒绝（不假开放免核验）')
-      const narration = creationPlanSchema.parse(narrationFixture())
-      pf = await preflightPlan(project!.id, narration)
-      check(pf.ready && pf.dialogueMode === null && !!pf.execution?.voice && pf.estimate.voiceChars > 0, '旁白会话零回归：dialogueMode=null、TTS 音色照常')
-    })
+      const rejOff = await errOf(() => preflightPlan(project!.id, plan))
+      check(rejOff instanceof CreationError && rejOff.code === DIALOGUE_RETIRED_CODE && rejOff.status === 410 && rejOff.message === DIALOGUE_RETIRED_MESSAGE, 'dialogue_asr 开关不再改变对白预检结果（策略消费已全摘）')
+      await db.insert(settings).values({ key: 'dialogue_asr', value: JSON.stringify({ strict: true }), updatedAt: now })
+      const rejOn = await errOf(() => preflightPlan(project!.id, plan))
+      check(rejOn instanceof CreationError && rejOn.code === DIALOGUE_RETIRED_CODE && rejOn.status === 410 && rejOn.message === DIALOGUE_RETIRED_MESSAGE, '全局严格 ASR 开关同样不再改变对白预检入口拒绝')
+      const ghost = await errOf(() => preflightPlan(987654321, plan))
+      check(ghost instanceof CreationError && ghost.code === DIALOGUE_RETIRED_CODE && ghost.status === 410, '不存在的项目也先落 410 dialogue_retired（拒绝早于项目/能力/预算读取）')
+      const legacyPf = JSON.parse('{"ready":false,"issues":[],"estimate":{"asrSeconds":32},"dialogueMode":"strict"}') as { dialogueMode?: string; estimate?: { asrSeconds?: number } }
+      check(legacyPf.dialogueMode === 'strict' && legacyPf.estimate?.asrSeconds === 32, '历史会话 preflight JSON 的 dialogueMode/asrSeconds 字段仍可只读解析（不破历史接口）')
+      const pf = await preflightPlan(project!.id, narration)
+      check(pf.ready && pf.dialogueMode === null && !!pf.execution?.voice && pf.estimate.voiceChars > 0, '旁白会话零回归：预检就绪、dialogueMode=null、TTS 音色照常')
+      check(pf.execution?.asr === undefined && pf.execution?.estimatedDialogue === undefined && calls === 0, '旁白执行快照不含对白 ASR/估算标记，且全程零外部请求')
+    } finally { globalThis.fetch = originalFetch }
   },
 
   // ============ execution：easy 批准链写侧已退场（estimated/strict 历史会话确认入口统一 410、零副作用） ============
-  // 原「免核验对白放行并冻结 recipe / strict 对白 dialogue_unavailable 冻结闸」属 easy 确认写链，随批次②审查退场；
-  // 保留预检基线断言与历史会话确认入口 410 easy_retired + 零引擎/零 run 的退场断言。
   execution: async () => {
     const { db, initDb } = await import('../src/db')
     const { apiConfigs, creationSessions, pipelineRuns, projects, settings } = await import('../src/db/schema')
     const { eq } = await import('drizzle-orm')
-    const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+    const { creationPlanSchema, CreationError, DIALOGUE_RETIRED_CODE, DIALOGUE_RETIRED_MESSAGE } = await import('../src/services/creation-chat/contract')
     const { hashJson } = await import('../src/hash')
     const { preflightPlan } = await import('../src/services/creation-chat/preflight')
     const { confirmCreation } = await import('../src/services/creation-chat/execution')
-    const { snapshotStrictAsr } = await import('../src/services/strict-asr')
     const engine = await import('../src/pipeline/engine')
     await initDb()
     await db.delete(apiConfigs)
@@ -350,40 +235,30 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
         isActive: 1, isDefault: 1, priority: 0, createdAt: now, updatedAt: now } as never)
     }
     await insertCfg({ name: 'llm', providerKey: 'deepseek_llm', serviceType: 'llm', model: 'probe-llm' })
-    await insertCfg({ name: 'video', providerKey: 'volcengine_video', serviceType: 'video', model: 'doubao-seedance-2-0-260128', pricing: { second: 0.1 } })
-    await insertCfg({ name: 'image', providerKey: 'openai_image', serviceType: 'image', model: 'probe-img', pricing: { image: 0.1 } })
     await insertCfg({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'tts-1', pricing: { char: 0.01 } })
-    await insertCfg({ name: 'asr', providerKey: 'openai_audio', serviceType: 'audio', model: 'tts-1', extra: { asr_model: 'whisper-1', asr_protocol: 'openai_verbose_json' }, pricing: { asr: { model: 'whisper-1', second: 0.02 } } })
     const plan = creationPlanSchema.parse(dialogueFixture())
-    const templateHash = hashJson(await easyFixtureTemplate('easy-dialogue'))
     const origStart = engine.engine.startRun.bind(engine.engine)
     const started: number[] = []
     engine.engine.startRun = ((runId: number): 'started' => { started.push(runId); return 'started' }) as typeof engine.engine.startRun
     try {
       await noNetwork(async () => {
-        const [project] = await db.insert(projects).values({ name: 'M47 免核验执行', settings: JSON.stringify({ dialogue_asr: { strict: false } }), createdAt: now, updatedAt: now }).returning()
-        const pf = await preflightPlan(project!.id, plan)
-        check(pf.ready && pf.dialogueMode === 'estimated', '执行节基线：OFF + 背书 → 预检就绪免核验')
+        const [project] = await db.insert(projects).values({ name: 'M47 历史对白执行', settings: JSON.stringify({ dialogue_asr: { strict: false } }), createdAt: now, updatedAt: now }).returning()
+        const pfErr = await errOf(() => preflightPlan(project!.id, plan))
+        check(pfErr instanceof CreationError && pfErr.code === DIALOGUE_RETIRED_CODE && pfErr.status === 410 && pfErr.message === DIALOGUE_RETIRED_MESSAGE, '执行节基线：预检入口对历史对白方案先落 410 dialogue_retired（不再产出 execution 快照）')
         const key = `m47-exec-${now}`
         await db.insert(creationSessions).values({ projectId: project!.id, requestKey: key, status: 'ready', plan: JSON.stringify(plan),
-          planRevision: 1, planHash: hashJson({ plan, execution: pf.execution }), preflight: JSON.stringify(pf), runHistory: '[]', createdAt: now, updatedAt: now })
+          planRevision: 1, planHash: hashJson({ plan }), preflight: '{}', runHistory: '[]', createdAt: now, updatedAt: now })
         const [session] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key))
-        const estErr = await errOf(() => confirmCreation(session!.id, { planRevision: 1, planHash: hashJson({ plan, execution: pf.execution }), idempotencyKey: `m47idem-${now}`, acceptUnpriced: true })) as (Error & { code?: string; status?: number }) | null
-        check(estErr?.code === 'easy_retired' && estErr?.status === 410 && estErr.message.includes('轻松创作批准链已下线'), `免核验对白历史会话确认入口已下线：410 easy_retired（原放行冻结闸随写侧退场；实得 ${String(estErr?.code)}/${String(estErr?.status)}）`)
-        // strict 对白：原期望 dialogue_unavailable；写侧退场后确认分发早于冻结闸统一 410。
-        const asr = await snapshotStrictAsr()
-        const execution = { plan, endpoints: { video: pin(2, 'volcengine_video', 'doubao-seedance-2-0-260128'), image: pin(3, 'openai_image', 'probe-img') },
-          videoMode: 'i2v' as const, requestDurations: reqDurations(plan), imageSize: '1024x1024', resolution: '720p', templateHash, refs: [], asr }
-        const [strictProject] = await db.insert(projects).values({ name: 'M47 严格执行', createdAt: now, updatedAt: now }).returning()
+        const estErr = await errOf(() => confirmCreation(session!.id, { planRevision: 1, planHash: hashJson({ plan }), idempotencyKey: `m47idem-${now}`, acceptUnpriced: true })) as (Error & { code?: string; status?: number }) | null
+        check(estErr?.code === 'easy_retired' && estErr?.status === 410 && estErr.message.includes('轻松创作批准链已下线'), `历史对白会话确认入口已下线：410 easy_retired（实得 ${String(estErr?.code)}/${String(estErr?.status)}）`)
         const strictKey = `m47-exec-strict-${now}`
-        await db.insert(creationSessions).values({ projectId: strictProject!.id, requestKey: strictKey, status: 'ready', plan: JSON.stringify(plan),
-          planRevision: 1, planHash: hashJson({ plan, execution }), preflight: '{"ready":true,"issues":[],"execution":null,"estimate":{"knownCost":0,"unpriced":[],"imageCount":4,"videoSeconds":32,"voiceChars":0,"refCount":0,"videoAnalysisCount":0,"asrSeconds":32},"planningModel":null,"resolutionOptions":null,"brandSummary":null,"dialogueMode":"strict"}', runHistory: '[]', createdAt: now, updatedAt: now })
+        await db.insert(creationSessions).values({ projectId: project!.id, requestKey: strictKey, status: 'ready', plan: JSON.stringify(plan),
+          planRevision: 1, planHash: hashJson({ plan, strict: true }), preflight: '{"dialogueMode":"strict","estimate":{"asrSeconds":32}}', runHistory: '[]', createdAt: now, updatedAt: now })
         const [strictSession] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, strictKey))
-        const strictErr = await errOf(() => confirmCreation(strictSession!.id, { planRevision: 1, planHash: hashJson({ plan, execution }), idempotencyKey: `m47idem-s-${now}`, acceptUnpriced: true })) as (Error & { code?: string; status?: number }) | null
-        check(strictErr?.code === 'easy_retired' && strictErr?.status === 410, 'strict 对白历史会话确认入口同样 410 easy_retired（原 dialogue_unavailable 冻结闸随写侧退场）')
+        const strictErr = await errOf(() => confirmCreation(strictSession!.id, { planRevision: 1, planHash: hashJson({ plan, strict: true }), idempotencyKey: `m47idem-s-${now}`, acceptUnpriced: true })) as (Error & { code?: string; status?: number }) | null
+        check(strictErr?.code === 'easy_retired' && strictErr?.status === 410, 'strict 对白历史会话确认入口同样 410 easy_retired（原冻结闸随写侧退场）')
         const runs = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, project!.id))
-        const strictRuns = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, strictProject!.id))
-        check(started.length === 0 && runs.length === 0 && strictRuns.length === 0, '退场确认拒绝：不启动引擎、不落 run（estimated/strict 均零副作用）')
+        check(started.length === 0 && runs.length === 0, '退场确认拒绝：不启动引擎、不落 run（estimated/strict 均零副作用）')
       })
     } finally { engine.engine.startRun = origStart }
   },
@@ -430,73 +305,26 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
       '成片总长低于最短下限时拒绝（不截断不伪造）')
   },
 
-  // ============ action：dialogue_subtitle estimated 分支（零网络零计费 + 守卫） ============
-  action: async () => {
-    const harness = await buildEstimatedHarness('M47 字幕动作')
-    const { db } = await import('../src/db')
-    const { assets, genTasks, usageRecords, pipelineRuns, apiConfigs } = await import('../src/db/schema')
-    const { eq, and } = await import('drizzle-orm')
-    const { readTextAsset } = await import('../src/services/storage')
-    const { dialogueSubtitle } = await import('../src/services/creation-chat/actions/dialogue-subtitle')
-    const { recipeSchema } = await import('../src/services/creation-chat/recipe')
-    await db.delete(apiConfigs)
-    await noNetwork(async () => {
-      const first = await dialogueSubtitle(harness.ctx)
-      const subtitleId = first.assetIds[0]!
-      const [sub] = await db.select().from(assets).where(eq(assets.id, subtitleId))
-      const params = JSON.parse(sub!.params!)
-      check(params.estimated === true && params.policy === 'estimated-lines-v1' && typeof params.validationHash === 'string' && params.validationHash.length === 64,
-        '估算字幕资产诚实标注 estimated + policy + validationHash')
-      const srt = await readTextAsset(subtitleId)
-      check(srt.includes(harness.plan.lines[0]!.text) && srt.includes(harness.plan.lines[3]!.text), '四镜台词全部进估算字幕')
-      const audios = await db.select().from(assets).where(and(eq(assets.purpose, 'dialogue_audio'), eq(assets.runId, harness.run.id)))
-      check(audios.length === 4 && audios.every((a) => JSON.parse(a.params ?? '{}').estimated === true), '逐镜原声轨 wav 登记为 dialogue_audio 资产供溯源')
-      check((await db.select().from(genTasks).where(eq(genTasks.runId, harness.run.id))).length === 0
-        && (await db.select().from(usageRecords).where(eq(usageRecords.runId, harness.run.id))).length === 0,
-        'estimated 分支零 genTasks、零 usageRecords（零付费承诺的机械保证）')
-      const second = await dialogueSubtitle(harness.ctx)
-      check(second.assetIds[0] === subtitleId, '重入复用同源估算字幕（不重写资产）')
-      const silent = await buildEstimatedHarness('M47 静音守卫', { audioSource: 'anullsrc=r=16000:cl=mono:d=8' })
-      check(String(await errOf(() => dialogueSubtitle(silent.ctx))).includes('静音'), '静音原声轨在估算字幕步即拒绝（非静音守卫不放宽）')
-      const strictRecipe = recipeSchema.parse({ ...harness.recipe, estimatedDialogue: undefined, asr: asrPin })
-      const strictRunRow = { ...harness.run, input: JSON.stringify({ ...JSON.parse(harness.run.input!), recipe: JSON.stringify(strictRecipe) }) }
-      const strictCtx = { ...harness.ctx as object, run: strictRunRow }
-      check(await codeOf(() => dialogueSubtitle(strictCtx as never)) === 'missing_asr', '无标记 strict 字幕步仍强制解析 ASR 快照：分流不误放（estimated 不触 ASR，strict 无实例即拒）')
-    })
-  },
-
-  // ============ motion：easy 链 ai_video 动作槽已退场（原原声核验分流案例随批次②下线） ============
-  // 原「免核验跳过/严格执行 dialogueSource 身份校验、缺原声轨拒绝」驱动 easy 链 creationVideo 槽；
-  // 批次②切断 easy 写侧后该槽不再注册（回落到通用 ai_video 动作），原原声核验分流案例随槽位退役，保留槽位退场断言。
+  // ============ motion：产品侧动作实现整批退场（负向结构针） ============
+  // 原先这组断言 import actions/{creation-image,creation-merge,creation-video,strict-subtitle,strict-tts,dialogue-subtitle}
+  // 再比对 getAction(key,'easy') !== 产品实现——动作文件已随旧版轻松创作会话写入口一起删除，import 本身不再可能。
+  // 改钉两条形而相反的判据：① 六枚动作文件必须不在盘上；② easy 链槽对这些 key 一律回落到基座通用实现、
+  // 退场 key 在注册表里彻底不存在。把产品实现接回 easy 槽、或复活 dialogue_subtitle 这类退场 key，都会立刻判红。
   motion: async () => {
     const { bootstrapActions } = await import('../src/bootstrap-actions')
     bootstrapActions()
-    const { getAction } = await import('../src/pipeline/action-registry')
-    const { creationVideo } = await import('../src/services/creation-chat/actions/creation-video')
-    const { creationMerge } = await import('../src/services/creation-chat/actions/creation-merge')
-    const { creationImage } = await import('../src/services/creation-chat/actions/creation-image')
-    const { strictSubtitle } = await import('../src/services/creation-chat/actions/strict-subtitle')
-    const { strictTts } = await import('../src/services/creation-chat/actions/strict-tts')
-    check(getAction('ai_video', 'easy') !== creationVideo && getAction('ffmpeg_merge', 'easy') !== creationMerge && getAction('ai_image', 'easy') !== creationImage,
-      'easy 链生成/合成动作槽已退场（不再分派 creationImage/creationVideo/creationMerge）')
-    check(getAction('subtitle', 'easy') !== strictSubtitle && getAction('tts', 'easy') !== strictTts,
-      'easy 链严格字幕/配音动作槽已退场（不再分派 strictSubtitle/strictTts）')
+    const { getAction, listActionKeys } = await import('../src/pipeline/action-registry')
+    const retiredFiles = ['creation-image.ts', 'creation-merge.ts', 'creation-video.ts', 'dialogue-subtitle.ts', 'strict-subtitle.ts', 'strict-tts.ts']
+      .filter((f) => existsSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/actions', f)))
+    check(retiredFiles.length === 0, `轻松创作产品侧动作文件已全部删除，回潮即红（仍在盘上：${retiredFiles.join(', ') || '无'}）`)
+    const sameAsDefault = ['ai_video', 'ffmpeg_merge', 'ai_image', 'subtitle', 'tts'].filter((k) => getAction(k, 'easy') !== getAction(k))
+    check(sameAsDefault.length === 0, `easy 链这些 key 已无专属实现，全部回落基座默认槽（仍指向产品侧专属实现的 key：${sameAsDefault.join(', ') || '无'}）`)
+    check(!listActionKeys().includes('dialogue_subtitle'), '退场动作 key「dialogue_subtitle」不在注册表键清单里（模板声明它即在派发入口抛未注册）')
+    const dispatchErr = await errOf(() => getAction('dialogue_subtitle', 'easy'))
+    check(!!dispatchErr && String(dispatchErr).includes('未注册'), `取退场动作实现直接抛「未注册」（实得 ${String(dispatchErr).slice(0, 60)}）`)
   },
 
-  // ============ merge：easy 链 ffmpeg_merge 动作槽已退场；保留字幕后端缺原声轨实测守卫 ============
-  // 原「estimated 合成同源重算 / 陈旧字幕拒绝 / 成片 params 标注」驱动 easy 链 creationMerge 槽，随批次②退场；
-  // 保留仍在位的 dialogueSubtitle 缺原声轨实测守卫断言（禁止替换为 TTS 红线不动）。
-  merge: async () => {
-    const harness = await buildEstimatedHarness('M47 缺原声', { stripAudio: true })
-    await noNetwork(async () => {
-      check(String(await errOf(async () => {
-        const ds = (await import('../src/services/creation-chat/actions/dialogue-subtitle')).dialogueSubtitle
-        await ds(harness.ctx)
-      })).includes('音轨'), '缺原声音轨的视频在字幕步即拒绝（禁止替换为 TTS 红线不动）')
-    })
-  },
-
-  // ============ plan：规划注入三段式（真实写链口径：stub LLM 回放捕获 messages） ============
+  // ============ plan：规划提示词不再注入对白能力（三段对白指令已随退场删除） ============
   plan: async () => {
     const { db, initDb } = await import('../src/db')
     const { apiConfigs, creationSessions, projects, settings } = await import('../src/db/schema')
@@ -535,19 +363,19 @@ await runSections({ log, title: 'M47', checker, cleanup, sections: SECTIONS, run
         const [session] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key))
         return session!.id
       }
-      const capability = (messages: string[]): string => messages.find((m) => m.includes('【人物对白能力】')) ?? ''
+      const noDialogueCapability = (messages: string[]): boolean =>
+        messages.every((m) => !m.includes('【人物对白能力】') && !m.includes('performance=dialogue') && !m.includes('免核验对白路线'))
       await sendCreationMessage(await mkSession(), { content: '两个好友在书房找一封信，需要人物对话。', requestKey: `m47msg-a-${Date.now()}` })
-      let injected = capability(captured.pop() ?? [])
-      check(injected.includes('必须保留 performance=dialogue') && !injected.includes('免核验'), '默认 ON：现状指令逐字保留（不得降级旁白或图文）')
+      const defaultMsgs = captured.pop() ?? []
+      check(defaultMsgs.length > 0 && noDialogueCapability(defaultMsgs), '默认规划不再注入对白能力/对白路线指令（提示词收口）')
       await sendCreationMessage(await mkSession(JSON.stringify({ dialogue_asr: { strict: false } })), { content: '两个好友在书房找一封信，需要人物对话。', requestKey: `m47msg-b-${Date.now()}` })
-      injected = capability(captured.pop() ?? [])
-      check(injected.includes('免核验对白路线') && injected.includes('字幕按批准台词估算') && injected.includes('人工审阅') && injected.includes('产出 performance=dialogue'),
-        'OFF + 背书：允许产出对白并声明免核验/估算字幕/人工审阅为准')
+      const offMsgs = captured.pop() ?? []
+      check(offMsgs.length > 0 && noDialogueCapability(offMsgs), '项目级 dialogue_asr=OFF 不再注入免核验对白路线指令')
       await db.update(apiConfigs).set({ model: 'doubao-seedance-1-0-pro-250528' }).where(eq(apiConfigs.serviceType, 'video'))
       await sendCreationMessage(await mkSession(JSON.stringify({ dialogue_asr: { strict: false } })), { content: '两个好友在书房找一封信，需要人物对话。', requestKey: `m47msg-c-${Date.now()}` })
-      injected = capability(captured.pop() ?? [])
-      check(injected.includes('未命中原生对白背书') && injected.includes('改用 performance=narration'), 'OFF + 未背书：维持路 A 降级旁白指令（不产出会被预检拒绝的对白）')
-      check(captured.every((messages) => !messages.some((m) => m.includes('【人物对白能力】'))), '每轮规划仅注入一条对白能力指令（无重复分片）')
+      const unbackedMsgs = captured.pop() ?? []
+      check(unbackedMsgs.length > 0 && !unbackedMsgs.some((m) => m.includes('未命中原生对白背书') || m.includes('改用 performance=narration')), '未命中原生对白背书时不再注入对白降级旁白指令')
+      check(captured.length === 0 && [defaultMsgs, offMsgs, unbackedMsgs].every((msgs) => noDialogueCapability(msgs)), '三轮规划系统提示均不再出现对白能力分片（策略开关不再影响提示词）')
     } finally { globalThis.fetch = original }
   },
 

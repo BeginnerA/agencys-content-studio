@@ -1,8 +1,7 @@
 /**
  * 自然语言 → 模板推荐（本地 embedding 零成本）。
  *
- * 背景：`ProjectFormModal` 建项目时靠 `GENRE_DEFAULT_TPL` 静态映射 + 用户手选；
- * `easy-create` 首页 idea 是硬编码 example。15 套模板都有 `name / description / genre / scene`
+ * 背景：`ProjectFormModal` 建项目时靠 `GENRE_DEFAULT_TPL` 静态映射 + 用户手选。15 套模板都有 `name / description / genre / scene`
  * 但用户自然语言创意无法映射到「哪套模板最合适」。
  *
  * 方案（用户三轮 AskUserQuestion 拍板）：

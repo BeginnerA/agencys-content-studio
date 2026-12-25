@@ -86,6 +86,14 @@ export function makeRepairSection(check: Checker['check'], load: WebModuleLoader
     const note = g.taskRetryRetiredNotice(true, 2)
     check(note.length > 0 && note.includes('重试') && g.taskRetryRetiredNotice(true, 0) === '' && g.taskRetryRetiredNotice(false, 2) === '', `重试被停用时给一行可见原因，无可重试任务时不占位（实得「${note}」）`)
     check(note === '该运行来自已下线的轻松创作流程，任务级重试已停用；已生成的产物仍可在运行详情与素材库查看。' && !gateSrc.includes('在创作会话中查看'), '退场说明文案钉死为与服务端 410 同出口（运行详情与素材库），旧句「创作会话中查看」在判据文件全文不再出现——新串整句命中、旧串锚点落空，两侧都是实证不是空操作')
+    // 级联档的退场说明原先只有服务端那一侧有整句针，前端表里同档那句无人对账——单边改写会静默漂成两套口径。
+    // 这里既钉住前端整句，又跨文件回读服务端定稿句做逐字对照；两侧有意保留的差别只有动作名（界面按钮叫级联返修，
+    // 服务端 410 原文是契约面不改）与句末标点，除此之外任一处改动都判红。
+    const cascadeRetired = g.CASCADE_REASON_TEXTS.easy_retired ?? ''
+    check(cascadeRetired === '所属运行来自已下线的轻松创作批准链，不再提供级联返修；历史产物可在运行详情与素材库查看。', `级联档退场说明整句钉死（措辞随界面按钮词表；实得「${cascadeRetired}」`)
+    const serverCascadeSentence = /new WorkbenchError\('easy_retired', '([^']+)', 410\)/.exec(readFileSync(join(REPO_ROOT, 'apps/server/src/services/shot/inspect.ts'), 'utf8'))?.[1] ?? ''
+    check(serverCascadeSentence.startsWith('所属运行来自已下线的轻松创作批准链，不再提供') && serverCascadeSentence.endsWith('历史产物可在运行详情与素材库查看'), `服务端级联定稿句仍与前端同前缀、同出口（出口写歪一次，用户就在两页拿到两个去处；实得「${serverCascadeSentence}」`)
+    check(cascadeRetired.replace('级联返修', '级联重跑').replace(/。$/, '') === serverCascadeSentence, `级联档两侧除动作名与句末标点外逐字相同（实得服务端「${serverCascadeSentence}」`)
     // 接线以源码形态钉住（探针不执行 Vue 组件）：说明行要有渲染出口，链型标记必须来自服务端详情字段
     const tp = lexSource(readFileSync(join(REPO_ROOT, 'apps/web/src/components/run/TaskPanel.vue'), 'utf8')).code
     check(/v-if="showRetry\(t\)"/.test(tp) && /class="retired-note"/.test(tp) && /sum\.value\.retryable/.test(tp), 'TaskPanel：重试按钮走判据函数，停用说明按可重试集合（failed+cancelled）计数且有渲染出口（按钮不会静默消失）')

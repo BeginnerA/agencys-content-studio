@@ -366,8 +366,12 @@ async function main(): Promise<void> {
   const aspectClamped = clampPlanToCaps(narrationPlan([8, 8, 8, 8], 32, 'dynamic') as never, aspectOnlyCaps, true)
   check(!aspectClamped.report.unsatisfiable && aspectClamped.report.changed === true && aspectClamped.plan.aspectRatio === '1:1' && aspectClamped.report.notes.some((n) => n.includes('画幅 9:16→1:1') && n.includes('当前模型仅支持 1:1')), `声明单画幅触发画幅改写并记入 notes（${aspectClamped.plan.aspectRatio} / ${aspectClamped.report.notes.join('；')}）`)
 
+  // 对白专用钳制分支已退场，对白方案与旁白同样只按实例声明档位钳制。本节 caps 声明的档位是
+  // durations=[2..8]，8 已在档内 → 通用规则的正确行为是原样通过（不改写），而不是上取到 10：
+  // 10 根本不在声明档位集合里，旧断言的 40/每镜 10 是退场前那条对白专属分支留下的期望。
+  // 这枚仍咬得住契约：将来若有人再按对白身份改写镜长（专用分支回潮），此处立刻判红。
   const dialogue = clampPlanToCaps(dialoguePlan([8, 8, 8, 8], 32) as never, caps, true)
-  check(!dialogue.report.unsatisfiable && dialogue.plan.duration === 40 && dialogue.plan.shots.every((s) => s.duration === 10), `人物对白专用钳制分支已退场：按通用档位规则上取处理（duration ${dialogue.plan.duration}）`)
+  check(!dialogue.report.unsatisfiable && dialogue.plan.duration === 32 && dialogue.plan.shots.every((s) => s.duration === 8) && dialogue.report.changed === false, `人物对白方案按通用档位规则处理，声明档位命中的镜长不被改写（duration ${dialogue.plan.duration} / 镜头 ${dialogue.plan.shots.map((s) => s.duration).join('/')} / changed ${dialogue.report.changed}）`)
   check(creationPlanSchema.safeParse(dialogue.plan).success, '人物对白方案经通用钳制后仍满足历史只读契约（不新写执行）')
 
   const unregistered = clampPlanToCaps(narrationPlan([10, 10, 10], 30) as never, null, true)
@@ -505,14 +509,16 @@ async function main(): Promise<void> {
     // 轻松创作批准链已在批次②下线：规划回复 kind:'plan' 不再进入 clamp/preflight/落 ready 方案，
     // 而是改道自主循环直接执行。原「真实规划面 422 plan_unsatisfiable / confirm / retry / 单画幅改写留 note」
     // 等案例随写侧一并退役；此处保留仍生效的能力声明写侧闸、读侧预检（含脏数据兜底）、预填与改道行为断言。
-    const draftRes = await post('/api/v1/creation-sessions', {
+    // 旧版会话创建 HTTP 入口已退场；动态规划面按服务层级直调同一实现（路由 bad_json 契约另由上方新入口断言保留）。
+    const { createSession } = await import('../src/services/creation-chat/planning')
+    const draftDetail = await createSession({
       content: '做一个 32 秒咖啡科普短片。',
       requestKey: `planclampdraft${Date.now()}`,
       deferPlanning: true,
     })
-    const draftSession = draftRes.json?.session
+    const draftSession = draftDetail.session
     const projectId = Number(draftSession?.projectId)
-    check(draftRes.status < 400 && Number.isInteger(projectId) && projectId > 0, `延迟规划草稿会话可建且返回项目 id（HTTP ${draftRes.status} / id ${projectId}）`)
+    check(Number.isInteger(projectId) && projectId > 0, `延迟规划草稿会话可建且返回项目 id（id ${projectId}）`)
 
     const validCaps = {
       model: 'fake-video',
@@ -596,13 +602,13 @@ async function main(): Promise<void> {
       message: '方案已生成',
       plan: dynamicPlan32,
     }
-    const diverted = await post('/api/v1/creation-sessions', {
+    const divertedDetail = await createSession({
       content: '做一个 32 秒咖啡科普短片。',
       requestKey: `planclampdivert${Date.now()}`,
     })
-    const divertedSession = diverted.json?.session
+    const divertedSession = divertedDetail.session
     const divertedError = String(divertedSession?.error ?? '')
-    check(diverted.status < 400 && divertedSession?.id > 0 && divertedSession?.status === 'draft' && divertedSession?.plan == null && divertedSession?.planHash == null && divertedSession?.preflight == null, `plan 形回复改道自主循环：不再落 ready 方案而是回 draft 且无 plan/planHash/preflight（HTTP ${diverted.status}）`)
+    check(divertedSession?.id > 0 && divertedSession?.status === 'draft' && divertedSession?.plan == null && divertedSession?.planHash == null && divertedSession?.preflight == null, 'plan 形回复改道自主循环：不再落 ready 方案而是回 draft 且无 plan/planHash/preflight')
     check(divertedError.includes('步数上限 20'), `改道循环未交付时以步数上限可见失败收尾（${divertedError.slice(0, 80)}…）`)
 
     // ---- 能力解析出口结构针：走词法代码视图（注释/字面量不参与），自带负例与形态无关自证 ----

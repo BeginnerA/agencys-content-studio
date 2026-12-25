@@ -77,7 +77,12 @@ export async function runCandidates(ctx: M42Ctx): Promise<void> {
         check((await app.request(`/api/v1/creation-sessions/${noRunSession!.id}/board?step=frames`)).status === 409, '尚未开始制作的会话 → 409（没有可候选版本）')
 
         const postSel = (data: unknown, sid = sessionId) => app.request(`/api/v1/creation-sessions/${sid}/selection`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
-        // —— 历史 easy run 选片：链身份退场闸先于看板/对白候选校验与任何写入 ——
+        /** 旧版会话写入口的退场句式钉：选片 / 重新合成 / 返修共用 retired-entry 导出的那一句写入口文案 */
+        const retiredWrite = (status: number, body: { error?: { code?: string; message?: string } }): boolean =>
+          status === 410 &&
+          body.error?.code === 'easy_retired' &&
+          body.error?.message === '轻松创作批准链已下线，旧版会话写入口不再受理，请使用智能创作对话工作区；历史产物仍可查看'
+        // —— 历史 easy run 选片：写入口整族退场，先于看板读取与任何写入 ——
         const framesBeforeEasySel = String((await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, step('frames').id)))[0]!.output)
         const easySel = await postSel({ stepKey: 'frames', picks: [{ shot_id: 's1', asset_id: v1.id }], idempotencyKey: 'm42sel-easy' })
         const easySelBody = await easySel.json() as { error?: { code?: string; message?: string } }
@@ -86,36 +91,43 @@ export async function runCandidates(ctx: M42Ctx): Promise<void> {
           easySel.status === 410 && easySelBody.error?.code === 'easy_retired' && framesAfterEasySel === framesBeforeEasySel,
           `历史 easy run 选片 → 410 easy_retired 且步骤产物未被改写（status=${easySel.status} code=${String(easySelBody.error?.code)} 不变=${framesAfterEasySel === framesBeforeEasySel}）`,
         )
-        // 专业运行（route 链）选片写面保持原语义：以下成功/业务拒绝断言在 route 链上校验，锚定退场闸未扩到活链。
+        // 入口级鉴别针：临时移除合法生成步 images 的步骤行——写入口整族退场时步骤行缺失仍落同一枚 410，
+        // 说明拒绝发生在读取看板之前；若把入口接回旧机器，这里会先撞 404 not_found 而判红。
+        const imagesStep = step('images')
+        await db.delete(pipelineSteps).where(eq(pipelineSteps.id, imagesStep.id))
+        const earlySel = await postSel({ stepKey: 'images', picks: [{ shot_id: 's1', asset_id: v1.id }], idempotencyKey: 'm42sel-easy-early' })
+        const earlyBody = await earlySel.json() as { error?: { code?: string; message?: string } }
+        const { id: restoredStepId, ...restoredStep } = imagesStep
+        await db.insert(pipelineSteps).values({ id: restoredStepId, ...restoredStep })
+        check(
+          retiredWrite(earlySel.status, earlyBody),
+          `历史 easy run 选片入口先于看板步骤读取：步骤行缺失仍先落 410 easy_retired + 写入口退场整句（status=${earlySel.status} code=${String(earlyBody.error?.code)}）`,
+        )
+        // —— 退场按「入口」而非「链身份」收窄：chainKind=route 的会话侧选片/重合成同样 410 ——
+        // 专业工作台的镜头写入口是运行级路由 `/api/v1/runs/:id/shots/**`（选片语义由 shot 层探针看守），
+        // 会话侧这条代理入口在前端已无调用方，整族关掉不会误杀活链。
         await db.update(pipelineRuns).set({ chainKind: 'route' }).where(eq(pipelineRuns.id, runId))
-        // —— 只提一镜，其余镜头服务端补全为全量（子集替换语义不外露） ——
-        const sel = await postSel({ stepKey: 'frames', picks: [{ shot_id: 's1', asset_id: v2.id }], idempotencyKey: 'm42sel-1' })
-        const out1 = JSON.parse(String((await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, step('frames').id)))[0]!.output)).asset_ids as number[]
-        check(sel.status === 200 && out1.length === 3 && out1[0] === v2.id && out1[1] === others[0]!.id && out1[2] === others[1]!.id, '漏提镜头不被剔除：服务端按在用值补全为全量')
-        // —— 归属与状态守卫 ——
-        const foreignProject = await mkProject('m42-cand-foreign')
-        ensureProjectDirs(foreignProject)
-        const foreign = await img('foreign', 's1')
-        await db.update(assets).set({ projectId: foreignProject }).where(eq(assets.id, foreign.id))
-        const delAsset = await img('deleted', 's2')
-        await db.update(assets).set({ deletedAt: Date.now() }).where(eq(assets.id, delAsset.id))
-        const crossRun = await registerAsset(projectId, { name: 'crossrun', kind: 'image', relPath: relPathOf(projectId, 'images', 'crossrun.txt'), runId: 999999, stepId: 999999, params: { shotId: 's3' } })
-        const bad = async (picks: Array<{ shot_id: string; asset_id: number }>) => await postSel({ stepKey: 'frames', picks, idempotencyKey: `m42sel-${picks[0]!.asset_id}` })
-        check((await bad([{ shot_id: 's1', asset_id: foreign.id }])).status === 400, '他项目资产被拒（不越权选片）')
-        check((await bad([{ shot_id: 's2', asset_id: delAsset.id }])).status === 400, '已删除资产不可选定')
-        check((await bad([{ shot_id: 's3', asset_id: crossRun.id }])).status === 400, '跨 run 资产不可选定（不越权引用）')
-        const afterBad = JSON.parse(String((await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, step('frames').id)))[0]!.output)).asset_ids as number[]
-        check(JSON.stringify(afterBad) === JSON.stringify(out1), '被拒的提交不产生部分改写（校验先于写入）')
-        check((await postSel({ stepKey: 'frames', picks: [{ shot_id: 'ghost', asset_id: v1.id }], idempotencyKey: 'm42sel-ghost' })).status === 409, '分镜里不存在的镜头 → 409（不静默接受幽灵 id）')
-        check((await postSel({ stepKey: 'frames', picks: [{ shot_id: 's1', asset_id: v1.id }], idempotencyKey: 'm42sel-x', hacker: 1 })).status === 422, '未知字段被 .strict() 拒绝')
-        check((await postSel({ stepKey: 'frames', picks: [{ shot_id: 's1', asset_id: v1.id }] })).status === 422, '缺幂等键的写操作被拒')
-        await db.update(pipelineRuns).set({ status: 'waiting_input' }).where(eq(pipelineRuns.id, runId))
-        const activeRes = await bad([{ shot_id: 's1', asset_id: v1.id }])
-        const activeCode = String((await activeRes.json() as { error?: { code?: string } }).error?.code)
-        check(activeRes.status === 400 && activeCode === 'run_active', '等待审阅/在途期间不得改选版本（run_active 门禁原样透传，不塌成 503）')
-        await db.update(pipelineRuns).set({ status: 'completed', chainKind: 'easy' }).where(eq(pipelineRuns.id, runId))
+        const routeSel = await postSel({ stepKey: 'frames', picks: [{ shot_id: 's1', asset_id: v2.id }], idempotencyKey: 'm42sel-route' })
+        const routeSelBody = await routeSel.json() as { error?: { code?: string; message?: string } }
+        const framesAfterRouteSel = String((await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, step('frames').id)))[0]!.output)
+        check(
+          retiredWrite(routeSel.status, routeSelBody) && framesAfterRouteSel === framesBeforeEasySel,
+          `chainKind=route 的会话侧选片也回同一枚 410 且步骤产物一字不动（代理入口不按链身份分流；实得 ${routeSel.status} 不变=${framesAfterRouteSel === framesBeforeEasySel}）`,
+        )
+        const routeRec = await app.request(`/api/v1/creation-sessions/${sessionId}/recompose`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idempotencyKey: 'm42rec-route' }) })
+        const routeRecBody = await routeRec.json() as { error?: { code?: string; message?: string } }
+        check(retiredWrite(routeRec.status, routeRecBody) && starts === 0, `chainKind=route 的会话侧重新合成同样 410、零引擎启动（旧「route 会话仍可从代理入口重合成」通道已收口到运行级路由）`)
+        // 越界请求形状不再有意义：字段校验随写侧机器一起删除，任何 body 都撞到同一枚入口退场拒绝
+        const badBodies = await Promise.all([
+          postSel({ stepKey: 'frames', picks: [{ shot_id: 'ghost', asset_id: v1.id }], idempotencyKey: 'm42sel-ghost' }),
+          postSel({ stepKey: 'frames', picks: [{ shot_id: 's1', asset_id: v1.id }], idempotencyKey: 'm42sel-x', hacker: 1 }),
+          postSel({ stepKey: 'frames', picks: [{ shot_id: 's1', asset_id: v1.id }] }),
+        ])
+        const badShapes = await Promise.all(badBodies.map(async (r) => retiredWrite(r.status, await r.json() as { error?: { code?: string; message?: string } })))
+        check(badShapes.every(Boolean), `幽灵镜头 / 未知字段 / 缺幂等键三种请求都只得到入口退场拒绝（原 409/422 分支随写面删除，构造不出探进机器的请求）`)
+        await db.update(pipelineRuns).set({ chainKind: 'easy', status: 'completed' }).where(eq(pipelineRuns.id, runId))
         const afterSelDetail = await creationDetail(sessionId)
-        check((afterSelDetail.artifacts.shots[0] as unknown as ShotView | undefined)?.image.selected?.assetId === v2.id, '选定返回的最新详情里在用版本已切换')
+        check((afterSelDetail.artifacts.shots[0] as unknown as ShotView | undefined)?.image.selected?.assetId === v1.id, '被拒的选片不把详情投影里的在用版本切走（读面仍指向原选中版本）')
 
         // —— 本地重合成已随批准链退场：easy run 的入口必须 410，且六表逐字节不动、零启动 ——
         // 原钉「重置合成步 / 可见 system 留言 / 返回最新快照 / 同幂等键重放」四枚机器内部行为，
@@ -133,11 +145,10 @@ export async function runCandidates(ctx: M42Ctx): Promise<void> {
           messages: await rowsOf(creationMessages, eq(creationMessages.sessionId, sessionId)),
           assets: await rowsOf(assets, eq(assets.projectId, projectId)),
         })
-        /** 退场拒绝的正文钉（不含状态码）：code easy_retired + 「所属运行来自已下线的轻松创作批准链…历史产物可在运行详情与素材库查看」句式 */
+        /** 退场拒绝的正文钉（不含状态码）：code easy_retired + 写入口退场整句 */
         const retiredBody = (body: { error?: { code?: string; message?: string } }): boolean =>
           body.error?.code === 'easy_retired' &&
-          String(body.error?.message).startsWith('所属运行来自已下线的轻松创作批准链') &&
-          String(body.error?.message).endsWith('；历史产物可在运行详情与素材库查看')
+          String(body.error?.message) === '轻松创作批准链已下线，旧版会话写入口不再受理，请使用智能创作对话工作区；历史产物仍可查看'
         const recMsgCount = async (): Promise<number> =>
           (await db.select().from(creationMessages).where(eq(creationMessages.sessionId, sessionId))).filter((m) => JSON.parse(String(m.payload)).kind === 'recompose').length
 
@@ -173,13 +184,14 @@ export async function runCandidates(ctx: M42Ctx): Promise<void> {
         )
         check(netCalls === 0, '选片与重新合成全程零外部请求（本地合成，不调用付费模型）')
         // 结构针：已下线批准链的返修写面按「消费文件清单」逐面数链身份咽喉，站点增减即红（漏一个入口=一条未退场的付费写面）。
-        // 扫描域不能只放原语定义所在的那一个文件：拒绝原语定义在 services/shot/reset.ts，会话侧的重新合成入口在自己的
-        // 文件里 import 并调用它，只扫定义文件就会把跨包消费方的咽喉数成缺位——计数对、判据错，红的是针而不是闸。
+        // 扫描域不能只放原语定义所在的那一个文件：拒绝原语定义在 services/shot/reset.ts，历史会话侧入口曾在自己的文件里
+        // import 并调用它，只扫定义文件就会把跨包消费方的咽喉数成缺位——计数对、判据错，红的是针而不是闸。
+        // 会话侧候选文件登记为 0：那里的选片/重合成机器已删除，出现任何一次调用都说明旧写面回潮。
         const { REPO_ROOT } = await import('../../probe-lib')
         const { join } = await import('node:path')
         const CHOKES: Array<{ rel: string; calls: number }> = [
           { rel: 'apps/server/src/services/shot/reset.ts', calls: 2 },
-          { rel: 'apps/server/src/services/creation-chat/candidates.ts', calls: 1 },
+          { rel: 'apps/server/src/services/creation-chat/candidates.ts', calls: 0 },
         ]
         const chokeSites = CHOKES.map((c) => {
           const src = readFileSync(join(REPO_ROOT, c.rel), 'utf8')
@@ -195,8 +207,8 @@ export async function runCandidates(ctx: M42Ctx): Promise<void> {
         })()
         const shotGate = /if \(isEasyChainRun\(run\)\)/.test(resetBody)
         check(
-          totalCalls === 3 && chokeSites.every((c) => c.got === c.calls) && shotGate,
-          `通用重新合成/单步重跑/会话侧重新合成三处 + 镜头返修内联闸的链身份咽喉计数 = 登记清单（${chokeSites.map((c) => `${c.rel.replace('apps/server/src/services/', '')} 调用 ${c.got}/${c.calls}`).join('；')}，合计 ${totalCalls}/3；扫描域 ${chokeSites.length} 个消费文件；resetShotsForRework 体内 isEasyChainRun 内联闸 ${shotGate}）`,
+          totalCalls === 2 && chokeSites.every((c) => c.got === c.calls) && shotGate,
+          `运行级通用重合成/单步重跑两处 + 镜头返修内联闸的链身份咽喉计数 = 登记清单（${chokeSites.map((c) => `${c.rel.replace('apps/server/src/services/', '')} 调用 ${c.got}/${c.calls}`).join('；')}，合计 ${totalCalls}/2；扫描域 ${chokeSites.length} 个消费文件；resetShotsForRework 体内 isEasyChainRun 内联闸 ${shotGate}）`,
         )
         const finalRel = relPathOf(projectId, 'exports', 'new-final.txt')
         writeFileSync(absPathOf(finalRel), 'offline-fixture')

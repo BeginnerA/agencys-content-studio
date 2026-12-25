@@ -1,6 +1,6 @@
 /**
  * 智能创作Agent收口遗留探针（智能创作 Agent 收口遗留：G2 confirmRoute 三形态运行链 + G3 synth 生命周期与 GC）——手动执行：
- *   cd apps/server && npx tsx scripts/probe-m64.ts [--section=confirm-template|confirm-synth|confirm-chain|chain-await|guards|synth-gc|reverse-fallback]
+ *   cd apps/server && npx tsx scripts/probe-m64.ts [--section=confirm-template|confirm-synth|confirm-chain|guards|synth-gc|reverse-fallback]
  *
  * 与 probe-m63（纯函数契约）互补：本探针用 isolatedEnv('m64') 起真库（独立 studio.db），
  * 直插 project + ready 态 agent 会话（decision=normalizeAgentReply 权威归一产物），
@@ -21,7 +21,7 @@ const { cleanup: envCleanup } = isolatedEnv('m64', { bridge: ['prompts'] })
 const WS_TPL = join(process.env.CSTUDIO_WORKSPACE as string, 'templates')
 cpSync(join(REPO_ROOT, 'workspace', 'templates'), WS_TPL, { recursive: true })
 
-const SECTIONS = ['confirm-template', 'confirm-synth', 'confirm-chain', 'chain-await', 'guards', 'synth-gc', 'reverse-fallback', 'parse-fallback', 'generic-gate', 'clarify-chips'] as const
+const SECTIONS = ['confirm-template', 'confirm-synth', 'confirm-chain', 'guards', 'synth-gc', 'reverse-fallback', 'parse-fallback', 'generic-gate'] as const
 
 /** synth 正例 YAML：单 literal 步、模板级无 inputs（空输入即过 createRunRow）。key 归一为 agent-s{sid}-flow */
 const SYNTH_OK_YAML = 'name: 智能临时流程\nsteps:\n  - key: say\n    action: literal\n    inputs:\n      text: hello\n'
@@ -42,11 +42,9 @@ async function main(): Promise<void> {
   const { buildTemplateCatalog } = await import('../src/services/creation-chat/agent/template-catalog')
   const { normalizeAgentReply, decisionHashOf } = await import('../src/services/creation-chat/agent/normalize')
   const { confirmRoute } = await import('../src/services/creation-chat/route-execution')
-  const { notifyCreationSettled, creationDetail } = await import('../src/services/creation-chat/store')
-  const { advanceChainSegment } = await import('../src/services/creation-chat/chain-advance')
+  const { creationDetail } = await import('../src/services/creation-chat/store')
   const { saveTemplate, loadTemplate } = await import('../src/pipeline/loader')
   const { loadCreationProjection } = await import('../src/services/creation-chat/projection')
-  const { decideCreationGate } = await import('../src/services/creation-chat/gate')
 
   await initDb()
   await (await import('./probes/channel-seed')).ensureProbeChannelConfigs({ image: true })
@@ -141,48 +139,6 @@ async function main(): Promise<void> {
       check(segRuns.length === 1 && segRuns[0]!.seq === 0 && segRuns[0]!.key === QUICK && started === before + 1, 'chain 仅起首段（seq0·quick-video），未级联后续段')
     },
 
-    // ================= chain-await：段间「对话内批准续跑」闭环（G1） =================
-    'chain-await': async () => {
-      // 建链起首段（同 confirm-chain）
-      const proj = await seedProject('对话内批准续跑链')
-      const { sessionId, decisionHash } = await seedRouteSession(proj, {
-        kind: 'route', mode: 'chain', message: '先选题后成稿', rationale: '多步任务', roleKey: 'planner',
-        chain: [{ templateKey: QUICK, inputSpec: { idea: { kind: 'text', value: '链首段创意' } } }, { templateKey: NOTE, inputSpec: { topic: { kind: 'text', value: '链次段图文' } } }],
-      })
-      const first = await confirmRoute(sessionId, confirmReq(sessionId, decisionHash, 'm64await0000001'))
-      const [wf0] = await db.select().from(workflows).where(eq(workflows.id, first.workflowId!))
-      // 模拟首段落定：run completed → 走真实 settle 钩子 notifyCreationSettled（index.ts 注册同源函数）
-      await db.update(pipelineRuns).set({ status: 'completed' }).where(eq(pipelineRuns.id, first.runId))
-      await notifyCreationSettled(first.runId)
-      const msgs1 = await db.select({ payload: creationMessages.payload }).from(creationMessages).where(eq(creationMessages.sessionId, sessionId))
-      const awaitMsg = msgs1.some((m) => { const p = m.payload ? JSON.parse(m.payload) as Record<string, unknown> : {}; return p['kind'] === 'chain-await' && p['workflowId'] === wf0!.id && p['seq'] === 0 })
-      check(!!wf0 && wf0.autoAdvance === 0 && awaitMsg, 'chain 首段落定(settled 钩子) → 会话回写「第1段已完成待批准」留痕')
-      // 投影：creationDetail sideCards 出现 chainAwaiting 卡（纯读派生，链仍 active 未 paused）
-      const d1 = await creationDetail(sessionId)
-      const [wfAfter] = await db.select().from(workflows).where(eq(workflows.id, first.workflowId!))
-      check((d1.sideCards as { key: string }[]).some((c) => c.key === 'chainAwaiting') && wfAfter!.status === 'active', 'chainAwaiting 批准卡投影出现（链保持 active·非 paused：修正设计稿 paused 假设）')
-      // 非链会话批准 → not_chain（守卫先行）
-      const pTpl = await seedProject('单模板会话')
-      const tpl = await seedRouteSession(pTpl, { kind: 'route', mode: 'template', message: 'm', rationale: 'r', roleKey: 'planner', templateRun: { templateKey: QUICK, inputSpec: { idea: { kind: 'text', value: 'x' } } } })
-      check(await codeOf(() => advanceChainSegment(tpl.sessionId, { idempotencyKey: 'm64awaitnotchain' })) === 'not_chain', '非链会话调 advance-chain → not_chain（守卫拒绝）')
-      // 批准续跑：起第 2 段 run + session.runId 追随 + chain-advance 留痕 + chainAwaiting 卡回落
-      const before2 = started
-      const adv = await advanceChainSegment(sessionId, { idempotencyKey: 'm64awaitadvance01' })
-      const segRuns2 = await db.select({ id: pipelineRuns.id, seq: pipelineRuns.workflowSeq, key: pipelineRuns.templateKey }).from(pipelineRuns).where(eq(pipelineRuns.workflowId, first.workflowId!))
-      const [s2] = await db.select().from(creationSessions).where(eq(creationSessions.id, sessionId))
-      const msgs2 = await db.select({ payload: creationMessages.payload }).from(creationMessages).where(eq(creationMessages.sessionId, sessionId))
-      const advMsg = msgs2.some((m) => { const p = m.payload ? JSON.parse(m.payload) as Record<string, unknown> : {}; return p['kind'] === 'chain-advance' && p['runId'] === adv.runId })
-      const d2 = await creationDetail(sessionId)
-      check(adv.outcome === 'advanced' && !!adv.runId && segRuns2.length === 2 && segRuns2.some((r) => r.seq === 1 && r.key === NOTE) && started === before2 + 1, '批准续跑 → requestNextSegment 起第2段 run（note-clip·seq1）+ 仅启动一次')
-      check(s2!.runId === adv.runId && advMsg, '批准续跑 → 会话 runId 追随当前段 + chain-advance 留痕')
-      check(!(d2.sideCards as { key: string }[]).some((c) => c.key === 'chainAwaiting'), '第2段在途后 chainAwaiting 卡回落（下一段未起判据失效）')
-      // 幂等：再次批准（第2段仍 queued 未落定）→ inflight，不重复建段/计费
-      const before3 = started
-      const adv2 = await advanceChainSegment(sessionId, { idempotencyKey: 'm64awaitadvance02' })
-      const segRuns3 = await db.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.workflowId, first.workflowId!))
-      check(adv2.outcome === 'inflight' && segRuns3.length === 2 && started === before3, '连点批准（下一段在途）→ inflight 幂等命中，不重复建段/计费')
-    },
-
     // ================= guards：结构闸 + 确认闸拒绝路径（可见不静默） =================
     guards: async () => {
       // not_ready：agentMode≠1（legacy 会话）→ routeDecisionOf null
@@ -265,7 +221,7 @@ async function main(): Promise<void> {
       const msgs = await db.select().from(creationMessages).where(eq(creationMessages.sessionId, claimed!.id))
       const fb = msgs.find((m) => m.role === 'assistant')
       const payload = fb?.payload ? JSON.parse(fb.payload) as Record<string, unknown> : {}
-      check(!!fb && payload.kind === 'clarify' && Array.isArray(payload.questions) && (payload.questions as unknown[]).length === 2, 'fallback 写 clarify 助手消息 + 两条追问（前端渲染 chips）')
+      check(!!fb && payload.kind === 'clarify' && Array.isArray(payload.questions) && (payload.questions as unknown[]).length === 2, 'fallback 写 clarify 助手消息 + 两条追问（追问原文随消息落库）')
       check(Array.isArray(payload.imageAnalysis) && (payload.imageAnalysis as { imagePrompt: string }[])[0]!.imagePrompt.includes('ghibli'), 'fallback 消息 payload 携带反推交付物（前端 payload.imageAnalysis 渲染反推卡）')
       // 乐观锁：会话已回 draft 再落 → conflict（幂等防重复写）
       check(await codeOf(() => persistReverseFallback(claimed!.id, claimed!, imgEntries)) === 'conflict', 'fallback 乐观锁：会话已回 draft 再落 → conflict')
@@ -331,9 +287,10 @@ async function main(): Promise<void> {
       check((computeSideCards({ ...base, awaitingClarify: true, hasReverseDeliverable: true }) as { key: string }[]).some((c) => c.key === 'reverseAnalysis') === true && (computeSideCards({ ...base, awaitingClarify: true, hasReverseDeliverable: true }) as { key: string }[]).length === 1, '反推产物优先于 clarify（同处 draft 只出反推成果卡）')
     },
 
-    // ================= generic-gate：route/专业模板 run 的中途审阅收口（对话页可内联批准） =================
+    // ================= generic-gate：route/专业模板 run 的中途审阅「只读透出」收口 =================
     // 用户实弹「把这些图片做成一个视频」命中 photo-montage，run 挂在模板自带 gate（reject:stop）上，
-    // 但通用投影曾把 review 写死 null → 对话页无审阅面板、无法审批。此段锁死新契约：通用投影透出 review + 卡进 sideCards + 端点可批准。
+    // 但通用投影曾把 review 写死 null → 对话页无审阅面板。此段锁死新契约：通用投影透出 review + 卡进 sideCards。
+    // 批准动作不在会话侧：只走运行级入口 POST /api/v1/runs/:id/gate，会话侧代理入口已整族退场为 410。
     'generic-gate': async () => {
       const proj = await seedProject('素材混剪待审阅')
       const t = Date.now()
@@ -355,38 +312,11 @@ async function main(): Promise<void> {
       check(!!rv && Array.isArray(rv.artifacts) && rv.artifacts.some((a) => a.assetId === gateAsset!.id && a.kind === 'image'), '通用投影 review.artifacts 就地透出本步骤产出资产（审阅面板内联展示）')
       // 端到端：creationDetail sideCards 出现 review 卡（对话页据此渲染审阅面板，消除 route 无法审批）
       const detail = await creationDetail(sess!.id)
-      check((detail.sideCards as { key: string }[]).some((c) => c.key === 'review'), 'route run 审阅卡进 sideCards（对话页权威区可批）')
-      // 端点通用安全：approve 委派 engine.approveGate（recipe 为 null 跳过对白交付校验），不抛 not_waiting
-      const origApprove = engine.engine.approveGate.bind(engine.engine)
-      const approved: Array<[number, string]> = []
-      engine.engine.approveGate = (async (runId: number, stepKey: string): Promise<void> => { approved.push([runId, stepKey]) }) as typeof engine.engine.approveGate
-      try {
-        await decideCreationGate(sess!.id, { stepKey: 'compose', decision: 'approve', idempotencyKey: 'm64generic-gate-approve-1' })
-        check(approved.length === 1 && approved[0]![0] === run!.id && approved[0]![1] === 'compose', '通用 run 闸门 approve 委派 engine.approveGate（端点本就按 stepKey 通用处理）')
-      } finally { engine.engine.approveGate = origApprove }
+      check((detail.sideCards as { key: string }[]).some((c) => c.key === 'review'), 'route run 审阅卡进 sideCards（对话页权威区可见）')
+      // 原第三腿「端点通用安全：approve 委派 engine.approveGate」随会话侧审阅机器退场删除：
+      // POST /:id/gate 现在无条件 410 easy_retired，不再有任何委派路径可钉（拒绝形状由 m42/review-api 看守）。
     },
 
-    // ================= clarify-chips：追问 chip 标题按内容分流（开放追问不谎称「可直接作答」） =================
-    // 用户实弹「将小说改编成短剧」时模型把「请上传原文…或说明范围」「改编目标…以及是否…」塞进 questions，
-    // 而界面统一挂「点击下方问题可直接作答」且点击=把问题拄进输入框——对开放追问是误导。前端抽出纯函数判定，此处锁死契约。
-    'clarify-chips': async () => {
-      const { clarifyHeader, clarifyNeedsElaborate, isElaborateQuestion, CLARIFY_HEADER_DIRECT, CLARIFY_HEADER_ELABORATE } = await import('../../web/src/views/easy-create/clarify-questions')
-      // 内置「建议回复型」短句（persistParseFallback / 反推兜底）→ 仍承诺可点即答，零回归
-      const direct = ['用这些图片做素材混剪成片', '改成生成带新画面的短视频', '我换个说法重新描述', '据此反推提示词规划一条成片']
-      check(!clarifyNeedsElaborate(direct) && clarifyHeader(direct) === CLARIFY_HEADER_DIRECT, '建议回复型短句 → 标题保持「可直接作答」（零回归）')
-      // 用户实弹暴露的「开放追问型」长问 → 标题降级，不再谎称可点即答
-      const elaborate = [
-        '请上传《公子请留步》的小说原文（txt/md/docx/epub，可多份），或说明可提供的正文范围（如仅前若干章）；若暂时只有书名与简介，也请一并给出。',
-        '改编目标是什么：投放平台、预计集数、每集时长（如抖音竖屏 12 集 × 60 秒），以及是否要求忠实原著主线与结局、是否需要保留人物对白？',
-      ]
-      check(elaborate.every(isElaborateQuestion) && clarifyHeader(elaborate) === CLARIFY_HEADER_ELABORATE, '开放追问型长问 → 标题降级为「带入输入框·补充后发送」')
-      // 混合：一条短回复 + 一条开放追问 → 整组降级（保守，宁可少承诺）
-      check(clarifyHeader(['先按常见设置帮我出一条', '请补充目标时长与画面风格']) === CLARIFY_HEADER_ELABORATE, '混合组含开放追问 → 整组降级')
-      // 短但含请求词（上传）也判开放：长度不是唯一信号
-      check(isElaborateQuestion('你要上传哪个文件？') === true, '短句含「上传」请求词 → 仍判开放追问（不只看长度）')
-      // 阈值边界：≤ 30 字且无请求词的陈述句判为可点即答
-      check(isElaborateQuestion('把主角改成一只猫') === false, '≤ 30 字无请求词短句 → 判为可点即答')
-    },
   }
 
   try {

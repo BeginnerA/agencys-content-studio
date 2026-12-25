@@ -16,7 +16,6 @@ export const MAX_REFS_ANALYSIS = 12
 // 若未来注册表加分档定价，此字段必须改随方案入 hash（改档位即改价格，旧确认必须作废）。
 const [firstResolution, ...restResolutions] = CAPS_RESOLUTIONS
 export const CREATION_VIDEO_RESOLUTIONS = [firstResolution, ...restResolutions] as [CapsResolution, ...CapsResolution[]]
-export type CreationVideoResolution = CapsResolution
 
 /**
  * 档位宽容读、严格写：`480P` / `480` 这类等价写法先归成 canonical 档再进枚举；
@@ -91,12 +90,16 @@ export const PLAN_LINES_MAX = 48
  */
 export const PLAN_SHOT_DURATION_MAX = 45
 
+/** 创作画幅单一真源：方案契约、实例能力声明与合成输出尺寸共用这一份；视频实例实际可用的子集仍以该实例能力档为准 */
+export const CREATION_ASPECTS = ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9'] as const
+export type CreationAspect = (typeof CREATION_ASPECTS)[number]
+
 const creationPlanObject = z.object({
   title: text(100),
   summary: text(1200),
   genre: z.enum(['science', 'story', 'product']),
   duration: z.number().int().min(PLAN_DURATION_MIN).max(PLAN_DURATION_MAX).default(30),
-  aspectRatio: z.enum(['9:16', '16:9', '1:1']).default('9:16'),
+  aspectRatio: z.enum(CREATION_ASPECTS).default('9:16'),
   language: z.literal('zh-CN').default('zh-CN'),
   mode: z.enum(['dynamic', 'slideshow']).default('dynamic'),
   style: text(300),
@@ -299,33 +302,10 @@ export const confirmationSchema = z.object({
   // 但 captions 步骤字幕文件（.srt）仍照常生成/校验、可单独下载。同 brandApply 先例：不入 planHash、零计费。
   subtitleBurn: z.boolean().default(true),
 }).strict()
-export type Confirmation = z.infer<typeof confirmationSchema>
-
-// 闸门决策（会话侧代理）：仅 approve/reject——skip 需模板声明 skip_label，审阅变体不提供免审。
-export const gateDecisionSchema = z.object({
-  stepKey: text(40),
-  decision: z.enum(['approve', 'reject']),
-  note: z.string().trim().max(500).optional(),
-  /** 驳回范围：被点名重跑的镜头 id；缺省 = 整阶段重做 */
-  shotIds: z.array(text(80)).min(1).max(100).optional(),
-  idempotencyKey: requestKeySchema,
-}).strict()
-export type GateDecision = z.infer<typeof gateDecisionSchema>
 
 // 候选版本可视化只放开这三个生成步（配音/字幕/合成无多版本选片语义）。
 export const CREATION_CANDIDATE_STEPS = ['images', 'frames', 'motion'] as const
 export const candidateStepSchema = z.enum(CREATION_CANDIDATE_STEPS)
-
-/**
- * 选片提交：前端只报「这一镜我要哪一个」，服务端把未提及镜头按当前在用补全为全量
- * （底层 applyShotSelection 是子集替换语义，漏提即剔除——不能交给前端裸拼）。
- */
-export const shotSelectionSchema = z.object({
-  stepKey: candidateStepSchema,
-  picks: z.array(z.object({ shot_id: id, asset_id: z.number().int().positive() }).strict()).min(1).max(12),
-  idempotencyKey: requestKeySchema,
-}).strict()
-export type ShotSelection = z.infer<typeof shotSelectionSchema>
 
 /** 本地重新合成：仅重置 ffmpeg_merge 步，不调用任何付费模型；
  *  可选 subtitleBurn 逐次改写成片字幕烧录（落 _compose，与 confirm 同内部键）——覆盖「已有成果 → 重新合成」这一 confirm 卡之外的入口；
@@ -345,42 +325,6 @@ export type RefBind = z.infer<typeof refBindSchema>
 
 /** 确认卡改配乐档位的写入口请求体：只此一键，.strict() 拒夹带 */
 export const musicBindSchema = z.object({ music: z.enum(['library', 'generated', 'off']) }).strict()
-export type MusicBind = z.infer<typeof musicBindSchema>
-
-/**
- * 局部返修——第一步：自然语言指令解析（只花文本模型小额费用，零媒体计费）。
- * 与消息输入框完全独立：默认发信「记录下一版建议」的语义不得被劫持成返修费用。
- */
-export const reworkRequestSchema = z.object({
-  instruction: z.string().trim().min(2).max(2000),
-  requestKey: requestKeySchema,
-}).strict()
-export type ReworkRequest = z.infer<typeof reworkRequestSchema>
-
-/** 返修单项（= 解析预览的 targets，前端确认时原样回传；服务端仍按当前方案重算） */
-export const reworkOpSchema = z.object({
-  shot_id: id,
-  image_prompt: text(1600).optional(),
-  motion_prompt: text(1200).optional(),
-}).strict().refine((op) => op.image_prompt !== undefined || op.motion_prompt !== undefined, { message: '每个返修镜头至少需给出一个提示词改动' })
-export type ReworkOp = z.infer<typeof reworkOpSchema>
-
-/** 返修——第二步：确认执行（带 planRevision/planHash 复核与显式费用接受） */
-export const reworkApplySchema = z.object({
-  planRevision: z.number().int().positive(),
-  planHash: z.string().regex(/^[a-f0-9]{64}$/),
-  idempotencyKey: requestKeySchema,
-  acceptUnpriced: z.boolean().default(false),
-  ops: z.array(reworkOpSchema).min(1).max(12),
-}).strict()
-export type ReworkApply = z.infer<typeof reworkApplySchema>
-
-/**
- * LLM 返修解析回复 = 建议值（与 projectMetaInputSchema 同先例：多余键忽略、
- * 单字段坏不致整次已花钱解析作废），逐字段在 rework.ts 归一后再进客户端契约。
- */
-export const reworkReplySchema = z.object({ targets: z.unknown().optional(), unclear: z.unknown().optional() }).catchall(z.unknown())
-export type ReworkReplyInput = z.infer<typeof reworkReplySchema>
 
 export function parsePlanningReply(content: string, finishReason?: string | null): PlanningReply {
   if (finishReason === 'length') throw new CreationError('invalid_plan', '方案输出被截断，请缩短要求后重新发送', 422)

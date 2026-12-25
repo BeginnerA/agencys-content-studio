@@ -6,7 +6,7 @@
  */
 import { computed, ref, watch, type Ref } from 'vue'
 import { manualTarget } from '../../lib/continuity-entry'
-import { useCreationContinuity } from '../../views/easy-create/use-creation-continuity'
+import { useCreationContinuity } from '../../composables/use-creation-continuity'
 import { seriesApi } from '../../lib/api'
 import type { Episode, TemplateDetail } from '../../lib/types'
 

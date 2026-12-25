@@ -298,6 +298,7 @@ async function main(): Promise<void> {
       .insert(pipelineRuns)
       .values({
         projectId: 91,
+        chainKind: 'route',
         templateKey: 'probe-rework',
         input: JSON.stringify({ _compose: { subtitleBurn: false } }),
         createdAt: Date.now(),

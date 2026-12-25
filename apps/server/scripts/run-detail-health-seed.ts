@@ -457,11 +457,10 @@ export const NON_RUN_ERROR_DOMAINS: Array<{ file: string; expr: string; code: st
   { file: 'apps/web/src/views/run-detail/RunStepCard.vue', expr: '{{ s.error }}', code: 'step-error-no-prefix：步骤卡片读 pipelineSteps.error，写侧无前缀' },
   { file: 'apps/web/src/views/run-detail/ComplianceBlockPanel.vue', expr: "{{ failedStep?.error ?? '' }}", code: 'step-error-no-prefix：合规块读步骤行 error，写侧无前缀' },
   { file: 'apps/web/src/components/project/OneLinerPanel.vue', expr: "{{ res.llm.error ? '模型补全未成功' : '用了一次模型补全' }}", code: 'ternary-emits-human-text：三元两臂都是人话字面量，原值不进可见文本' },
-  { file: 'apps/web/src/views/easy-create/AgentDecisionCard.vue', expr: '{{ routeCx.state.error.value }}', code: 'agent-session-state：轻松创作自主循环的会话态错误，不来自运行记录' },
-  { file: 'apps/web/src/views/easy-create/AttachmentTray.vue', expr: '{{ a.error }}', code: 'upload-attachment-state：附件上传失败原因，不来自运行记录' },
-  { file: 'apps/web/src/views/easy-create/ConversationPanel.vue', expr: '{{ s.state.error || s.state.detail?.session.error }}', code: 'agent-session-state：会话态/反推会话错误，不来自运行记录' },
-  { file: 'apps/web/src/views/easy-create/CreationRework.vue', expr: '{{ state.error }}', code: 'rework-session-state：返修会话态错误，不来自运行记录' },
-  { file: 'apps/web/src/views/easy-create/index.vue', expr: '{{ s.state.error }}', code: 'agent-session-state：自主循环会话态错误，不来自运行记录' },
+  { file: 'apps/web/src/views/workspace/TimelineTurn.vue', expr: '{{ line.error }}', code: 'tool-step-state：时间线的 line 是工具调用行，读 tool_finished 事件 payload.error，非运行记录同形文本' },
+  { file: 'apps/web/src/views/workspace/TimelineTurn.vue', expr: "{{ turn.error || '未知原因' }}", code: 'turn-session-state：轮次失败原因是 turn-engine 写的带中文前缀会话态文本（模型请求失败／预算阻断／步数上限），不来自运行记录' },
+  { file: 'apps/web/src/views/workspace/detail.vue', expr: '{{ ws.state.error }}', code: 'agent-session-state：会话加载与发送的 API 错误文本，不来自运行记录' },
+  { file: 'apps/web/src/views/workspace/detail.vue', expr: '{{ a.error }}', code: 'upload-attachment-state：附件上传失败原因，不来自运行记录' },
 ]
 
 /** 标签集合站点豁免表：唯一豁免带理由码（项目标签本身就是人话编辑对象，不承载 step/action 键） */

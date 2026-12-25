@@ -1,18 +1,19 @@
 /**
- * 轻松创作毕业通道探针（轻松创作「毕业通道」：把已确认并开始的方案，在同一项目起一个专业链 queued run）——手动执行：
- *   cd apps/server && npx tsx scripts/probe-m56.ts [--section=schema|episode|series|guards|drift]
+ * 轻松创作毕业通道探针（原「毕业通道」：把已确认并开始的方案，在同一项目起一个专业链 queued run）——手动执行：
+ *   cd apps/server && npx tsx scripts/probe-m56.ts [--section=retired|drift]
  *
  * 背景：立项时曾误编号与已交付里程碑 （统一取消/续跑/预算）冲突，故按最新 roadmap 复核改用 （现有探针最高 m55）。
  *
- * 隔离策略：isolatedEnv('m56', bridge templates/prompts) 一次性临时目录（独立 studio.db + workspace），
- * 必须在任何 src 动态 import 前调用。零网络、零付费模型调用：graduate 全程为纯 DB + 模板装载，
- *   - 探针 stub globalThis.fetch（计数）核验毕业路径不触碰任何远端；
- *   - stub engine.startRun（计数）核验「只建 queued、绝不自动启动/计费」；
- *   - 直插 active 项目 + started 会话（挂 easy run）+ 批准剧本资产（purpose=script, runId=会话 run），
- *     旁路 LLM 与真实媒体执行。
+ * 分节沿革：毕业服务体（`services/creation-chat/graduate.ts`）已随旧版轻松创作批准链一起删除，
+ *   - 原先直调 graduateSchema / graduateCreation 的机器腿（请求契约 / 单集升级 / 连载立项 / 守卫）已整批移除，
+ *     这些 import 现在只会让类型检查报「找不到模块」，留着比删掉更危险（读者以为通道还在）；
+ *   - `retired` 分节改以真实 HTTP 请求钉住 POST /:id/graduate 的退场形状（整句 410 / 400 / 404 三级次序 / 零新增 run）；
+ *   - `drift` 分节保留：它钉的是毕业链锚定的模板结构（mengbao-episode 与 series-setup 的输入面）与定妆照复用纯函数，
+ *     属读侧与后续里程碑的版本漂移守卫，与写侧退场无关。
  *
- * 断言聚焦本交付契约：批准剧本经既有 setting_docs（单集）/plan_doc（连载）锚定、毕业不新增模板步骤/不改结构（后
- * 出厂版本为 mengbao-episode v19 / series-setup v7（v19 跨集剧情连续性输入；v7 定妆照参考图升三态 auto/on/off + 智能复用），毕业链仍零改动），幂等复用未启动专业 run、未确认拒绝、prev_script 不被误用。
+ * 隔离策略：isolatedEnv('m56', bridge templates/prompts) 一次性临时目录（独立 studio.db + workspace），
+ * 必须在任何 src 动态 import 前调用。零网络、零付费模型调用：退场拒绝与模板装载都不触碰远端，
+ * 会话与历史 easy run 由探针直插数据库旁路 LLM 与真实媒体执行。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元（保 parseProbeOutput 精确）。
  */
@@ -20,26 +21,7 @@ import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib
 
 const { cleanup: envCleanup } = isolatedEnv('m56', { bridge: ['templates', 'prompts'] })
 
-const SECTIONS = ['schema', 'episode', 'series', 'guards', 'drift'] as const
-
-/** 3 镜 × 10 秒 = 30 秒（与 m40 同构，最小合法方案；mode 决定 graduate 是否注入 motion） */
-function makePlan(mode: 'dynamic' | 'slideshow') {
-  return {
-    title: '小镖客的最后一程', summary: '萌宝镖客最后一次护送', genre: 'story' as const, duration: 30,
-    aspectRatio: '9:16' as const, language: 'zh-CN' as const, mode, style: '古风热血',
-    script: '风沙起。\n刀出鞘。\n人未归。',
-    lines: [
-      { id: 'l1', text: '风沙起' },
-      { id: 'l2', text: '刀出鞘' },
-      { id: 'l3', text: '人未归' },
-    ],
-    shots: [
-      { id: 's1', duration: 10, image_prompt: '大漠孤城', motion_prompt: '缓慢推近', lines: ['l1'] },
-      { id: 's2', duration: 10, image_prompt: '少年拔刀', motion_prompt: '镜头环绕', lines: ['l2'] },
-      { id: 's3', duration: 10, image_prompt: '空鞍归马', motion_prompt: '镜头下移', lines: ['l3'] },
-    ],
-  }
-}
+const SECTIONS = ['retired', 'drift'] as const
 
 async function main(): Promise<void> {
   const { createLogger } = await import('../src/logger')
@@ -47,125 +29,68 @@ async function main(): Promise<void> {
   const checker: Checker = makeChecker(log)
   const check = checker.check
 
-  const errOf = async (fn: () => Promise<unknown>): Promise<Error | null> => {
-    try { await fn(); return null } catch (err) { return err instanceof Error ? err : new Error(String(err)) }
-  }
-  // 从异常读契约字段（code/status 均可选，避免 Error→具体形状的不安全转换）
-  const fieldOf = (e: Error | null, key: 'code' | 'status'): unknown => (e as unknown as Record<string, unknown> | null)?.[key]
-
-  // ---- 零网络哨兵：任何 fetch 调用都计数（graduate 应恒为 0）----
-  let fetchCalls = 0
-  const stubFetch = (async (input: string | URL | Request): Promise<Response> => {
-    fetchCalls += 1
-    void input
-    return new Response('{}', { status: 599, headers: { 'content-type': 'application/json' } })
-  }) as typeof fetch
-
   const runners: Record<string, () => Promise<void>> = {
-    // ================= schema：毕业请求契约（纯函数，零 DB） =================
-    schema: async () => {
-      const { graduateSchema } = await import('../src/services/creation-chat/graduate')
-      check(graduateSchema.parse({ mode: 'episode' }).mode === 'episode', 'episode 合法请求通过')
-      check(graduateSchema.parse({ mode: 'series' }).mode === 'series', 'series 合法请求通过')
-      check(graduateSchema.parse({ mode: 'episode', episodeNumber: 3 }).episodeNumber === 3, '集号可选且透传')
-      check((await errOf(async () => graduateSchema.parse({ mode: 'documentary' }))) !== null, '未知 mode → 拒绝（枚举收紧）')
-      check((await errOf(async () => graduateSchema.parse({ mode: 'episode', bogusKey: 1 }))) !== null, '未知字段 → strict 拒绝（契约不外扩）')
-      check((await errOf(async () => graduateSchema.parse({ mode: 'episode', episodeNumber: 0 }))) !== null, '集号 0 → 越下界拒绝')
-      check((await errOf(async () => graduateSchema.parse({ mode: 'episode', episodeNumber: 10000 }))) !== null, '集号 10000 → 越上界拒绝')
-    },
-
-    // ================= episode：历史 easy 会话单集升级入口已下线（410 easy_retired，只读不建 run） =================
-    // 轻松创作批准链已退场：原先的毕业通道（建 mengbao-episode/series-setup 专业 run）随写侧一并下线；
-    // 保留本段用于钉住「历史会话毕业不再产生任何 run / 不起引擎 / 不联网 / 不改会话」。
-    episode: async () => {
+    // ============ retired：历史 easy 会话的毕业入口只剩路由上的 410 处理器 ============
+    // 防的回归：路由被改回透传到已删除的毕业服务体（运行期 500）、拒绝晚于请求体解析（畸形 JSON 抢先 400
+    // 把退场伪装成「请求写错了」）、或者退场拒绝偷偷建了专业 run / 起了引擎。
+    retired: async () => {
       const { db, initDb } = await import('../src/db')
-      const { creationMessages, creationSessions, pipelineRuns, projects } = await import('../src/db/schema')
+      const { creationSessions, pipelineRuns, projects } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
-      const { graduateCreation } = await import('../src/services/creation-chat/graduate')
+      const { app } = await import('../src/app')
       const engine = await import('../src/pipeline/engine')
       await initDb()
 
-      const origFetch = globalThis.fetch
+      // 引擎启动计数：毕业通道曾经是唯一会「建 run 即启引擎」的写入口，退场后必须一次都不启动
       const origStart = engine.engine.startRun.bind(engine.engine)
       let started = 0
-      globalThis.fetch = stubFetch
-      engine.engine.startRun = ((runId: number): 'started' => { started += 1; void runId; return 'started' }) as typeof engine.engine.startRun
+      engine.engine.startRun = ((runId: number) => { void runId; started += 1; return 'started' }) as typeof engine.engine.startRun
+      const post = (sessionId: number, raw: string) =>
+        app.request(`/api/v1/creation-sessions/${sessionId}/graduate`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: raw,
+        })
       try {
         const t = Date.now()
         const [p] = await db.insert(projects).values({ name: '小镖客的最后一程', genre: 'drama_short', templateKey: 'mengbao-episode', status: 'active', brief: '萌宝镖客最后一次护送的连载短剧', settings: JSON.stringify({ audio: { voice: 'Cherry' } }), tags: JSON.stringify(['轻松创作']), createdAt: t, updatedAt: t }).returning()
         const [er] = await db.insert(pipelineRuns).values({ projectId: p!.id, templateKey: 'easy-video', chainKind: 'easy', status: 'completed', input: '{}', templateSnapshot: '{}', createdAt: t, updatedAt: t } as never).returning()
-        const plan = creationPlanSchema.parse(makePlan('dynamic'))
-        const key = `m56ep${t}${Math.random().toString(36).slice(2, 6)}`
-        await db.insert(creationSessions).values({ projectId: p!.id, requestKey: key, status: 'started', plan: JSON.stringify(plan), planRevision: 1, planHash: 'c'.repeat(64), preflight: '{}', runHistory: '[]', runId: er!.id, createdAt: t, updatedAt: t })
+        const key = `m56r${t}${Math.random().toString(36).slice(2, 6)}`
+        await db.insert(creationSessions).values({ projectId: p!.id, requestKey: key, status: 'started', plan: null, planRevision: 1, planHash: 'c'.repeat(64), preflight: '{}', runHistory: '[]', runId: er!.id, createdAt: t, updatedAt: t })
         const [s] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key))
-        fetchCalls = 0
-        const e = await errOf(async () => graduateCreation(s!.id, { mode: 'episode', episodeNumber: 2 }))
-        check(fieldOf(e, 'code') === 'easy_retired' && fieldOf(e, 'status') === 410 && (e?.message ?? '').includes('轻松创作批准链已下线'), '单集升级入口已下线：410 easy_retired 中文提示（历史会话仅可查看产物）')
-        const runs = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, p!.id))
-        check(runs.length === 1 && started === 0 && fetchCalls === 0, '毕业拒绝：不新建专业 run、不启动引擎、不触碰网络')
-        const msgs = await db.select().from(creationMessages).where(eq(creationMessages.sessionId, s!.id))
-        check(msgs.length === 0, '毕业拒绝不写会话消息留痕（保持历史会话只读）')
+        const runsBefore = (await db.select().from(pipelineRuns)).length
+        const seriesBefore = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.templateKey, 'series-setup'))).length
+
+        const errOf = async (res: Response) => (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string } }
+
+        // ① 合法请求体也一律退场：拒绝发生在契约校验之前（毕业请求 schema 已随服务体消失）
+        const first = await post(s!.id, JSON.stringify({ mode: 'episode', episodeNumber: 2 }))
+        const firstBody = await errOf(first)
+        check(
+          first.status === 410 && firstBody.error?.code === 'easy_retired' &&
+          firstBody.error?.message === '轻松创作批准链已下线，旧版会话写入口不再受理，请使用智能创作对话工作区；历史产物仍可查看',
+          `单集毕业入口 410 easy_retired 整句等值（早于任何契约校验；实得 ${first.status}/${String(firstBody.error?.code)}「${firstBody.error?.message ?? ''}」）`,
+        )
+        // ② 已不再存在的连载立项 mode 同样只拿到退场句（不报未知字段，说明写侧机器确实摘干净）
+        const second = await post(s!.id, JSON.stringify({ mode: 'series' }))
+        const secondBody = await errOf(second)
+        check(second.status === 410 && secondBody.error?.message === firstBody.error?.message, '连载毕业入口同一整句（两条毕业请求共用同一个退场处理器）')
+        // ③ 请求体解析仍在拒绝之前：畸形 JSON 保留 400 契约，不被 410 吞掉
+        const bad = await post(s!.id, '{not-json')
+        const badBody = await errOf(bad)
+        check(bad.status === 400 && badBody.error?.code === 'bad_json', `畸形 JSON 仍先回 400 bad_json（实得 ${bad.status}/${String(badBody.error?.code)}）`)
+        // ④ 会话编号错误不被退场拒绝掩盖
+        const missing = await post(9999999, '{}')
+        check(missing.status === 404, `不存在的会话编号仍先回 404（实得 ${missing.status}）`)
+        // ⑤ 拒绝是纯读：零新增 run、零引擎启动
+        const runsAfter = await db.select().from(pipelineRuns)
+        check(
+          runsAfter.length === runsBefore &&
+          runsAfter.filter((r) => r.templateKey === 'series-setup').length === seriesBefore &&
+          started === 0,
+          `毕业入口拒绝零副作用（run 总数 ${runsBefore}→${runsAfter.length}，series-setup ${seriesBefore} 条，引擎启动 ${started} 次）`,
+        )
       } finally {
-        globalThis.fetch = origFetch
         engine.engine.startRun = origStart as typeof engine.engine.startRun
       }
-    },
-
-    // ================= series：历史 easy 会话连载立项入口已下线（410 easy_retired） =================
-    series: async () => {
-      const { db, initDb } = await import('../src/db')
-      const { creationSessions, pipelineRuns, projects } = await import('../src/db/schema')
-      const { eq } = await import('drizzle-orm')
-      const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
-      const { graduateCreation } = await import('../src/services/creation-chat/graduate')
-      await initDb()
-
-      const origFetch = globalThis.fetch
-      globalThis.fetch = stubFetch
-      try {
-        const t = Date.now()
-        const [p] = await db.insert(projects).values({ name: '萌宝镖客', genre: 'drama_short', templateKey: 'mengbao-episode', status: 'active', brief: '萌宝镖客连载短剧的整季立项', tags: JSON.stringify(['轻松创作']), createdAt: t, updatedAt: t }).returning()
-        const [er] = await db.insert(pipelineRuns).values({ projectId: p!.id, templateKey: 'easy-dialogue', chainKind: 'easy', status: 'completed', input: '{}', templateSnapshot: '{}', createdAt: t, updatedAt: t } as never).returning()
-        const plan = creationPlanSchema.parse(makePlan('slideshow'))
-        const key = `m56se${t}${Math.random().toString(36).slice(2, 6)}`
-        await db.insert(creationSessions).values({ projectId: p!.id, requestKey: key, status: 'started', plan: JSON.stringify(plan), planRevision: 1, planHash: 'd'.repeat(64), preflight: '{}', runHistory: '[]', runId: er!.id, createdAt: t, updatedAt: t })
-        const [s] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key))
-        fetchCalls = 0
-        const e = await errOf(async () => graduateCreation(s!.id, { mode: 'series' }))
-        check(fieldOf(e, 'code') === 'easy_retired' && fieldOf(e, 'status') === 410, '连载立项入口已下线：410 easy_retired')
-        const seriesRuns = await db.select().from(pipelineRuns).where(eq(pipelineRuns.templateKey, 'series-setup'))
-        check(seriesRuns.length === 0 && fetchCalls === 0, '连载立项拒绝：不建 series-setup run、不触碰网络')
-      } finally {
-        globalThis.fetch = origFetch
-      }
-    },
-
-    // ================= guards：不存在的会话按 not_found 处理；历史会话毕业一律 410 =================
-    guards: async () => {
-      const { db, initDb } = await import('../src/db')
-      const { creationSessions, pipelineRuns, projects } = await import('../src/db/schema')
-      const { eq } = await import('drizzle-orm')
-      const { graduateCreation } = await import('../src/services/creation-chat/graduate')
-      await initDb()
-
-      // ① 未确认（会话无 runId）的历史会话：批准链已下线统一 410（不再区分 not_confirmed）
-      const t = Date.now()
-      const [p1] = await db.insert(projects).values({ name: '聊了一半未开始', genre: 'drama_short', templateKey: 'easy-video', status: 'draft', brief: '尚未点开始制作', tags: JSON.stringify(['轻松创作']), createdAt: t, updatedAt: t }).returning()
-      const key1 = `m56g1${t}${Math.random().toString(36).slice(2, 6)}`
-      await db.insert(creationSessions).values({ projectId: p1!.id, requestKey: key1, status: 'ready', plan: null, planRevision: 0, runHistory: '[]', createdAt: t, updatedAt: t })
-      const [s1] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key1))
-      const e1 = await errOf(async () => graduateCreation(s1!.id, { mode: 'episode' }))
-      check(fieldOf(e1, 'code') === 'easy_retired' && fieldOf(e1, 'status') === 410, '历史未确认会话调毕业 → 410 easy_retired（毕业通道已下线）')
-
-      // ② 不再创建任何毕业 run（零新增）
-      const beforeCount = (await db.select().from(pipelineRuns)).length
-      const e2 = await errOf(async () => graduateCreation(s1!.id, { mode: 'series' }))
-      check(fieldOf(e2, 'code') === 'easy_retired' && (await db.select().from(pipelineRuns)).length === beforeCount, '毕业再次调用仍拒绝且不新增任何 run')
-
-      // ③ 会话不存在 → not_found（会话存在性仍先校验）
-      const en = await errOf(async () => graduateCreation(9999999, { mode: 'episode' }))
-      check(en !== null && fieldOf(en, 'status') !== 410, '不存在的会话编号 → 拒绝（先报 not_found，非退场 410）')
     },
 
     // ================= drift：毕业链结构不变（后续里程碑升版本也不得动毕业锚定面） =================

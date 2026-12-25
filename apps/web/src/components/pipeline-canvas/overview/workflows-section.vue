@@ -17,7 +17,7 @@ import {
   startWorkflow,
   workflowTarget,
 } from '../../../lib/continuity-entry'
-import { useCreationContinuity } from '../../../views/easy-create/use-creation-continuity'
+import { useCreationContinuity } from '../../../composables/use-creation-continuity'
 import type { Approval } from '../../../lib/types/continuity'
 import { fmtCost, runStatus, workflowStatus } from '../../../lib/format'
 import type {

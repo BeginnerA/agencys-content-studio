@@ -124,19 +124,13 @@ export async function probeDialogueRecovery({ check }: Checker, plan: CreationPl
   } finally { engine.startRun = startRun; globalThis.fetch = fetch0 }
 }
 
-/** 执行真实前端确认器、状态机及 SFC setup；API 打桩，不连接浏览器或生产服务。 */
+/** 执行真实前端确认器与页面 setup（run 详情 / 画布）；API 打桩，不连接浏览器或生产服务。 */
 export async function probeRecoveryClient({ check }: Checker): Promise<void> {
   const { runApi } = await import('../../../../web/src/lib/api/runs')
-  const { creationChatApi } = await import('../../../../web/src/lib/api/creation-chat')
   const confirm = await import('../../../../web/src/lib/confirm')
   const deleteOwnership = await import('../../../../web/src/lib/delete-ownership')
-  const { useEasyCreate } = await import('../../../../web/src/views/easy-create/use-creation-chat')
-  const { ApiError } = await import('../../../../web/src/lib/api/core')
-  type Detail = import('../../../../web/src/lib/types/creation-chat').CreationDetail
-  type Retry = import('../../../../web/src/lib/types/creation-chat').CreationRetryBody
   type RunDetail = import('../../../../web/src/lib/types/base').RunDetail
-  const original = { detail: runApi.detail, resume: runApi.resume, chatDetail: creationChatApi.detail, retry: creationChatApi.retry }
-  const s = useEasyCreate()
+  const original = { detail: runApi.detail, resume: runApi.resume }
   const drift = [{ service: 'asr', from: 'whisper-1', to: 'whisper-1' as string | null }]
   let rd = {
     run: { id: 41, status: 'failed' },
@@ -150,17 +144,12 @@ export async function probeRecoveryClient({ check }: Checker): Promise<void> {
     ],
   } as unknown as RunDetail
   let posts: Record<string, unknown>[] = [], reads = 0
-  let detail = { session: { id: 7, planRevision: 1, planHash: 'probe', status: 'started', project: null }, progress: { runId: 41, status: 'failed', uncertainTasks: [], recovery: { resumable: true, requiredTaskIds: [], queryTaskCount: 0, unpriced: [], configDrift: drift } }, result: null } as unknown as Detail
-  const retries: Retry[] = []
   const fetch0 = globalThis.fetch
   let network = 0
   globalThis.fetch = async () => { network++; throw new Error('前端恢复探针禁止网络') }
   runApi.detail = async () => { reads++; return structuredClone(rd) }
   runApi.resume = async (_id, body) => { posts.push(body ?? {}); return { run: { ...rd.run, id: 42 }, mode: 'derived' } }
-  creationChatApi.detail = async () => structuredClone(detail)
-  creationChatApi.retry = async (_id, body) => { retries.push(body); return { runId: 42 } }
   const tick = async () => { await Promise.resolve(); await Promise.resolve() }
-  const seed = () => { s.state.currentId = detail.session.id; s.state.detail = structuredClone(detail); s.state.busyAction = false }
   try {
     let pending = confirm.confirmRunResume(41, () => true)
     await tick()
@@ -206,30 +195,7 @@ export async function probeRecoveryClient({ check }: Checker): Promise<void> {
     pending = confirm.confirmRunResume(41, () => true); await tick(); confirm.settleConfirm(true); await pending
     check(posts.at(-1) !== undefined && !('accept_unpriced' in posts.at(-1)!), '剩余无未计价时不发送 accept_unpriced')
 
-    seed()
-    check(await s.retry([]) === null && retries.length === 0, '轻松创作未明确接受漂移时不发恢复请求')
-    check(await s.retry([], false, true) === 42 && retries[0]?.acceptConfigDrift === true, '轻松创作明确接受后使用 camelCase 恢复契约')
-    const firstKey = retries[0]!.idempotencyKey
-    await s.retry([], false, true)
-    check(retries[1]?.idempotencyKey === firstKey, '同一恢复决策重试复用幂等键')
-    detail.progress!.recovery.configDrift = [{ ...drift[0]!, to: 'new-model' }]; seed(); await s.retry([], false, true)
-    check(retries[2]?.idempotencyKey !== firstKey, '漂移清单改变使旧幂等票据失效')
-    detail.progress!.recovery.configDrift = [{ ...drift[0]!, to: null }]; seed()
-    check(await s.retry([], false, true) === null && retries.length === 3, '轻松创作即使传入接受也不能恢复不可用配置')
-    detail.progress!.recovery.configDrift = []; seed(); await s.retry([], false, true)
-    check(retries[3]?.acceptConfigDrift === undefined, '无漂移时不携带残留接受标志')
-    detail.progress!.recovery.configDrift = drift
-    creationChatApi.retry = async () => { throw new ApiError(409, 'configuration_changed', '配置已变更') }
-    await s.retry([])
-    check(s.state.detail?.progress?.recovery.configDrift?.length === 1, '旧详情收到配置冲突后只刷新本地风险清单，不自动确认重试')
-    let resolveRetry!: (value: { runId: number }) => void
-    creationChatApi.retry = async () => new Promise((resolve) => { resolveRetry = resolve })
-    seed(); const oldRequest = s.retry([], false, true)
-    s.leave(); s.state.currentId = 8; s.state.busyAction = true; s.state.error = '新会话状态'
-    resolveRetry({ runId: 42 })
-    check(await oldRequest === null && s.state.busyAction && s.state.error === '新会话状态', '切会话后旧恢复响应不导航、不清新会话忙态或错误')
-
-    // 编译真实 SFC setup，执行 computed/watch/点击回调；仅图标渲染桩化，不复制确认状态逻辑。
+    // 页面装载脚手架：编译真实页面 setup 后按契约对账；仅挂载副作用与无关域打桩，不复制确认状态逻辑。
     const { createRequire } = await import('node:module')
     const { readFileSync } = await import('node:fs')
     const { join } = await import('node:path')
@@ -238,76 +204,7 @@ export async function probeRecoveryClient({ check }: Checker): Promise<void> {
     const vue = requireWeb('vue')
     const { parse, compileScript } = requireWeb('vue/compiler-sfc')
     const ts = requireWeb('typescript')
-    const file = join(REPO_ROOT, 'apps/web/src/views/easy-create/CreationProgress.vue')
-    const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file })
-    const script = compileScript(descriptor, { id: 'm44-recovery-client' }).content
-    const js = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
     const format = await import('../../../../web/src/lib/format')
-    const exports: { default?: { setup: (props: unknown, ctx: unknown) => any } } = {}
-    new Function('require', 'exports', js)((id: string) => {
-      if (id === 'vue') return vue
-      if (id === 'vue-router') return { useRouter: () => ({ push: () => Promise.resolve() }) }
-      if (id.endsWith('/Icon.vue')) return { default: {} }
-      if (id.endsWith('/format')) return format
-      if (id.endsWith('/confirm')) return confirm
-      if (id.endsWith('/idea-prefill')) return { setIdeaPrefill: () => {} }
-      throw new Error(`SFC 意外依赖：${id}`)
-    }, exports)
-    const scope = vue.effectScope()
-    seed()
-    const ui = scope.run(() => exports.default!.setup({ s }, { expose: () => {} }))!
-    try {
-      check(ui.acceptConfigDrift.value === false && ui.canRetry.value === false, '恢复面板默认未勾选配置接受且禁用恢复')
-      ui.acceptConfigDrift.value = true
-      check(ui.canRetry.value === true, '明确勾选后恢复面板才可提交')
-      for (const change of [
-        () => { s.state.detail!.session.id++ },
-        () => { s.state.detail!.progress!.runId++ },
-        () => { s.state.detail!.session.planRevision++ },
-        () => { s.state.detail!.session.planHash += '-changed' },
-        () => { s.state.detail!.progress!.recovery.configDrift = [{ ...drift[0]!, to: 'another-model' }] },
-      ]) {
-        ui.acceptConfigDrift.value = true; ui.acceptUnpriced.value = true; ui.resubmitIds.value = [99]
-        change()
-        check(!ui.acceptConfigDrift.value && !ui.acceptUnpriced.value && ui.resubmitIds.value.length === 0, '会话、运行、方案或漂移变化同步清除旧确认')
-      }
-      s.state.detail!.progress!.recovery.configDrift = [{ ...drift[0]!, to: null }]
-      ui.acceptConfigDrift.value = true
-      check(ui.configUnavailable.value && !ui.canRetry.value, '不可用配置即使残留勾选仍禁用恢复')
-      s.state.detail!.progress!.recovery.configDrift = drift
-      let submitted: unknown[] = []
-      const retry0 = s.retry
-      s.retry = async (...args) => { submitted = args; return 42 }
-      try {
-        await ui.onRetry(); check(submitted.length === 0, '恢复面板未勾选时点击回调也不提交')
-        ui.acceptConfigDrift.value = true; await ui.onRetry()
-        check(submitted[2] === true, '恢复面板将明确勾选传入真实状态机参数')
-      } finally { s.retry = retry0 }
-
-      // 有供应商编号且已失败的任务单独成组：勾选后并入重投名单，不挤占无编号任务的必选核实。
-      detail.progress!.uncertainTasks = [
-        { id: 7, kind: 'video', provider: 'fixture', hasExternalId: true, label: '视频任务 #7', status: 'failed' },
-      ]
-      detail.progress!.recovery = {
-        ...detail.progress!.recovery!,
-        resubmitTasks: [{ id: 7, label: '视频任务 #7' }],
-      }
-      seed()
-      // 旧详情仍带配置漂移，恢复前必须显式接受当前配置。
-      ui.acceptConfigDrift.value = true
-      // 勾选状态由面板持有；实现缺失时只报红该断言，不中断整段探针。
-      const verifiedIds: { value: number[] } | undefined = ui.resubmitVerifiedIds
-      if (verifiedIds) verifiedIds.value = [7]
-      const retryStub = s.retry
-      let merged: number[] = []
-      s.retry = async (ids) => { merged = ids; return 42 }
-      try {
-        await ui.onRetry()
-        check(verifiedIds !== undefined && merged.includes(7), '恢复面板将已核实失败的有编号任务并入重投名单')
-      } finally {
-        s.retry = retryStub
-      }
-    } finally { scope.stop() }
 
     // 全景目标解析是画布页的真实依赖：该件只 import type，装载的是同一份生产实现，页面里的派生 computed 才跑得动。
     const overviewTarget = await import('../../../../web/src/views/canvas/overview-target')
@@ -378,9 +275,8 @@ export async function probeRecoveryClient({ check }: Checker): Promise<void> {
     }
     check(network === 0, '前端确认、恢复与状态重置验证零网络请求')
   } finally {
-    s.leave(); confirm.settleConfirm(false)
+    confirm.settleConfirm(false)
     runApi.detail = original.detail; runApi.resume = original.resume
-    creationChatApi.detail = original.chatDetail; creationChatApi.retry = original.retry
     globalThis.fetch = fetch0
   }
 }

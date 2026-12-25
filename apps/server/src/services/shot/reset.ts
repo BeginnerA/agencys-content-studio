@@ -17,8 +17,8 @@ const REWORK_ACTIONS = ['ai_image', 'ai_video', 'ffmpeg_merge']
  * 已下线批准链的返修写面统一拒绝（链身份真源 pipeline/chain.ts 的 isEasyChainRun，与任务级重试
  * routes/tasks.ts 同 code 同句式登记）：单步重跑 / 镜头返修 / 重新合成三类入口对 easy run 一律在任何写之前 410。
  */
-/** 导出给会话侧重新合成入口（creation-chat/candidates.ts）在落任何本层参数改写之前先行拒绝，保证闸体与文案单点 */
-export function assertNotEasyRework(run: PipelineRun): void {
+/** 本文件两处写面入口在落任何参数改写之前先行拒绝，保证闸体与文案单点；无跨文件消费方，故不导出 */
+function assertNotEasyRework(run: PipelineRun): void {
   if (isEasyChainRun(run)) throw new WorkbenchError('easy_retired', EASY_CHAIN_REWORK_DENIED_MESSAGE, 410)
 }
 
@@ -44,7 +44,7 @@ function gateStrip(step: PipelineStep): { output?: string } {
 export async function resetStepForRecompose(runId: number, stepKey: string): Promise<{ runId: number }> {
   const { run, step } = await assertRepairable(runId, stepKey, ['ffmpeg_merge'])
   // 批准链已退场：easy run 的重新合成会把 run 恢复为 queued，下游步骤随引擎续跑真实产生付费调用，
-  // 故在一切写入之前拦截（本函数是工作台与 creation 层 recomposeCreation 的共同落点，单点覆盖全部入口）。
+  // 故在一切写入之前拦截（会话侧重新合成入口已随批准链退场，本函数是仅剩的工作台重合成入口的闸）。
   assertNotEasyRework(run)
   const now = Date.now()
   await db

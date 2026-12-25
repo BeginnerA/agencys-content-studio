@@ -5,8 +5,8 @@ export async function runMessages(ctx: M42Ctx): Promise<void> {
   const { check, makeReadySession, seedEndpoints } = ctx
       const { db, initDb } = await import('../../../src/db')
       const { creationMessages } = await import('../../../src/db/schema')
-      const { app } = await import('../../../src/app')
       const { creationDetail } = await import('../../../src/services/creation-chat/store')
+      const { sendCreationMessage } = await import('../../../src/services/creation-chat/planning')
       await initDb()
       await seedEndpoints()
       // 无 run 的会话才会进规划通路（有 run 时发消息只「记为下一版建议」不调 LLM）
@@ -27,8 +27,9 @@ export async function runMessages(ctx: M42Ctx): Promise<void> {
         return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: 'clarify', message: '请补充时长', questions: ['要多长？'] }) }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 } })
       }
       try {
-        const res = await app.request(`/api/v1/creation-sessions/${s.sessionId}/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: '再加一句关于咖啡豆的旁白', requestKey: 'm42msg-send' }) })
-        check(res.status === 200 && captured.includes('咖啡豆'), '规划请求仍带用户真实对话上下文')
+        // 旧版会话消息 HTTP 入口已随会话创建/写入口退场；规划消息上下文由服务层直调保持回归覆盖。
+        await sendCreationMessage(s.sessionId, { content: '再加一句关于咖啡豆的旁白', requestKey: 'm42msg-send' })
+        check(captured.includes('咖啡豆'), '规划请求仍带用户真实对话上下文')
         check(!!captured && !notes.some(([, content]) => captured.includes(content)), '决策/返修/重合成消息不污染后续规划（system 角色被历史查询排除）')
       } finally {
         globalThis.fetch = blocker

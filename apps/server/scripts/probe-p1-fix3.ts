@@ -38,18 +38,13 @@ await runSections({
       const { app } = await import('../src/app')
       const { parseCallerStamp } = await import('../src/services/run-delete')
       const { writeTextAsset } = await import('../src/services/storage')
+      const { createSession } = await import('../src/services/creation-chat/planning')
 
+      // 旧版会话创建 HTTP 入口已退场；夹具按原落库口径直调服务创建（保留归属戳语义供删除端点断言）。
       const create = async (caller?: string): Promise<{ status: number; sessionId: number; projectId: number }> => {
-        const headers: Record<string, string> = { 'content-type': 'application/json' }
-        if (caller) headers['X-Caller-Id'] = caller
         const requestKey = `p1-fix3-${++sequence}-${Date.now()}`
-        const res = await app.request('/api/v1/creation-sessions', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ content: '删除归属探针会话', requestKey, deferPlanning: true }),
-        })
-        const json = (await res.json().catch(() => ({}))) as { session?: { id?: number; projectId?: number } }
-        return { status: res.status, sessionId: json.session?.id ?? 0, projectId: json.session?.projectId ?? 0 }
+        const detail = await createSession({ content: '删除归属探针会话', requestKey, deferPlanning: true }, caller ?? null)
+        return { status: 201, sessionId: detail.session.id, projectId: detail.session.projectId }
       }
       const del = async (sessionId: number, opts: { caller?: string; confirm?: boolean } = {}): Promise<{ status: number; mode: string; projectId: number | null; reason: string }> => {
         const headers: Record<string, string> = {}

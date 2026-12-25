@@ -1,0 +1,32 @@
+/* 分镜无独立剧照时的占位色阶：按镜序轮转四档，与全站令牌同源 */
+.tint-0 {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 42%, var(--code-bg)),
+    var(--code-bg) 78%
+  );
+}
+
+.tint-1 {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent-h) 38%, var(--code-bg)),
+    var(--code-bg) 78%
+  );
+}
+
+.tint-2 {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--run) 34%, var(--code-bg)),
+    var(--code-bg) 78%
+  );
+}
+
+.tint-3 {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--ok) 24%, var(--code-bg)),
+    var(--code-bg) 78%
+  );
+}

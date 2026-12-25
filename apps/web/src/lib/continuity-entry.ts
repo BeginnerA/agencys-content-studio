@@ -1,31 +1,20 @@
 /**
  * 各入口「承接批准」adapter（纯函数，探针可直接以 fake api 调用；组件只转发）。
- * 语义（–12.4）：
+ * 语义：
  *   - 未批准 / 未对确切 unknownUseId 再次费用同意 → 返回 {sent:false} 且绝不发请求；
- *   - 批准后恰 1 条请求，body 顶层携 continuityApproval / continuity_approval 与 approvalHash；
- *   - 目标变化后旧包失效由调用方（useCreationContinuity 的 target 签名）保证，adapter 只读传入值；
- *   - chain 段间推进的 requestKey 纳入 approvalHash：换包绝不沿用旧幂等键。
- * 请求体键名以服务端 strict Zod 为准（creation-chat: camelCase continuityApproval；
- * run/workflow: snake_case continuity_approval / unknown_use_id / accept_possible_duplicate_cost）。
+ *   - 批准后恰 1 条请求，body 顶层携 continuity_approval 与 approvalHash；
+ *   - 目标变化后旧包失效由调用方（use-creation-continuity 的 target 签名）保证，adapter 只读传入值。
+ * 请求体键名以服务端 strict Zod 为准：
+ * run/workflow 用 snake_case（continuity_approval / unknown_use_id / accept_possible_duplicate_cost）。
  */
 import type { Approval, TargetRequest } from './types/continuity'
 import type { RunStartBody, runApi } from './api/runs'
-import type { creationChatApi } from './api/creation-chat'
 import type { workflowApi } from './api/workflows'
-import type {
-  CreationChainAdvanceBody,
-  CreationProjectMeta,
-  CreationRouteConfirmBody,
-} from './types/creation-chat'
 
 /** 分组入口 api 形状：组内方法保持真实签名（渐进收窄，假桩只实现被调方法）。 */
 export interface RunEntryApi {
   start: typeof runApi.start
   resume: typeof runApi.resume
-}
-export interface ChatEntryApi {
-  confirm: typeof creationChatApi.confirm
-  advanceChain: typeof creationChatApi.advanceChain
 }
 export interface WorkflowEntryApi {
   create: typeof workflowApi.create
@@ -34,7 +23,6 @@ export interface WorkflowEntryApi {
 }
 export interface ContinuityEntryApis {
   run: RunEntryApi
-  chat: ChatEntryApi
   workflow: WorkflowEntryApi
 }
 
@@ -143,89 +131,6 @@ export async function submitManualRun(
   if (req.withContinuity && !req.approval) return missingApproval()
   const result = await api.run.start(req.projectId, manualRunBody(req))
   return { sent: true, result: result as { run: { id: number } } }
-}
-
-// ===== route 确认（AgentDecisionCard → confirmRoute） =====
-
-export interface RouteConfirmRequest {
-  sessionId: number
-  decisionRevision: number
-  decisionHash: string
-  /** 既有幂等键纪律（confirmKey）由调用方维护 */
-  idempotencyKey: string
-  acceptUnpriced: boolean
-  project?: Partial<CreationProjectMeta>
-  withContinuity: boolean
-  approval: Approval | null
-}
-
-export function routeConfirmBody(
-  req: RouteConfirmRequest,
-): CreationRouteConfirmBody {
-  return {
-    decisionRevision: req.decisionRevision,
-    decisionHash: req.decisionHash,
-    idempotencyKey: req.idempotencyKey,
-    acceptUnpriced: req.acceptUnpriced,
-    ...(req.project ? { project: req.project } : {}),
-    ...(req.withContinuity && req.approval
-      ? { continuityApproval: req.approval }
-      : {}),
-  }
-}
-
-export async function confirmRoute(
-  api: { chat: Pick<ChatEntryApi, 'confirm'> },
-  req: RouteConfirmRequest,
-): Promise<EntryOutcome<{ runId: number }>> {
-  if (req.withContinuity && !req.approval) return missingApproval()
-  const result = await api.chat.confirm(req.sessionId, routeConfirmBody(req))
-  return { sent: true, result: result as { runId: number } }
-}
-
-// ===== 链段间推进（use-creation-chain / ChainAwaitingCard） =====
-
-/**
- * 段间推进幂等键：原签名（会话/链/在制 run）继续由调用方维护；
- * 再叠加 approvalHash 前 16 位——同一推进位置换包即换键，绝不沿用旧 request key。
- */
-export function chainAdvanceKey(
-  baseKey: string,
-  approvalHash: string | null,
-): string {
-  return approvalHash ? `${baseKey}-${approvalHash.slice(0, 16)}` : baseKey
-}
-
-export interface ChainAdvanceRequest {
-  sessionId: number
-  /** 既有 ticket.key（调用方按 workflowId+runId 签名维护） */
-  keyBase: string
-  approval: Approval | null
-  requiresApproval: boolean
-}
-
-export function chainAdvanceBody(
-  req: ChainAdvanceRequest,
-): CreationChainAdvanceBody {
-  return {
-    idempotencyKey: chainAdvanceKey(
-      req.keyBase,
-      req.approval?.approvalHash ?? null,
-    ),
-    ...(req.approval ? { continuityApproval: req.approval } : {}),
-  }
-}
-
-export async function advanceChain(
-  api: { chat: Pick<ChatEntryApi, 'advanceChain'> },
-  req: ChainAdvanceRequest,
-): Promise<EntryOutcome> {
-  if (req.requiresApproval && !req.approval) return missingApproval()
-  const result = await api.chat.advanceChain(
-    req.sessionId,
-    chainAdvanceBody(req),
-  )
-  return { sent: true, result }
 }
 
 // ===== 编排链 start / resume（workflows-section） =====

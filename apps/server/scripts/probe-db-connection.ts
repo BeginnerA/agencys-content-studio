@@ -271,24 +271,23 @@ async function main(): Promise<void> {
     const { app } = await import('../src/app')
     await initDb()
 
-    // 1) 真实产品入口的健全路径：单条 POST 建会话（deferPlanning=true 不进规划 LLM、零付费）。
+    // 1) 真实产品入口的健全路径：单条 POST 准备对话工作区（旧版会话创建入口已退场；新入口建草稿影子项目＋工作区会话、零付费）。
     const stamp = Date.now()
-    const one = await app.request('/api/v1/creation-sessions', {
+    const one = await app.request('/api/v1/creation-workspaces', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: `连接面单点健全路径 ${stamp}`, requestKey: `dbc-ok-${stamp}`, deferPlanning: true }),
+      body: JSON.stringify({ content: `连接面单点健全路径 ${stamp}`, requestKey: `dbc-ok-${stamp}` }),
     })
-    check(one.status >= 200 && one.status < 300, `单条 POST 建会话正常受理（状态 ${one.status}）`)
+    check(one.status >= 200 && one.status < 300, `单条 POST 准备创作工作区正常受理（状态 ${one.status}）`)
 
-    // 2) 原始报障的真锚：并发发起 8 笔 POST 建会话，逼迫多连接池下的写入争用与事务内预算读取同时发生。
-    //    原故障签名是「POST /creation-sessions → 503 SQLITE_BUSY: cannot commit transaction - SQL statements in progress」。
+    // 2) 原始报障的真锚：并发发起 8 笔写入口建会话，逼迫多连接池下的写入争用与事务内预算读取同时发生。
     //    修复兑现的契约是：并发建会话不再以服务端错误（5xx）收口——忙等真源在构造参数、钱闸读失败不再被静默吞掉。
     const postStatus = async (i: number): Promise<number> => {
       try {
-        const r = await app.request('/api/v1/creation-sessions', {
+        const r = await app.request('/api/v1/creation-workspaces', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ content: `并发建会话 ${i} ${stamp}`, requestKey: `dbc-c-${stamp}-${i}`, deferPlanning: true }),
+          body: JSON.stringify({ content: `并发建会话 ${i} ${stamp}`, requestKey: `dbc-c-${stamp}-${i}` }),
         })
         return r.status
       } catch {
@@ -297,7 +296,7 @@ async function main(): Promise<void> {
     }
     const posts = await Promise.all(Array.from({ length: 8 }, (_, i) => postStatus(i)))
     const serverErr = posts.filter((s) => s >= 500).length
-    check(serverErr === 0, `并发 POST 建会话 ×8 零服务端错误（状态分布 ${posts.join(', ')}）——原始 503 签名不再复现`)
+    check(serverErr === 0, `并发 POST 准备创作工作区 ×8 零服务端错误（状态分布 ${posts.join(', ')}）——原始 503 签名不再复现`)
   }
 
   await runSections({

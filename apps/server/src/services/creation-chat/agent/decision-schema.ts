@@ -49,7 +49,6 @@ export const decisionTeamEntrySchema = z.object({
   roleKey,
   stage: z.string().trim().min(1).max(100),
 }).strict()
-export type DecisionTeamEntry = z.infer<typeof decisionTeamEntrySchema>
 
 /** 目录快照：决策时所见模板版本，确认前重验（版本漂移 → 旧确认作废） */
 export const catalogSnapshotSchema = z.object({ key: templateKey, version: z.number().int().positive() }).strict()
@@ -105,7 +104,6 @@ export const agentDecisionSchema = z.object({
 export type AgentDecision = z.infer<typeof agentDecisionSchema>
 /** 读侧宽容 schema：历史行 mode 可为 easy（不可执行/不可确认，仅只读摘要）。 */
 export const storedAgentDecisionSchema = agentDecisionSchema.extend({ mode: legacyAgentModeSchema })
-export type StoredAgentDecision = z.infer<typeof storedAgentDecisionSchema>
 
 /** route 形态的 LLM 原始回复（project 建议值同 easy 先例：不入 decisionHash，由服务端归一） */
 export const agentRouteReplySchema = z.object({
@@ -123,4 +121,3 @@ export const agentRouteReplySchema = z.object({
   escalateTo: z.object({ templateKey: z.unknown(), reason: z.unknown() }).catchall(z.unknown()).optional(),
   project: z.unknown().optional(),
 }).strict()
-export type AgentRouteReplyInput = z.infer<typeof agentRouteReplySchema>

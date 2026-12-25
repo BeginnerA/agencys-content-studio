@@ -16,14 +16,15 @@ let seq = 0
 
 export async function seedConfirmedChain(content: string): Promise<ChainFixture> {
   seq += 1
-  const created = await call('POST', '/creation-sessions', {
+  // 旧版会话创建 HTTP 入口已退场；夹具按原落库口径直调服务创建。
+  const { createSession } = await import('../../../src/services/creation-chat/planning')
+  const created = await createSession({
     content,
     requestKey: `m75-${Date.now()}-${seq}`,
     deferPlanning: true,
   })
-  assert.equal(created.status, 201, `建会话应 201，实得 ${created.status}：${created.body}`)
-  const sessionId = Number(created.data.session.id)
-  const projectId = Number(created.data.session.projectId)
+  const sessionId = created.session.id
+  const projectId = created.session.projectId
 
   const { buildTemplateCatalog } = await import('../../../src/services/creation-chat/agent/template-catalog')
   const { normalizeAgentReply, decisionHashOf } = await import('../../../src/services/creation-chat/agent/normalize')

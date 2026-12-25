@@ -1,4 +1,4 @@
-/** review-api 分册：会话侧闸门代理端点（决策 / 幂等 / 归属 / 文案 / 投影） */
+/** review-api 分册：会话侧闸门代理端点退场后的拒绝形状（410 / 零写入 / 零委派 / 拒绝早于字段与归属校验） */
 import { type M42Ctx } from './lib'
 
 export async function runReviewApi(ctx: M42Ctx): Promise<void> {
@@ -9,13 +9,13 @@ export async function runReviewApi(ctx: M42Ctx): Promise<void> {
       const { app } = await import('../../../src/app')
       const { creationDetail } = await import('../../../src/services/creation-chat/store')
       const { ensureProjectDirs, relPathOf, absPathOf, registerAsset } = await import('../../../src/services/storage')
-      const { writeFileSync } = await import('node:fs')
+      const { writeFileSync, existsSync } = await import('node:fs')
       const engine = await import('../../../src/pipeline/engine')
       const origStart = engine.engine.startRun.bind(engine.engine)
       let starts = 0
       engine.engine.startRun = ((runId: number) => { void runId; starts += 1; return 'started' }) as typeof engine.engine.startRun
 
-      // 真模板 run 的媒体步骤无法离线执行 → 按引擎落库口径直插「等待审阅」步骤行，再走真 engine 决策
+      // 真模板 run 的媒体步骤无法离线执行 → 按引擎落库口径直插「等待审阅」步骤行，再走真端点取拒绝形状
       const waitingRun = async (mode: 'dynamic' | 'slideshow', stepKey: string, title: string) => {
         const ready = await makeReadySession(mode)
         // 确认链写侧已退场：按历史落库口径直建审阅变体 run（模板快照固化 gate）
@@ -52,12 +52,14 @@ export async function runReviewApi(ctx: M42Ctx): Promise<void> {
           assets: await rowsOf(assets, eq(assets.projectId, projectId)),
         })
       }
-      /** 会话侧退场句式钉（与工作台侧「所属运行来自已下线的…」分属两族，此处钉会话侧一族） */
+      /**
+       * 会话侧写入口退场句式钉。旧版按链身份分流的审阅句式已随 gate.ts 一起删除，
+       * 现在整族写入口共用 retired-entry 里的「写入口」那一句——与工作台侧「所属运行来自已下线的…」分属两族。
+       */
       const retiredGate = (status: number, body: { error?: { code?: string; message?: string } }): boolean =>
         status === 410 &&
         body.error?.code === 'easy_retired' &&
-        String(body.error?.message).startsWith('轻松创作批准链已下线') &&
-        String(body.error?.message).endsWith('仅可查看产物')
+        body.error?.message === '轻松创作批准链已下线，旧版会话写入口不再受理，请使用智能创作对话工作区；历史产物仍可查看'
       const errOfRes = async (res: Response): Promise<{ error?: { code?: string; message?: string } }> => await res.json() as { error?: { code?: string; message?: string } }
 
       try {
@@ -96,7 +98,9 @@ export async function runReviewApi(ctx: M42Ctx): Promise<void> {
           `easy run 审阅 reject → 410 easy_retired 且整步重做机器一次没跑（挂起步仍 waiting_input、意见未落库、零启动；实际 status=${rej.status} 不变=${beforeB === afterB}）`,
         )
         check((await stepRow(b.runId, 'frames')).status === 'waiting_input', '被拒的审阅决策不把该步改成 pending（拒绝即零副作用）')
-        // —— 对照针：退场闸按链身份收窄，route 会话的自带 gate 仍走真引擎 ——
+        // —— 退场按「入口」而非「链身份」收窄：chainKind=route 的会话侧 gate 同样 410，且不委派引擎 ——
+        // 专业模板自带 gate 的批准只走运行级入口 POST /api/v1/runs/:id/gate（该通道的推进与拒绝语义由 runs 侧探针看守），
+        // 会话侧这条代理入口在前端已无调用方，整族关掉不会误杀活链。
         const r = await makeReadySession('slideshow')
         const [routeRun] = await db.insert(pipelineRuns).values({ projectId: r.projectId, templateKey: 'm42-gate-probe', chainKind: 'route', status: 'waiting_input', currentStepKey: 'images', input: '{}', createdAt: Date.now(), updatedAt: Date.now() }).returning()
         await db.insert(pipelineSteps).values({ runId: routeRun!.id, seq: 0, stepKey: 'images', actionKey: 'ai_image', title: '生成图文画面', status: 'waiting_input', createdAt: Date.now(), updatedAt: Date.now() })
@@ -104,35 +108,48 @@ export async function runReviewApi(ctx: M42Ctx): Promise<void> {
         const approveCalls: Array<[number, string]> = []
         const realApproveGate = engine.engine.approveGate
         engine.engine.approveGate = (async (runId: number, stepKey: string) => { approveCalls.push([runId, stepKey]) }) as typeof engine.engine.approveGate
+        const beforeR = await snapOf(routeRun!.id, r.sessionId, r.projectId)
+        let routeRes: Response
         try {
-          const routeRes = await post(r.sessionId, { stepKey: 'images', decision: 'approve', idempotencyKey: 'm42gate-route-1' })
-          check(routeRes.status === 200 && approveCalls.length === 1 && approveCalls[0]![0] === routeRun!.id && approveCalls[0]![1] === 'images', '对照：chainKind=route 的审阅决策仍 200 并委派 engine.approveGate（闸按 isEasyChainRun 收窄，未误杀专业模板自带 gate）')
+          routeRes = await post(r.sessionId, { stepKey: 'images', decision: 'approve', idempotencyKey: 'm42gate-route-1' })
         } finally { engine.engine.approveGate = realApproveGate }
-        // —— 边界与归属守卫 ——
-        const wrongStep = await post(a.sessionId, { stepKey: 'motion', decision: 'approve', idempotencyKey: 'm42gate-a-2' })
-        check(wrongStep.status === 410 && String((await errOfRes(wrongStep)).error?.code) === 'easy_retired', '非等待步决策对 easy run 同样先落 410（链闸先于步骤状态判定，不靠 not_waiting 兜）')
-        const badBody = await post(a.sessionId, { stepKey: 'images', decision: 'skip', idempotencyKey: 'm42gate-a-3' })
-        check(badBody.status === 422, 'decision 非 approve|reject → 422（会话侧不放开 skip）')
-        const extraKey = await post(a.sessionId, { stepKey: 'images', decision: 'approve', idempotencyKey: 'm42gate-a-4', hacker: 1 })
-        check(extraKey.status === 422, '未知字段被 .strict() 拒绝')
-        const missingKey = await post(a.sessionId, { stepKey: 'images', decision: 'approve' })
-        check(missingKey.status === 422, '缺幂等键的决策被拒（拒绝不可重试的写操作）')
+        const routeBody = await errOfRes(routeRes)
+        check(
+          retiredGate(routeRes.status, routeBody) && approveCalls.length === 0 && (await snapOf(routeRun!.id, r.sessionId, r.projectId)) === beforeR,
+          `chainKind=route 的会话侧审阅同样 410 easy_retired 且 engine.approveGate 一次没被调用、run 与步骤行不变（退场按入口维度收窄，不再按链身份分流；实得 ${routeRes.status} 委派 ${approveCalls.length} 次）`,
+        )
+        // —— 拒绝早于字段契约与归属判定：构造不出任何能探进机器的请求 ——
+        const skipRes = await post(a.sessionId, { stepKey: 'images', decision: 'skip', idempotencyKey: 'm42gate-a-3' })
+        const missingRes = await post(a.sessionId, { stepKey: 'images', decision: 'approve' })
+        const extraRes = await post(a.sessionId, { stepKey: 'motion', decision: 'approve', idempotencyKey: 'm42gate-a-4', hacker: 1 })
+        const [skipBody, missingBody, extraBody] = [await errOfRes(skipRes), await errOfRes(missingRes), await errOfRes(extraRes)]
+        check(
+          retiredGate(skipRes.status, skipBody) && retiredGate(missingRes.status, missingBody) && retiredGate(extraRes.status, extraBody),
+          `decision=skip / 缺幂等键 / 未知字段三种越界请求仍得同一枚 410（原 422 字段校验随写侧机器一起删除，不再存在靠非法请求探进写面的余地；实得 ${skipRes.status}/${missingRes.status}/${extraRes.status}）`,
+        )
         const noRun = await makeReadySession('slideshow')
-        check((await post(noRun.sessionId, { stepKey: 'images', decision: 'approve', idempotencyKey: 'm42gate-c-1' })).status === 409, '尚未开始制作的会话 → 409（没有待审阅内容，链闸在 run 取回之后）')
+        const noRunRes = await post(noRun.sessionId, { stepKey: 'images', decision: 'approve', idempotencyKey: 'm42gate-c-1' })
+        check(retiredGate(noRunRes.status, await errOfRes(noRunRes)), '尚未开始制作的会话也回 410 而非 409（拒绝早于 run 取回，「没有待审阅内容」这类状态判定已不在路径上）')
         const foreign = await mkProject('m42-foreign')
         const [foreignRun] = await db.insert(pipelineRuns).values({ projectId: foreign, templateKey: 'm42-gate-probe', status: 'waiting_input', input: '{}', createdAt: Date.now(), updatedAt: Date.now() }).returning()
         await db.update(creationSessions).set({ runId: foreignRun!.id }).where(eq(creationSessions.id, b.sessionId))
-        check((await post(b.sessionId, { stepKey: 'frames', decision: 'approve', idempotencyKey: 'm42gate-b-2' })).status === 409, '会话指向他项目 run → 409 归属拦截（归属校验先于链闸，未回填链身份的 run 不被误判为退场）')
-        // 结构针：会话侧审阅的唯一生产调用方是路由，且链身份判定只认 pipeline/chain.ts 真源
+        const beforeForeign = await snapOf(foreignRun!.id, b.sessionId, foreign)
+        const foreignRes = await post(b.sessionId, { stepKey: 'frames', decision: 'approve', idempotencyKey: 'm42gate-b-2' })
+        const afterForeign = await snapOf(foreignRun!.id, b.sessionId, foreign)
+        check(
+          retiredGate(foreignRes.status, await errOfRes(foreignRes)) && beforeForeign === afterForeign,
+          `会话指向他项目 run → 仍 410 且两个项目的行都不变（归属校验已不在该入口路径上，越权面随写入口整族关闭而消失；实得 ${foreignRes.status} 不变=${beforeForeign === afterForeign}）`,
+        )
+        // 结构针：审阅机器文件必须不在、路由不得再引用领域决策函数，只留退场拒绝一条接线
         const { REPO_ROOT } = await import('../../probe-lib')
         const { join } = await import('node:path')
-        const read = async (rel: string): Promise<string> => (await import('node:fs')).readFileSync(join(REPO_ROOT, 'apps/server', rel), 'utf8')
-        const gateSrc = await read('src/services/creation-chat/gate.ts')
-        const routeSrc = await read('src/routes/creation-chat.ts')
+        const routeSrc = await (async () => (await import('node:fs')).readFileSync(join(REPO_ROOT, 'apps/server/src/routes/creation-chat.ts'), 'utf8'))()
+        const gateEntry = routeSrc.split('\n').find((l) => l.includes(':id/gate')) ?? ''
         check(
-          (routeSrc.match(/decideCreationGate\(/g) ?? []).length === 1 && (gateSrc.match(/decideCreationGate\(/g) ?? []).length === 1 &&
-          (gateSrc.match(/isEasyChainRun\(/g) ?? []).length === 1 && !/templateKey\.startsWith/.test(gateSrc),
-          `审阅写面的咽喉计数 = 登记常量（路由侧 decideCreationGate 调用点 1 = 端点保留且无旁路调用者；gate.ts 内声明 1 处 + 链身份判定 isEasyChainRun 1 处；未出现按模板名前缀猜链型的代理判据）`,
+          !existsSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/gate.ts')) &&
+          (routeSrc.match(/decideCreationGate/g) ?? []).length === 0 &&
+          gateEntry.includes('retiredWrite(c, OLD_CREATION_WRITE_RETIRED_MESSAGE, true)'),
+          `会话侧审阅机器已删除：gate.ts 不在盘上、路由零 decideCreationGate 引用、/gate 条目直连退场拒绝（该行为「${gateEntry.trim() || '缺失'}」）`,
         )
       } finally {
         engine.engine.startRun = origStart as typeof engine.engine.startRun

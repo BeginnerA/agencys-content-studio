@@ -124,6 +124,8 @@ export function stepRerunAllowed(f: RepairGateFacts): boolean {
  * 九枚级联拒绝码的中文说明（单点导出）。运行详情、重跑弹窗、画布抽屉都调本表取文案，
  * 任何一处自己抄一份，就会出现「同一个拒绝在两页说法不同」的两套口径。
  * `ok` 也给了句子：入口可用时它作悬停说明，不必让调用方另编一句。
+ * `easy_retired` 与服务端 410 原文只差动作名与句末标点：界面按钮写作「级联返修」，服务端那句是已定稿的
+ * 契约原文（改它要连改钉住它的整句针），两侧的同异由服务端探针逐字对账，不许在这里单边改写。
  */
 export const CASCADE_REASON_TEXTS: Readonly<Record<string, string>> = {
   ok: '该步骤可以级联返修：从本步起重做到末尾，下游按新产物依次重做。',

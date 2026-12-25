@@ -15,26 +15,26 @@ import { version as appVersion } from '../../../package.json'
 const route = useRoute()
 const router = useRouter()
 
-// 菜单模式：轻松创作页用精简导航（含直达「设置」），专业工作台页用完整导航。
+// 菜单模式：智能创作页用精简导航（含直达「设置」），专业工作台页用完整导航。
 // 模式随导航「粘滞」——从精简模式点击「设置」进入 /system 时保持精简导航，
 // 不会强制展开为专业工作台菜单（降低新手认知负担）。
-function isEasyRoute(path: string): boolean {
+function isWorkspaceRoute(path: string): boolean {
   return path === '/create' || path.startsWith('/create/')
 }
 // 初始：落在 /create 或 /system 用精简导航，其余专业路由用完整导航
-const proMode = ref(!isEasyRoute(route.path) && route.path !== '/system')
-const EASY_CREATE_NAVS: NavItem[] = [
-  { to: '/create', icon: 'chat', label: '轻松创作' },
+const proMode = ref(!isWorkspaceRoute(route.path) && route.path !== '/system')
+const WORKSPACE_NAVS: NavItem[] = [
+  { to: '/create', icon: 'chat', label: '智能创作' },
   { to: '/', icon: 'folder', label: '专业工作台' },
   { to: '/system', icon: 'cog', label: '设置' },
 ]
-const shownNavs = computed(() => (proMode.value ? NAVS : EASY_CREATE_NAVS))
+const shownNavs = computed(() => (proMode.value ? NAVS : WORKSPACE_NAVS))
 
 // 导航切换时联动菜单模式：/create* 归为精简；专业路由归为完整；/system（设置）保持当前模式不切换
 watch(
   () => route.path,
   (path) => {
-    if (isEasyRoute(path)) proMode.value = false
+    if (isWorkspaceRoute(path)) proMode.value = false
     else if (path === '/system') return
     else proMode.value = true
   },

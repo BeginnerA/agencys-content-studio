@@ -5,13 +5,13 @@ export const router = createRouter({
   routes: [
     {
       path: '/create',
-      name: 'easy-create',
-      component: () => import('./views/easy-create/index.vue'),
+      name: 'workspace',
+      component: () => import('./views/workspace/home.vue'),
     },
     {
       path: '/create/:id(\\d+)',
-      name: 'easy-create-detail',
-      component: () => import('./views/easy-create/detail.vue'),
+      name: 'workspace-detail',
+      component: () => import('./views/workspace/detail.vue'),
     },
     {
       path: '/',

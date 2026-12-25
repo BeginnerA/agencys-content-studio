@@ -9,7 +9,7 @@
  *   - hashguard：refs 进 planHash + 确认冻结链 → 编辑/软删/迁移项目一律停机（不静默消费）；无参考零回归；
  *   - capability：视觉不可用不假称理解、无 i2v 拒绝降级、无图像端点拒绝图片参考、成本可见（预检纯函数）；
  *   - bgm：严格合成 BGM 窄口径 opt-in（有 role:'bgm' 才混音、无则 params.bgm=null）；
- *   - firstframe：首帧参考冻结并可解析为首帧资产、i2v 严格合成产出可解码 MP4。
+ *   - firstframe：首帧参考冻结并可解析为首帧资产（读侧；i2v 严格合成产出 MP4 的案例随该机器删除一并退役）。
  * 确认前 stub engine.startRun 阻断真实媒体执行；compose 用本地 ffmpeg 生成可解码素材，不触网。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
@@ -421,20 +421,12 @@ async function main(): Promise<void> {
       }
     },
 
-    // ================= firstframe：首帧参考冻结 → 解析首帧资产 + i2v 严格合成可解码 MP4 =================
+    // ================= firstframe：首帧参考冻结 → 按镜解析首帧资产（读侧） =================
     firstframe: async () => {
       const { db } = await import('../src/db')
-      const { assets, pipelineRuns, pipelineSteps } = await import('../src/db/schema')
+      const { assets, pipelineRuns } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { createStepContext } = await import('../src/pipeline/context')
-      const { bootstrapActions } = await import('../src/bootstrap-actions')
-      bootstrapActions()
-      const { getAction } = await import('../src/pipeline/action-registry')
-      const { actionChainOf } = await import('../src/pipeline/chain')
       const { recipeOf, recipeFirstFrameId, recipeRefImageIds, refContentHash, assertRecipeSources } = await import('../src/services/creation-chat/recipe')
-      const { assertStrictOutput } = await import('../src/services/creation-chat/strict-merge')
-      const { probeMediaDuration } = await import('../src/services/ffmpeg')
-      const { absPathOf } = await import('../src/services/storage')
       const { addAttachment } = await import('../src/services/creation-chat/attachments')
       const engine = await import('../src/pipeline/engine')
       const origStart = engine.engine.startRun.bind(engine.engine)
@@ -462,7 +454,8 @@ async function main(): Promise<void> {
         const recipe = recipeOf(rr)!
         check(recipeFirstFrameId(recipe, 's1') === att.assetId && recipeFirstFrameId(recipe, 's2') === null, '首帧参考冻结进方案并按镜解析为 i2v 首帧资产 id')
 
-        // 原「首帧参考进入 i2v 严格合成链后产出可解码 MP4」案例依赖 easy 链严格合成/视频动作槽（已随批次②退场），随写侧退役；
+        // 原「首帧参考进入 i2v 严格合成链后产出可解码 MP4」案例依赖 easy 链严格合成机器（services/creation-chat/strict-merge.ts
+        // 与产品侧动作模块已整批删除），随写侧退役；本册不再 import 该机器，残留 import 会让 tsc 报模块不存在。
         // 首帧解析纯函数与批准快照冻结/来源核验等读侧断言保留在上方。
         const tmplRow = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, run.runId)))[0]!
         const ffRecipe = recipeOf(tmplRow)!

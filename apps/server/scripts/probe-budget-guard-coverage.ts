@@ -144,23 +144,25 @@ const COVERAGE: CoverageGroup[] = [
     ],
   },
   {
-    entry: '轻松创作会话（规划 / 执行 / 返修）',
+    entry: '创作会话（规划 / 执行 / 返修）',
     files: [
       { file: 'services/creation-chat/planning.ts', calls: 1 },
       { file: 'services/creation-chat/preflight.ts', calls: 1 },
-      { file: 'services/creation-chat/rework.ts', calls: 2 },
       { file: 'services/creation-chat/route-execution.ts', calls: 1 },
       { file: 'services/creation-chat/store.ts', calls: 1 },
     ],
-    server: [{ file: 'services/creation-chat/store.ts', anchor: CREATION_GUARD }],
+    server: [
+      { file: 'services/creation-chat/store.ts', anchor: CREATION_GUARD },
+      {
+        file: 'services/creation-workspace/read.ts',
+        anchor: CREATION_GUARD,
+      },
+    ],
+    // 旧版决策卡与返修面板随页面退场；工作台的批准卡（批准并重做＝付费）接管确认面
     web: [
       {
-        file: 'views/easy-create/AgentDecisionCard.vue',
-        anchor: ':guard="props.s.state.detail?.budgetGuard"',
-      },
-      {
-        file: 'views/easy-create/CreationRework.vue',
-        anchor: ':guard="props.s.state.detail?.budgetGuard"',
+        file: 'views/workspace/TimelineTurn.vue',
+        anchor: ':guard="props.budgetGuard"',
       },
     ],
   },
@@ -332,20 +334,10 @@ function main(): void {
     { file: 'services/creation/gen/execute.ts', upstream: 'services/creation/gen/preflight.ts' },
     { file: 'services/creation/gen/video.ts', upstream: 'services/creation/gen/preflight.ts' },
   ]
-  // 动作体仍含付费原语，但对应符号已不注册进任何槽位：派发入口取不到实现，付费代码不可达。
-  // 这类遗留体必须显式登记（漏登记即判红），一旦被重新接回注册表，「未注册」那条针立刻判红，逼接线方同步补闸登记。
-  const NO_DISPATCH_CHANNEL = [
-    {
-      file: 'services/creation-chat/actions/strict-tts.ts',
-      symbol: 'strictTts',
-      verdict: '动作 key 已不注册进任何槽位，付费体无派发通道——不可达登记是有意裁定',
-    },
-    {
-      file: 'services/creation-chat/actions/dialogue-subtitle.ts',
-      symbol: 'dialogueSubtitle',
-      verdict: '动作 key 已不注册进任何槽位，付费体无派发通道——不可达登记是有意裁定',
-    },
-  ]
+  // 动作体曾含付费原语、但对应符号已不注册进任何槽位（派发入口取不到实现，付费代码不可达）的遗留体。
+  // 批准链退场时这些动作体已随链一起删除，清单归零；此处保留登记机制与下面的回潮针，
+  // 新增「有付费体但无派发通道」的文件必须先登记，否则直接 fetch 出网登记与回潮针双双判红。
+  const NO_DISPATCH_CHANNEL: Array<{ file: string; symbol: string; verdict: string }> = []
   // 付费调用前已接断言出口的出网点（逐字锚点 + 出网调用顺序证明）。
   // 口径：闸与付费调用同文件，且写在真正出网那一步之前（不是路由顶部）；
   // scope=project 表示接线带真实项目 id（项目档 + 全局档同判），scope=global 表示平台级出网点
@@ -495,6 +487,14 @@ function main(): void {
     check(legacy.verdict.includes('不可达登记是有意裁定'), `${legacy.file} 的不可达登记带「不可达登记是有意裁定」声明`)
     check(readFileSync(join(SERVER_SRC, legacy.file), 'utf8').includes('不可达登记是有意裁定'), `${legacy.file} 源码内仍有同文裁定注释（删注释即判红，防不可达豁免静默漂移）`)
   }
+  // 产品侧动作目录只剩注册落点：多出一个文件就意味着付费动作体回潮，必须先登记它走哪条派发通道
+  const strayActionBodies = walk(join(SERVER_SRC, 'services', 'creation-chat', 'actions'), '.ts')
+    .map((abs) => rel(SERVER_SRC, abs))
+    .filter((f) => !f.endsWith('/index.ts'))
+  check(
+    strayActionBodies.length === 0,
+    `产品侧动作目录无未登记的遗留付费体（现见 ${strayActionBodies.length ? strayActionBodies.map((f) => f.split('/').pop()).join(' ') : '零个'}）`,
+  )
   // 已退场轻松创作链的止血点：付费动作只经引擎派发入口取实现，该入口对 easy 链一律抛错拒绝；
   // 同句拒绝文案由运行级闸门路由原样透出 410，两处共用一份真源（拆成两句或改成静默返回即判红）。
   const dispatchBody = fnBody(serverCode(join(SERVER_SRC, 'pipeline', 'chain-dispatch.ts')), 'export function resolveStepAction')
