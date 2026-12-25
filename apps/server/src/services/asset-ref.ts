@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { spawn } from 'node:child_process'
-import { mkdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
-import { dirname, extname } from 'node:path'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, extname, join } from 'node:path'
 import { eq } from 'drizzle-orm'
 import { db } from '../db'
-import { assets } from '../db/schema'
+import { assets, type Asset } from '../db/schema'
 import { absPathOf, mimeOfExt, registerAsset, relPathOf } from './storage'
 import { GLOBAL_POOL_ID } from './global-pool'
 import { probeMediaSize, resolveFfmpeg } from './ffmpeg'
@@ -12,22 +13,17 @@ import { probeMediaSize, resolveFfmpeg } from './ffmpeg'
 /** 单张参考图内联上限（超限跳过该图并记日志，不使任务失败） */
 export const MAX_REF_IMAGE_BYTES = 8 * 1024 * 1024
 
-/**
- * 资产图片 → base64 data URI（供参考图 / 首帧注入，本地单机无公网图床故内联）。
- *
- * 调用方契约：**明确提供了图但本函数抛错 → 调用方跳过该图 + 记日志，不使任务失败**。
- * 缓存：同 run 内同图多镜复用（Map 由调用方持有，step 级；assetId 全局唯属一项目，按 id 缓存安全）。
- *
- * [审计·跨项目隔离 chokepoint] projectId 必传：本函数是唯一把任意 assetId 转成可注入图的收口点，
- * 在此强校验资产归属，防止参考图 / 首帧 / 尾帧 / 蒙版等按 id 注入拉取到其它项目的图片（数据越界）。
- * 不匹配 → 抛错（沿用调用方跳图契约）；无需额外查询，已按 id 载入行。
- * 唯一例外：全局素材池资产（projectId=GLOBAL_POOL_ID）对任意项目放行——池 内均为有意跨项目
- * 共享的参考图（全局实体挂图）；项目私有资产（projectId>0 且≠当前项目）依旧拒绝，隔离不放宽。
- */
-export async function assetToDataUri(assetId: number, projectId: number, cache?: Map<number, string>): Promise<string> {
-  const cached = cache?.get(assetId)
-  if (cached !== undefined) return cached
+/** 视觉理解用的图片内联宽度上限：等比缩到最长边 ≤1280 的 JPEG 再内联（与图片反推同一口径） */
+export const VISION_IMAGE_WIDTH = 1280
 
+/**
+ * 图片资产内联前的归属/状态/类型闸（assetToDataUri 与 assetToVisionDataUri 共用同一份）。
+ * [审计·跨项目隔离 chokepoint] projectId 必传：任何按 assetId 把图片转成可注入内容的调用，
+ * 都先在这里强校验归属，防止参考图 / 首帧 / 尾帧 / 蒙版等按 id 注入拉取到其它项目的图片（数据越界）。
+ * 唯一例外：全局素材池资产（projectId=GLOBAL_POOL_ID）对任意项目放行——池内均为有意跨项目共享的参考图；
+ * 项目私有资产（projectId>0 且≠当前项目）依旧拒绝，隔离不放宽。
+ */
+async function imageAssetForInline(assetId: number, projectId: number): Promise<Asset> {
   const row = await db.select().from(assets).where(eq(assets.id, assetId)).limit(1)
   const asset = row[0]
   if (!asset) throw new Error(`资产 ${assetId} 不存在`)
@@ -37,8 +33,22 @@ export async function assetToDataUri(assetId: number, projectId: number, cache?:
   if (asset.deletedAt != null) throw new Error(`资产 ${assetId} 已删除（回收站中），不可作为参考图`)
   if (asset.kind !== 'image') throw new Error(`资产 ${assetId} 非图片（kind=${asset.kind}）`)
   if (!asset.relPath) throw new Error(`资产 ${assetId} 无本地文件`)
+  return asset
+}
 
-  const data = readFileSync(absPathOf(asset.relPath))
+/**
+ * 资产图片 → base64 data URI（供参考图 / 首帧注入，本地单机无公网图床故内联）。
+ *
+ * 调用方契约：**明确提供了图但本函数抛错 → 调用方跳过该图 + 记日志，不使任务失败**。
+ * 缓存：同 run 内同图多镜复用（Map 由调用方持有，step 级；assetId 全局唯属一项目，按 id 缓存安全）。
+ */
+export async function assetToDataUri(assetId: number, projectId: number, cache?: Map<number, string>): Promise<string> {
+  const cached = cache?.get(assetId)
+  if (cached !== undefined) return cached
+
+  const asset = await imageAssetForInline(assetId, projectId)
+
+  const data = readFileSync(absPathOf(asset.relPath!))
   if (data.byteLength > MAX_REF_IMAGE_BYTES) {
     const mb = (data.byteLength / (1024 * 1024)).toFixed(1)
     throw new Error(`资产 ${assetId} 图片 ${mb}MB 超上限 8MB`)
@@ -47,11 +57,57 @@ export async function assetToDataUri(assetId: number, projectId: number, cache?:
   // mime 链：资产行 mime（须 image/ 前缀）→ 扩展名推断（须 image/ 前缀）→ 兜底 image/png
   let mime = asset.mime && asset.mime.startsWith('image/') ? asset.mime : ''
   if (!mime) {
-    const ext = '.' + (asset.ext || extname(asset.relPath).slice(1))
+    const ext = '.' + (asset.ext || extname(asset.relPath!).slice(1))
     const byExt = mimeOfExt(ext)
     mime = byExt.startsWith('image/') ? byExt : 'image/png'
   }
   const uri = `data:${mime};base64,${data.toString('base64')}`
+  cache?.set(assetId, uri)
+  return uri
+}
+
+/**
+ * 视觉理解用图片 data URI：原图等比缩到最长边 ≤VISION_IMAGE_WIDTH 的 JPEG 再内联，避免把整尺寸原图
+ * （单张数 MB、base64 更长）塞进对话消息与持久化状态；ffmpeg 不可用或缩放失败回落原图内联（同归属闸与上限）。
+ * cache 与 assetToDataUri 的缓存语义相同但不可混用（同一 map 里两形会串）。
+ */
+export async function assetToVisionDataUri(assetId: number, projectId: number, cache?: Map<number, string>): Promise<string> {
+  const cached = cache?.get(assetId)
+  if (cached !== undefined) return cached
+  const asset = await imageAssetForInline(assetId, projectId)
+  const ffmpeg = resolveFfmpeg()
+  if (ffmpeg) {
+    let tmpDir: string | null = null
+    try {
+      tmpDir = mkdtempSync(join(tmpdir(), 'acs-vision-'))
+      const outPath = join(tmpDir, `vision-${assetId}.jpg`)
+      const r = spawnSync(
+        ffmpeg,
+        [
+          '-y', '-hide_banner', '-loglevel', 'error', '-i', absPathOf(asset.relPath!),
+          '-vf', `scale=${VISION_IMAGE_WIDTH}:${VISION_IMAGE_WIDTH}:force_original_aspect_ratio=decrease`,
+          '-frames:v', '1', '-q:v', '3', outPath,
+        ],
+        { timeout: 60_000, windowsHide: true },
+      )
+      if (!r.error && r.status === 0 && existsSync(outPath)) {
+        const uri = `data:image/jpeg;base64,${readFileSync(outPath).toString('base64')}`
+        cache?.set(assetId, uri)
+        return uri
+      }
+    } catch {
+      /* 缩放失败回落原图内联（下方 assetToDataUri 自带上限与归属闸） */
+    } finally {
+      if (tmpDir) {
+        try {
+          rmSync(tmpDir, { recursive: true, force: true })
+        } catch {
+          /* 临时目录清理失败不影响结果 */
+        }
+      }
+    }
+  }
+  const uri = await assetToDataUri(assetId, projectId)
   cache?.set(assetId, uri)
   return uri
 }

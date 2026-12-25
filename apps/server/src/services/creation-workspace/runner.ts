@@ -30,7 +30,7 @@ import {
   type ToolChannelResponse,
 } from '../creation-chat/agent-tool-channel'
 import { appendWorkspaceEvent, emitWorkspaceDelta } from './events'
-import { buildTurnMessages } from './context'
+import { buildTurnMessages, expandMessageImages } from './context'
 import { executeTemplateTool, isTemplateToolName } from './template-runs'
 import { WORKSPACE_MAX_STEPS, WORKSPACE_RUNTIME_VERSION, type TurnStatus } from './contract'
 import {
@@ -504,6 +504,8 @@ export async function continueLoop(turnId: number, deps: WorkspaceTurnDeps): Pro
       }
     }
     const active = state
+    // 图片占位 → 缩放 data URI 的本轮缓存（loop_state 里只存占位，真正发请求前才展开）
+    const imageUriCache = new Map<number, string>()
     // 模型请求前先落 run 行：首轮尚未触发工具调用时的 token 也必须能归属到本轮 run，而不是落到项目级空归属。
     await ensureRun(turn, session, active)
     await saveLoopState(turnId, active)
@@ -552,7 +554,7 @@ export async function continueLoop(turnId: number, deps: WorkspaceTurnDeps): Pro
       try {
         response = await chat(
           channel,
-          active.messages,
+          await expandMessageImages(active.messages, projectId, imageUriCache),
           { tools: ALL_TOOL_SCHEMAS, toolChoice: 'auto', temperature: 0.4, maxTokens: 64000, timeoutMs: 600_000 },
           (delta) => emitWorkspaceDelta(sessionId, turnId, delta),
           abort.signal,

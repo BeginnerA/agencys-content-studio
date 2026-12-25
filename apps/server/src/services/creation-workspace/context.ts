@@ -6,10 +6,60 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, projects, type Asset, type CreationSession, type CreationTurn, type CreationVersion } from '../../db/schema'
-import { assetToDataUri } from '../asset-ref'
+import { assetToVisionDataUri } from '../asset-ref'
 import { buildProjectMemoryContext } from '../creation-chat/memory-context'
 import { buildTemplateCatalog, renderCatalogForPrompt } from '../creation-chat/agent/template-catalog'
 import { WORKSPACE_TOOL_NAMES } from './workspace-tools'
+
+/** 模型消息里图片资产的占位 URL：loop_state 只存这把小标记，真实 data URI 在发请求前展开 */
+export const ASSET_IMAGE_MARKER_PREFIX = 'acs-asset://'
+const ASSET_IMAGE_MARKER = /^acs-asset:\/\/(\d+)$/
+
+export function assetImageMarker(assetId: number): string {
+  return `${ASSET_IMAGE_MARKER_PREFIX}${assetId}`
+}
+
+/**
+ * 把消息里的图片占位展开成缩放后的 data URI，供真正发往模型的请求使用。
+ * 返回新数组、不改原消息（loop_state 与挂起状态里始终留着轻量占位）；无占位时原样返回。
+ * 单图不可读不阻断本轮：该占位换成文字说明，避免把内部占位 URL 当图片地址发给模型。
+ */
+export async function expandMessageImages(
+  messages: Record<string, unknown>[],
+  projectId: number,
+  cache?: Map<number, string>,
+): Promise<Record<string, unknown>[]> {
+  let changed = false
+  const out: Record<string, unknown>[] = []
+  for (const message of messages) {
+    const content = message['content']
+    if (!Array.isArray(content)) {
+      out.push(message)
+      continue
+    }
+    let partsChanged = false
+    const parts: unknown[] = []
+    for (const part of content) {
+      const url = part && typeof part === 'object' ? (part as { image_url?: { url?: unknown } }).image_url?.url : undefined
+      const match = typeof url === 'string' ? ASSET_IMAGE_MARKER.exec(url) : null
+      if (!part || typeof part !== 'object' || (part as { type?: unknown }).type !== 'image_url' || !match) {
+        parts.push(part)
+        continue
+      }
+      const assetId = Number(match[1])
+      try {
+        const resolved = await assetToVisionDataUri(assetId, projectId, cache)
+        parts.push({ ...(part as Record<string, unknown>), image_url: { url: resolved } })
+      } catch {
+        parts.push({ type: 'text', text: `（参考图 #${assetId} 无法读取，已省略）` })
+      }
+      partsChanged = true
+    }
+    if (partsChanged) changed = true
+    out.push(partsChanged ? { ...message, content: parts } : message)
+  }
+  return changed ? out : messages
+}
 
 export const WORKSPACE_PERSONA = [
   '你是「轻松创作助手」：一个可以调用工具的视频创作 Agent。在同一个创作会话里持续帮用户把想法做成成片，并按照用户的反馈迭代修改。',
@@ -138,13 +188,8 @@ export async function buildTurnMessages(input: BuildTurnMessagesInput): Promise<
   const imageAssets = input.vision ? attachments.filter((a) => a.kind === 'image') : []
   if (imageAssets.length) {
     const parts: unknown[] = [{ type: 'text', text }]
-    const cache = new Map<number, string>()
-    for (const asset of imageAssets.slice(0, 4)) {
-      try {
-        parts.push({ type: 'image_url', image_url: { url: await assetToDataUri(asset.id, input.projectId, cache) } })
-      } catch {
-        /* 单图不可读不阻断本轮 */
-      }
+    for (const asset of imageAssets) {
+      parts.push({ type: 'image_url', image_url: { url: assetImageMarker(asset.id) } })
     }
     messages.push({ role: 'user', content: parts })
   } else {
