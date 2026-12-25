@@ -146,8 +146,8 @@ function toScaledJpegDataUri(ffmpeg: string, srcAbs: string, outPath: string): s
 }
 
 /**
- * 可复用图片反推核心（逐图缩放编码 + 多模态反推 + 契约解析）：image_analyze 步骤与轻松创作对话规划前
- * 图片反推（planning.ts compileReferenceContext）共用，不另建引擎（对齐 analyzeVideoSource 先例）。
+ * 可复用图片反推核心（逐图缩放编码 + 多模态反推 + 契约解析）：image_analyze 步骤直接消费它，
+ * 不另建引擎（对齐 analyzeVideoSource 先例）；旧版对话规划前的图片反推入口已随批准链退场。
  * 纯反推不写资产；资产落库由调用方（步骤 action）负责。端点解析与用量记录口径同 video_analyze
  * （内部 resolveLlmEndpoint，与对话规划 requiredEndpoint('llm') 取同一活跃 llm 行，vision 门与调用模型同源）。
  */

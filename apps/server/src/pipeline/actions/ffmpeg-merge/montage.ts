@@ -1,7 +1,7 @@
 /**
  * 混剪态（photo-montage + 智能增强）：两段式合成的 phase-1 与触发判定。
  * - 触发（montageEnabled 纯函数）：params.montage=true / 镜头序列混排（图+视并存）/
- *   keep_clip_audio=true / ken_burns≠none（含 auto 档）；strict_delivery 下恒 false（批准链逐字节红线）。
+ *   keep_clip_audio=true / ken_burns≠none（含 auto 档）。
  * - phase-1（normalizeSegmentsToClips）：逐段归一化为「定长 + 同尺寸/fps + 必带音轨」的临时 mp4——
  *   图片段 zoompan（Ken Burns，单帧产出 d=fps×dur）或定长静帧 + anullsrc 静音轨；
  *   视频段 trim/tpad 精确截长 + 原声（缺 a 流探测后 anullsrc 兜底）。
@@ -25,8 +25,7 @@ import type { Asset } from '../../../db/schema'
 export type KenBurns = 'none' | 'in' | 'out' | 'alternate' | 'auto'
 
 /** 混剪触发判定（纯函数；探针直测真值表） */
-export function montageEnabled(params: Record<string, unknown>, opts: { hasMixed: boolean; hasVideoSeg: boolean; strict: boolean }): boolean {
-  if (opts.strict) return false
+export function montageEnabled(params: Record<string, unknown>, opts: { hasMixed: boolean; hasVideoSeg: boolean }): boolean {
   if (params['montage'] === false) return false
   if (params['montage'] === true) return true
   if (opts.hasMixed) return true

@@ -7,7 +7,7 @@
  * - 告警咽喉：有价用量落库后在此触发 checkAlerts（不 await、失败仅 log），使全部写入方自动获得告警，
  *   不依赖调用方各自记得调；POST /budget/check-alerts 仍保留为手动补查入口。
  */
-import { and, asc, desc, eq, gte, inArray, isNull, lte, sql, sum, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, lte, sql, sum, type SQL } from 'drizzle-orm'
 import { db } from '../db'
 import { apiConfigs, pipelineRuns, projects, settings, usageRecords } from '../db/schema'
 import { createLogger } from '../logger'
@@ -210,30 +210,6 @@ function triggerBudgetAlerts(projectId: number): void {
   void checkAlerts({ projectId }).catch((e) =>
     log.warn(`预算告警检查失败（不影响用量记录）：${String(e)}`),
   )
-}
-
-/**
- * 规划轮回合标记在 usage_records.meta 中的唯一键名：
- * 写入侧与按回合回填 run 归属的读侧共用同一常量，避免字面量漂移。
- */
-export const PLANNING_TURN_META_KEY = 'planningTurn'
-
-/**
- * 把本回合（同一 planningTurn）在项目下尚未挂 run 的用量行补挂到指定 run：
- * 只在 run_id IS NULL 时更新 run_id，不改 cost/unitPrice/meta，重复调用天然幂等。
- * 返回本次实际更新的行数。
- */
-export async function attachPlanningTurnUsageToRun(input: { projectId: number; runId: number; planningTurn: string }): Promise<number> {
-  const rows = await db
-    .update(usageRecords)
-    .set({ runId: input.runId })
-    .where(and(
-      eq(usageRecords.projectId, input.projectId),
-      isNull(usageRecords.runId),
-      sql`json_extract(${usageRecords.meta}, ${`$.${PLANNING_TURN_META_KEY}`}) = ${input.planningTurn}`,
-    ))
-    .returning({ id: usageRecords.id })
-  return rows.length
 }
 
 /** LLM 用量落库（usage 为空或 total=0 → 不写；否则 tokens_in/out 两行） */

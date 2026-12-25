@@ -15,7 +15,7 @@ async function main() {
       const { db, initDb } = await import('../src/db')
       const { projects, creationSessions, pipelineRuns, pipelineSteps, genTasks, assets } = await import('../src/db/schema')
       const { projectCreation } = await import('../src/services/creation-chat/projection')
-      const { creationDetail, listCreationSessions } = await import('../src/services/creation-chat/store')
+      const { creationDetail, pageCreationSessions } = await import('../src/services/creation-chat/store')
       const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
       const { registerAsset, ensureProjectDirs, relPathOf, absPathOf } = await import('../src/services/storage')
       const { writeFileSync } = await import('node:fs')
@@ -93,7 +93,7 @@ async function main() {
       await db.update(assets).set({ params: '{}' }).where(eq(assets.id, later.id))
       const detail = await creationDetail(session!.id)
       check(detail.result === null && detail.progress?.status === 'failed', '完成 run 无合格成片，详情不得误报成功')
-      check((await listCreationSessions()).find((s) => s.id === session!.id)?.runStatus === 'failed', '列表沿用严格交付状态投影')
+      check((await pageCreationSessions()).items.find((s) => s.id === session!.id)?.runStatus === 'failed', '列表沿用严格交付状态投影')
       check(!JSON.stringify(p).includes('relPath') && !JSON.stringify(p).includes('external-id'), '展示 DTO 不暴露本地路径/完整任务参数/外部编号')
     },
     // 首轮输入客户端 use-first-input 随旧版页面退场删除；此处只留前端 HTTP 出口的契约针。

@@ -18,7 +18,7 @@
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 
 const { cleanup } = isolatedEnv('m53', { bridge: ['templates'] })
@@ -52,13 +52,12 @@ await runSections({
       const { projects } = await import('../src/db/schema')
 
       // —— montageEnabled 真值表——
-      const off = { hasMixed: false, hasVideoSeg: false, strict: false }
+      const off = { hasMixed: false, hasVideoSeg: false }
       check(montageEnabled({}, off) === false, '无触发键 → legacy 单段链（montageEnabled=false）')
-      check(montageEnabled({}, { ...off, strict: true }) === false, 'strict_delivery 恒 false（批准链逐字节红线）')
       check(montageEnabled({ montage: true }, off) === true, 'params.montage=true → 混剪态')
-      check(montageEnabled({ montage: false }, { hasMixed: true, hasVideoSeg: true, strict: false }) === false, 'montage=false 强制关闭优先于混排触发')
-      check(montageEnabled({}, { hasMixed: true, hasVideoSeg: true, strict: false }) === true, '图+视双输入并存 → 自动混剪态')
-      check(montageEnabled({ keep_clip_audio: true }, { hasVideoSeg: true, hasMixed: false, strict: false }) === true, 'keep_clip_audio + 视频段 → 触发')
+      check(montageEnabled({ montage: false }, { hasMixed: true, hasVideoSeg: true }) === false, 'montage=false 强制关闭优先于混排触发')
+      check(montageEnabled({}, { hasMixed: true, hasVideoSeg: true }) === true, '图+视双输入并存 → 自动混剪态')
+      check(montageEnabled({ keep_clip_audio: true }, { hasVideoSeg: true, hasMixed: false }) === true, 'keep_clip_audio + 视频段 → 触发')
       check(montageEnabled({ keep_clip_audio: true }, off) === false, 'keep_clip_audio 但无视频段 → 不触发')
       check(montageEnabled({ ken_burns: 'alternate' }, off) === true, 'ken_burns=alternate → 触发（纯照片也走 phase-1）')
       check(montageEnabled({ ken_burns: 'none' }, off) === false && montageEnabled({ ken_burns: '' }, off) === false, 'ken_burns none/空串 → 不触发')

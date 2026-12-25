@@ -263,7 +263,7 @@ async function main(): Promise<void> {
   // ---- ledger ----
   const sectionLedger: () => Promise<void> = async () => {
     const GATES = ['creationWrite', 'resumeClaimWrite']
-    const ungatedBaseline = ['pipeline/gate-reject.ts#1', 'pipeline/gate-reject.ts#2', 'routes/characters.ts#1', 'routes/projects.ts#1', 'routes/runs.ts#1', 'services/batch.ts#1', 'services/continuity/sources.ts#1', 'services/continuity/store.ts#1', 'services/creation/gen/queue.ts#1', 'services/creation/snapshots.ts#1', 'services/creation/snapshots.ts#2', 'services/creation-chat/actions/dialogue-subtitle.ts#1', 'services/creation-chat/actions/dialogue-subtitle.ts#2', 'services/creation-chat/actions/dialogue-subtitle.ts#3', 'services/rework/apply.ts#1', 'services/rework/compose-input-apply.ts#1', 'services/run-delete.ts#1']
+    const ungatedBaseline = ['pipeline/gate-reject.ts#1', 'pipeline/gate-reject.ts#2', 'routes/characters.ts#1', 'routes/projects.ts#1', 'routes/runs.ts#1', 'services/batch.ts#1', 'services/continuity/sources.ts#1', 'services/continuity/store.ts#1', 'services/creation/gen/queue.ts#1', 'services/creation/snapshots.ts#1', 'services/creation/snapshots.ts#2', 'services/rework/apply.ts#1', 'services/rework/compose-input-apply.ts#1', 'services/run-delete.ts#1']
     const baseline = new Set(ungatedBaseline)
 
     let total = 0

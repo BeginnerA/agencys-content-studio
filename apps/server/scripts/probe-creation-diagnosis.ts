@@ -6,7 +6,7 @@
  * 断言聚焦「读派生诊断」与「启动键跨会话唯一」：
  *   - diagnosis：五类状态（waiting/stalled/healthy/cancelled/gate_rejected）与优先级、resumeVia 分流、
  *     连续两次读取除 at 外深度相等且四表行数不变（零写入）。
- *   - start-key：跨会话同键 → 409 start_key_conflict 且零新 run；同会话重放 → 同一 run；
+ *   - start-key：确认写入口退场后改打真实 HTTP 入口——410 easy_retired 且零新建 run、会话与在途 run 状态原样不变；
  *     sqlite_master 索引为 UNIQUE … WHERE；0011 迁移只含索引语句；重复非空键被唯一索引拦截。
  */
 import { readFileSync } from 'node:fs'
@@ -208,7 +208,7 @@ async function main(): Promise<void> {
       const { retryCreation } = await import('../src/services/creation-chat/execution')
       let retryErr: { code?: unknown; status?: unknown; message?: unknown } | null = null
       try {
-        await retryCreation(retrySession, { runId: retryRun.runId, planRevision: 1, planHash: retryHash, idempotencyKey: 'probe-retry-guard-1' })
+        await retryCreation(retrySession)
       } catch (err) {
         retryErr = err as { code?: unknown; status?: unknown; message?: unknown }
       }
@@ -229,31 +229,33 @@ async function main(): Promise<void> {
       const owner = await mkSession(projectId, { status: 'started', startKey: takenKey })
       const other = await mkSession(projectId, { status: 'draft', planRevision: 1, planHash: 'b'.repeat(64) })
       const beforeRuns = await runCount()
-      const { confirmCreation } = await import('../src/services/creation-chat/execution')
-      // 原用例经 confirmCreation 触发跨会话启动键冲突/同会话重放；轻松创作批准链已退场，确认入口统一 410。
-      // 启动键唯一性仍由下方部分索引与 mapStartKeyConflict 映射断言覆盖；此处钉住确认入口不再写入。
-      let conflictCode = 'none'
-      try {
-        await confirmCreation(other, { planRevision: 1, planHash: 'b'.repeat(64), idempotencyKey: takenKey })
-      } catch (err) {
-        conflictCode = String((err as { code?: unknown }).code ?? 'other')
+      const { app } = await import('../src/app')
+      // 原用例经服务层确认入口触发「跨会话启动键冲突」与「同会话重放」；该写侧已随批准链退场，
+      // 改打真实 HTTP 确认入口，钉住「拒绝且零副作用」：不立项、不新建 run、会话状态原样保留。
+      const confirm = async (sessionId: number, payload: Record<string, unknown>): Promise<{ status: number; code: string; message: string }> => {
+        const res = await app.request(`/api/v1/creation-sessions/${sessionId}/confirm`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+        const body = (await res.json()) as { error?: { code?: string; message?: string } }
+        return { status: res.status, code: String(body.error?.code ?? ''), message: String(body.error?.message ?? '') }
       }
-      check(conflictCode === 'easy_retired', '已退场的确认入口返回 easy_retired（不再经确认路径写入启动键）')
+      const conflict = await confirm(other, { planRevision: 1, planHash: 'b'.repeat(64), idempotencyKey: takenKey })
+      check(conflict.status === 410 && conflict.code === 'easy_retired', `确认入口已退场：HTTP 410 easy_retired（实际 ${conflict.status}/${conflict.code}）`)
       const [otherAfter] = await db.select().from(creationSessions).where(eq(creationSessions.id, other))
       check(otherAfter?.status === 'draft', '被拒会话保持原状态（零立项）')
       check((await runCount()) === beforeRuns, '确认入口拒绝零新建 run')
 
-      // 同会话同键重放：确认入口已退场，重放同样拒绝且零新建 run
+      // 已绑定在途 run 的会话重放自己的启动键：同样只在入口被拒，历史 run 与会话一行都不动
       const replayRun = await mkRun(projectId, { chainKind: 'easy', status: 'running' })
       const replaySession = await mkSession(projectId, { status: 'started', runId: replayRun.runId, planHash: 'c'.repeat(64), startKey: 'probe-replay-key-1' })
       const beforeReplayRuns = await runCount()
-      let replayCode = 'none'
-      try {
-        await confirmCreation(replaySession, { planRevision: 1, planHash: 'c'.repeat(64), idempotencyKey: 'probe-replay-key-1' })
-      } catch (err) {
-        replayCode = String((err as { code?: unknown }).code ?? 'other')
-      }
-      check(replayCode === 'easy_retired' && (await runCount()) === beforeReplayRuns, '已退场的确认入口重放仍拒绝且零新建 run')
+      const replay = await confirm(replaySession, { planRevision: 1, planHash: 'c'.repeat(64), idempotencyKey: 'probe-replay-key-1' })
+      const [replayRunAfter] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, replayRun.runId))
+      const [replaySessionAfter] = await db.select().from(creationSessions).where(eq(creationSessions.id, replaySession))
+      check(replay.status === 410 && replay.code === 'easy_retired' && (await runCount()) === beforeReplayRuns, `确认入口重放仍拒绝且零新建 run（实际 ${replay.status}/${replay.code}）`)
+      check(replayRunAfter?.status === 'running' && replaySessionAfter?.status === 'started', '重放拒绝不改写在途 run 与会话状态（历史产物只读）')
 
       // 唯一索引真实存在且为部分索引
       const rs = await sqlite.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_creation_sessions_start_key'")
@@ -273,13 +275,9 @@ async function main(): Promise<void> {
       }
       check(dupRejected, `重复非空 start_key 插入被唯一索引拒绝（实际：${dupMessage}）`)
 
-      // 并发竞态兜底：Drizzle 把约束错误挂在 cause 链上，映射层必须穿透识别
-      const { mapStartKeyConflict } = await import('../src/services/creation-chat/start-key')
-      const wrapped = new Error('Failed query: insert into creation_sessions', {
-        cause: new Error('SQLITE_CONSTRAINT: UNIQUE constraint failed: creation_sessions.start_key'),
-      })
-      const mapped = mapStartKeyConflict(wrapped) as { code?: string; status?: number }
-      check(mapped.code === 'start_key_conflict' && mapped.status === 409, '唯一约束冲突（cause 链）映射为 start_key_conflict 409')
+      // 原「约束错误穿透 cause 链映射为 409 start_key_conflict」一条钉的是启动键冲突映射层：
+      // 该映射模块与写入启动键的确认写侧已一并退场，运行时不再有任何生产者，故摘除；
+      // 唯一性本身仍由上面的部分索引形态与真实插入拒绝钉住。
 
       // 迁移文件 index-only：只建索引，不动表与数据
       const migration = readFileSync(join(REPO_ROOT, 'apps/server', 'drizzle', '0011_start_key_unique.sql'), 'utf8')

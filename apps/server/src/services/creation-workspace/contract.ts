@@ -21,8 +21,6 @@ export const workspaceTurnSchema = z.object({
   content: z.string().trim().min(1).max(6000),
   requestKey: requestKeySchema,
   attachmentIds: z.array(z.number().int().positive()).max(12).optional(),
-  stylePresetIds: z.array(z.number().int().positive()).max(6).optional(),
-  characterPresetIds: z.array(z.number().int().positive()).max(4).optional(),
 }).strict()
 
 export const workspaceAnswerSchema = z.object({

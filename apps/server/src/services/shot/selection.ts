@@ -24,7 +24,7 @@ export interface ShotPick {
  * 审阅闸门暂停（gatePause）：run 与本步同时停在 waiting_input 时——
  * ① 同提示词重出：不改分镜、不越批准链，所有模板放行；
  * ② 改词重生成（edits，仅 image_prompt/motion_prompt）：分镜是提示词唯一事实源，仅非轻松创作
- *   （drama 等）模板放行——轻松创作对白 prompt 由批准方案 compileDialogueShot 编译，工作台改词
+ *   （drama 等）模板放行——轻松创作对白的 prompt 由批准方案编译进分镜，工作台改词
  *   既进不了 prompt 也绕过费用批准链，硬拒并引导回会话重批；
  * duration 闸门期禁改（配音/字幕已按原时长生成，需回工作台整链返修）。
  * 两种重出均补一次服务端预算门禁（与断点续跑/会话返修同源 checkBudget）。

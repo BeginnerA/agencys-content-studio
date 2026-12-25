@@ -1,16 +1,19 @@
 /**
- * 轻松创作确认才立项探针（轻松创作「确认才立项 + 立项信息智能填写」）——手动执行：
- *   cd apps/server && npx tsx scripts/probe-m40.ts [--section=meta|contract|draft|plan|confirm|delete]
+ * 轻松创作批准链退场探针（旧会话的确认入口拒绝、影子草稿项目可见性、删会话级联、专业默认模板解析）——手动执行：
+ *   cd apps/server && npx tsx scripts/probe-m40.ts [--section=meta|contract|draft|confirm|delete]
  *
  * 隔离策略：isolatedEnv('m40', bridge templates/prompts) 一次性临时目录（独立 studio.db + workspace），
  * 必须在任何 src 动态 import 前调用。零网络、零付费模型调用：
- *   - meta/contract 节纯函数与 schema 直测（无 DB）；
+ *   - meta/contract 节纯函数直测（无 DB）：meta 只解析项目专业默认模板，contract 只钉回复解析律的容错边界；
  *   - draft 节直插 draft 项目 + 会话，走 app.request 内存 HTTP 核验「不进项目列表」；
- *   - plan 节 stub globalThis.fetch 回放 OpenAI 兼容响应，直测规划后的智能填写与回落可见性；
- *   - confirm 节直插离线 apiConfigs + 待确认会话（旁路 LLM），stub engine.startRun 阻断真实媒体执行；
+ *   - confirm 节直插离线 apiConfigs + 待确认会话（旁路 LLM），stub engine.startRun 阻断真实媒体执行，
+ *     确认改打真实 HTTP 入口（POST /creation-sessions/:id/confirm）断退场拒绝与零副作用；
  *     待确认会话的前置（预检就绪 + 计划哈希入库）逐次显式断言，不就绪时判红一条并结束本节，
  *     避免确认调用抛错把本节其余断言一起吞掉。
  *   - delete 节走 app.request 内存 HTTP 删会话，核验「未立项连影子项目一并清除 / 已立项只删记录 / 在途拒绝」。
+ *
+ * 已随批准链退场、本节不再覆盖的行为：多轮规划回复（智能填写落库、退场提示回写、clarify 不动立项值）——
+ * 那段写侧服务体已整模块删除，运行时没有任何入口能触发它，继续断言只会断到不可达体。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元（保 parseProbeOutput 精确）。
  */
@@ -24,7 +27,7 @@ process.env.MONTAGE_BGM_DIR = join(tmp, 'bgm-library')
 mkdirSync(process.env.MONTAGE_BGM_DIR, { recursive: true })
 process.env.PROBE_M40_KEY = 'probe-offline-secret-key-40a1'
 
-const SECTIONS = ['meta', 'contract', 'draft', 'plan', 'confirm', 'delete'] as const
+const SECTIONS = ['meta', 'contract', 'draft', 'confirm', 'delete'] as const
 
 /** 3 镜 × 10 秒 = 30 秒（与 m30 同构，最小合法方案） */
 function makePlan(mode: 'dynamic' | 'slideshow') {
@@ -66,91 +69,35 @@ async function main(): Promise<void> {
     tags: ['咖啡', '科普', '冲煮'], brief: '三段讲清咖啡风味来源的 30 秒短视频', ...over,
   })
 
-  // ---- LLM 响应 stub（OpenAI 兼容）----
-  interface StubCall { url: string; body: Record<string, unknown> }
-  const stubCalls: StubCall[] = []
-  let stubReply: (call: StubCall) => { status: number; body: unknown } = () => ({ status: 200, body: {} })
-  const llmReply = (content: string): { status: number; body: unknown } => ({
-    status: 200,
-    body: { choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 } },
-  })
-  const stubFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    let body: Record<string, unknown> = {}
-    if (typeof init?.body === 'string') {
-      try { body = JSON.parse(init.body) as Record<string, unknown> } catch { /* 非 JSON */ }
-    }
-    const call: StubCall = { url: typeof input === 'string' ? input : String(input), body }
-    stubCalls.push(call)
-    const r = stubReply(call)
-    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'content-type': 'application/json' } })
-  }) as typeof fetch
-
   const runners: Record<string, () => Promise<void>> = {
-    // ================= meta：真源派生与逐项校验（纯函数，零 DB） =================
+    // ================= meta：项目专业默认模板按载体解析（纯函数，零 DB） =================
     meta: async () => {
-      const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
-      const { PROJECT_GENRES, deriveProjectMeta, projectGenreLabel, projectMetaPrompt, renderMetaNotes, sanitizeProjectMeta } = await import('../src/services/creation-chat/project-meta')
-      const dynamic = creationPlanSchema.parse(makePlan('dynamic'))
-      const slide = creationPlanSchema.parse(makePlan('slideshow'))
-      const story = creationPlanSchema.parse({ ...makePlan('dynamic'), genre: 'story', title: '小镖客的最后一程' })
-
-      const dScience = deriveProjectMeta(dynamic)
-      check(dScience.genre === 'talking_head', '规则派生：科普 dynamic → 载体口播')
-      check(deriveProjectMeta(story).genre === 'drama_short', '规则派生：故事 dynamic → 载体短剧')
-      check(deriveProjectMeta(slide).genre === 'note', '规则派生：slideshow（静态多图配音）→ 载体图文')
-      check(dScience.name === dynamic.title && dScience.brief === dynamic.summary, '规则派生：名称取方案标题、简介取方案摘要')
-      check(dScience.tags[0] === '轻松创作' && new Set(dScience.tags).size === dScience.tags.length && dScience.tags.length <= 6, '规则派生：标签含来源标记且去重、不超 6 个')
-      check(dScience.templateKey === 'talking-clip', '规则派生：模板按载体取专业默认模板（口播→talking-clip），与本次执行模板解耦')
-      const longTitle = creationPlanSchema.parse({ ...makePlan('dynamic'), title: 'x'.repeat(100) })
-      check(deriveProjectMeta(longTitle).name.length === 60, '规则派生：超长标题截断到 60 字')
-
-      const passthrough = sanitizeProjectMeta(undefined, dynamic)
-      check(passthrough.notes.length === 0 && JSON.stringify(passthrough.meta) === JSON.stringify(deriveProjectMeta(dynamic)), '无建议 → 全量规则派生且零噪音（notes 空）')
-      const good = sanitizeProjectMeta(suggestion() as never, dynamic)
-      check(good.notes.length === 0 && good.meta.name === '咖啡冲煮风味指南' && good.meta.templateKey === 'mengbao-episode' && good.meta.tags.join(',') === '咖啡,科普,冲煮', '合法建议：名称/载体/模板/标签逐项采纳，notes 空')
-      const badGenre = sanitizeProjectMeta(suggestion({ genre: 'documentary' }) as never, dynamic)
-      check(badGenre.meta.genre === 'talking_head' && badGenre.notes.some((n) => n.includes('不在平台字典')), '载体不在字典 → 回落规则派生值并产出可见调整说明')
-      const badTpl = sanitizeProjectMeta(suggestion({ templateKey: 'no-such-template' }) as never, dynamic)
-      check(badTpl.meta.templateKey === 'talking-clip' && badTpl.notes.some((n) => n.includes('在平台不存在')), '模板 key 不存在 → 按载体回落专业默认模板并明告（不静默降级）')
-      const creationTpl = sanitizeProjectMeta(suggestion({ templateKey: 'easy-video' }) as never, dynamic)
-      check(creationTpl.meta.templateKey === 'talking-clip' && creationTpl.notes.some((n) => n.includes('批准链专用')), '建议值为批准链模板（easy-*）→ 服务端真源拒绝并改选专业默认模板（与前端过滤双保险）')
-      const longName = sanitizeProjectMeta(suggestion({ name: 'y'.repeat(90) }) as never, dynamic)
-      check(longName.meta.name.length === 60 && longName.notes.some((n) => n.includes('超过 60 字')), '名称超上限 → 截断并明告')
-      const manyTags = sanitizeProjectMeta(suggestion({ tags: Array.from({ length: 9 }, (_, i) => `标签${i}`) }) as never, dynamic)
-      check(manyTags.meta.tags.length === 6 && manyTags.notes.some((n) => n.includes('保留前 6 个')), '标签超过 6 个 → 保留前 6 并明告')
-      check(sanitizeProjectMeta(suggestion({ tags: '咖啡' }) as never, dynamic).notes.some((n) => n.includes('标签')), '标签格式错误 → 回落自动生成并明告')
-      check(sanitizeProjectMeta(suggestion({ name: '   ' }) as never, dynamic).notes.some((n) => n.includes('为空')), '名称为空串 → 回落并明告（不当作有效值入库）')
-      const base = deriveProjectMeta(story)
-      const partial = sanitizeProjectMeta({ genre: 'note' } as never, story, base)
-      check(partial.meta.name === base.name && partial.meta.genre === 'note' && partial.notes.length === 0, '已有基准值（草稿行现值）优先规则派生，且缺项静默不产噪音')
-      const prompt = projectMetaPrompt()
-      check(prompt.includes('与 plan 同级') && PROJECT_GENRES.every((g) => prompt.includes(g.value)) && prompt.includes('mengbao-episode') && !prompt.includes('easy-video'), '立项注入消息：含同级位置说明 + 载体字典 + 专业模板候选（已剔除批准链 easy-* 模板）')
-      check(renderMetaNotes([]) === '' && renderMetaNotes(['a']).includes('立项信息已按平台真源调整'), 'notes 渲染：空则不打扰、非空则统一前缀')
-      check(projectGenreLabel('note') === '图文' && projectGenreLabel('unknown_x') === 'unknown_x', '载体标签：字典内中文、字典外原样回落')
+      const { resolveDefaultTemplateKey } = await import('../src/services/creation-chat/project-meta')
+      const { isCreationTemplate } = await import('../src/services/creation-chat/recipe')
+      const { templateFileOf } = await import('../src/pipeline/loader')
+      const pick = (genre: string) => resolveDefaultTemplateKey(genre)
+      check(pick('note') === 'note-clip' && pick('article') === 'article-clip' && pick('talking_head') === 'talking-clip' && pick('drama_short') === 'mengbao-episode',
+        '载体 → 专业默认模板按映射逐条命中（图文/长文/口播/短剧各取自己的产出模板）')
+      check(['note', 'article', 'talking_head', 'drama_short', 'other', 'unknown_genre_x'].every((g) => templateFileOf(pick(g)) != null && !isCreationTemplate(pick(g))),
+        '每个载体的解析结果都是文件存在且非批准链的专业模板（陌生载体走兜底链，不留空模板位）')
+      check(pick('unknown_genre_x') === pick('other') && pick('other') === 'talking-clip', '映射未命中与 other 同走兜底专业模板（影子项目立项即取此值）')
+      check(pick('') !== '' && !isCreationTemplate(pick('')), '空载体也不落到空串或批准链模板（列表首个非批准链模板兜底）')
     },
 
-    // ================= contract：回复/确认契约向后兼容 + 立项不入哈希 =================
+    // ================= contract：三形回复解析律对历史立项位的容错边界 =================
+    // 立项建议的派生/归一/写侧随批准链退场，模型回复里的 project 位只剩「不校验的容错位」，
+    // 因此这里只钉两条边界：附了这个位不能把已花钱的方案判死，方案自身的结构契约不能因此松掉。
     contract: async () => {
-      const { confirmationSchema, creationPlanSchema, parsePlanningReply, projectMetaSchema } = await import('../src/services/creation-chat/contract')
-      const { hashJson } = await import('../src/hash')
+      const { parseAgentReply } = await import('../src/services/creation-chat/agent/reply-schema')
       const plan = makePlan('dynamic')
-      const withMeta = parsePlanningReply(JSON.stringify({ kind: 'plan', message: '方案来了', project: suggestion(), plan }))
-      check(withMeta.kind === 'plan' && (withMeta as { project?: { name?: string } }).project?.name === '咖啡冲煮风味指南', '回复带 project → 解析成功并透出建议值')
-      const noMeta = parsePlanningReply(JSON.stringify({ kind: 'plan', message: '方案来了', plan }))
-      check(noMeta.kind === 'plan' && (noMeta as { project?: unknown }).project === undefined, '回复不含 project → 旧契约向后兼容')
-      const sloppy = parsePlanningReply(JSON.stringify({ kind: 'plan', message: '方案来了', project: { name: 'z'.repeat(300), genre: 'story_time', extraKey: 1, tags: 'x' }, plan }))
-      check(sloppy.kind === 'plan', 'project 建议越界/含未知键 → 整份方案不致命（避免把已花钱的规划判为 invalid_plan）')
-      const nested = await codeOf(async () => parsePlanningReply(JSON.stringify({ kind: 'plan', message: 'm', plan: { ...plan, project: suggestion() } })))
-      check(nested === 'invalid_plan', 'project 误写进 plan 内部 → 仍按方案结构契约拒绝（不静默接受错位）')
-      const okMeta = projectMetaSchema.parse(suggestion())
-      check(okMeta.tags.length === 3 && typeof okMeta.brief === 'string', '严格形 schema 接纳规范建议')
-      const strictReject = await codeOf(async () => projectMetaSchema.parse({ ...suggestion(), cover: 1 }))
-      check(strictReject !== 'none', '严格形 schema 拒绝未知字段（入库前必须过此关）')
-      const p = creationPlanSchema.parse(plan)
-      const confirm = confirmationSchema.parse({ planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: 'm40confirmkey1', acceptUnpriced: false, project: { name: '手改名' } })
-      check(confirm.project?.name === '手改名', '确认请求可携带立项覆盖值')
-      check(hashJson({ plan: p, execution: null }) === hashJson({ plan: creationPlanSchema.parse(plan), execution: null }), 'planHash 只由方案与执行决定（改立项信息不作废确认）')
-      check((await errOf(async () => confirmationSchema.parse({ planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: 'm40confirmkey2', acceptUnpriced: false, bogus: 1 }))) !== null, '确认请求未知字段仍被拒（契约不外扩）')
+      const withMeta = parseAgentReply(JSON.stringify({ kind: 'plan', message: '方案来了', project: suggestion(), plan }))
+      check(withMeta.kind === 'plan' && (withMeta as { project?: { name?: string } }).project?.name === '咖啡冲煮风味指南', '模型凭旧习惯附 project 建议 → 整份方案照旧解析成功（容错位不判非法）')
+      const noMeta = parseAgentReply(JSON.stringify({ kind: 'plan', message: '方案来了', plan }))
+      check(noMeta.kind === 'plan' && (noMeta as { project?: unknown }).project === undefined, '回复不含 project → 同样解析成功（该位可选，不要求模型产出）')
+      const sloppy = parseAgentReply(JSON.stringify({ kind: 'plan', message: '方案来了', project: { name: 'z'.repeat(300), genre: 'story_time', extraKey: 1, tags: 'x' }, plan }))
+      check(sloppy.kind === 'plan', 'project 建议越界/含未知键 → 整份已付费方案不致命（立项建议已无读侧，不为它作废方案）')
+      const nested = await codeOf(async () => parseAgentReply(JSON.stringify({ kind: 'plan', message: 'm', plan: { ...plan, project: suggestion() } })))
+      check(nested === 'invalid_plan', 'project 误写进 plan 内部 → 仍按方案结构契约拒绝（容错位只在外层，不静默接受错位）')
     },
 
     // ================= draft：未立项项目不进项目列表（HTTP 面） =================
@@ -183,73 +130,14 @@ async function main(): Promise<void> {
       await db.delete(projects).where(eq(projects.id, kept!.id))
     },
 
-    // ================= plan：退场后规划回复改道（legacy 提示 / clarify 不动项目） =================
-    // 轻松创作批准链已于批次②下线：历史 legacy 会话（agentMode 非 1）收到 kind:'plan' 不再落 ready 方案、
-    // 不再智能填写立项信息，而是回写 legacy_retired 中文提示并保持 draft；clarify 追问与「已立项项目不被覆写」行为不变。
-    // 原「规划即智能填写 / 预检拦截落 draft / planCard 拒绝原因」等批准链案例随写侧退场一并退役。
-    plan: async () => {
-      const { db, initDb } = await import('../src/db')
-      const { apiConfigs, creationMessages, creationSessions, projects } = await import('../src/db/schema')
-      const { eq } = await import('drizzle-orm')
-      const { app } = await import('../src/app')
-      const { sendCreationMessage } = await import('../src/services/creation-chat/planning')
-      await initDb()
-      const origFetch = globalThis.fetch
-      globalThis.fetch = stubFetch
-      const mkDraftSession = async (status: 'draft' | 'active', name: string): Promise<{ projectId: number; sessionId: number }> => {
-        const t = Date.now()
-        const [p] = await db.insert(projects).values({ name, genre: 'other', templateKey: 'easy-video', status, brief: name, tags: JSON.stringify(['轻松创作']), createdAt: t, updatedAt: t }).returning()
-        const key = `m40plan${t}${Math.random().toString(36).slice(2, 6)}`
-        await db.insert(creationSessions).values({ projectId: p!.id, requestKey: key, status: 'draft', planRevision: 0, runHistory: '[]', createdAt: t, updatedAt: t })
-        const [s] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, key))
-        return { projectId: p!.id, sessionId: s!.id }
-      }
-      const seedEndpoints = async (): Promise<void> => {
-        for (const st of ['llm', 'audio', 'image', 'video']) await db.delete(apiConfigs).where(eq(apiConfigs.serviceType, st))
-        const t = Date.now()
-        const insert = (v: Record<string, unknown>): Promise<unknown> => db.insert(apiConfigs).values({ name: String(v.name), providerKey: v.providerKey, serviceType: v.serviceType, apiKeyRef: 'env:PROBE_M40_KEY', baseUrl: 'http://localhost:0/offline', model: v.model, extra: JSON.stringify(v.extra ?? {}), pricing: v.pricing ?? '{}', isActive: 1, isDefault: 1, priority: 0, createdAt: t, updatedAt: t } as never)
-        await insert({ name: 'llm', providerKey: 'deepseek_llm', serviceType: 'llm', model: 'probe-llm', pricing: '{"tokens_in":2,"tokens_out":8}' })
-        await insert({ name: 'audio', providerKey: 'openai_audio', serviceType: 'audio', model: 'probe-tts', extra: { voice: 'probe-voice' }, pricing: '{"char":0.1}' })
-        await insert({ name: 'image', providerKey: 'openai_image', serviceType: 'image', model: 'probe-img', pricing: '{"image":0.1}' })
-        await insert({ name: 'video', providerKey: 'minimax_video', serviceType: 'video', model: 'MiniMax-H3', pricing: '{"second":0.1}' })
-      }
-      try {
-        await seedEndpoints()
-        stubReply = () => llmReply(JSON.stringify({ kind: 'plan', message: '方案已生成，确认后开始制作', project: suggestion(), plan: makePlan('dynamic') }))
-        const first = await mkDraftSession('draft', '做一条 30 秒的咖啡科普短视频')
-        const detail = await sendCreationMessage(first.sessionId, { content: '做一条 30 秒的咖啡科普短视频，轻松一点。', requestKey: `m40msg1${Date.now()}` })
-        const [p1] = await db.select().from(projects).where(eq(projects.id, first.projectId))
-        check(detail.session.status === 'draft' && detail.session.confirmable === false && detail.session.plan == null && detail.session.planHash == null, `legacy 会话收到 plan 回复 → 不落方案、保持 draft 且不可确认（实际状态 ${detail.session.status} / confirmable=${String(detail.session.confirmable)}）`)
-        const msgs1 = await db.select().from(creationMessages).where(eq(creationMessages.sessionId, first.sessionId))
-        const notice = msgs1.find((m) => m.role === 'assistant')
-        check(!!notice && notice.content.includes('轻松创作已改为直接执行模式') && JSON.parse(notice.payload ?? '{}').kind === 'legacy_retired', 'legacy 会话回写退场提示助手消息（legacy_retired）')
-        check(p1!.name === '做一条 30 秒的咖啡科普短视频' && p1!.templateKey === 'easy-video' && p1!.genre === 'other' && p1!.status === 'draft', '退场提示不改写项目立项信息（名称/模板/载体保持占位草稿值）')
-        const listed = (await (await app.request('/api/v1/projects')).json()) as { items: Array<{ id: number }> }
-        check(!listed.items.some((x) => x.id === first.projectId), '该阶段项目列表依然查不到（轻松创作列表外零噪音）')
-        const [s1] = await db.select().from(creationSessions).where(eq(creationSessions.id, first.sessionId))
-        check(s1!.status === 'draft' && s1!.runId == null, '退场提示后会话无 runId 且保持 draft')
-
-        // 澄清回复不动立项值
-        stubReply = () => llmReply(JSON.stringify({ kind: 'clarify', message: '先确认一下时长', questions: ['要 30 秒还是 45 秒？'] }))
-        const fourth = await mkDraftSession('draft', '只会被追问的会话')
-        await sendCreationMessage(fourth.sessionId, { content: '帮我做条视频。', requestKey: `m40msg5${Date.now()}` })
-        const [p5] = await db.select().from(projects).where(eq(projects.id, fourth.projectId))
-        check(p5!.name === '只会被追问的会话' && p5!.status === 'draft', 'clarify 回复不改写立项值（追问阶段仍保持占位）')
-
-        // 已立项项目不被后续规划覆写
-        stubReply = () => llmReply(JSON.stringify({ kind: 'plan', message: '方案已生成', project: suggestion({ name: '不该覆盖' }), plan: makePlan('dynamic') }))
-        const third = await mkDraftSession('active', '用户已改名的好项目')
-        await sendCreationMessage(third.sessionId, { content: '再出一条续集方案。', requestKey: `m40msg4${Date.now()}` })
-        const [p4] = await db.select().from(projects).where(eq(projects.id, third.projectId))
-        check(p4!.name === '用户已改名的好项目' && p4!.status === 'active', '已立项（active）项目的名称不被规划覆写（项目归用户所有）')
-      } finally {
-        globalThis.fetch = origFetch
-      }
-    },
-
     // ================= confirm：确认入口已退场（历史 ready 会话统一 410 easy_retired、零副作用） =================
-    // 轻松创作批准链已于批次②下线：原「确认才转正立项 / 覆盖值入库 / 并发幂等 / 非法覆盖回落」案例随写侧退役；
-    // 保留「待确认会话前置就绪」夹具断言与「确认入口统一 410 且不转正项目、不起引擎、不写消息」退场断言。
+    // 批准链的确认写侧服务体已随退场删除，但 HTTP 入口仍在线并统一回退场拒绝。本节改打真实入口
+    // POST /api/v1/creation-sessions/:id/confirm，断 410 + easy_retired + 中文提示整句，并断零副作用
+    // （项目不转正、覆盖值不落库、引擎不起、消息表不写、会话状态与 runId 不变）。
+    // 退场闸插在编号与会话校验之后：不存在会话仍 404、非法 JSON 仍 400、超长请求体仍 422，
+    // 三条顺序断言说明 410 没有把入口自身的请求契约一起吞掉。
+    // 原「确认才转正立项 / 覆盖值入库 / 并发幂等 / 非法覆盖回落」等批准链成功案例随写侧退役，本节不再覆盖；
+    // 「立项建议归一幂等」那条纯函数断言也随归一函数本身一并删除——运行时已没有任何入口能调用它。
     confirm: async () => {
       const { db, initDb } = await import('../src/db')
       const { apiConfigs, creationMessages, creationSessions, projects } = await import('../src/db/schema')
@@ -258,8 +146,6 @@ async function main(): Promise<void> {
       const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
       const { hashJson } = await import('../src/hash')
       const { preflightPlan } = await import('../src/services/creation-chat/preflight')
-      const { confirmCreation } = await import('../src/services/creation-chat/execution')
-      const { sanitizeProjectMeta } = await import('../src/services/creation-chat/project-meta')
       const engine = await import('../src/pipeline/engine')
       const origStart = engine.engine.startRun.bind(engine.engine)
       let started = 0
@@ -275,7 +161,7 @@ async function main(): Promise<void> {
         await insertCfg({ name: 'video', providerKey: 'minimax_video', serviceType: 'video', model: 'MiniMax-H3', pricing: '{"second":0.1}' })
 
         // 直建「待确认」会话（项目为 draft 影子态，旁路 LLM）
-        // 前置不就绪时判红一条并返回 null，调用方据此早退，避免确认调用抛错把本节后面断言吞成无差别中止。
+        // 前置不就绪时判红一条并返回 null，调用方据此早退，避免后续退场断言在无夹具的会话上空转。
         const makeReadyDraftSession = async (meta: { name: string; genre: string; tags: string[] }): Promise<{ projectId: number; sessionId: number; planRevision: number; planHash: string } | null> => {
           const t = Date.now()
           const [p] = await db.insert(projects).values({ name: meta.name, genre: meta.genre, templateKey: 'easy-video', status: 'draft', brief: '规划阶段写入的简介', tags: JSON.stringify(meta.tags), createdAt: t, updatedAt: t }).returning()
@@ -290,16 +176,15 @@ async function main(): Promise<void> {
           return { projectId: p!.id, sessionId: s!.id, planRevision: s!.planRevision, planHash: s!.planHash! }
         }
 
-        check(true, 'confirm 节离线端点与待确认草稿会话就绪')
+        const confirmPost = async (sessionId: number, bodyText: string): Promise<{ status: number; code?: string; message?: string }> => {
+          const res = await app.request(`/api/v1/creation-sessions/${sessionId}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: bodyText })
+          const payload = (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string } }
+          return { status: res.status, code: payload.error?.code, message: payload.error?.message }
+        }
         const a = await makeReadyDraftSession({ name: '咖啡冲煮三分钟', genre: 'talking_head', tags: ['轻松创作', '口播'] })
         if (!a) return
-        let err: (Error & { code?: unknown; status?: unknown; message?: string }) | null = null
-        try {
-          await confirmCreation(a.sessionId, { planRevision: a.planRevision, planHash: a.planHash, idempotencyKey: 'm40confirmA1', acceptUnpriced: false, project: { name: '我的咖啡课', genre: 'note', tags: ['咖啡', '教学'], templateKey: 'mengbao-episode', brief: '用户手改简介' } })
-        } catch (e) {
-          err = e as Error & { code?: unknown; status?: unknown; message?: string }
-        }
-        check(err?.code === 'easy_retired' && err?.status === 410 && String(err?.message ?? '').includes('轻松创作批准链已下线'), `历史 ready 会话确认入口已下线：410 easy_retired 中文提示（实得 ${String(err?.code)}/${String(err?.status)}）`)
+        const blocked = await confirmPost(a.sessionId, JSON.stringify({ planRevision: a.planRevision, planHash: a.planHash, idempotencyKey: 'm40confirmA1', acceptUnpriced: false, project: { name: '我的咖啡课', genre: 'note', tags: ['咖啡', '教学'], templateKey: 'mengbao-episode', brief: '用户手改简介' } }))
+        check(blocked.status === 410 && blocked.code === 'easy_retired' && String(blocked.message).includes('轻松创作批准链已下线'), `历史 ready 会话的确认入口回 410 easy_retired 中文提示（实得 ${blocked.status}/${String(blocked.code)}）`)
         const [pa] = await db.select().from(projects).where(eq(projects.id, a.projectId))
         check(pa!.status === 'draft' && pa!.name === '咖啡冲煮三分钟' && pa!.templateKey === 'easy-video' && JSON.parse(pa!.tags).join(',') === '轻松创作,口播', '退场确认拒绝：项目不转正、覆盖值不落库（保持草稿占位值）')
         check(started === 0, '退场确认拒绝：不启动引擎')
@@ -310,10 +195,15 @@ async function main(): Promise<void> {
         const [sa] = await db.select().from(creationSessions).where(eq(creationSessions.id, a.sessionId))
         check(sa!.status === 'ready' && sa!.runId == null, '退场确认拒绝不改写会话状态（仍 ready 且无 runId）')
 
-        const plan = creationPlanSchema.parse(makePlan('slideshow'))
-        const s1 = sanitizeProjectMeta(suggestion({ name: 'X' }), plan)
-        const s2 = sanitizeProjectMeta(suggestion({ name: 'Y' }), plan)
-        check(s1.meta.tags.length === 3 && s2.meta.name === 'Y' && s1.notes.length === 0 && s2.notes.length === 0, 'sanitize 幂等：同输入同输出（确认路径纯函数无副作用）')
+        // 退场闸排在编号与会话校验之后：不存在会话仍 404、非法 JSON 仍 400、超长请求体仍 422，410 没有把入口自身的请求契约一起吞掉
+        const missing = await confirmPost(9999999, '{}')
+        check(missing.status === 404 && missing.code === 'not_found', `不存在的会话仍先回 404 not_found（实得 ${missing.status}/${String(missing.code)}）`)
+        const badJson = await confirmPost(a.sessionId, 'not-a-json')
+        check(badJson.status === 400 && badJson.code === 'bad_json', `非法 JSON 请求体仍先回 400 bad_json（实得 ${badJson.status}/${String(badJson.code)}）`)
+        const oversize = await confirmPost(a.sessionId, JSON.stringify({ blob: 'x'.repeat(17000) }))
+        check(oversize.status === 422 && oversize.code === 'too_large', `超长请求体仍先回 422 too_large（实得 ${oversize.status}/${String(oversize.code)}）`)
+        const [sa2] = await db.select().from(creationSessions).where(eq(creationSessions.id, a.sessionId))
+        check(sa2!.status === 'ready' && sa2!.runId == null && started === 0, '三条校验拒绝同样零副作用（会话仍 ready、无 runId、引擎未起）')
       } finally {
         engine.engine.startRun = origStart as typeof engine.engine.startRun
       }
@@ -326,7 +216,7 @@ async function main(): Promise<void> {
       const { eq } = await import('drizzle-orm')
       const { app } = await import('../src/app')
       const { ensureProjectDirs, projectAbsDir, writeTextAsset } = await import('../src/services/storage')
-      const { listCreationSessions } = await import('../src/services/creation-chat/store')
+      const { pageCreationSessions } = await import('../src/services/creation-chat/store')
       const t = Date.now()
       const one = async <T,>(rows: Promise<T[]>): Promise<T | undefined> => (await rows)[0]
       const mkProj = async (status: 'draft' | 'active', name: string): Promise<number> => {
@@ -369,7 +259,7 @@ async function main(): Promise<void> {
       check((await db.select({ id: creationMessages.id }).from(creationMessages).where(eq(creationMessages.sessionId, s1))).length === 0, '会话消息一并级联删除')
       check((await db.select({ id: assets.id }).from(assets).where(eq(assets.projectId, p1))).length === 0, '影子项目的参考素材记录一并清除')
       check(!existsSync(projectAbsDir(p1)), '影子项目磁盘目录已回收')
-      check(!(await listCreationSessions()).some((x) => x.id === s1), '删除后会话从轻松创作列表消失')
+      check(!(await pageCreationSessions()).items.some((x) => x.id === s1), '删除后会话从轻松创作列表消失')
 
       // ② 已立项（项目 active + run 已完成）：只删会话记录，项目与产物保留
       const p2 = await mkProj('active', '用户已立项的作品')

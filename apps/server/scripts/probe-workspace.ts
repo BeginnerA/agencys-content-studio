@@ -1,7 +1,8 @@
 /**
  * 对话工作区探针：真库隔离环境 + 注入假模型通道与假工具执行（零网络、零计费）。
  * 覆盖：准备会话幂等、发起轮次立即返回与后台收口、ask_user 挂起与回答续跑、
- * present_result 防伪与版本创建、propose_changes 挂起与批准/拒绝、并发轮次拒绝、取消、启动恢复与读模型回放。
+ * present_result 防伪与版本创建、propose_changes 挂起与批准/拒绝、并发轮次拒绝、取消、启动恢复与读模型回放、
+ * 条目级删除（同主回收影子项目 / 异主归属闸零写入与旧入口降级口径 / 在途轮次与在途 run 拒绝 / 已立项只删对话 / 旧版会话挡下）。
  * 手动执行：cd apps/server && npx tsx scripts/probe-workspace.ts
  */
 import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
@@ -102,7 +103,7 @@ async function main(): Promise<void> {
   let turn1Id = 0
   let turn2Id = 0
 
-  const sections: string[] = ['prepare', 'deliver', 'modify', 'reject-and-validate', 'cancel-and-read', 'multi-tool', 'run-finalize', 'recover', 'routes']
+  const sections: string[] = ['prepare', 'deliver', 'modify', 'reject-and-validate', 'cancel-and-read', 'multi-tool', 'run-finalize', 'routes', 'recover', 'continue-command', 'resume', 'delete']
   const runners: Record<string, () => Promise<void>> = {
     async prepare() {
       const again = await engine.prepareWorkspace({
@@ -394,6 +395,8 @@ async function main(): Promise<void> {
       check(answerRes.status === 404, 'HTTP 回答不存在的轮次返回 404')
       const cancelRes = await app.request(`/api/v1/creation-workspaces/${sid}/turns/999999/cancel`, { method: 'POST' })
       check(cancelRes.status === 404, 'HTTP 取消不存在的轮次返回 404')
+      const resumeMissingRes = await app.request(`/api/v1/creation-workspaces/${sid}/turns/999999/resume`, { method: 'POST' })
+      check(resumeMissingRes.status === 404, 'HTTP 恢复不存在的轮次返回 404')
     },
 
     async recover() {
@@ -410,6 +413,321 @@ async function main(): Promise<void> {
       check(turn?.status === 'failed' && (turn?.error ?? '').includes('服务重启'), '遗留轮次被标 failed 并说明服务重启中断')
       const [session] = await db.select().from(creationSessions).where(eq(creationSessions.id, other.sessionId))
       check(session?.status === 'idle' && session?.activeTurnId === null, '启动恢复释放会话活动轮次')
+    },
+
+    async 'continue-command'() {
+      const { isContinueCommand } = await import('../src/services/creation-workspace/continue-command')
+      const shouldResume = ['继续', '继续任务', '接着创作', '继续吧', '好的，继续任务', '接着刚才的', '请继续制作', '继续之前中断的任务', '接着往下做', '继续上次的进度', 'continue', 'resume', 'keep going']
+      const shouldNot = ['继续把第二镜改成夜景', '换个风格', '重新做一版', '恢复默认设置', '接着把台词改短一点']
+      const missed = shouldResume.filter((t) => !isContinueCommand(t))
+      const falseHits = shouldNot.filter((t) => isContinueCommand(t))
+      check(missed.length === 0, `「继续」类指令全部识别为恢复（漏判：${missed.join(' / ') || '无'}）`)
+      check(falseHits.length === 0, `带新指令或其它含义的句子不误判为恢复（误判：${falseHits.join(' / ') || '无'}）`)
+    },
+
+    async resume() {
+      const runMod = await import('../src/services/creation-workspace/resume')
+      const prepared = await engine.prepareWorkspace({ content: '断点恢复用例', requestKey: 'probe_ws_prepare_resume' })
+      const sid = prepared.sessionId
+      // 一轮在工具完成后模型请求失败：消息链已落库，恢复沿用同一链且不新增轮次
+      const failScript = scriptedChat([{ toolCalls: [toolCall('rs1', 'list_versions', {})] }])
+      const started = await engine.startTurn({ sessionId: sid, content: '读版本后中断', requestKey: 'probe_ws_resume_turn_1' }, { chat: failScript.chat as never, resolveEndpoint: fakeEndpoint })
+      await started.done
+      const [failedTurn] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
+      check(failedTurn?.status === 'failed' && (failedTurn?.loopState ?? '').includes('rs1'), '模型失败前已落消息链快照（含工具回执）')
+      const [failedRun] = await db
+        .select()
+        .from(pipelineRuns)
+        .where(eq(pipelineRuns.id, failedTurn?.runId ?? 0))
+      check(failedRun?.status === 'failed', '失败轮次的内置 run 同步 failed')
+      const resumeScript = scriptedChat([{ content: '接着上次的进度，检查完毕。' }])
+      const resumed = await runMod.resumeTurn({ sessionId: sid, turnId: started.turnId }, { chat: resumeScript.chat as never, resolveEndpoint: fakeEndpoint })
+      check(resumed.duplicate === false && resumed.turnId === started.turnId, '恢复返回原轮次编号（不新建轮次）')
+      await resumed.done
+      const [doneTurn] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
+      const [doneRun] = await db
+        .select()
+        .from(pipelineRuns)
+        .where(eq(pipelineRuns.id, failedTurn?.runId ?? 0))
+      check(doneTurn?.status === 'completed' && doneTurn?.summary === '接着上次的进度，检查完毕。', '恢复后同一轮次继续并收口 completed')
+      check(doneRun?.status === 'completed' && doneRun?.completedAt !== null, '恢复收口同步把内置 run 置 completed')
+      const resumeCalls = resumeScript.calls as Array<Array<{ role?: string; tool_call_id?: string; content?: string }>>
+      const resumedMsgs = resumeCalls[0] ?? []
+      const replayReply = resumedMsgs.find((m) => m.role === 'tool' && m.tool_call_id === 'rs1')
+      check(!!replayReply && resumedMsgs.some((m) => m.role === 'user' && m.content === '读版本后中断'), '恢复沿用已落库的消息链（带前一轮工具回执），不重放已完成的模型回合')
+      check(resumeCalls.length === 1, '恢复只发一次新的模型请求')
+      const sessionTurnsAfterResume = await db.select().from(creationTurns).where(eq(creationTurns.sessionId, sid))
+      check(sessionTurnsAfterResume.length === 1, '恢复没有新增轮次行')
+
+      // 崩在工具执行中途：消息链末尾 tool_call 缺回执，按原 callId 重放并补齐结果后再请求模型
+      const now = Date.now()
+      const baseState = { rounds: 1, steps: 1, knownAssetIds: [] as number[], runId: null as number | null, presented: false }
+      const [dangling] = await db
+        .insert(creationTurns)
+        .values({
+          sessionId: sid,
+          requestKey: 'probe_ws_resume_turn_dangling',
+          userContent: '工具执行中断',
+          status: 'failed',
+          error: '服务重启导致本轮中断，可点击「恢复」或发送「继续」从断点续跑',
+          loopState: JSON.stringify({
+            ...baseState,
+            messages: [
+              { role: 'system', content: 'sys' },
+              { role: 'user', content: '工具执行中断' },
+              { role: 'assistant', content: null, tool_calls: [{ id: 'dg1', type: 'function', function: { name: 'generate_text', arguments: JSON.stringify({ prompt: '续跑测试' }) } }] },
+            ],
+          }),
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning()
+      const replayIds: string[] = []
+      const replayScript = scriptedChat([{ content: '工具结果补齐，继续完成。' }])
+      const replayTool = async (_turn: unknown, _name: string, _args: Record<string, unknown>, callId: string) => {
+        replayIds.push(callId)
+        return { ok: true as const, asset_ids: [videoId] }
+      }
+      const replayResumed = await runMod.resumeTurn({ sessionId: sid, turnId: dangling!.id }, { chat: replayScript.chat as never, resolveEndpoint: fakeEndpoint, executeTool: replayTool as never })
+      await replayResumed.done
+      check(replayIds.length === 1 && replayIds[0] === 'dg1', '缺失回执的工具调用按原 callId 重放（步骤幂等键不漂移）')
+      const replayCalls = replayScript.calls as Array<Array<{ role?: string; tool_call_id?: string; content?: string }>>
+      const replayToolReply = (replayCalls[0] ?? []).find((m) => m.role === 'tool' && m.tool_call_id === 'dg1')
+      check(!!replayToolReply && String(replayToolReply.content ?? '').includes('"ok":true'), '重放结果补进消息链后再请求模型')
+      const [replayTurn] = await db.select().from(creationTurns).where(eq(creationTurns.id, dangling!.id))
+      check(replayTurn?.status === 'completed', '补齐回执后轮次正常收口 completed')
+
+      // 崩在落状态前重放 present_result：同 run 已产出版本 → 幂等复放原版本，不重复建版本也不多要一次模型请求
+      const deliverNow = now + 1
+      const [deliverRun] = await db
+        .insert(pipelineRuns)
+        .values({ projectId: prepared.projectId, templateKey: 'agent-loop', chainKind: 'route', status: 'failed', error: 'interrupted', input: JSON.stringify({ goal: '交付重放' }), createdAt: deliverNow, updatedAt: deliverNow })
+        .returning()
+      await db.insert(creationVersions).values({
+        sessionId: sid,
+        projectId: prepared.projectId,
+        versionNo: 1,
+        runId: deliverRun!.id,
+        summary: '既有交付版本',
+        assetIds: JSON.stringify([videoId]),
+        manifest: JSON.stringify({ primary_asset_id: videoId }),
+        createdAt: deliverNow,
+      })
+      const [deliverReplayTurn] = await db
+        .insert(creationTurns)
+        .values({
+          sessionId: sid,
+          requestKey: 'probe_ws_resume_turn_deliver_replay',
+          userContent: '交付后崩在落状态前',
+          status: 'failed',
+          error: '服务重启导致本轮中断',
+          runId: deliverRun!.id,
+          loopState: JSON.stringify({
+            ...baseState,
+            runId: deliverRun!.id,
+            knownAssetIds: [videoId],
+            messages: [
+              { role: 'user', content: '交付后崩在落状态前' },
+              {
+                role: 'assistant',
+                content: null,
+                tool_calls: [{ id: 'pr1', type: 'function', function: { name: 'present_result', arguments: JSON.stringify({ summary: '重放交付', asset_ids: [videoId] }) } }],
+              },
+            ],
+          }),
+          createdAt: deliverNow,
+          updatedAt: deliverNow,
+        })
+        .returning()
+      let deliverChatCalls = 0
+      const deliverChat = async (): Promise<never> => {
+        deliverChatCalls += 1
+        throw new Error('交付重放不应再请求模型')
+      }
+      const deliverResumed = await runMod.resumeTurn({ sessionId: sid, turnId: deliverReplayTurn!.id }, { chat: deliverChat as never, resolveEndpoint: fakeEndpoint })
+      await deliverResumed.done
+      const [deliverTurnDone] = await db.select().from(creationTurns).where(eq(creationTurns.id, deliverReplayTurn!.id))
+      const deliverVersions = await db.select().from(creationVersions).where(eq(creationVersions.sessionId, sid))
+      check(deliverChatCalls === 0 && deliverTurnDone?.status === 'completed' && deliverTurnDone?.summary === '既有交付版本', '交付重放幂等完成且不再请求模型')
+      check(deliverVersions.length === 1 && deliverVersions[0]?.runId === deliverRun!.id, '同 run 重放 present_result 不重复创建版本')
+
+      // 「继续」类消息恢复最近中断轮次；已完成轮次不劫持，照常另起新轮
+      const [waitingContinue] = await db
+        .insert(creationTurns)
+        .values({
+          sessionId: sid,
+          requestKey: 'probe_ws_resume_turn_continue',
+          userContent: '等待继续的断点',
+          status: 'failed',
+          error: '服务重启导致本轮中断',
+          loopState: JSON.stringify({ ...baseState, rounds: 0, steps: 0, messages: [{ role: 'user', content: '等待继续的断点' }] }),
+          createdAt: now + 1,
+          updatedAt: now + 1,
+        })
+        .returning()
+      const continueScript = scriptedChat([{ content: '好的，继续完成了。' }])
+      const continued = await engine.startTurn({ sessionId: sid, content: '继续任务', requestKey: 'probe_ws_resume_turn_continue_cmd' }, { chat: continueScript.chat as never, resolveEndpoint: fakeEndpoint })
+      check(continued.turnId === waitingContinue!.id && continued.duplicate === false, '发送「继续任务」恢复最近中断轮次而非另起新轮次')
+      await continued.done
+      const [continuedTurn] = await db.select().from(creationTurns).where(eq(creationTurns.id, waitingContinue!.id))
+      check(continuedTurn?.status === 'completed' && continuedTurn?.summary === '好的，继续完成了。', '「继续」恢复后同轮完成')
+      let completedRejected = false
+      try {
+        await runMod.resumeTurn({ sessionId: sid, turnId: continuedTurn!.id })
+      } catch (error) {
+        completedRejected = (error as { code?: string }).code === 'not_resumable'
+      }
+      check(completedRejected, '已完成的轮次拒绝恢复（not_resumable）')
+
+      // 运行详情断点续跑同步：按 run 反查工作区轮次并恢复，轮次与内置 run 一起回到完成
+      const syncNow = now + 2
+      const [syncRun] = await db
+        .insert(pipelineRuns)
+        .values({ projectId: prepared.projectId, templateKey: 'agent-loop', chainKind: 'route', status: 'failed', error: 'interrupted', input: JSON.stringify({ goal: '同步恢复用例' }), createdAt: syncNow, updatedAt: syncNow })
+        .returning()
+      const [syncTurn] = await db
+        .insert(creationTurns)
+        .values({
+          sessionId: sid,
+          requestKey: 'probe_ws_resume_turn_sync',
+          userContent: '运行详情同步恢复',
+          status: 'failed',
+          error: '服务重启导致本轮中断',
+          runId: syncRun!.id,
+          loopState: JSON.stringify({ ...baseState, rounds: 0, steps: 0, runId: syncRun!.id, messages: [{ role: 'user', content: '运行详情同步恢复' }] }),
+          createdAt: syncNow,
+          updatedAt: syncNow,
+        })
+        .returning()
+      const syncScript = scriptedChat([{ content: '运行详情触发的恢复也完成了。' }])
+      const synced = await runMod.resumeWorkspaceTurnByRun(syncRun!.id, { chat: syncScript.chat as never, resolveEndpoint: fakeEndpoint })
+      check(!!synced && synced.turnId === syncTurn!.id, '按 run 能反查到工作区轮次并交给同一恢复实现')
+      await synced!.done
+      const [syncRunDone] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, syncRun!.id))
+      const [syncTurnDone] = await db.select().from(creationTurns).where(eq(creationTurns.id, syncTurn!.id))
+      check(syncRunDone?.status === 'completed' && syncTurnDone?.status === 'completed', '运行详情触发的恢复同步推进轮次与内置 run 到 completed')
+
+      // 最近一轮已完成时再发「继续」不恢复旧轮，按普通新消息开新一轮
+      const beforeTurns = (await db.select().from(creationTurns).where(eq(creationTurns.sessionId, sid))).length
+      const newScript = scriptedChat([{ content: '收到，这是新的一轮。' }])
+      const fresh = await engine.startTurn({ sessionId: sid, content: '继续', requestKey: 'probe_ws_resume_turn_fresh' }, { chat: newScript.chat as never, resolveEndpoint: fakeEndpoint })
+      await fresh.done
+      const afterTurns = await db.select().from(creationTurns).where(eq(creationTurns.sessionId, sid))
+      const [freshTurn] = afterTurns.filter((t) => t.id === fresh.turnId)
+      check(fresh.turnId !== synced!.turnId && afterTurns.length === beforeTurns + 1 && freshTurn?.userContent === '继续', '最近一轮已完成时「继续」按新消息另起轮次')
+
+      // 运行详情断点续跑走 HTTP：工作区轮次不可恢复时把领域错误如实翻成 409，而不是落回通用引擎续跑
+      const { app } = await import('../src/app')
+      await db.update(pipelineRuns).set({ status: 'failed', error: 'interrupted', completedAt: null, updatedAt: Date.now() }).where(eq(pipelineRuns.id, syncRun!.id))
+      const syncRouteRes = await app.request(`/api/v1/runs/${syncRun!.id}/resume`, { method: 'POST' })
+      const syncRouteBody = (await syncRouteRes.json()) as { error?: { code?: string } }
+      check(syncRouteRes.status === 409 && syncRouteBody.error?.code === 'not_resumable', '运行详情续跑遇到已完成的工作区轮次拒 409 not_resumable（不走通用引擎续跑）')
+    },
+
+    async delete() {
+      const { app } = await import('../src/app')
+      const { CALLER_HEADER, CONFIRM_FOREIGN_QUERY, parseCallerStamp } = await import('../src/services/run-delete')
+      const owner = { [CALLER_HEADER]: 'probe-owner' }
+      const stranger = { [CALLER_HEADER]: 'probe-stranger' }
+      const prepareViaHttp = async (content: string, requestKey: string, headers: Record<string, string>) => {
+        const res = await app.request('/api/v1/creation-workspaces', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ content, requestKey }),
+        })
+        return (await res.json()) as { sessionId: number; projectId: number }
+      }
+      // 删除请求的路径一律写成整串模板字面量：端点台账靠静态还原认覆盖，`url + query` 这种拼接
+      // 拼不出整串，新端点会既计进声明面又留在余量里，把基线推高判红。
+      const workspaceRows = async (sid: number) => {
+        const turns = await db.select().from(creationTurns).where(eq(creationTurns.sessionId, sid))
+        const events = await db.select().from(creationTurnEvents).where(eq(creationTurnEvents.sessionId, sid))
+        const versions = await db.select().from(creationVersions).where(eq(creationVersions.sessionId, sid))
+        return { turns: turns.length, events: events.length, versions: versions.length }
+      }
+
+      // 同主 + 未立项：会话连同草稿影子项目一并回收（草稿项目在任何列表里都不出现，只删会话就是永久滞留）
+      const own = await prepareViaHttp('删除用例·同主未立项', 'probe_ws_del_own', owner)
+      const [stamped] = await db.select().from(projects).where(eq(projects.id, own.projectId))
+      check(parseCallerStamp(stamped?.settings) === 'probe-owner', 'HTTP 准备会话把调用方标识盖进影子项目（建删同源，否则工作区删除永远过不了归属闸）')
+      const ownRes = await app.request(`/api/v1/creation-workspaces/${own.sessionId}`, { method: 'DELETE', headers: owner })
+      const ownBody = (await ownRes.json()) as { mode?: string; purged?: Record<string, number> }
+      const [ownProject] = await db.select().from(projects).where(eq(projects.id, own.projectId))
+      const [ownSession] = await db.select().from(creationSessions).where(eq(creationSessions.id, own.sessionId))
+      check(ownRes.status === 200 && ownBody.mode === 'draft_purged' && !ownProject && !ownSession && ownBody.purged?.projects === 1, '同主未立项：删除回收草稿项目与会话行（draft_purged）')
+
+      // 异主：闸门在写事务开启前拒绝，整条记录原样；带逐个确认才放行（只放行这一条）
+      const alien = await prepareViaHttp('删除用例·异主未立项', 'probe_ws_del_alien', owner)
+      const deny = await app.request(`/api/v1/creation-workspaces/${alien.sessionId}`, { method: 'DELETE', headers: stranger })
+      const denyBody = (await deny.json()) as { error?: { code?: string; message?: string } }
+      const [alienSession] = await db.select().from(creationSessions).where(eq(creationSessions.id, alien.sessionId))
+      const [alienProject] = await db.select().from(projects).where(eq(projects.id, alien.projectId))
+      check(deny.status === 409 && denyBody.error?.code === 'project_not_owned' && !!alienSession && !!alienProject, '异主删除被归属闸拦下（409 project_not_owned），拒绝路径零写入')
+      check(String(denyBody.error?.message ?? '').includes(CONFIRM_FOREIGN_QUERY), '拒绝文案点明放行方式（逐个确认参数名）')
+      const forced = await app.request(`/api/v1/creation-workspaces/${alien.sessionId}?confirm_foreign=1`, { method: 'DELETE', headers: stranger })
+      const [alienProjectForced] = await db.select().from(projects).where(eq(projects.id, alien.projectId))
+      check(forced.status === 200 && ((await forced.json()) as { mode?: string }).mode === 'draft_purged' && !alienProjectForced, '带逐个确认后异主删除放行，草稿项目一并回收')
+
+      // 旧创作入口的归属口径（不带 ownership 选项）：归属不明时仍照常只删会话、把原因写进 reason，不抛 409
+      const { deleteCreationSession } = await import('../src/services/creation-chat/session-delete')
+      const degrade = await prepareViaHttp('删除用例·旧入口口径', 'probe_ws_del_degrade', owner)
+      const degraded = await deleteCreationSession(degrade.sessionId, { callerHeader: 'probe-stranger' })
+      const [degradeProject] = await db.select().from(projects).where(eq(projects.id, degrade.projectId))
+      check(degraded.mode === 'session_only' && degraded.reason.includes('归属') && !!degradeProject, '旧入口归属口径未变：降级为 session_only 并回传原因，项目保留')
+      await db.delete(projects).where(eq(projects.id, degrade.projectId))
+
+      // 活动轮次未收口：删除被拒，三张工作区表一枚不少；收口后才删得掉
+      const busy = await prepareViaHttp('删除用例·轮次在途', 'probe_ws_del_busy', owner)
+      const now = Date.now()
+      const [busyTurn] = await db.insert(creationTurns).values({ sessionId: busy.sessionId, requestKey: 'probe_ws_del_busy_turn', userContent: '正在做的一条', status: 'running', createdAt: now, updatedAt: now, startedAt: now }).returning()
+      await db.insert(creationTurnEvents).values({ sessionId: busy.sessionId, turnId: busyTurn!.id, seq: 1, type: 'turn_started', payload: '{}', createdAt: now })
+      await db.insert(creationVersions).values({ sessionId: busy.sessionId, projectId: busy.projectId, versionNo: 1, summary: '在途轮次的版本占位', createdAt: now })
+      await db.update(creationSessions).set({ status: 'working', activeTurnId: busyTurn!.id, updatedAt: now }).where(eq(creationSessions.id, busy.sessionId))
+      const rowsBefore = await workspaceRows(busy.sessionId)
+      const busyRes = await app.request(`/api/v1/creation-workspaces/${busy.sessionId}`, { method: 'DELETE', headers: owner })
+      const busyBody = (await busyRes.json()) as { error?: { code?: string } }
+      const rowsAfter = await workspaceRows(busy.sessionId)
+      check(busyRes.status === 409 && busyBody.error?.code === 'turn_active', '轮次在途时删除被拒（409 turn_active）')
+      check(rowsBefore.turns === 1 && rowsBefore.events === 1 && rowsBefore.versions === 1 && JSON.stringify(rowsBefore) === JSON.stringify(rowsAfter), '在途拒绝前后轮次/事件/版本行数一致（没有半删）')
+      await db.update(creationTurns).set({ status: 'completed', completedAt: Date.now(), updatedAt: Date.now() }).where(eq(creationTurns.id, busyTurn!.id))
+      await db.update(creationSessions).set({ status: 'idle', activeTurnId: null, updatedAt: Date.now() }).where(eq(creationSessions.id, busy.sessionId))
+      const busyPurged = await app.request(`/api/v1/creation-workspaces/${busy.sessionId}`, { method: 'DELETE', headers: owner })
+      const busyPurgedBody = (await busyPurged.json()) as { mode?: string; purged?: Record<string, number> }
+      const rowsPurged = await workspaceRows(busy.sessionId)
+      check(busyPurged.status === 200 && busyPurgedBody.mode === 'draft_purged' && busyPurgedBody.purged?.creationTurns === 1 && busyPurgedBody.purged?.creationVersions === 1, '轮次收口后删除成功，回收计数覆盖工作区三张表')
+      check(rowsPurged.turns === 0 && rowsPurged.events === 0 && rowsPurged.versions === 0, '回收后工作区三张表无残留行（不留指向已删会话的无主行）')
+
+      // 轮次挂着的 run 仍在产出：run_active（旧链只看会话行 runId，工作区必须顺着轮次行查）
+      const launched = await prepareViaHttp('删除用例·已立项', 'probe_ws_del_launched', owner)
+      const [seedRun] = await db.insert(pipelineRuns).values({ projectId: launched.projectId, templateKey: 'mengbao-episode', chainKind: 'route', status: 'running', input: '{}', createdAt: now, updatedAt: now }).returning()
+      const [lateTurn] = await db.insert(creationTurns).values({ sessionId: launched.sessionId, requestKey: 'probe_ws_del_launched_turn', userContent: '已交付的一轮', status: 'completed', runId: seedRun!.id, createdAt: now, updatedAt: now }).returning()
+      await db.insert(creationTurnEvents).values({ sessionId: launched.sessionId, turnId: lateTurn!.id, seq: 1, type: 'user_message', payload: '{}', createdAt: now })
+      await db.insert(creationVersions).values({ sessionId: launched.sessionId, projectId: launched.projectId, versionNo: 1, runId: seedRun!.id, summary: '已交付版本', createdAt: now })
+      const runGuard = await app.request(`/api/v1/creation-workspaces/${launched.sessionId}`, { method: 'DELETE', headers: owner })
+      const runGuardBody = (await runGuard.json()) as { error?: { code?: string } }
+      check(runGuard.status === 409 && runGuardBody.error?.code === 'run_active', '轮次名下的 run 仍在产出时删除被拒（409 run_active，顺着轮次行查到 run）')
+      await db.update(pipelineRuns).set({ status: 'completed', completedAt: Date.now(), updatedAt: Date.now() }).where(eq(pipelineRuns.id, seedRun!.id))
+      const onlyRes = await app.request(`/api/v1/creation-workspaces/${launched.sessionId}`, { method: 'DELETE', headers: owner })
+      const onlyBody = (await onlyRes.json()) as { mode?: string; projectId?: number; reason?: string; purged?: Record<string, number> }
+      const [keptProject] = await db.select().from(projects).where(eq(projects.id, launched.projectId))
+      const [keptRun] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, seedRun!.id))
+      const rowsOnly = await workspaceRows(launched.sessionId)
+      const [keptSession] = await db.select().from(creationSessions).where(eq(creationSessions.id, launched.sessionId))
+      check(onlyRes.status === 200 && onlyBody.mode === 'session_only' && onlyBody.projectId === launched.projectId, '草稿项目名下已有 run 时只删对话（session_only），不牵连项目')
+      check(!!keptProject && !!keptRun && !keptSession && String(onlyBody.reason ?? '').includes('制作记录'), '项目与运行记录保留、会话行消失，原因如实回传')
+      check(rowsOnly.turns === 0 && rowsOnly.events === 0 && rowsOnly.versions === 0 && onlyBody.purged?.turns === 1 && onlyBody.purged?.versions === 1, 'session_only 也连带清掉轮次/事件/版本（计数键 sessions/turns/versions 同形回显）')
+
+      // 旧版会话（runtime_version=1）不在本面管理；不存在的编号走 404
+      const [legacyProject] = await db.insert(projects).values({ name: '旧版链路归属项目', status: 'active', createdAt: now, updatedAt: now }).returning()
+      const [legacySession] = await db.insert(creationSessions).values({ projectId: legacyProject!.id, requestKey: 'probe_ws_del_legacy', status: 'idle', runtimeVersion: 1, createdAt: now, updatedAt: now }).returning()
+      const legacyRes = await app.request(`/api/v1/creation-workspaces/${legacySession!.id}`, { method: 'DELETE', headers: owner })
+      const legacyBody = (await legacyRes.json()) as { error?: { code?: string } }
+      const [legacyStill] = await db.select().from(creationSessions).where(eq(creationSessions.id, legacySession!.id))
+      check(legacyRes.status === 409 && legacyBody.error?.code === 'legacy_session' && !!legacyStill, '旧版会话被工作区删除入口挡下（409 legacy_session），行原样保留')
+      const missingRes = await app.request('/api/v1/creation-workspaces/999999', { method: 'DELETE', headers: owner })
+      check(missingRes.status === 404, '删除不存在的会话返回 404')
+      await db.delete(creationSessions).where(eq(creationSessions.id, legacySession!.id))
+      await db.delete(projects).where(eq(projects.id, legacyProject!.id))
     },
   }
 

@@ -25,7 +25,6 @@ export async function maybeInsertTitleCard(o: {
   ctx: StepContext
   ffmpeg: string
   params: Record<string, unknown>
-  strict: boolean
   subtitleId: number | null
   titleLines: number
   msPerLine: number
@@ -41,7 +40,7 @@ export async function maybeInsertTitleCard(o: {
   let cardDurSec = 0
   let cardMode: 'local' | 'ai' | null = null
   const tempAbs: string[] = []
-  const cardReq = !o.strict && typeof o.params['title_card'] === 'string' ? o.params['title_card'].trim() : ''
+  const cardReq = typeof o.params['title_card'] === 'string' ? o.params['title_card'].trim() : ''
   if ((cardReq === 'local' || cardReq === 'ai') && o.titleLines > 0 && o.subtitleId !== null) {
     const fontFile = resolveCjkFont()
     if (!fontFile) {

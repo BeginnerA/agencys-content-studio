@@ -2,13 +2,15 @@
  * 删除归属、素材登记真值与 SRT 字符集的收口探针。
  * 手动执行：cd apps/server && npx tsx scripts/probe-p1-fix3.ts [--section=...]
  * 隔离策略：isolatedEnv('p1-fix3') 先于任何 src 动态导入；fetch 仅放行一次性离线图片桩，零网络零付费。
+ * 删除归属节的影子项目 + 旧版会话行改用「在线项目创建路由盖章 + 直插会话行」构造：
+ * 旧版轻松创作会话创建入口（planning.createSession）已整模块删除，历史行仍要能被安全删除，故只夹具数据、不夹具服务。
  */
 import { spawnSync } from 'node:child_process'
 import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { isolatedEnv, makeChecker, runSections } from './probe-lib'
 
-const { cleanup, tmp } = isolatedEnv('p1-fix3')
+const { cleanup, tmp } = isolatedEnv('p1-fix3', { bridge: ['templates', 'prompts'] })
 
 const SECTIONS = ['delete-ownership', 'media-register', 'srt-charset'] as const
 
@@ -38,13 +40,21 @@ await runSections({
       const { app } = await import('../src/app')
       const { parseCallerStamp } = await import('../src/services/run-delete')
       const { writeTextAsset } = await import('../src/services/storage')
-      const { createSession } = await import('../src/services/creation-chat/planning')
 
-      // 旧版会话创建 HTTP 入口已退场；夹具按原落库口径直调服务创建（保留归属戳语义供删除端点断言）。
+      // 历史 easy 会话的夹具按落库口径构造：归属戳仍由在线的项目创建路由盖（X-Caller-Id → settings 内部键），
+      // 再把项目改成 draft 影子态、挂一条旧版会话行——旧版会话创建入口已退场，但库里的历史行必须仍能被安全删除。
       const create = async (caller?: string): Promise<{ status: number; sessionId: number; projectId: number }> => {
-        const requestKey = `p1-fix3-${++sequence}-${Date.now()}`
-        const detail = await createSession({ content: '删除归属探针会话', requestKey, deferPlanning: true }, caller ?? null)
-        return { status: 201, sessionId: detail.session.id, projectId: detail.session.projectId }
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+        if (caller) headers['X-Caller-Id'] = caller
+        const res = await app.request('/api/v1/projects', { method: 'POST', headers, body: JSON.stringify({ name: `p1-fix3-${++sequence}-${Date.now()}`, genre: 'other', template_key: 'quick-video', brief: '删除归属探针项目' }) })
+        const body = (await res.json().catch(() => ({}))) as { project?: { id?: number } }
+        const projectId = body.project?.id ?? -1
+        const t = Date.now()
+        await db.update(projects).set({ status: 'draft', updatedAt: t }).where(eq(projects.id, projectId))
+        const requestKey = `p1-fix3-${sequence}-${t}`
+        await db.insert(creationSessions).values({ projectId, requestKey, status: 'draft', planRevision: 0, runtimeVersion: 1, runHistory: '[]', createdAt: t, updatedAt: t })
+        const [row] = await db.select().from(creationSessions).where(eq(creationSessions.requestKey, requestKey))
+        return { status: res.status, sessionId: row!.id, projectId }
       }
       const del = async (sessionId: number, opts: { caller?: string; confirm?: boolean } = {}): Promise<{ status: number; mode: string; projectId: number | null; reason: string }> => {
         const headers: Record<string, string> = {}

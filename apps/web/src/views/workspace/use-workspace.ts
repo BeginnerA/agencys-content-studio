@@ -28,6 +28,7 @@ export function useWorkspace() {
     loading: false,
     error: '',
     sending: false,
+    resumingTurnId: null as number | null,
     attachments: [] as WorkspaceAttachmentItem[],
     liveText: {} as Record<number, string>,
     connected: false,
@@ -153,6 +154,7 @@ export function useWorkspace() {
     }
     if (
       !turn ||
+      type === 'turn_started' ||
       type === 'narration' ||
       type === 'ask_user' ||
       type === 'changes_proposed' ||
@@ -217,7 +219,8 @@ export function useWorkspace() {
 
   async function send(content: string): Promise<boolean> {
     const text = content.trim()
-    if (!sessionId || !text || state.sending) return false
+    if (!sessionId || !text || state.sending || state.resumingTurnId !== null)
+      return false
     if (state.attachments.some((a) => a.uploading)) {
       state.error = '参考素材还在上传，请稍候'
       return false
@@ -232,12 +235,13 @@ export function useWorkspace() {
     state.sending = true
     state.error = ''
     try {
-      await workspaceApi.startTurn(sessionId, {
+      const res = await workspaceApi.startTurn(sessionId, {
         content: text,
         requestKey: newRequestKey('turn'),
         ...(ids.length ? { attachmentIds: ids } : {}),
       })
       state.attachments = []
+      delete state.liveText[res.turnId]
       await load(sessionId, true)
       return true
     } catch (e) {
@@ -245,6 +249,24 @@ export function useWorkspace() {
       return false
     } finally {
       state.sending = false
+    }
+  }
+
+  async function resume(turnId: number): Promise<boolean> {
+    if (!sessionId || state.sending || state.resumingTurnId !== null || !turnId)
+      return false
+    state.error = ''
+    state.resumingTurnId = turnId
+    try {
+      await workspaceApi.resume(sessionId, turnId)
+      delete state.liveText[turnId]
+      await load(sessionId, true)
+      return true
+    } catch (e) {
+      state.error = errText(e)
+      return false
+    } finally {
+      state.resumingTurnId = null
     }
   }
 
@@ -319,6 +341,7 @@ export function useWorkspace() {
     state,
     load,
     send,
+    resume,
     answer,
     cancel,
     addFile,

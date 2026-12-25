@@ -6,7 +6,6 @@ import { addAttachment } from '../services/creation-chat/attachments'
 import { creationShotBoard } from '../services/creation-chat/candidates'
 import { deleteCreationSession } from '../services/creation-chat/session-delete'
 import { creationDetail, pageCreationSessions, sessionRow } from '../services/creation-chat/store'
-import { pageReversePacks } from '../services/creation-chat/reverse-pack-store'
 import {
   OLD_CREATION_CREATE_RETIRED_MESSAGE,
   OLD_CREATION_WRITE_RETIRED_MESSAGE,
@@ -123,8 +122,8 @@ creationChatRoutes.post('/agent-loops', route(async (c) => {
 // 一次领域调用即同一读快照里的本页 + 总数；这里不再分两条查询取，否则并发删除会让 total 比 items 多一，
 // 界面亮出的「还有更早的」永远清不掉。
 creationChatRoutes.get(path, route(async (c) => c.json(await pageCreationSessions(pageQuery(c)))))
-// 反推参考包只保留读列表；从包新建会话属于旧版会话创建入口，统一退场。
-creationChatRoutes.get(`${path}/reverse-packs`, route(async (c) => c.json(await pageReversePacks(pageQuery(c)))))
+// 「从反推参考包开会话」属旧版会话创建入口，随批准链一起退场；参考包专用列表端点也一并撤下——
+// 历史包仍是 purpose=reverse_pack 的文本资产，在素材库照常可见，无需再为已无入口的功能单开一面读接口。
 creationChatRoutes.post(`${path}/from-pack`, route(async (c) => {
   await body(c)
   retiredOldCreation(OLD_CREATION_CREATE_RETIRED_MESSAGE)

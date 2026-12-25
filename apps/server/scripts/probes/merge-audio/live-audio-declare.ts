@@ -77,13 +77,11 @@ export async function runLiveAudioDeclare(checker: Checker, deps: DeclareDeps): 
   const policyOf = (liveAudio: string | undefined) =>
     resolveMergeAudioPolicy({
       segments: [{ id: 1, path: 'c1.mp4', kind: 'video', durSec: 4 } as never],
-      nativeAudio: null,
       voiceCount: 1,
       hasAlignPlan: false,
       xfadeEnabled: false,
       hasIntro: false,
       hasOutro: false,
-      strictDelivery: false,
       montage: false,
       clipAudioRequested: false,
       liveAudio: liveAudio as never,

@@ -160,6 +160,26 @@ export async function presentResultAction(
   const changeNoteRaw = typeof args.change_note === 'string' ? args.change_note.trim() : ''
   const changeNote = changeNoteRaw || null
   const session = await sessionRow(session0.id)
+  // 断点重放幂等：同一轮的内置 run 已产出版本（崩在落状态前会重放同一 present_result），复放原版本不重复建
+  if (state.runId) {
+    const [replayed] = await db
+      .select()
+      .from(creationVersions)
+      .where(and(eq(creationVersions.sessionId, session.id), eq(creationVersions.runId, state.runId)))
+      .orderBy(desc(creationVersions.versionNo))
+      .limit(1)
+    if (replayed) {
+      state.presented = true
+      state.presentedSummary = replayed.summary ?? summary
+      return {
+        ok: true,
+        version_id: replayed.id,
+        version_no: replayed.versionNo,
+        message: `已交付为版本 v${replayed.versionNo}，本轮可以收尾。`,
+        idempotent_replay: true,
+      }
+    }
+  }
   const current = await currentVersionOf(session)
   const allowed = new Set<number>([
     ...state.knownAssetIds,

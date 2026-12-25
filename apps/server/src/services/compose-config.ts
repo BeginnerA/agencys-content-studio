@@ -77,11 +77,8 @@ export interface ComposeConfig {
   sfx_volume?: number
   /** 品牌 run 级覆盖（字段级合并到平台/项目层） */
   brand?: BrandConfig
-  /** 轻松创作成片是否应用品牌叠加（水印/片头尾/字幕）：缺省/true = 继承平台/项目品牌；
-   *  仅 false 时确认卡逐次关闭 → 严格合成分支 brand={}（与 _compose.brand 同级不同键，无碰撞）。 */
-  brandApply?: boolean
-  /** 轻松创作成片是否烧录硬字幕：缺省/true = 烧录；仅 false 时确认卡逐次关闭 → ffmpeg-merge 不喂字幕滤镜，
-   *  但 captions 步骤字幕文件仍照常生成/校验（可单独下载）。与 brandApply 同级不同键（一个管有无字幕、一个管品牌样式）。 */
+  /** 轻松创作成片是否烧录硬字幕：缺省/true = 烧录；仅 false 时逐次关闭 → ffmpeg-merge 不喂字幕滤镜，
+   *  但 captions 步骤字幕文件仍照常生成/校验（可单独下载）。与 brand 同级不同键（一个管有无字幕、一个管品牌样式）。 */
   subtitleBurn?: boolean
   /** 多画幅原生渲染（合成内多路输出） */
   multi_aspect?: MultiAspectConfig
@@ -192,16 +189,6 @@ export async function loadBgmAsset(runId: number): Promise<Asset | null> {
   return rows[0] ?? null
 }
 
-/** 按 id 取有效资产（严格合成期 BGM opt-in 消费；项目/kind/内容摘要已由 assertRecipeSources 核验） */
-export async function loadAssetById(assetId: number): Promise<Asset | null> {
-  const rows = await db
-    .select()
-    .from(assets)
-    .where(and(eq(assets.id, assetId), isNull(assets.deletedAt)))
-    .limit(1)
-  return rows[0] ?? null
-}
-
 /** 配置 + BGM 聚合读（GET 两端点共用）；easyChain 透出供前端隐藏轻松创作 run 上不被合成读取的绑定入口 */
 export async function getComposeConfig(runId: number): Promise<{ config: ComposeConfig; bgm: Asset | null; easyChain: boolean }> {
   const run = await requireEditableRun(runId)
@@ -214,7 +201,6 @@ export async function getComposeConfig(runId: number): Promise<{ config: Compose
  * 供 updateComposeConfig（草稿直写）与合成输入返修（compose-input）共用，杜绝两套 magic number 漂移。
  * - 白名单外键 → bad_field「未知配置键」（内部键如 _subtitleEdits 无法伪造写入）；
  * - value===null → 删除该键回落缺省（统一清除语义：transition/时长/音量/开关/brand/multi_aspect 同规则）；
- * - brandApply：成片是否应用品牌叠加（与确认卡同一 _compose 键），布尔直存 / null 清除。
  * 抛 WorkbenchError（bad_field），与既有 updateComposeConfig 逐字一致的 code/message。
  */
 export function normalizeComposeConfigPatch(base: ComposeConfig, patch: Record<string, unknown>): ComposeConfig {
@@ -272,14 +258,6 @@ export function normalizeComposeConfigPatch(base: ComposeConfig, patch: Record<s
         throw new WorkbenchError('bad_field', 'subtitleBurn 需为布尔')
       }
       next.subtitleBurn = value
-      continue
-    }
-    if (key === 'brandApply') {
-      // 成片是否应用品牌叠加（与 subtitleBurn 同级不同键）：布尔直存；null 清除回落缺省（继承）。
-      if (typeof value !== 'boolean') {
-        throw new WorkbenchError('bad_field', 'brandApply 需为布尔')
-      }
-      next.brandApply = value
       continue
     }
     if (key === 'shot_durations') {

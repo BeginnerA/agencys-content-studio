@@ -10,15 +10,16 @@
  * - 历史 easy run 的三份来源文本里，只有已批准脚本归本 run 所有（按 runId 取批准稿的毕业链依赖它）；写侧确认/续跑/重试入口已统一 410 easy_retired；
  * - 已批准台词/分镜与方案引用的库内共享素材保持 runId 为空；
  * - 按 runId 取数的版本清理破坏集只命中脚本，共享参考素材不在其中；若把参考素材一并盖戳，
- *   版本清理会按 (runId, stepId, shotId) 分组并软删同组旧参考图（实测反例）；
- * - 源码静态契约：归属范围集合只列 script，防止悄悄退化成整批盖戳。
+ *   版本清理会按 (runId, stepId, shotId) 分组并软删同组旧参考图（实测反例）。
+ *   归属范围的静态契约腿（读执行模块的归属用途集合与其源文件扫描）已随该模块整文件删除一并撤下——
+ *   仓库里再无运行期的脚本归属生产者，归属边界改由上面「破坏集只命中脚本一格」与末尾扩大盖戳反例两腿实测看守。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { easyFixtureTemplate } from './probes/easy-fixture'
-import { isolatedEnv, makeChecker, quotedSource, REPO_ROOT, runSections, type Checker } from './probe-lib'
+import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 
 const { cleanup } = isolatedEnv('attribution-run-sources', {
   bridge: ['prompts', 'templates'],
@@ -340,8 +341,6 @@ await runSections({
 
       // ========== 归属策略漂移的 HTTP 面真实状态码 + 三种续跑形状终态 ==========
       const { app } = await import('../src/app')
-      const { RUN_OWNED_SOURCE_PURPOSES } = await import('../src/services/creation-chat/execution')
-      check(RUN_OWNED_SOURCE_PURPOSES.size === 1 && RUN_OWNED_SOURCE_PURPOSES.has('script'), '静态契约：本 run 归属范围只列已批准脚本')
       // 原「归属策略漂移经 HTTP 确认返回 409 source_ownership_invalid」案例驱动已下线的 easy 确认写链；
       // 批次②后历史 easy 会话确认入口统一 410 easy_retired，保留 410 与零副作用断言。
       const [driftSession] = await db
@@ -396,8 +395,8 @@ await runSections({
         }
       }
 
-      // 原三种续跑形状（专业端 resume / 会话 retry 就地继续 / 取消后重开确认）驱动已下线的 easy 写链；
-      // 批次②后统一 410 easy_retired，保留写入口下线与脚本归属不变的断言。
+      // 原三种续跑形状（专业端 resume / 会话 retry 就地继续 / 取消后重开确认）所驱动的旧版写入口已整体下线，
+      // 统一回 410 easy_retired；这里保留「入口已下线 + 拒绝后运行与脚本归属不变」的断言。
       await db.update(pipelineRuns).set({ status: 'failed', error: 'probe failed' }).where(eq(pipelineRuns.id, runId))
       const resumeRes = await app.request(`/api/v1/runs/${runId}/resume`, {
         method: 'POST',
@@ -408,7 +407,10 @@ await runSections({
       const afterResume = await pretty()
       check(resumeRes.status === 410 && resumeBody.error?.code === 'easy_retired' && afterResume.runStatus === 'failed' && afterResume.scriptRunId === runId, `历史 easy run 断点续跑入口已下线：410 easy_retired、运行与脚本归属原样（实得 ${resumeRes.status}/${String(resumeBody.error?.code)}）`)
 
+      // 会话取消本身也是旧版写入口，退场后不再回 200；取消态由夹具直接落库布置，探针要验的是拒绝后的归属不变。
       const cancelRes = await app.request(`/api/v1/creation-sessions/${session!.id}/cancel`, { method: 'POST' })
+      const cancelBody = (await cancelRes.json()) as { error?: { code?: string } }
+      await db.update(pipelineRuns).set({ status: 'cancelled' }).where(eq(pipelineRuns.id, runId))
       const [afterCancel] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runId))
       const retryRes = await app.request(`/api/v1/creation-sessions/${session!.id}/retry`, {
         method: 'POST',
@@ -424,9 +426,8 @@ await runSections({
       })
       const retryBody = (await retryRes.json()) as { error?: { code?: string } }
       const afterRetry = await pretty()
-      check(cancelRes.status === 200 && afterCancel!.status === 'cancelled' && retryRes.status === 410 && retryBody.error?.code === 'easy_retired' && afterRetry.runStatus === 'cancelled' && afterRetry.scriptRunId === runId, `历史 easy 会话 retry 入口已下线：410 easy_retired、运行与脚本归属原样（实得 ${retryRes.status}/${String(retryBody.error?.code)}）`)
+      check(cancelRes.status === 410 && cancelBody.error?.code === 'easy_retired' && afterCancel!.status === 'cancelled' && retryRes.status === 410 && retryBody.error?.code === 'easy_retired' && afterRetry.runStatus === 'cancelled' && afterRetry.scriptRunId === runId, `历史 easy 会话取消与 retry 入口都已下线：双双 410 easy_retired、运行与脚本归属原样（实得 cancel=${cancelRes.status}/${String(cancelBody.error?.code)} retry=${retryRes.status}/${String(retryBody.error?.code)}）`)
 
-      const cancelRes2 = await app.request(`/api/v1/creation-sessions/${session!.id}/cancel`, { method: 'POST' })
       const beforeReopen = await pretty()
       const reopenRes = await app.request(`/api/v1/creation-sessions/${session!.id}/confirm`, {
         method: 'POST',
@@ -440,7 +441,7 @@ await runSections({
       })
       const reopenBody = (await reopenRes.json()) as { error?: { code?: string } }
       const afterReopen = await pretty()
-      check(cancelRes2.status === 200 && beforeReopen.runStatus === 'cancelled' && reopenRes.status === 410 && reopenBody.error?.code === 'easy_retired' && afterReopen.runStatus === 'cancelled' && afterReopen.scriptRunId === runId && afterReopen.runs === beforeReopen.runs, `取消后重开同会话确认入口已下线：410 easy_retired、不新建 run、脚本归属不变（实得 ${reopenRes.status}/${String(reopenBody.error?.code)}）`)
+      check(beforeReopen.runStatus === 'cancelled' && reopenRes.status === 410 && reopenBody.error?.code === 'easy_retired' && afterReopen.runStatus === 'cancelled' && afterReopen.scriptRunId === runId && afterReopen.runs === beforeReopen.runs, `取消态历史会话的重开确认入口已下线：410 easy_retired、不新建 run、脚本归属不变（实得 ${reopenRes.status}/${String(reopenBody.error?.code)}）`)
 
       // 实测反例：若把方案引用的共享参考素材一并盖 runId（错误地扩大盖戳），同镜两张共享参考图会被版本清理分组并软删旧图。
       await db
@@ -453,11 +454,6 @@ await runSections({
       const [img1After] = await db.select().from(assets).where(eq(assets.id, img1.id))
       const [img2After] = await db.select().from(assets).where(eq(assets.id, img2.id))
       check(cleanedAgain.groups === 1 && cleanedAgain.cleaned === 1 && cleanedAgain.cleanedIds.includes(img1.id) && img1After!.deletedAt !== null && img2After!.deletedAt === null, '扩大盖戳反例：同镜两张共享参考图被分为一组，旧图被版本清理软删（破坏性读侧多命中一格）')
-
-      const source = readFileSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/execution.ts'), 'utf8')
-      const scopeMatch = new RegExp(`RUN_OWNED_SOURCE_PURPOSES[^=]*=\\s*new Set\\(\\[([^\\]]*)\\]\\)`).exec(source)
-      const listed = scopeMatch ? [...scopeMatch[1]!.matchAll(new RegExp(quotedSource(), 'g'))].map((m) => m[1]) : []
-      check(listed.length === 1 && listed[0] === 'script', '静态契约：本 run 归属范围单点只列已批准脚本（防止悄悄退化为整批盖戳）')
     },
   },
 })

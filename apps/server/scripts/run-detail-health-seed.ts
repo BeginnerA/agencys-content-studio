@@ -468,7 +468,7 @@ export const TAG_COLLECTION_EXEMPTIONS: Array<{ file: string; code: string; reas
   {
     file: 'apps/web/src/views/projects/index.vue',
     code: 'project-tags-are-human-edited-labels',
-    reason: 'project-tags-are-human-edited-labels：项目标签不承载 step/action 键——真库只读副本 13 个项目的 projects.tags 全为中文人话标签（如「轻松创作」「赛事」「预测」）；系统侧生产者 services/creation-chat/project-meta.ts:79 写「轻松创作」/projectGenreLabel(genre)/「动态视频」｜「图文配音」/「竖屏」；用户侧入口 components/project/ProjectFormModal.vue:293 自由文本 tagsInput；属「键本身就是被编辑的对象」，原样显示合法',
+    reason: 'project-tags-are-human-edited-labels：项目标签不承载 step/action 键——真库只读副本 13 个项目的 projects.tags 全为中文人话标签（如「轻松创作」「赛事」「预测」，其中「轻松创作」是批准链时期写入的存量值）；系统侧生产者只剩对话工作区建影子项目时写的一枚「智能创作」（services/creation-workspace/turn-engine.ts）；用户侧入口 components/project/ProjectFormModal.vue:293 自由文本 tagsInput；属「键本身就是被编辑的对象」，原样显示合法',
   },
 ]
 

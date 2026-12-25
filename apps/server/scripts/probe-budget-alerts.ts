@@ -134,13 +134,11 @@ async function main(): Promise<void> {
   // 写入面同时匹配两种形态：Drizzle 表对象写法 insert(usageRecords)，以及绕过表对象直接写表名的
   // SQL 形态（'usage_records' 字符串，只存在于 strings 面）。表定义文件本身算第三种命中，属预期。
   //
-  // 唯一旁路（ASR 字幕）的代价，登记在这里而不是别处：dialogue-subtitle 把用量行与付费产物写进同一
-  // 事务，改走咽喉会拆掉原子性（产物回滚时计费行必须一起消失），代价是这次落库不触发自动检阈。
-  // 服务端没有针对它的定时兜底，所以这条旁路自己永远不会把面板点亮：budget_alerts 行只在下一次
-  // 有价用量经咽喉落库时、或有人手动调 POST /budget/check-alerts 时才被写下；面板的 60s 轮询负责
-  // 把那些已写下的告警不带刷新地读进来（编辑态除外，见 panel 节）。
-  // 该旁路所在的动作体已不注册进任何槽位，派发入口取不到实现——现行产品链跑不到这段写入。
-  // 登记不随之删除，是为了钉住接回条件：谁把这段付费体重新接回注册表，谁就得同步回答「绕过咽喉的检阈缺口」怎么办。
+  // 曾经唯一绕过咽喉的写入面是 ASR 字幕动作体：它把用量行与付费产物写进同一事务（产物回滚时计费行
+  // 必须一起消失），代价是那次落库不触发自动检阈——服务端没有针对它的定时兜底，面板只在下一次有价
+  // 用量经咽喉落库、或有人手动调 POST /budget/check-alerts 时才会点亮。该动作体已随批准链一起删除，
+  // 旁路随之消失：现在每条计费行都经 services/usage.ts 落库并同文件触发检阈，没有绕过面需要登记。
+  // 集合仍按完全相等判定，是为了钉住接回条件：谁再开一处旁路写入，谁就得同步回答「绕过咽喉的检阈缺口」怎么办。
   const sectionInventory = async (): Promise<void> => {
     const files = scanServerSrc()
     const usageWriters = files
@@ -148,32 +146,18 @@ async function main(): Promise<void> {
       .map((f) => f.rel)
       .sort()
     check(
-      usageWriters.join(',') === 'db/schema.ts,services/creation-chat/actions/dialogue-subtitle.ts,services/usage.ts',
-      `用量表的写入面只有「表定义 + 咽喉 + 一处同事务旁路（旁路所在动作体已无派发通道）」，两种写法形态一并清点（实得 ${usageWriters.join(' + ') || '无'}）`,
+      usageWriters.join(',') === 'db/schema.ts,services/usage.ts',
+      `用量表的写入面只有「表定义 + 咽喉」两处，两种写法形态一并清点（实得 ${usageWriters.join(' + ') || '无'}）`,
     )
-    const bypass = files.find((f) => f.rel.endsWith('actions/dialogue-subtitle.ts'))
+    const throat = files.find((f) => f.rel === 'services/usage.ts')
     check(
-      !!bypass && /tx\.insert\(\s*usageRecords\s*\)/.test(bypass.code),
-      '唯一旁路用的是事务句柄：付费产物与计费行必须同事务消失，改走咽喉会拆掉原子性，故保留并在此登记',
+      !!throat && /checkAlerts\s*\(/.test(throat.code),
+      '计费行落库后由咽喉同文件触发自动检阈（旁路退场后这是唯一自动检阈入口，摘掉即判红）',
     )
-    // 旁路所在动作体的可达性（源码面 + 运行时面各钉一枚）：key 既不在任何注册点出现，组合根装配后派发入口也取不到实现
-    // ——这段计费写入在现行产品链上到不了。接回注册表即判红，接回方必须同步处理「绕过咽喉不触发自动检阈」这个缺口。
-    check(!/\bregister(Chain)?Action\s*\([^)]*\bdialogueSubtitle\b/.test(files.map((f) => f.code).join('\n')), '旁路所在的动作体没有注册进任何槽位（接回注册即判红）')
-    // 先接组合根再取实现：跳过它则「取不到实现」在未装配的进程里恒真（自证失效）。
-    const { bootstrapActions } = await import('../src/bootstrap-actions')
-    bootstrapActions()
-    const { getAction } = await import('../src/pipeline/action-registry')
-    let bypassDispatch = ''
-    try {
-      getAction('dialogue_subtitle')
-    } catch (err) {
-      bypassDispatch = (err as Error).message
-    }
-    check(bypassDispatch.includes('未注册'), `派发入口取不到旁路动作实现（实际 ${bypassDispatch || '未抛错'}）`)
     const alertCallers = files.filter((f) => /checkAlerts\s*\(/.test(f.code)).map((f) => f.rel).sort()
     check(
       alertCallers.join(',') === 'routes/schedules.ts,services/budget.ts,services/usage.ts',
-      `检阈只出现在「定义处 + 手动补查路由 + 用量咽喉」三处，没有第四个调用方各自补查，也没有定时兜底补算旁路（实得 ${alertCallers.join(' + ')}）`,
+      `检阈只出现在「定义处 + 手动补查路由 + 用量咽喉」三处，没有第四个调用方各自补查（实得 ${alertCallers.join(' + ')}）`,
     )
   }
 

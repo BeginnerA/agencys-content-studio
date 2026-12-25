@@ -449,8 +449,6 @@ export interface AgentLoopAssemblyOptions {
   existingRun?: PipelineRun
   previousFailure?: AgentLoopFailureContext
   notifyOnSettle?: boolean
-  /** 新建 run 后立即回调（规划轮用于绑定 session.runId，使下一次读面可见步骤态） */
-  onRunCreated?: (run: PipelineRun) => Promise<void> | void
 }
 
 export interface AgentLoopAssemblyResult {
@@ -494,7 +492,6 @@ export async function executeAgentLoopAssembly(opts: AgentLoopAssemblyOptions): 
       ...(opts.inputMaxSteps !== undefined ? { maxSteps: opts.inputMaxSteps } : {}),
       ...(opts.inputExtra ? { inputExtra: opts.inputExtra } : {}),
     })
-    if (opts.onRunCreated) await opts.onRunCreated(run)
   }
   let endpoint: Awaited<ReturnType<typeof resolveLlmEndpoint>>
   try {

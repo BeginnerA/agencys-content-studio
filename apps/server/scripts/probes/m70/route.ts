@@ -1,19 +1,24 @@
 /**
- * 探针：智能创作 route 接线与等待投影（route 节）
- * - route/template、route/chain 确认经真实端点 /confirm、/advance-chain：显式批准 → createRunRow 绑定台账；
- * - 未批准 / LLM 决策塞包 / 过期 decision / 另一会话包 / 同 key 不同包 → 409 或既有 schema 错误；
- * - chain 下一段：无批准 blocked+paused 投影，携 workflow 包批准 advanced；旧 easy 分支零经过；
- * - 未声明/batch 目标步 unsupported；等待投影区分 budget/failure。
+ * 探针：route 目标承接包契约与待承接投影（route 节）
+ * - route 目标冻结出的台账形状（会话派生、段号不预支、预览/冻结零模型调用）；
+ *   同 operationKey 换包 409 continuity_conflict、同位置独立 key 并存两包互不覆盖；
+ * - LLM 决策塞包：agent 契约 strict 拒绝 + 被篡改决策的确认入口 410 easy_retired 零副作用；
+ * - 待承接投影走历史 chain 会话详情读侧：active 等待 → paused 带阻塞签名 → 预算熔断不伪装 → 解除恢复 → 段失败不伪装；
+ * - 未声明/batch 目标步 route 冻结 unsupported 400。
+ * 退场说明：原 8.1/8.5 的「确认建 run 并绑定台账」「advance-chain 携批准推进」腿，主体是已 410 退场的
+ * 轻松创作批准链写入口，无生产者也不再安排生产；同一承接包绑定与推进语义由 workflow 节经活服务看守，
+ * 退场承诺本身由退场专项探针（真实 HTTP 的 410 + easy_retired + 中文话术）看守，本面不重复。
  * 隔离：临时 SQLite（bootstrap 每次新建），fixtures 模板仅写临时目录；fetch 全程桩死；不启动媒体生成。
  */
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { seedLegacySession } from '../legacy-session'
 import { mkdirSync } from 'node:fs'
 import type { Checker } from '../../probe-lib'
 import { ContinuityError, type Approval, type PreviewRequest, type TargetRequest } from '../../../src/services/continuity/contract'
 import { withContinuityIO } from '../../../src/services/continuity/runtime'
 import { initDatabase } from './bootstrap'
-import { confirmEpisode, fakeIO, installTargetFixture, seedStory } from './fixtures'
+import { confirmEpisode, fakeIO, installTargetFixture, seedStartedChain, seedStory } from './fixtures'
 import { test } from './fold'
 
 const empty = { content: JSON.stringify({ subjects: [], topics: [], items: [], warnings: [], noChanges: true }),
@@ -57,7 +62,7 @@ async function runRouteBody(checker: Checker) {
   })
   const { db } = await import('../../../src/db')
   const { and, eq } = await import('drizzle-orm')
-  const { contentContinuityRecords: records, creationSessions, pipelineRuns, usageRecords, workflows } = await import('../../../src/db/schema')
+  const { contentContinuityRecords: records, creationMessages, creationSessions, pipelineRuns, projects, usageRecords, workflows } = await import('../../../src/db/schema')
   const { previewContext, freezeContext, readContext } = await import('../../../src/services/continuity/context')
   const { readWorkflowContinuityBlock } = await import('../../../src/services/continuity/workflow-bridge')
   const { requestNextSegment } = await import('../../../src/services/workflow')
@@ -68,7 +73,6 @@ async function runRouteBody(checker: Checker) {
   const { RUN_LOGS_DIR } = await import('../../../src/env')
   const { Hono } = await import('hono')
   const { creationChatRoutes } = await import('../../../src/routes/creation-chat')
-  const { createSession } = await import('../../../src/services/creation-chat/planning')
   const { agentDecisionSchema, agentRouteReplySchema } = await import('../../../src/services/creation-chat/agent/decision-schema')
   const { hashJson } = await import('../../../src/hash')
 
@@ -76,7 +80,6 @@ async function runRouteBody(checker: Checker) {
   type Story = Awaited<ReturnType<typeof seedStory>>
   const codeOf = (status: number, name?: string) => (e: unknown) =>
     e instanceof ContinuityError && e.status === status && (!name || e.code === name)
-  const snapshot = { key: 'm70-fixture-episode', version: 1 }
   const specOf = (brief: string, episode: number) => ({
     brief: { kind: 'text', value: brief }, episode_number: { kind: 'number', value: episode },
     with_continuity: { kind: 'boolean', value: true },
@@ -84,13 +87,6 @@ async function runRouteBody(checker: Checker) {
   const templateDecision = (brief: string, templateKey = 'm70-fixture-episode') => ({
     mode: 'template' as const, roleKey: 'planner', rationale: '单模板直出，段间无链',
     templateRun: { templateKey, catalogSnapshot: { key: templateKey, version: 1 }, inputSpec: specOf(brief, 2) },
-  })
-  const chainDecision = (brief1: string, brief2: string) => ({
-    mode: 'chain' as const, roleKey: 'planner', rationale: '两段链式推进，段间暂停等批准',
-    chain: [
-      { templateKey: 'm70-fixture-episode', catalogSnapshot: snapshot, title: '第一段', inputSpec: specOf(brief1, 2) },
-      { templateKey: 'm70-fixture-episode', catalogSnapshot: snapshot, title: '第二段', inputSpec: specOf(brief2, 3) },
-    ],
   })
 
   /** 确认前两集（仅推进临时 DB 台账，无任何图像/音频动作）。 */
@@ -102,10 +98,9 @@ async function runRouteBody(checker: Checker) {
     return { f, ef }
   }
 
-  /** 已有三集项目的 route 会话：既有建会话服务（deferPlanning 零 LLM）→ 重指项目 → 冻结 decision（rev1/ready）。 */
+  /** 已有三集项目的 route 会话：影子会话落库 → 重指项目 → 冻结 decision（rev1/ready）。 */
   const makeRouteSession = async (story: Story, decisionInput: unknown): Promise<{ sessionId: number; decisionHash: string; revision: number }> => {
-    const detail = await createSession({ content: 'M70 route 探针：为已有三集项目接承接包', requestKey: `route_probe_${randomUUID()}`, deferPlanning: true })
-    const sessionId = detail.session.id
+    const { sessionId } = await seedLegacySession('M70 route 探针：为已有三集项目接承接包', `route_probe_${randomUUID()}`)
     const decision = agentDecisionSchema.parse(decisionInput)
     const decisionHash = hashJson(decision)
     await db.update(creationSessions).set({ projectId: story.projectId, status: 'ready', decision: JSON.stringify(decision),
@@ -129,32 +124,6 @@ async function runRouteBody(checker: Checker) {
       operationKey: randomUUID() }))
   }
 
-  /** workflow 目标包冻结（chain 下一段批准用，与 workflow 节同源）。 */
-  const freezeWorkflowPack = async (story: Story, ef: ReturnType<typeof fakeIO>, workflowId: number,
-    nextSeq: number, previousRunId: number | null): Promise<Approval> => {
-    const target: Extract<TargetRequest, { kind: 'workflow' }> = { kind: 'workflow', workflowId, nextSeq, previousRunId }
-    const p = await withContinuityIO(ef.io, () => previewContext(story.projectId, { target, includePlans: false }))
-    assert.deepEqual(p.blockers, [])
-    return withContinuityIO(ef.io, () => freezeContext(story.projectId, { target, includePlans: false,
-      previewHash: p.doc.previewHash,
-      acceptedGaps: p.doc.gaps.map(g => ({ key: g.key, fingerprint: g.fingerprint, reason: '已核对' })),
-      operationKey: randomUUID() }))
-  }
-
-  /** manual 异种包（kind 不为 route）：验证批准目标种类不匹配即 409。 */
-  const freezeManualPack = async (story: Story, ef: ReturnType<typeof fakeIO>, episodeId: number, brief: string): Promise<Approval> => {
-    const tpl = loadTemplate('m70-fixture-episode')
-    const norm = prepareRunInput(tpl, { brief, episode_number: 3, with_continuity: true })
-    const target = { kind: 'manual' as const, episodeId, templateKey: 'm70-fixture-episode',
-      input: norm as Extract<TargetRequest, { kind: 'manual' }>['input'] }
-    const p = await withContinuityIO(ef.io, () => previewContext(story.projectId, { target, includePlans: false }))
-    assert.deepEqual(p.blockers, [])
-    return withContinuityIO(ef.io, () => freezeContext(story.projectId, { target, includePlans: false,
-      previewHash: p.doc.previewHash,
-      acceptedGaps: p.doc.gaps.map(g => ({ key: g.key, fingerprint: g.fingerprint, reason: '已核对' })),
-      operationKey: randomUUID() }))
-  }
-
   const patchStartRun = (): { calls: number[]; restore: () => void } => {
     const calls: number[] = []
     const original = engine.startRun.bind(engine)
@@ -168,7 +137,6 @@ async function runRouteBody(checker: Checker) {
   const app = new (Hono as typeof import('hono').Hono)()
   app.route('/api/v1', creationChatRoutes)
   const confirmUrl = (sessionId: number) => '/api/v1/creation-sessions/' + sessionId + '/confirm'
-  const advanceUrl = (sessionId: number) => '/api/v1/creation-sessions/' + sessionId + '/advance-chain'
   const detailUrl = (sessionId: number) => '/api/v1/creation-sessions/' + sessionId
   type Res = Response
   const post = async (path: string, body: unknown): Promise<Res> => {
@@ -186,17 +154,10 @@ async function runRouteBody(checker: Checker) {
 
   const projectRuns = async (projectId: number) =>
     (await db.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.projectId, projectId))).length
-  const projectWorkflows = async (projectId: number) =>
-    (await db.select({ id: workflows.id }).from(workflows).where(eq(workflows.projectId, projectId))).length
   const projectContexts = async (projectId: number) =>
     (await db.select({ id: records.id }).from(records).where(and(eq(records.projectId, projectId), eq(records.rowType, 'context')))).length
   const contextRow = async (contextId: number) =>
     (await db.select().from(records).where(eq(records.id, contextId)))[0]!
-  const workflowRow = async (workflowId: number) =>
-    (await db.select().from(workflows).where(eq(workflows.id, workflowId)))[0]!
-  const runsAt = async (workflowId: number, seq: number) =>
-    (await db.select().from(pipelineRuns).where(and(eq(pipelineRuns.workflowId, workflowId), eq(pipelineRuns.workflowSeq, seq))))
-  const runInput = (run: { input: string }) => JSON.parse(run.input) as Record<string, unknown>
   /** 直接置 completed（引擎钩子由探针手动模拟，不真实执行任何步骤）。 */
   const completeRun = async (runId: number) => {
     await db.update(pipelineRuns).set({ status: 'completed', updatedAt: Date.now() }).where(eq(pipelineRuns.id, runId))
@@ -208,17 +169,13 @@ async function runRouteBody(checker: Checker) {
 
   // ===== 测试主体（节级引擎桩全程生效，任何路径都不得真实执行 run）=====
   try {
-  await t('8.1 route/template 确认：202 + route 目标台账绑定 + engine 恰一次 + 确认零模型调用', async () => {
+  // 批准链的确认入口已对外退场（410，见本文件下方「旧 easy 分支」与退场专项探针），本节省下的是仍活着的
+  // 承接包契约：route 目标冻结出的台账形状、以及同 operationKey 冲突闸——这两条不依赖任何退场入口。
+  await t('8.1 route 目标承接包冻结：台账落库为会话派生的 route 目标（段号不预支、预览/冻结零模型调用）', async () => {
     const { f, ef } = await setupStory()
     const s = await makeRouteSession(f, templateDecision('R第一集简报'))
-    const approval = await freezeRoutePack(f, ef, s.sessionId, s.revision, s.decisionHash)
     const callsBefore = ef.calls()
-    resetEngineCalls()
-    const res = await withContinuityIO(ef.io, () => post(confirmUrl(s.sessionId),
-      { decisionRevision: s.revision, decisionHash: s.decisionHash, idempotencyKey: 'route_confirm_01', acceptUnpriced: true, continuityApproval: approval }))
-    assert.equal(res.status, 202)
-    const body = await res.json() as { runId: number; workflowId?: number }
-    assert.equal(typeof body.runId, 'number')
+    const approval = await freezeRoutePack(f, ef, s.sessionId, s.revision, s.decisionHash)
     const record = await readContext(f.projectId, approval, db)
     assert.equal(record.target.request.kind, 'route')
     if (record.target.request.kind === 'route') {
@@ -226,18 +183,11 @@ async function runRouteBody(checker: Checker) {
       assert.equal(record.target.request.decisionRevision, 1)
     }
     assert.equal(record.target.unit.unitOrdinal, 2)
-    const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, body.runId))
-    const input = runInput(run!)
-    assert.deepEqual(input['continuity_context'], [approval.document.assetId])
-    assert.equal(input['with_continuity'], true)
-    const row = await contextRow(approval.contextId)
-    assert.equal(row.status, 'bound')
-    assert.equal(row.runId, body.runId)
-    assert.deepEqual(engineGuard.calls, [body.runId])
+    assert.equal((await contextRow(approval.contextId)).status, 'frozen')
     assert.equal(ef.calls(), callsBefore)
   })
 
-  await t('8.2 同 key 不同包冻结 409 conflict；确认幂等回放 202 同 run；同位异包不偷绑', async () => {
+  await t('8.2 同 operationKey 换包冻结 409 conflict；同位置独立 key 另冻结一包，两包各自保持 frozen 互不覆盖', async () => {
     const { f, ef } = await setupStory()
     const s = await makeRouteSession(f, templateDecision('R幂等简报'))
     const target = routeTarget(s.sessionId, s.revision, s.decisionHash)
@@ -246,49 +196,15 @@ async function runRouteBody(checker: Checker) {
       previewHash: p.doc.previewHash,
       acceptedGaps: p.doc.gaps.map(g => ({ key: g.key, fingerprint: g.fingerprint, reason: '已核对' })),
       operationKey: 'route_op_key_01' }))
-    resetEngineCalls()
-    const body = { decisionRevision: s.revision, decisionHash: s.decisionHash, idempotencyKey: 'route_confirm_02', acceptUnpriced: true, continuityApproval: approval }
-    const ok = await withContinuityIO(ef.io, () => post(confirmUrl(s.sessionId), body))
-    assert.equal(ok.status, 202)
-    const okBody = await ok.json() as { runId: number }
-    assert.deepEqual(engineGuard.calls, [okBody.runId])
-    // 同 operationKey 不同请求（换包哈希）→ 冻结回放冲突 409，绝不覆盖原包
+    // 同 operationKey 不同请求（换预览哈希）→ 冲突拒绝，绝不覆盖原包
     await assert.rejects(withContinuityIO(ef.io, () => freezeContext(f.projectId, { target, includePlans: false,
       previewHash: 'f'.repeat(64), acceptedGaps: [], operationKey: 'route_op_key_01' })), codeOf(409, 'continuity_conflict'))
-    // 同 key 幂等回放：202 同 run，不重绑不重拉引擎
-    const replay = await withContinuityIO(ef.io, () => post(confirmUrl(s.sessionId), body))
-    assert.equal(replay.status, 202)
-    assert.equal(((await replay.json()) as { runId: number }).runId, okBody.runId)
-    assert.deepEqual(engineGuard.calls, [okBody.runId])
-    // 同位置另一包（独立 operationKey）可冻结；对已启动会话确认不偷绑（B 包保持 frozen）
+    assert.equal((await contextRow(approval.contextId)).status, 'frozen')
+    // 同位置另一包（独立 operationKey）可并存冻结
     const other = await freezeRoutePack(f, ef, s.sessionId, s.revision, s.decisionHash)
-    const again = await withContinuityIO(ef.io, () => post(confirmUrl(s.sessionId),
-      { ...body, continuityApproval: other }))
-    assert.equal(again.status, 202)
-    assert.equal(((await again.json()) as { runId: number }).runId, okBody.runId)
+    assert.notEqual(other.contextId, approval.contextId)
     assert.equal((await contextRow(other.contextId)).status, 'frozen')
-  })
-
-  await t('8.2 未批准：template/chain 均 409 continuity_gaps_unaccepted，零 run 零台账零引擎', async () => {
-    const { f, ef } = await setupStory()
-    resetEngineCalls()
-    const runs0 = await runsBaseline(f.projectId)
-    const st = await makeRouteSession(f, templateDecision('R无包简报'))
-    const resT = await withContinuityIO(ef.io, () => post(confirmUrl(st.sessionId),
-      { decisionRevision: st.revision, decisionHash: st.decisionHash, idempotencyKey: 'route_confirm_03', acceptUnpriced: true }))
-    assert.equal(resT.status, 409)
-    assert.equal(((await resT.json()) as { error: { code: string } }).error.code, 'continuity_gaps_unaccepted')
-    assert.equal(await projectRuns(f.projectId), runs0)
-    assert.equal(await projectWorkflows(f.projectId), 0)
-    assert.equal(await projectContexts(f.projectId), 0)
-    const ch = await makeRouteSession(f, chainDecision('C无包一段', 'C无包二段'))
-    const resC = await withContinuityIO(ef.io, () => post(confirmUrl(ch.sessionId),
-      { decisionRevision: ch.revision, decisionHash: ch.decisionHash, idempotencyKey: 'route_confirm_03b', acceptUnpriced: true }))
-    assert.equal(resC.status, 409)
-    assert.equal(((await resC.json()) as { error: { code: string } }).error.code, 'continuity_gaps_unaccepted')
-    assert.equal(await projectRuns(f.projectId), runs0)
-    assert.equal(await projectWorkflows(f.projectId), 0)
-    assert.equal(engineGuard.calls.length, 0)
+    assert.equal((await contextRow(approval.contextId)).status, 'frozen')
   })
 
   await t('8.2 LLM 决策塞包：契约级拒绝（agent 契约 strict），被篡改决策解析失败后确认入口 410 退场且零副作用', async () => {
@@ -315,147 +231,13 @@ async function runRouteBody(checker: Checker) {
     assert.equal((await contextRow(approval.contextId)).status, 'frozen')
   })
 
-  await t('8.2/8.5 decision 变更后旧包 409 continuity_context_changed；冻结新包后 202 绑定', async () => {
-    const { f, ef } = await setupStory()
-    const s = await makeRouteSession(f, templateDecision('R第一版简报'))
-    const stale = await freezeRoutePack(f, ef, s.sessionId, s.revision, s.decisionHash)
-    // 决策推进 rev2：换简报文本 → 新 decisionHash（与 persistRouteDecision 的 revision+1 同律）
-    const d1 = agentDecisionSchema.parse(templateDecision('R第一版简报'))
-    const d2 = agentDecisionSchema.parse(templateDecision('R第二版简报'))
-    const hash2 = hashJson(d2)
-    await db.update(creationSessions).set({ decision: JSON.stringify(d2), decisionHash: hash2, planRevision: 2, status: 'ready', updatedAt: Date.now() })
-      .where(eq(creationSessions.id, s.sessionId))
-    resetEngineCalls()
-    const runs0 = await runsBaseline(f.projectId)
-    const res = await withContinuityIO(ef.io, () => post(confirmUrl(s.sessionId),
-      { decisionRevision: 2, decisionHash: hash2, idempotencyKey: 'route_confirm_05', acceptUnpriced: true, continuityApproval: stale }))
-    assert.equal(res.status, 409)
-    assert.equal(((await res.json()) as { error: { code: string } }).error.code, 'continuity_context_changed')
-    assert.equal(await projectRuns(f.projectId), runs0)
-    assert.equal(engineGuard.calls.length, 0)
-    const fresh = await freezeRoutePack(f, ef, s.sessionId, 2, hash2)
-    const ok = await withContinuityIO(ef.io, () => post(confirmUrl(s.sessionId),
-      { decisionRevision: 2, decisionHash: hash2, idempotencyKey: 'route_confirm_05b', acceptUnpriced: true, continuityApproval: fresh }))
-    assert.equal(ok.status, 202)
-    const okBody = await ok.json() as { runId: number }
-    assert.equal((await contextRow(fresh.contextId)).runId, okBody.runId)
-    assert.equal((await contextRow(stale.contextId)).status, 'frozen')
-    assert.deepEqual(engineGuard.calls, [okBody.runId])
-  })
-
-  await t('8.2 另一会话冻结的包 409 continuity_context_changed，零副作用', async () => {
-    const { f, ef } = await setupStory()
-    const a = await makeRouteSession(f, templateDecision('RA会话简报'))
-    const b = await makeRouteSession(f, templateDecision('RB会话简报'))
-    const packB = await freezeRoutePack(f, ef, b.sessionId, b.revision, b.decisionHash)
-    resetEngineCalls()
-    const runs0 = await runsBaseline(f.projectId)
-    const res = await withContinuityIO(ef.io, () => post(confirmUrl(a.sessionId),
-      { decisionRevision: a.revision, decisionHash: a.decisionHash, idempotencyKey: 'route_confirm_06', acceptUnpriced: true, continuityApproval: packB }))
-    assert.equal(res.status, 409)
-    assert.equal(((await res.json()) as { error: { code: string } }).error.code, 'continuity_context_changed')
-    assert.equal(await projectRuns(f.projectId), runs0)
-    assert.equal(await projectWorkflows(f.projectId), 0)
-    assert.equal((await contextRow(packB.contextId)).status, 'frozen')
-    assert.equal(engineGuard.calls.length, 0)
-  })
-
-  await t('8.5 route/chain 确认：202 + workflow active + 首段绑定 + 段定义与决策一致（不偷换）', async () => {
-    const { f, ef } = await setupStory()
-    const s = await makeRouteSession(f, chainDecision('C第一段简报', 'C第二段简报'))
-    const decision = agentDecisionSchema.parse(chainDecision('C第一段简报', 'C第二段简报'))
-    const approval = await freezeRoutePack(f, ef, s.sessionId, s.revision, s.decisionHash)
-    const callsBefore = ef.calls()
-    resetEngineCalls()
-    const res = await withContinuityIO(ef.io, () => post(confirmUrl(s.sessionId),
-      { decisionRevision: s.revision, decisionHash: s.decisionHash, idempotencyKey: 'route_confirm_07', acceptUnpriced: true, continuityApproval: approval }))
-    assert.equal(res.status, 202)
-    const body = await res.json() as { runId: number; workflowId: number }
-    assert.equal(typeof body.workflowId, 'number')
-    const wf = await workflowRow(body.workflowId)
-    assert.equal(wf.status, 'active')
-    // 段定义逐项与决策一致：模板键 + 简报 + 集号均不偷换
-    const segments = JSON.parse(wf.segments) as Array<{ templateKey: string; inputSpec?: Record<string, string> }>
-    assert.equal(segments.length, decision.chain!.length)
-    assert.equal(segments[0]!.templateKey, decision.chain![0]!.templateKey)
-    assert.equal(segments[0]!.inputSpec?.brief, 'C第一段简报')
-    assert.equal(segments[0]!.inputSpec?.episode_number, '2')
-    assert.equal(segments[1]!.templateKey, decision.chain![1]!.templateKey)
-    assert.equal(segments[1]!.inputSpec?.brief, 'C第二段简报')
-    assert.equal(segments[1]!.inputSpec?.episode_number, '3')
-    const [run0] = await runsAt(body.workflowId, 0)
-    assert.equal(run0!.id, body.runId)
-    const input = runInput(run0!)
-    assert.deepEqual(input['continuity_context'], [approval.document.assetId])
-    assert.equal(input['with_continuity'], true)
-    // 台账批准目标 = route 决策的第一段（集 2），绝不为后续段预支
-    const record = await readContext(f.projectId, approval, db)
-    assert.equal(record.target.unit.unitOrdinal, 2)
-    assert.equal((await contextRow(approval.contextId)).runId, body.runId)
-    assert.deepEqual(engineGuard.calls, [body.runId])
-    assert.equal(ef.calls(), callsBefore)
-  })
-
-  await t('8.2/8.3 chain 确认携异种 manual 包 409 continuity_context_changed，链零建立', async () => {
-    const { f, ef } = await setupStory()
-    const s = await makeRouteSession(f, chainDecision('C异种一段', 'C异种二段'))
-    const manual = await freezeManualPack(f, ef, f.episodes[2]!, '手工异种包')
-    resetEngineCalls()
-    const runs0 = await runsBaseline(f.projectId)
-    const res = await withContinuityIO(ef.io, () => post(confirmUrl(s.sessionId),
-      { decisionRevision: s.revision, decisionHash: s.decisionHash, idempotencyKey: 'route_confirm_08', acceptUnpriced: true, continuityApproval: manual }))
-    assert.equal(res.status, 409)
-    assert.equal(((await res.json()) as { error: { code: string } }).error.code, 'continuity_context_changed')
-    assert.equal(await projectRuns(f.projectId), runs0)
-    assert.equal(await projectWorkflows(f.projectId), 0)
-    assert.equal((await contextRow(manual.contextId)).status, 'frozen')
-    assert.equal(engineGuard.calls.length, 0)
-  })
-
-  await t('8.5 chain 下一段：无批准 blocked+paused 投影 → 携 workflow 包批准 advanced 绑定', async () => {
-    const { f, ef } = await setupStory()
-    const s = await makeRouteSession(f, chainDecision('C续跑一段', 'C续跑二段'))
-    const approval = await freezeRoutePack(f, ef, s.sessionId, s.revision, s.decisionHash)
-    resetEngineCalls()
-    const ok = await withContinuityIO(ef.io, () => post(confirmUrl(s.sessionId),
-      { decisionRevision: s.revision, decisionHash: s.decisionHash, idempotencyKey: 'route_confirm_09', acceptUnpriced: true, continuityApproval: approval }))
-    assert.equal(ok.status, 202)
-    const okBody = await ok.json() as { runId: number; workflowId: number }
-    await completeRun(okBody.runId)
-    // 无批准续跑：202 + outcome blocked（简报逐字口径），链 paused，会话投影出待批卡
-    const blocked = await withContinuityIO(ef.io, () => post(advanceUrl(s.sessionId), { idempotencyKey: 'route_advance_01' }))
-    assert.equal(blocked.status, 202)
-    const blockedBody = await errBody(blocked)
-    assert.equal(blockedBody.advance?.outcome, 'blocked')
-    assert.equal((await workflowRow(okBody.workflowId)).status, 'paused')
-    assert.equal(blockedBody.session?.chainAwaiting, true)
-    assert.deepEqual(blockedBody.session?.chainContinuityBlock, { code: 'continuity_gaps_unaccepted',
-      target: { kind: 'workflow', workflowId: okBody.workflowId, nextSeq: 1, previousRunId: okBody.runId } })
-    // 携下一推进位置的 workflow 包批准 → advanced + run1 绑定 + 引擎单发
-    const next = await freezeWorkflowPack(f, ef, okBody.workflowId, 1, okBody.runId)
-    const advanced = await withContinuityIO(ef.io, () => post(advanceUrl(s.sessionId),
-      { idempotencyKey: 'route_advance_02', continuityApproval: next }))
-    assert.equal(advanced.status, 202)
-    const advancedBody = await errBody(advanced)
-    assert.equal(advancedBody.advance?.outcome, 'advanced')
-    const run1 = (await runsAt(okBody.workflowId, 1))[0]!
-    assert.equal(run1.id, advancedBody.advance?.runId)
-    assert.deepEqual(runInput(run1)['continuity_context'], [next.document.assetId])
-    assert.equal((await contextRow(next.contextId)).runId, run1.id)
-    assert.deepEqual(engineGuard.calls, [okBody.runId, run1.id])
-  })
-
+  // 待承接投影走的是历史 chain 会话详情读侧（仍在线）；现场由活服务起链，不再借已退场的确认/推进入口。
   await t('8.4 等待投影行走：active 等待 → paused 带阻塞 → budget 熔断不伪装 → 解除恢复 → 失败不伪装', async () => {
     const { f, ef } = await setupStory()
-    const s = await makeRouteSession(f, chainDecision('C投影一段', 'C投影二段'))
-    const approval = await freezeRoutePack(f, ef, s.sessionId, s.revision, s.decisionHash)
-    const ok = await withContinuityIO(ef.io, () => post(confirmUrl(s.sessionId),
-      { decisionRevision: s.revision, decisionHash: s.decisionHash, idempotencyKey: 'route_confirm_10', acceptUnpriced: true, continuityApproval: approval }))
-    assert.equal(ok.status, 202)
-    const okBody = await ok.json() as { runId: number; workflowId: number }
-    await completeRun(okBody.runId)
+    const chain = await seedStartedChain(f, ef, 'C投影一段', 'C投影二段')
+    await completeRun(chain.runId)
     const readAwaiting = async () => {
-      const res = await get(detailUrl(s.sessionId))
+      const res = await get(detailUrl(chain.sessionId))
       assert.equal(res.status, 200)
       const body = await errBody(res)
       return { awaiting: body.session?.chainAwaiting, block: body.session?.chainContinuityBlock ?? null }
@@ -463,23 +245,24 @@ async function runRouteBody(checker: Checker) {
     // ① active 正常等待（既有口径不变）：待批且无阻塞签名
     assert.deepEqual(await readAwaiting(), { awaiting: true, block: null })
     // ② paused + 明确 continuity input 阻塞 → 仍算等待，附阻塞签名
-    const blocked = await withContinuityIO(ef.io, () => requestNextSegment(okBody.workflowId))
+    const blocked = await withContinuityIO(ef.io, () => requestNextSegment(chain.workflowId))
     assert.deepEqual(blocked, { kind: 'blocked', reason: 'input' })
     const pausedView = await readAwaiting()
     assert.equal(pausedView.awaiting, true)
     assert.equal(pausedView.block?.code, 'continuity_gaps_unaccepted')
+    assert.deepEqual(pausedView.block?.target, { kind: 'workflow', workflowId: chain.workflowId, nextSeq: 1, previousRunId: chain.runId })
     // ③ 项目预算熔断：不伪装待承接（阻塞签名仍在，仅不出卡）
     await db.insert(usageRecords).values({ projectId: f.projectId, kind: 'llm', quantity: 1, unit: 'tokens_in', unitPrice: 1, cost: 1, createdAt: Date.now() })
     await saveBudget({ projects: { [String(f.projectId)]: { total: 0 } } })
     assert.equal(await readAwaiting().then(v => v.awaiting), false)
-    assert.ok(await blockOf(f.projectId, okBody.workflowId))
+    assert.ok(await blockOf(f.projectId, chain.workflowId))
     // ④ 预算解除 → 恢复待批投影
     await saveBudget({})
     assert.equal(await readAwaiting().then(v => v.awaiting), true)
     // ⑤ 段落失败：不伪装待承接（bridge 仍报 conflict 签名，卡不出现）
-    await db.update(pipelineRuns).set({ status: 'failed', updatedAt: Date.now() }).where(eq(pipelineRuns.id, okBody.runId))
+    await db.update(pipelineRuns).set({ status: 'failed', updatedAt: Date.now() }).where(eq(pipelineRuns.id, chain.runId))
     assert.equal(await readAwaiting().then(v => v.awaiting), false)
-    assert.ok(await blockOf(f.projectId, okBody.workflowId))
+    assert.ok(await blockOf(f.projectId, chain.workflowId))
   })
 
   await t('8.4 旧 easy 分支确认入口已退场：历史 plan 会话确认 410 easy_retired，不进入任何连续性/批准逻辑且零副作用', async () => {

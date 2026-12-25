@@ -245,71 +245,55 @@ export async function probeEasyBranch(): Promise<void> {
   }
 }
 
-/** 资产 token 文法对齐：含资产输入的链确认不再 409，资产 id 原样落到 run.input */
+/** 资产 token 文法对齐：资产 token 物化成 id 数组后经在线启动入口原样落到 run.input，不被 files 归一化拒掉 */
 export async function probeAssetToken(): Promise<void> {
   state.mode = 'ok'
-  // 旧版会话创建/消息/附件 HTTP 写入口已退场；夹具按原落库口径直调服务，链确认仍走活入口。
-  const { createSession, sendCreationMessage } = await import('../src/services/creation-chat/planning')
-  const { addAttachment } = await import('../src/services/creation-chat/attachments')
-  const created = await createSession({
-    content: '把这段素材翻译成英文并做多平台适配。',
-    requestKey: `autoheal-asset-${Date.now()}`,
-    deferPlanning: true,
-  })
-  const sid = created.session.id
-  const attached = await addAttachment(sid, { name: 'probe-ref.mp3', data: new Uint8Array([0x49, 0x44, 0x33, 0x04]) }, 'bgm')
-  const assetId = attached.assetId
+  // 旧版批准链的会话/消息/确认写入口已整模块退场，链方案也不再有人生产；
+  // 这里只看守仍然活着的两段真链路：token 物化（services/creation-chat/route-inputs，连续性目标定位侧在用）
+  // 与运行启动入口的 files 输入归一化（POST /projects/:id/runs → services/run-create）。
+  const { materializeRouteInputs } = await imp('services/creation-chat/route-inputs.ts')
+  const engineMod = await imp('pipeline/engine.ts')
+  const origStart = engineMod.engine.startRun.bind(engineMod.engine)
+  let started = 0
+  // 只截断引擎派发：本分节断的是输入归一化与落库，不让翻译链真的跑起来。
+  engineMod.engine.startRun = ((runId: number): 'started' => {
+    started += 1
+    void runId
+    return 'started'
+  }) as typeof engineMod.engine.startRun
+  try {
+    const pid = await mkProject('探针自愈-资产token', {})
+    const form = new FormData()
+    form.set('purpose', 'source')
+    form.set('file', new File([new Uint8Array([0x49, 0x44, 0x33, 0x04])], 'probe-ref.mp3', { type: 'audio/mpeg' }))
+    const imported = await postForm(`/api/v1/projects/${pid}/imports`, form)
+    if (imported.status >= 400) throw new Error(`素材导入失败：HTTP ${imported.status} ${JSON.stringify(imported.json)}`)
+    const assetId: number = imported.json.items[0].id
 
-  state.planningReply = {
-    kind: 'route',
-    mode: 'chain',
-    roleKey: 'operator',
-    message: '先出海翻译，再多平台适配。',
-    rationale: '素材已登记为参考，按发布后链路处理。',
-    confidence: 0.8,
-    chain: [
-      {
-        templateKey: 'translate-export',
-        title: '出海翻译',
-        inputSpec: {
-          source: { kind: 'assets', assetIds: [assetId], source: '本轮附件' },
-          target_lang: { kind: 'text', value: 'en' },
-        },
-      },
-      {
-        templateKey: 'platform-adapt',
-        title: '多平台适配',
-        inputSpec: {
-          source: { kind: 'assets', assetIds: [assetId], source: '上游译文' },
-          with_compliance: { kind: 'boolean', value: false },
-        },
-      },
-    ],
-  }
-  await sendCreationMessage(sid, {
-    content: '按出海翻译链和多平台适配链处理。',
-    requestKey: `autoheal-msg-${Date.now()}`,
-    attachments: [assetId],
-  })
-
-  const detail = await getJson(`/api/v1/creation-sessions/${sid}`)
-  const s = detail.json?.session
-  check(s?.status === 'ready', `链式决策通过预检（实际 ${s?.status}${s?.error ? `，${s.error}` : ''}）`)
-  if (s?.status === 'ready') {
-    const confirmed = await postJson(`/api/v1/creation-sessions/${sid}/confirm`, {
-      decisionRevision: s.planRevision,
-      decisionHash: s.decisionHash,
-      idempotencyKey: `autoheal-confirm-${Date.now()}`.replace(/\W+/g, '').slice(0, 120),
-      acceptUnpriced: true,
+    const compiled = materializeRouteInputs({
+      source: { kind: 'assets', assetIds: [assetId], source: '本轮附件' },
+      target_lang: { kind: 'text', value: 'en' },
     })
-    check(confirmed.status === 202, `含资产输入的链确认通过（HTTP ${confirmed.status} ${JSON.stringify(confirmed.json).slice(0, 160)}）`)
-    const runId = confirmed.json?.runId
-    if (runId) {
+    check(JSON.stringify(compiled) === JSON.stringify({ source: [assetId], target_lang: 'en' }), `资产 token 物化为 id 数组（实际 ${JSON.stringify(compiled)}）`)
+    const created = await postJson(`/api/v1/projects/${pid}/runs`, { template_key: 'translate-export', input: compiled })
+    check(created.status === 202, `含资产输入的启动入口不再被归一化拒绝（HTTP ${created.status} ${JSON.stringify(created.json).slice(0, 160)}）`)
+    const runId: number | undefined = created.json?.run?.id
+    if (typeof runId === 'number') {
       const runView = await getJson(`/api/v1/runs/${runId}`)
       const source = runView.json?.run?.input?.source
-      check(Array.isArray(source) && source[0] === assetId, `资产 id 原样落到 run.input（实际 ${JSON.stringify(source)}）`)
-      await postJson(`/api/v1/runs/${runId}/cancel`, {})
+      check(Array.isArray(source) && source.length === 1 && Number(source[0]) === assetId, `资产 id 原样落到 run.input（实际 ${JSON.stringify(source)}）`)
+      check(started === 1, `新入队的 run 按既有语义派发引擎一次（实际 ${started} 次）`)
+      const cancelled = await postJson(`/api/v1/runs/${runId}/cancel`, {})
+      check(cancelled.status === 200 && cancelled.json?.run?.status === 'cancelled', `收尾取消该夹具运行（HTTP ${cancelled.status}，实际 ${cancelled.json?.run?.status}）`)
     }
+    // 反例：files 字段拿到非 id 形态仍按契约拒成 400，证明上一针是归一化放行而非闸门失效
+    const rejected = await postJson(`/api/v1/projects/${pid}/runs`, {
+      template_key: 'translate-export',
+      input: { source: '一段不是资产 id 的文字描述', target_lang: 'en' },
+    })
+    check(rejected.status === 400 && rejected.json?.error?.code === 'bad_input', `非法资产形态仍被拒成 400 bad_input（HTTP ${rejected.status} ${JSON.stringify(rejected.json).slice(0, 120)}）`)
+  } finally {
+    engineMod.engine.startRun = origStart as typeof engineMod.engine.startRun
   }
 }
 

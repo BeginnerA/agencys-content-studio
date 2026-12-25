@@ -144,11 +144,9 @@ const COVERAGE: CoverageGroup[] = [
     ],
   },
   {
-    entry: '创作会话（规划 / 执行 / 返修）',
+    entry: '创作会话（预检 / 会话列表）',
     files: [
-      { file: 'services/creation-chat/planning.ts', calls: 1 },
       { file: 'services/creation-chat/preflight.ts', calls: 1 },
-      { file: 'services/creation-chat/route-execution.ts', calls: 1 },
       { file: 'services/creation-chat/store.ts', calls: 1 },
     ],
     server: [
@@ -422,7 +420,7 @@ function main(): void {
   // 现测无任何调用前预算闸的付费调用（递减基线：全部补闸后应为空集；新增漏闸点即判红）
   const UNGATED: { file: string; entry: string }[] = []
   // 同文件内先过闸再出网（闸与付费调用同处一个函数体所在文件）
-  const SELF_GATED = ['services/creation-chat/planning.ts', 'services/creation-chat/rework.ts', 'services/rework/parse.ts']
+  const SELF_GATED = ['services/rework/parse.ts']
   /** needle 的第 n 次出现位置（1 起）；不足 n 次返回 -1 */
   function nthIndexOf(hay: string, needle: string, n: number): number {
     let at = -1
@@ -491,10 +489,7 @@ function main(): void {
   const strayActionBodies = walk(join(SERVER_SRC, 'services', 'creation-chat', 'actions'), '.ts')
     .map((abs) => rel(SERVER_SRC, abs))
     .filter((f) => !f.endsWith('/index.ts'))
-  check(
-    strayActionBodies.length === 0,
-    `产品侧动作目录无未登记的遗留付费体（现见 ${strayActionBodies.length ? strayActionBodies.map((f) => f.split('/').pop()).join(' ') : '零个'}）`,
-  )
+  check(strayActionBodies.length === 0, `产品侧动作目录无未登记的遗留付费体（现见 ${strayActionBodies.length ? strayActionBodies.map((f) => f.split('/').pop()).join(' ') : '零个'}）`)
   // 已退场轻松创作链的止血点：付费动作只经引擎派发入口取实现，该入口对 easy 链一律抛错拒绝；
   // 同句拒绝文案由运行级闸门路由原样透出 410，两处共用一份真源（拆成两句或改成静默返回即判红）。
   const dispatchBody = fnBody(serverCode(join(SERVER_SRC, 'pipeline', 'chain-dispatch.ts')), 'export function resolveStepAction')

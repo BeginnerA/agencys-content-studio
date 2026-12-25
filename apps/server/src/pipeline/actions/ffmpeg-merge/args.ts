@@ -31,9 +31,6 @@ export interface ComposeSfxInput {
 
 /** buildComposeArgs 输入（主链解析后的纯数据） */
 export interface ComposeArgsInput {
-  strictDelivery?: boolean
-  /** 已通过逐镜原声与台词核验的流起点；缺省保持历史参数逐字不变。 */
-  nativeAudio?: Array<{ videoStart: number; audioStart: number }>
   segments: Segment[]
   width: number
   height: number
@@ -123,7 +120,6 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
     segments, width, height, fps, xfadePlan, voicePaths, lineIds, alignPlan, total,
     srtAbs, style, bgmPath, bgmVolume, bgmFade, watermark, intro, outro, compliance: complianceArg, metadataJson, outAbs,
   } = input
-  const nativeAudio = input.nativeAudio
   const sfxList = input.sfx ?? []
   const sfxCount = sfxList.length
   const sfxVolume = input.sfxVolume ?? 1
@@ -134,13 +130,11 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
   // 合成音频策略单点判定：主轨有无/槽位、现场轨取材范围、BGM 叠放、最终映射标签全在此定，链上不再各自推导
   const policy = resolveMergeAudioPolicy({
     segments,
-    nativeAudio: nativeAudio ?? null,
     voiceCount: voicePaths.length,
     hasAlignPlan: !!alignPlan,
     xfadeEnabled: xfadePlan.enabled,
     hasIntro: !!intro,
     hasOutro: !!outro,
-    strictDelivery: input.strictDelivery === true,
     montage,
     clipAudioRequested: input.clipAudio === true,
     liveAudio: input.liveAudio,
@@ -180,11 +174,7 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
       if (seg.loopFill) inputArgs.push('-stream_loop', '-1')
       inputArgs.push('-i', seg.path)
     }
-    const strictTiming = policy.mode === 'dialogue_native'
-      ? `setpts=PTS-STARTPTS,trim=duration=${seg.durSec},`
-      : input.strictDelivery
-      ? `${seg.kind === 'video' ? 'tpad=stop_mode=clone:stop_duration=0.5,' : ''}trim=duration=${seg.durSec},setpts=PTS-STARTPTS,`
-      : seg.loopFill
+    const strictTiming = seg.loopFill
       ? `trim=duration=${segLen},setpts=PTS-STARTPTS,`
       : policy.live?.shape === 'per_shot_ducked' && seg.kind === 'video' && !xfadePlan.enabled
       ? // 现场轨槽长按声明镜长锚定 → 画面也裁到声明值，否则实长比声明长的素材会把后镜原声整体推前
@@ -195,19 +185,11 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
     )
   })
   const segIn = segments.map((_, i) => `[v${i}]`).join('')
-  if (policy.mode === 'dialogue_native') {
-    nativeAudio!.forEach((timing, i) => {
-      const offset = timing.audioStart - timing.videoStart
-      // 与视频归零轴共用实测偏移；只裁掉经核验无对白的头尾，绝不拉伸人声。
-      const trim = offset < 0 ? `atrim=start=${-offset},` : ''
-      const delay = offset > 0 ? `adelay=${Math.round(offset * 44100)}S:all=1,` : ''
-      fcParts.push(`[${i}:a]${trim}asetpts=PTS-STARTPTS,aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,${delay}apad=whole_dur=${segments[i]!.durSec},atrim=duration=${segments[i]!.durSec}[native${i}]`)
-    })
-  } else if (policy.voiceTrack) {
+  if (policy.voiceTrack) {
     voicePaths.forEach((p, i) => {
       inputArgs.push('-i', p)
       const srcIdx = segments.length + i
-      fcParts.push(`[${srcIdx}:a]${input.strictDelivery ? 'asetpts=PTS-STARTPTS,' : ''}aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`)
+      fcParts.push(`[${srcIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`)
     })
     if (alignPlan) {
       // 对齐轨：按镜序 [句…, 镜尾静音(anullsrc)] concat（总长严格 = Σd；apad 兜底浮点）
@@ -324,8 +306,6 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
       )
       prev = outLabel
     }
-  } else if (policy.mode === 'dialogue_native') {
-    fcParts.push(`${segments.map((_, i) => `[v${i}][native${i}]`).join('')}concat=n=${segments.length}:v=1:a=1[basev][outa]`)
   } else {
     // 混剪态：现场轨已占 [outa]/[outa2]，concat 仍纯视频（a=0）与 legacy 图链同构
     fcParts.push(`${segIn}concat=n=${segments.length}:v=1:a=0[basev]`)

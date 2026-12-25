@@ -35,6 +35,7 @@ const props = defineProps<{
   selectedVersionId: number | null
   currentVersionId?: number | null
   budgetGuard?: BudgetGuard | null
+  resuming?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -45,6 +46,7 @@ const emit = defineEmits<{
     payload: { answer?: string; approved?: boolean },
   ): void
   (e: 'cancel', turnId: number): void
+  (e: 'resume', turnId: number): void
   (e: 'select-version', versionId: number): void
 }>()
 
@@ -575,6 +577,18 @@ onBeforeUnmount(() => {
           <div class="bubble failure">
             制作未完成：{{ turn.error || '未知原因' }}
           </div>
+          <div class="resume-row">
+            <button
+              class="btn sm primary"
+              type="button"
+              :disabled="resuming"
+              @click="emit('resume', turn.id)"
+            >
+              <Icon name="refresh" :size="13" />
+              {{ resuming ? '恢复中…' : '恢复' }}
+            </button>
+            <span class="resume-hint">也可在下方输入「继续」接着做</span>
+          </div>
           <details v-if="trace.length" class="trace-fold">
             <summary class="fold-sum">
               <Icon name="sparkles" :size="13" />
@@ -603,6 +617,18 @@ onBeforeUnmount(() => {
         <!-- 已取消 -->
         <template v-else-if="cancelled">
           <div class="bubble muted">本轮已取消。</div>
+          <div class="resume-row">
+            <button
+              class="btn sm primary"
+              type="button"
+              :disabled="resuming"
+              @click="emit('resume', turn.id)"
+            >
+              <Icon name="refresh" :size="13" />
+              {{ resuming ? '恢复中…' : '恢复' }}
+            </button>
+            <span class="resume-hint">也可在下方输入「继续」接着做</span>
+          </div>
         </template>
 
         <!-- 版本卡 -->

@@ -6,7 +6,6 @@ import { CreationError, initialDraftSchema } from './contract'
 import { isEasyChainRun } from '../../pipeline/chain'
 import { jsonRecord, loadCreationProjection } from './projection'
 import { diagnoseRun } from './diagnosis'
-import { planningProgress } from './planning-progress'
 import { storedAgentDecisionSchema } from './agent/decision-schema'
 import { getRole } from './agent/roles'
 import { computeSideCards } from './side-cards'
@@ -31,13 +30,6 @@ export async function sessionRow(id: number): Promise<CreationSession> {
   if (!session) throw new CreationError('not_found', '创作会话不存在', 404)
   return session
 }
-export async function activeProject(id: number): Promise<void> {
-  const [project] = await db
-    .select()
-    .from(projects)
-    .where(and(eq(projects.id, id), isNull(projects.deletedAt)))
-  if (!project) throw new CreationError('project_deleted', '项目不存在或已删除，无法新增制作', 409)
-}
 export const parseJson = <T>(raw: string | null, fallback: T): T => {
   try {
     return raw ? (JSON.parse(raw) as T) : fallback
@@ -45,11 +37,6 @@ export const parseJson = <T>(raw: string | null, fallback: T): T => {
     return fallback
   }
 }
-/** 可确认态的唯一判定：方案可执行且预检通过才成立。所有写入口共用，只降不升由调用方按显式动作决定。 */
-export function readyStatusFromPreflight(hasExecutable: boolean, preflight: { ready?: boolean } | null | undefined): 'ready' | 'draft' {
-  return hasExecutable && preflight?.ready === true ? 'ready' : 'draft'
-}
-
 /** 零 run 交付的类别：本轮只出反推提示词包，或只回文字不投产 */
 export type ZeroRunDelivery = 'reverse' | 'text_only' | 'declined_media'
 /**
@@ -198,8 +185,6 @@ export async function creationDetail(id: number) {
       // continuityBlock 仅 paused 阻塞时携带（code + 待批目标签名），active 等待/熔断/失败恒为 null
       chainAwaiting,
       chainContinuityBlock,
-      // 规划在途进度（内存旁信道）：阶段 + 已进行秒数；非 planning 态恒为 null，不残留旧进度
-      planning: session.status === 'planning' ? planningProgress(id) : null,
       initialDraft:
         initial?.success && initial.data.deferPlanning
           ? {
@@ -341,11 +326,6 @@ export async function pageCreationSessions(page?: CreationListPage) {
   const windowed = rows[0]?.totalRows
   const total = windowed === undefined ? ((page?.offset ?? 0) > 0 ? await countCreationSessions() : 0) : Number(windowed)
   return { items, total }
-}
-
-/** 只取本页行——既有调用方沿用数组契约，总数交给界面用 pageCreationSessions 同批读 */
-export async function listCreationSessions(page?: CreationListPage) {
-  return (await pageCreationSessions(page)).items
 }
 
 export async function notifyCreationSettled(runId: number): Promise<void> {

@@ -68,20 +68,6 @@ export function manualTarget(input: {
   }
 }
 
-/** route 目标：定位字段来自会话当前决策（revision/hash），不含任何执行体细节。 */
-export function routeTarget(input: {
-  sessionId: number
-  decisionRevision: number
-  decisionHash: string
-}): TargetRequest {
-  return {
-    kind: 'route',
-    sessionId: input.sessionId,
-    decisionRevision: input.decisionRevision,
-    decisionHash: input.decisionHash,
-  }
-}
-
 /** workflow 目标：当前推进位置（首段=0/null；后续段=lastSeq+1/lastRunId）。 */
 export function workflowTarget(
   workflowId: number,

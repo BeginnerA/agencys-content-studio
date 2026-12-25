@@ -183,8 +183,8 @@ export async function unbindRunRefs(executor: Executor, runIds: number[]): Promi
       .limit(1))[0]
     await executor.update(creationSessions).set({ runId: survivor?.id ?? null, updatedAt: t }).where(eq(creationSessions.id, s.id))
     // 回落目标可能是漂移前的旧 run：批准锚点已随被删的派生 run 前进（配置漂移重钉）→ 二者 recipe 失配，
-    // 下次续跑 assertRecipeSources 抛裸错被路由吞成 503「创作请求未完成」。把存活 run 的 input.recipe
-    // 前向对齐到批准锚点（等价一次不落库的 re-pin），恢复可续跑。
+    // 运行详情与画布读侧会按旧端点报漂移/未计价。把存活 run 的 input.recipe 前向对齐到批准锚点
+    // （等价一次不落库的 re-pin），历史读侧口径与会话批准锚点保持一致。
     if (survivor && s.approvedPlan) await alignRunRecipeToApproval(executor, survivor.id, survivor.input, s.approvedPlan, t)
   }
   await executor.update(episodes).set({ latestRunId: null, updatedAt: t }).where(inArray(episodes.latestRunId, runIds))

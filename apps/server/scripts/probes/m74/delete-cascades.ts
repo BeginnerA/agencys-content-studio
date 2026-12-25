@@ -225,14 +225,11 @@ export async function runDeleteCascades(checker: Checker): Promise<void> {
     // ── 六、会话影子项目面：登记过分层行的影子项目仍能整批删除 ────────────────
     // 「删除智能创作会话」是独立入口：未立项的草稿会话会连带硬删其影子项目的资产，
     // 若漏清分层行，被登记过的影子项目会卡在外键上删不掉——本块锁死这条真实删除链。
-    // 旧版会话创建 HTTP 入口已退场；夹具按原落库口径直调服务创建（仍带归属戳，供后续删除端点验证级联）。
-    const { createSession } = await import('../../../src/services/creation-chat/planning')
-    const shadowDetail = await createSession(
-      { content: '角色一致性回归用的影子项目', requestKey: 'character-consistency-shadow-project', deferPlanning: true },
-      M74_CALLER,
-    )
-    const shadowId = shadowDetail.session.id
-    const shadowProjectId = shadowDetail.session.projectId
+    // 旧版会话创建入口已退场；夹具按原落库口径直插影子项目 + 会话 + 立项草稿留痕（仍带归属戳，供删除端点验证级联）。
+    const { seedLegacySession } = await import('../legacy-session')
+    const shadow = await seedLegacySession('角色一致性回归用的影子项目', 'character-consistency-shadow-project', M74_CALLER)
+    const shadowId = shadow.sessionId
+    const shadowProjectId = shadow.projectId
     const shadowEntity = await newCharacter(shadowProjectId, '影子项目角色')
     const shadowAsset = await newImageAsset(shadowProjectId, '影子参考图')
     const shadowReg = await call('POST', `/entities/${shadowEntity}/references`, { assetId: shadowAsset, role: 'base' })

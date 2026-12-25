@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ConfirmRequest, ContinuityIO, EntryDoc, EntryRef, EntryView, Item, SourcePick, TargetRequest } from '../../../src/services/continuity/contract'
+import type { Approval, ConfirmRequest, ContinuityIO, EntryDoc, EntryRef, EntryView, Item, SourcePick, TargetRequest } from '../../../src/services/continuity/contract'
 import type { ChatMessage, LlmResult } from '../../../src/services/llm'
 import type { StepContext } from '../../../src/pipeline/context'
 import { REPO_ROOT } from '../../probe-lib'
@@ -454,4 +454,43 @@ export async function persistEntry(doc: EntryDoc, status: 'draft' | 'confirmed' 
     sourceRunId: doc.source.runId, sourceStepId: doc.source.stepId, sourceAssetId: doc.source.assetId,
     sourceVersionId: doc.source.versionId, sourceHash: doc.source.hash, createdAt: 1, updatedAt: 1 }).returning()
   return { entryId: row!.id, assetId: asset.id, versionId: version.id, hash: version.sha256!, unitOrdinal: doc.unit.unitOrdinal }
+}
+
+/**
+ * 「已起链的历史会话」现场：旧批准链的确认/推进入口已对外退场（410），但会话详情读侧的段间待承接投影
+ * 仍要为历史数据负责，所以现场按退场前的落库形状布置——影子会话重指到故事项目并置 chain 决策 +
+ * started + workflowId，首段 run 走活服务 startWorkflow 携已冻结承接包批准建出并绑定台账。
+ * 零模型调用、零真实执行：引擎 startRun 须由调用方桩住（各节自带节级桩）。
+ */
+export async function seedStartedChain(f: Awaited<ReturnType<typeof seedStory>>, ef: ReturnType<typeof fakeIO>,
+  brief1: string, brief2: string): Promise<{ sessionId: number; workflowId: number; runId: number; approval: Approval }> {
+  const { db } = await import('../../../src/db')
+  const { eq } = await import('drizzle-orm')
+  const { creationSessions } = await import('../../../src/db/schema')
+  const { agentDecisionSchema } = await import('../../../src/services/creation-chat/agent/decision-schema')
+  const { hashJson } = await import('../../../src/hash')
+  const { createWorkflow, startWorkflow } = await import('../../../src/services/workflow')
+  const { previewContext, freezeContext } = await import('../../../src/services/continuity/context')
+  const { withContinuityIO } = await import('../../../src/services/continuity/runtime')
+  const { seedLegacySession } = await import('../legacy-session')
+  const decision = agentDecisionSchema.parse(chainDecision(brief1, brief2))
+  const { sessionId } = await seedLegacySession(`M70 起链现场：${brief1}`, `lc_chain_${randomUUID()}`)
+  const wf = await createWorkflow({ projectId: f.projectId, name: '探针链', autoAdvance: 0, budgetCap: null,
+    segments: [
+      { templateKey: 'm70-fixture-episode', inputSpec: { brief: brief1, episode_number: '2', with_continuity: 'true' } },
+      { templateKey: 'm70-fixture-episode', inputSpec: { brief: brief2, episode_number: '3', with_continuity: 'true' } },
+    ] })
+  const target: Extract<TargetRequest, { kind: 'workflow' }> = { kind: 'workflow', workflowId: wf.id, nextSeq: 0, previousRunId: null }
+  const p = await withContinuityIO(ef.io, () => previewContext(f.projectId, { target, includePlans: false }))
+  assert.deepEqual(p.blockers, [])
+  const approval = await withContinuityIO(ef.io, () => freezeContext(f.projectId, { target, includePlans: false,
+    previewHash: p.doc.previewHash,
+    acceptedGaps: p.doc.gaps.map(g => ({ key: g.key, fingerprint: g.fingerprint, reason: '已核对' })),
+    operationKey: randomUUID() }))
+  const { runId } = await withContinuityIO(ef.io, () => startWorkflow(wf.id, { continuityApproval: approval }))
+  await db.update(creationSessions).set({ projectId: f.projectId, status: 'started', workflowId: wf.id,
+    decision: JSON.stringify(decision), decisionHash: hashJson(decision), planRevision: 1,
+    preflight: JSON.stringify({ ready: true, issues: [], summary: { mode: decision.mode, templateKeys: [] } }),
+    error: null, updatedAt: Date.now() }).where(eq(creationSessions.id, sessionId))
+  return { sessionId, workflowId: wf.id, runId, approval }
 }

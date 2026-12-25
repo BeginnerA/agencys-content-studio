@@ -271,7 +271,7 @@ async function main(): Promise<void> {
   const { app } = await import('../src/app')
   const { hashJson } = await import('../src/hash')
   const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
-  const { recipeOf, assertRecipeSources } = await import('../src/services/creation-chat/recipe')
+  const { recipeOf } = await import('../src/services/creation-chat/recipe')
   const { invalidateTemplate, listTemplates, loadTemplate, templateFileOf, validateTemplateText } = await import('../src/pipeline/loader')
 
   const getJson = async (path: string): Promise<{ status: number; body: Record<string, unknown> }> => {
@@ -389,8 +389,9 @@ async function main(): Promise<void> {
     const gateTampered = await approveGate(runTampered.sessionId, 'probe-b3a-gate-tampered')
     check(gateTampered.status === 410 && errorCode(gateTampered.body) === 'easy_retired' && errorMessage(gateTampered.body) === SESSION_GATE_NOTICE, '快照哈希与批准方案不一致时最终审阅批准得到同一枚 410 退场拒绝（链身份闸先于快照核验，篡改与否不再决定响应形状）')
     const [tamperedRow] = await db.select().from(schema.pipelineRuns).where(eq(schema.pipelineRuns.id, runTampered.runId)).limit(1)
-    const tamperedError = await rejectionOf(() => assertRecipeSources(tamperedRow!, recipeOf(tamperedRow!)!))
-    check(tamperedError === '已批准模板版本发生变化，请重新规划', '快照篡改被原业务错误原文拒绝，模板闸未被拆除')
+    // 夹具自证（原「执行期来源核验抛模板变化错」一条随该核验删除）：证明这枚 run 的快照确实与批准方案失配，
+    // 上面的 410 不是对任何 run 都成立的恒真拒绝。
+    check(hashJson(JSON.parse(String(tamperedRow!.templateSnapshot))) !== recipeOf(tamperedRow!)!.templateHash, '篡改夹具与批准方案哈希不一致（快照改写真实落库，退场拒绝有可判定的差异面）')
     check(engineStarts === 0 && engineApproves === 0, '快照篡改的批准拒绝未触达引擎')
 
     // 「模板文件回到磁盘」阶段：把冻结夹具写进本探针隔离工作区（出厂盘已无这三份，退场语义由上方出厂断言钉死）
@@ -415,15 +416,14 @@ async function main(): Promise<void> {
     const gateDiskDrift = await approveGate(runDialogue.sessionId, 'probe-b3a-gate-disk-drift')
     check(gateDiskDrift.status === 410 && errorCode(gateDiskDrift.body) === 'easy_retired' && errorMessage(gateDiskDrift.body) === SESSION_GATE_NOTICE, '磁盘模板仍可读且哈希不一致时历史对白批准仍是 410 退场拒绝，而不是先抛模板变化错（拒绝先于核验的闸顺序事实）')
     const [dialogueRow] = await db.select().from(schema.pipelineRuns).where(eq(schema.pipelineRuns.id, runDialogue.runId)).limit(1)
-    const driftError = await rejectionOf(() => assertRecipeSources(dialogueRow!, recipeOf(dialogueRow!)!))
-    check(driftError === '已批准模板版本发生变化，请重新规划', '磁盘模板哈希不一致仍抛原业务错误原文')
+    check(hashJson(JSON.parse(String(dialogueRow!.templateSnapshot))) === recipeOf(dialogueRow!)!.templateHash && hashJson(loadTemplate('easy-dialogue')) !== hashJson(JSON.parse(String(dialogueRow!.templateSnapshot))), '磁盘漂移夹具自证：run 快照仍等于批准方案哈希，而磁盘已改写的模板摘要与二者都不一致（真实存在哈希差，不只是 410 文案）')
 
     writeFileSync(dialogueFile, 'key: easy-dialogue\nsteps: [\n')
     invalidateTemplate()
     const gateBroken = await approveGate(runDialogue.sessionId, 'probe-b3a-gate-disk-broken')
     check(gateBroken.status === 410 && errorCode(gateBroken.body) === 'easy_retired' && errorMessage(gateBroken.body) === SESSION_GATE_NOTICE, '磁盘模板损坏时历史对白批准仍是 410 退场拒绝而非 5xx（损坏文件不再把退场拒绝吞成服务错误）')
-    const brokenError = await rejectionOf(() => assertRecipeSources(dialogueRow!, recipeOf(dialogueRow!)!))
-    check(brokenError.includes('YAML 解析失败') && !brokenError.includes('已批准模板版本发生变化'), '磁盘模板损坏的解析异常原样上抛，不被当作模板退场吞掉')
+    const brokenLoad = await rejectionOf(async () => loadTemplate('easy-dialogue'))
+    check(brokenLoad.includes('YAML 解析失败') && !brokenLoad.includes('已批准模板版本发生变化'), '磁盘模板损坏时按键加载抛解析失败原文，不被吞成模板变化或退场文案')
 
     const gateShapes = [...new Set([gateNodisk, gateTampered, gateDiskSame, gateDiskDrift, gateBroken].map((r) => `${r.status}/${errorCode(r.body)}/${errorMessage(r.body)}`))]
     check(gateShapes.length === 1, `磁盘有无、内容一致、内容漂移、文件损坏四种磁盘态下的历史 easy 批准拒绝形状完全一致（实得 ${gateShapes.length} 种：${gateShapes.join(' | ')}）`)

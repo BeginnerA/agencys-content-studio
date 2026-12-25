@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { resolveEndpoint, resolveImageModelCaps, type ResolvedEndpoint } from '../../adapters/provider'
+import { resolveEndpoint, type ResolvedEndpoint } from '../../adapters/provider'
 import { getVideoAdapter } from '../../adapters/video'
 import { canonicalizeResolution, mapResolution, parseVendorPixelSize, RESOLUTION_DOMAIN_HINT, resolveVideoCaps, resolveVideoResolutionConsumption, type CapsResolution, type VideoModelCaps, type VideoResolutionConsumption } from '../../adapters/video-capabilities'
 import { resolveFfmpeg, resolveFfprobe } from '../ffmpeg'
@@ -238,8 +238,6 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
     }
     if (plan.mode === 'slideshow' || execution.videoMode === 'i2v') {
       const image = await requiredEndpoint('image')
-      // 能力 = 传输层上限 × 型号级目录事实（unknown 按通道尝试，只有已证伪/无通道才停机）
-      const imageModelCaps = image.model ? resolveImageModelCaps(image.model, image.baseUrl) : null
       execution.endpoints.image = await snapshot(image, 'image', 'image')
       // 尺寸合法性扩展官方档位形态 [1-4]K（万相 2.7 系）；未配置/非法时兜底改逐模型默认（qwen-image-max/plus 仅固定 5 档，1024x1024 对其非法）
       const rawSize = typeof image.extra.size === 'string' ? image.extra.size.trim() : ''

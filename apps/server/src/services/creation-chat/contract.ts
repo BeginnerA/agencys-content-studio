@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { hashJson } from '../../hash'
 import { CAPS_RESOLUTIONS, parseTierSpelling, type CapsResolution } from '../../adapters/video-capabilities'
 
 /** 方案内一切标识符的唯一形状（镜头 id / 台词 id / 角色 id / 说话人 / 逐镜绑定）。
@@ -12,8 +11,9 @@ export const MAX_REFS_ANALYSIS = 12
 // 视频分辨率档位的值域只有一个出口（kit 的 CAPS_RESOLUTIONS）：宿主各处曾各抄一份数组，
 // 值域加了档而抄写面没跟上，于是用户选不到的档照样被下发、选得到的档反被拒。zod 要非空 tuple 形态，
 // 值域恒非空，故这里只做形态收窄、不新增成员。
-// 确认级档位可选但不入 planHash 的成立前提：价格注册表无 resolution 维度（视频按秒单价，档位不改变预估）；
-// 若未来注册表加分档定价，此字段必须改随方案入 hash（改档位即改价格，旧确认必须作废）。
+// 方案体不带 resolution 键：档位只在实例声明侧进 schema（预检的 videoCapabilitiesSchema.resolution，可缺省），
+// 该不该有档位由通道消费形态决定，不由这里一刀切必填。价格注册表无 resolution 维度（视频按秒单价），
+// 所以改档不作废已冻结的执行快照；若未来注册表加分档定价，这条前提必须重新审视。
 const [firstResolution, ...restResolutions] = CAPS_RESOLUTIONS
 export const CREATION_VIDEO_RESOLUTIONS = [firstResolution, ...restResolutions] as [CapsResolution, ...CapsResolution[]]
 
@@ -52,7 +52,6 @@ export const refsAnalysisEntrySchema = z.object({
   transcribed: z.boolean(),
   truncated: z.object({ scenes: z.boolean().optional(), transcript: z.boolean().optional() }).strict().optional(),
 }).strict()
-export type RefsAnalysisEntry = z.infer<typeof refsAnalysisEntrySchema>
 
 /** 图片反推产物条目上限（对话内每次至多反推 8 图，控多模态成本；与 image_analyze 默认同量级） */
 export const MAX_IMAGE_ANALYSIS = 8
@@ -73,12 +72,15 @@ export const imageAnalysisEntrySchema = z.object({
   /** 主色板 hex（≤8，反推无则空数组） */
   palette: z.array(z.string().max(16)).max(8).default([]),
 }).strict()
-export type ImageAnalysisEntry = z.infer<typeof imageAnalysisEntrySchema>
 
 // 成片时长区间单一真源（下限 10 秒容纳短片；上限可回退：若上线后截断/成本问题显著，把 MAX 下调即全链同步）。
-// 消费点：本文件 schema / clamp.ts 钳制 / planning.ts caps 注入 / route-hint.ts 超上限信号 / dialogue.ts 文案。
-// 单镜上界只是平台上界兜底，真正生效的档位由所选实例的能力档决定（见 clamp.ts 的 usableDurations 与预检选档）。
-// >90s 长内容走毕业通道，不靠膨胀 easy-*。
+// 同文件之外的消费点只有两处：`agent-plan-shape.ts` 把工具面骨架的成片时长缺省与单镜时长上界回退到
+// PLAN_DURATION_MIN / PLAN_SHOT_DURATION_MAX，`run-params.ts` 用 PLAN_SHOT_DURATION_MAX 夹集级参数的时长上界。
+// 值域本体仍在本文件的 creationPlanSchema（成片时长、台词数、单镜时长、镜头数四处），取值由 probe-m59 钉死。
+// 单镜上界只是平台上界兜底，真正生效的档位由所选实例的能力档决定（见 preflight.ts 的 resolveVideoInstanceCapabilities：
+// 实例显式声明 → 平台背书表 → 未核实，三态给结论，不猜最近档）。
+// 超过上限的长内容不靠抬高本常数迁就：决策契约的 escalateTo（目标模板 + 理由，非阻断提示）把人指向专业模板；
+// 旧版轻松创作的毕业写入口已随批准链退场为拒绝，不再是这条路。
 export const PLAN_DURATION_MIN = 10
 export const PLAN_DURATION_MAX = 90
 export const PLAN_SHOTS_MAX = 16
@@ -92,7 +94,6 @@ export const PLAN_SHOT_DURATION_MAX = 45
 
 /** 创作画幅单一真源：方案契约、实例能力声明与合成输出尺寸共用这一份；视频实例实际可用的子集仍以该实例能力档为准 */
 export const CREATION_ASPECTS = ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9'] as const
-export type CreationAspect = (typeof CREATION_ASPECTS)[number]
 
 const creationPlanObject = z.object({
   title: text(100),
@@ -225,116 +226,22 @@ export function isDialoguePlan(plan: unknown): boolean {
   return !!plan && typeof plan === 'object' && (plan as { performance?: unknown }).performance === 'dialogue'
 }
 
-// ===== 立项信息（名称 / 载体 / 模板 / 标签 / 简介）=====
-// 项目行在「发送一句话」时即以 draft 影子态存在（规划记账与参考素材需归属），
-// 但项目列表 / 统计 / 搜索一律不可见；点「开始制作」确认时才智能填写并转正。
-// 载体字典与 web/src/lib/scene PROJECT_GENRES 同源（新增取值两端同改）。
-export const PROJECT_GENRE_VALUES = ['drama_short', 'note', 'article', 'talking_head', 'other'] as const
-export type ProjectGenre = (typeof PROJECT_GENRE_VALUES)[number]
-export const PROJECT_NAME_MAX = 60
-export const PROJECT_BRIEF_MAX = 500
-export const PROJECT_TAG_MAX = 20
-export const PROJECT_TAG_COUNT_MAX = 6
-
-/** 立项信息严格形（入库前必过此 schema） */
-export const projectMetaSchema = z.object({
-  name: text(PROJECT_NAME_MAX),
-  genre: z.enum(PROJECT_GENRE_VALUES),
-  templateKey: z.string().trim().min(1).max(60),
-  tags: z.array(z.string().trim().min(1).max(PROJECT_TAG_MAX)).min(1).max(PROJECT_TAG_COUNT_MAX),
-  brief: z.string().trim().min(1).max(PROJECT_BRIEF_MAX),
-}).strict()
-export type ProjectMeta = z.infer<typeof projectMetaSchema>
-
-/** LLM / 前端提交的立项信息为「建议值」：缺项与越界不致命（catchall 忽略多余键，
- *  避免一个标签超长就把已花钱的整份方案判为 invalid_plan），由 sanitizeProjectMeta 归一。 */
-export const projectMetaInputSchema = z
-  .object({ name: z.unknown().optional(), genre: z.unknown().optional(), templateKey: z.unknown().optional(), tags: z.unknown().optional(), brief: z.unknown().optional() })
-  .catchall(z.unknown())
-export type ProjectMetaInput = z.infer<typeof projectMetaInputSchema>
-
-export const planningReplySchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('clarify'), message: text(1200), questions: z.array(text(300)).min(1).max(2) }).strict(),
-  // project 与 plan 同级（LLM 建议值；不入 planHash → 改立项信息不会作废已确认的方案）
-  z.object({ kind: z.literal('plan'), message: text(1200), plan: creationPlanSchema, project: projectMetaInputSchema.optional() }).strict(),
-])
-export type PlanningReply = z.infer<typeof planningReplySchema>
-export const requestKeySchema = z.string().min(8).max(120).regex(/^[a-zA-Z0-9_-]+$/)
-export const messageSchema = z.object({
-  content: z.string().trim().min(1).max(6000),
-  requestKey: requestKeySchema,
-  attachments: z.array(z.number().int().positive()).max(12).optional(),
-  // [batch5] 风格 / 角色预设 id：项目级软提示旁信道，仅实时落 projects.settings，
-  // 不进入 messageFingerprint（幂等指纹）/票据——改预选不作废已确认方案、不改计费不变量。
-  stylePresetIds: z.array(z.number().int().positive()).max(6).optional(),
-  characterPresetIds: z.array(z.number().int().positive()).max(4).optional(),
-}).strict()
-export const createSessionSchema = messageSchema.extend({ deferPlanning: z.boolean().optional() }).strict()
+// 旧版写入口的请求体契约（建会话 / 发消息 / 批准确认 / 本地重合成 / 参考改绑 / 确认卡改配乐档）已随批准链
+// 整模块退场：盘上没有能把它们喂进来的路由，历史消息与 run 的取值一律按落库 JSON 直读，不经请求体 schema 回校验。
+// 这里只保留立项草稿的形状——运行详情与画布读侧仍在解析那条 system 留痕载荷。
+const requestKeySchema = z.string().min(8).max(120).regex(/^[a-zA-Z0-9_-]+$/)
 export const initialDraftSchema = z.object({
   kind: z.literal('initial_draft'),
   content: z.string().min(1).max(6000),
   requestKey: requestKeySchema,
+  // deferPlanning：建会话时是否把规划推迟到后续消息，true 表示留痕本身不含方案
   deferPlanning: z.boolean(),
+  // 旧版写入口按「内容去空白 + 附件去重集合」哈希出的幂等留痕，读侧只校验它是串
   fingerprint: z.string(),
-}).strict()
-export function messageFingerprint(input: z.infer<typeof messageSchema>): string {
-  return hashJson({ content: input.content.trim(), attachments: [...new Set(input.attachments ?? [])] })
-}
-
-export const confirmationSchema = z.object({
-  planRevision: z.number().int().positive(),
-  planHash: z.string().regex(/^[a-f0-9]{64}$/),
-  idempotencyKey: requestKeySchema,
-  acceptUnpriced: z.boolean().default(false),
-  // 确认即立项：前端「将创建的项目」可覆盖值（缺项沿用草稿行现值）
-  project: projectMetaInputSchema.optional(),
-  // 审阅闸：true 时本次 run 用 easy-video-review 变体模板（画面/首帧完成后挂起等审阅）；
-  // 不入 planHash（与立项覆盖同理：是启动方式而非执行数据），恢复/重试沿用 run 自身模板键。
-  reviewGate: z.boolean().default(false),
-  // 画质选择：仅 ∈ 预检透出的已背书档位（resolutionOptions.choices）可确认；缺省 = 模型默认档，
-  // 请求体与旧版逐字一致。与 reviewGate 的先例差异：画质是执行数据，但不作废方案的唯一理由是预估不随档变（见文件头注）。
-  resolution: resolutionTierSchema.optional(),
-  // 品牌叠加开关：默认 true = 轻松创作成片继承平台/项目已配品牌（水印/片头尾/字幕样式）；
-  // 仅显式传 false 时确认卡逐次关闭。与 reviewGate/resolution 同一先例：是启动方式而非执行数据，
-  // 不入 planHash（改开关不作废已确认方案）；缺省 true 时请求体与旧版逐字一致。
-  brandApply: z.boolean().default(true),
-  // 字幕烧录开关：默认 true = 成片烧录硬字幕；仅显式传 false 时确认卡逐次关闭 → 成片画面不含字幕，
-  // 但 captions 步骤字幕文件（.srt）仍照常生成/校验、可单独下载。同 brandApply 先例：不入 planHash、零计费。
-  subtitleBurn: z.boolean().default(true),
 }).strict()
 
 // 候选版本可视化只放开这三个生成步（配音/字幕/合成无多版本选片语义）。
-export const CREATION_CANDIDATE_STEPS = ['images', 'frames', 'motion'] as const
-export const candidateStepSchema = z.enum(CREATION_CANDIDATE_STEPS)
-
-/** 本地重新合成：仅重置 ffmpeg_merge 步，不调用任何付费模型；
- *  可选 subtitleBurn 逐次改写成片字幕烧录（落 _compose，与 confirm 同内部键）——覆盖「已有成果 → 重新合成」这一 confirm 卡之外的入口；
- *  不传 = 不改，沿用 run 既有值（默认烧录）。 */
-export const recomposeSchema = z.object({ idempotencyKey: requestKeySchema, subtitleBurn: z.boolean().optional() }).strict()
-
-/**
- * 参考登记变更（用途 + 逐镜绑定共用一个写入口）：role 缺省不改；
- * shotId：null = 回到整片级，缺省不改，字符串 = 绑到该镜（仅 image 类可带）。
- * 至少给一个变更键，否则拒绝（空 PATCH 不刷哈希、不抬 revision）。
- */
-export const refBindSchema = z.object({
-  role: refRoleSchema.optional(),
-  shotId: id.nullable().optional(),
-}).strict().refine((v) => v.role !== undefined || v.shotId !== undefined, { message: 'role 与 shotId 至少提供一项' })
-export type RefBind = z.infer<typeof refBindSchema>
-
-/** 确认卡改配乐档位的写入口请求体：只此一键，.strict() 拒夹带 */
-export const musicBindSchema = z.object({ music: z.enum(['library', 'generated', 'off']) }).strict()
-
-export function parsePlanningReply(content: string, finishReason?: string | null): PlanningReply {
-  if (finishReason === 'length') throw new CreationError('invalid_plan', '方案输出被截断，请缩短要求后重新发送', 422)
-  if (content.length > 65000) throw new CreationError('invalid_plan', '方案超过长度上限', 422)
-  try {
-    return planningReplySchema.parse(JSON.parse(content))
-  } catch {
-    throw new CreationError('invalid_plan', '方案不符合结构契约，请修改要求后重新发送；尚未启动媒体生成', 422)
-  }
-}
+export const candidateStepSchema = z.enum(['images', 'frames', 'motion'] as const)
 
 export class CreationError extends Error {
   constructor(

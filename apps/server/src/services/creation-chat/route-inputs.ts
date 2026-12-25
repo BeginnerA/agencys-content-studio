@@ -1,9 +1,7 @@
 /**
- * route 输入物化：InputSpecItem → 具体值。
- * 原 route-execution 私有 materialize 原样抽出（逐字迁出，无行为变化）：
- * 确认侧（route-execution）与连续性目标定位侧（continuity/route-bridge）必须同源物化，
- * 否则批准包 inputHash 与确认物化输入将失配。default/prev 不参与单模板物化——
- * prev 仅链内运行期由 orchestrator 解析。纯函数、零 IO。
+ * route 输入物化：InputSpecItem → 具体值（纯函数、零 IO）。
+ * 只剩连续性目标定位侧一个调用方；旧版批准链的确认侧曾与此同源物化，随批准链一起退场。
+ * default/prev 不参与单模板物化——prev 仅链内运行期由编排器解析。
  */
 import type { InputSpecItem } from './agent/decision-schema'
 

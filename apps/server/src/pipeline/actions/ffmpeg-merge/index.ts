@@ -1,8 +1,8 @@
-import { existsSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, statSync, unlinkSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { requireComposePixelSize } from '../../../adapters/video-capabilities'
 import { probeMediaDuration, resolveFfmpeg } from '../../../services/ffmpeg'
-import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sha256File } from '../../../services/storage'
+import { absPathOf, registerAsset, relPathOf, sha256File } from '../../../services/storage'
 import { loadSfxAssets, readComposeConfig, readMultiAspect } from '../../../services/compose-config'
 import { readVersionContent } from '../../../services/provenance'
 import { resolveBrandConfig } from '../../../services/brand-config'
@@ -36,9 +36,7 @@ import type { AlignPlan } from './align'
 import type { StepContext } from '../../context'
 import type { StepResult } from '../../types'
 import type { Asset } from '../../../db/schema'
-import type { FfmpegMergePolicy, MergeDialogueClip } from './types'
 
-export type { FfmpegMergePolicy, MergeApprovedPolicy, MergeDialogueClip, MergeMusicPin } from './types'
 import { montageEnabled, runMontagePhase1, type KenBurns } from './montage'
 import { applyCollageLayout } from './segments'
 import { resolveMergeBgm } from '../../../services/smart-bgm'
@@ -63,13 +61,6 @@ import { resolveMergeBgm } from '../../../services/smart-bgm'
  *      adelay 注入 + 终混 amix（主轨/BGM 存在时 duration=first）；无绑定 → 音频链逐字节不变。
  */
 export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
-  return runFfmpegMerge(ctx)
-}
-
-export async function runFfmpegMerge(
-  ctx: StepContext,
-  policy: FfmpegMergePolicy = {},
-): Promise<StepResult> {
   const ffmpeg = resolveFfmpeg()
   if (!ffmpeg) {
     throw new Error(
@@ -88,13 +79,13 @@ export async function runFfmpegMerge(
     else if (typeof v === 'boolean') params[k] = v
     else if (typeof v === 'string' && v.trim()) params[k] = v.trim()
   }
-  const strict = params['strict_delivery'] === true
-  const approved = strict ? policy.approved : undefined
-  if (strict && !approved) throw new Error('严格合成缺少批准方案')
-  const dialogue = approved?.dialogue === true
+  // 严格交付随批准链一起退场：残留参数一律响亮拒绝，不静默忽略（历史 easy run 由派发闸挡下，不会走到这里）
+  if (params['strict_delivery'] === true) {
+    throw new Error('轻松创作批准链已下线，严格合成（strict_delivery）不再受理；历史成片仍可查看')
+  }
   const vidCfg = (ctx.settings.video ?? {}) as Record<string, unknown>
   const fps = numParam(params['fps'] ?? vidCfg['fps'], 25)
-  const resolution = resolveMergeOutputSize({ approved: approved?.resolution, stepValue: params['resolution'], videoCfg: vidCfg })
+  const resolution = resolveMergeOutputSize({ stepValue: params['resolution'], videoCfg: vidCfg })
   const wantCover = params['cover'] === true
   const durationPerShot = numParam(params['duration_per_shot'] ?? vidCfg['duration_per_shot'], 4)
 
@@ -127,20 +118,7 @@ export async function runFfmpegMerge(
       if (typeof sec === 'number' && Number.isFinite(sec) && sec > 0) perShotDur.set(sid, sec)
     }
   }
-  let segments: Segment[]
-  let skipped: number[]
-  let warnings: string[]
-  if (approved) {
-    segments = approved.segments(rows)
-    skipped = []
-    warnings = []
-  } else {
-    ;({ segments, skipped, warnings } = computeShotSegments(rows, mode, perShotDur, durationPerShot))
-  }
-  // 对白 clips 双路线由产品策略决定：严格 = ASR 逐字核验缓存复用；估算 = 本步实测视频 + 来源校验同源重算（零付费）
-  const dialogueClips: MergeDialogueClip[] | null = dialogue && approved
-    ? await approved.dialogueClips(rows)
-    : null
+  const { segments, skipped, warnings } = computeShotSegments(rows, mode, perShotDur, durationPerShot)
   for (const w of warnings) ctx.log(w)
   if (skipped.length > 0) {
     for (const id of skipped) {
@@ -155,9 +133,9 @@ export async function runFfmpegMerge(
       if (seg.estimated) ctx.log(`镜头视频 #${seg.id} 时长未知（无 duration 字段且 ffprobe 不可用），按 ${seg.durSec}s 估算`)
     }
   }
-  // 混剪态：双输入混排 / keep_clip_audio / ken_burns 任一触发；严格交付（批准链）恒不触发逐字节不变
+  // 混剪态：双输入混排 / keep_clip_audio / ken_burns 任一触发
   const hasVideoSeg = segments.some((s) => s.kind === 'video')
-  const montageOn = !strict && montageEnabled(params, { hasMixed: mode === 'mixed', hasVideoSeg, strict })
+  const montageOn = montageEnabled(params, { hasMixed: mode === 'mixed', hasVideoSeg })
   // voices：tts 产物逐句 concat 为连续音轨； 逐句 meta（lineId/durSec）供对齐/fit_voice/撑长共用
   const voiceIds = ctx.assetIdsOf('voices')
   const voicePaths: string[] = []
@@ -215,23 +193,7 @@ export async function runFfmpegMerge(
   let alignPlan: AlignPlan | null = null
   // 回退原因：no_voices / no_lineid / 计划 reason(no_lines_field等) / mapping_incomplete（成功路径：aligned / partial_mapped / motion_aligned）
   let alignReason = 'not_applicable'
-  if (dialogueClips && approved) {
-    const [subtitle] = await ctx.assetsOf(subtitleIds)
-    approved.verifyDialogueSubtitle({
-      subtitle,
-      srtRelPath,
-      voiceCount: voiceIds.length,
-      subtitleCount: subtitleIds.length,
-      clips: dialogueClips,
-      projectId: ctx.run.projectId,
-    })
-    alignReason = 'native_dialogue'
-  } else if (approved) {
-    const voices = await ctx.assetsOf(voiceIds)
-    alignPlan = approved.voicePlan(voices)
-    if (!srtRelPath || subtitleIds.length !== 1) throw new Error('严格交付缺少字幕')
-    approved.assertSrt(absPathOf(srtRelPath), alignPlan, voices)
-  } else if (voiceMetas.length === 0) {
+  if (voiceMetas.length === 0) {
     alignReason = 'no_voices'
   } else if (!voiceMetas.every((v) => v.lineId !== null && v.durSec !== null && v.durSec > 0)) {
     alignReason = 'no_lineid'
@@ -364,11 +326,11 @@ export async function runFfmpegMerge(
   const layoutRaw = typeof params['layout'] === 'string' && params['layout'].trim() ? params['layout'].trim() : 'single'
   const { collageLayout, collageCount } = applyCollageLayout({ segments, montageOn, hasAlignPlan: !!alignPlan, layoutRaw, durationPerShot, log: (msg) => ctx.log(msg) })
   // 片首标题字卡（拆至 title-card-compose；off/缺省/字体缺失/失败 → 段列逐字节不变且不裁 cue）
-  const { cardOk: m61CardOk, cardDurSec: m61CardDurSec, cardMode: m61CardMode, tempAbs: cardTempAbs } = await maybeInsertTitleCard({ ctx, ffmpeg, params, strict, subtitleId: subtitleIds[0] ?? null, titleLines: m61TitleLines, msPerLine: m61MsPerLine, leadInMs: m61LeadInMs, stylePlan: m61StylePlan, width, height, fps, segments })
+  const { cardOk: m61CardOk, cardDurSec: m61CardDurSec, cardMode: m61CardMode, tempAbs: cardTempAbs } = await maybeInsertTitleCard({ ctx, ffmpeg, params, subtitleId: subtitleIds[0] ?? null, titleLines: m61TitleLines, msPerLine: m61MsPerLine, leadInMs: m61LeadInMs, stylePlan: m61StylePlan, width, height, fps, segments })
   const total = segments.reduce((s, seg) => s + seg.durSec, 0)
   // 转场计划（静态图 ≥2 镜生效；混剪态图+视归一段亦可 xfade；_compose 覆盖模板 params；禁用时 filter 与既有实现逐字节一致）
   const composeCfg = readComposeConfig(ctx.run.input)
-  const transitionReq = strict ? 'none' : composeCfg.transition ?? (typeof params['transition'] === 'string' && params['transition'] ? params['transition'] : 'none')
+  const transitionReq = composeCfg.transition ?? (typeof params['transition'] === 'string' && params['transition'] ? params['transition'] : 'none')
   const transitionDurReq = composeCfg.transition_duration ?? numParam(params['transition_duration'], 0.5)
   const transitionUsable = (mode === 'images' || montageOn) && segments.length >= 2
   const xfadePlan = buildTransitionPlan(
@@ -385,13 +347,9 @@ export async function runFfmpegMerge(
   }
   // BGM（非严格 run 级直查；_compose 覆盖模板 params；文件缺失跳过 + warn）+ 智能补乐：
   // 均拆至 smart-bgm.resolveMergeBgm（存量模板不映射 bgm_mode → 智能块不执行；短剧链同样显式 opt-in）
-  const bgmVolume = clamp(composeCfg.bgm_volume ?? numParam(params['bgm_volume'], dialogue ? 0.1 : 0.25), 0, dialogue ? 0.12 : 1)
+  const bgmVolume = clamp(composeCfg.bgm_volume ?? numParam(params['bgm_volume'], 0.25), 0, 1)
   const bgmFade = clamp(composeCfg.bgm_fade ?? numParam(params['bgm_fade'], 2), 0, Math.min(2, total / 2))
-  const { asset: bgmAsset, path: bgmPath, autoSelected: bgmAutoSelected } = await resolveMergeBgm({
-    ctx, strict, params, total,
-    strictBgmAssetId: approved?.strictBgmAssetId ?? null, // 严格合成 BGM 窄口径 opt-in：仅方案批准 role:'bgm' 时放行用户上传/已存在 BGM；配乐档/生乐快照/风格随批准方案冻结
-    musicMode: approved?.musicMode ?? null, musicPin: approved?.musicPin ?? null, musicStyle: approved?.musicStyle ?? '',
-  })
+  const { asset: bgmAsset, path: bgmPath, autoSelected: bgmAutoSelected } = await resolveMergeBgm({ ctx, params, total })
   if (bgmPath) {
     ctx.log(`BGM 就绪：asset#${bgmAsset!.id}（音量 ${bgmVolume}${bgmFade > 0 ? `，淡入淡出 ${bgmFade}s` : ''}）`)
   }
@@ -403,11 +361,8 @@ export async function runFfmpegMerge(
   )
   if (voicePaths.length > 0) ctx.log(`混流 ${voicePaths.length} 句配音轨（连续拼接${needStretch ? '' : `，对齐总时长 ${total}s`}）`)
   // 品牌三层解析（平台/项目/run；无任何配置 → {}，全链保持现行为）
-  // 严格合成本向不叠加品牌（brand={}）；现仅对轻松创作模板放开“默认继承”，
-  // 且确认卡可逐次关（_compose.brandApply=false）；非创建类严格 run 维持 brand={} 不变；未配品牌→{} 逐字节不变。
-  const brand = (!strict || (approved && composeCfg.brandApply !== false))
-    ? await resolveBrandConfig(ctx.run.projectId, ctx.run.input)
-    : {}
+  // 所有链路的 run 一律按平台/项目/run 三层继承；逐次关品牌（历史 _compose.brandApply 键）随批准链退场，不再是本步门条件。
+  const brand = await resolveBrandConfig(ctx.run.projectId, ctx.run.input)
   // 字幕样式采用链（标题编排扩展）：style_plan.style ⊕ brand.subtitle 字段级浅合并（手工恒胜）非空 → 接管；
   // 无 style_plan（存量）→ 链逐字节不变：brand.subtitle 接管 > legacy 旧串 > 默认公式
   const legacyStyle = (typeof params['subtitle_style'] === 'string' && params['subtitle_style'])
@@ -443,7 +398,7 @@ export async function runFfmpegMerge(
   const overlayPlan = await prepareOverlayPlan(ctx, { totalSec: total + (introArg?.durSec ?? 0) + (outroArg?.durSec ?? 0), defaultSize: numParam(params['overlay_default_size'], 50) })
   // per-shot 音效解析（run 级直查；每镜 ≤1 条；起点 = Σ_{j<i} d_j + 片头位移；缺文件跳过 + log）
   const sfxVolume = clamp(composeCfg.sfx_volume ?? 1, 0, 2)
-  const sfxMap = strict ? new Map<string, Asset>() : await loadSfxAssets(ctx.run.id)
+  const sfxMap = await loadSfxAssets(ctx.run.id)
   let sfxList: ComposeSfxInput[] = []
   // 快照专用：entries 补 shotId（不改动 sfxList 既有形状）
   const sfxSnap: Array<{ shotId: string | null; assetId: number; startSec: number; relPath: string }> = []
@@ -478,7 +433,7 @@ export async function runFfmpegMerge(
   const outRel = relPathOf(ctx.run.projectId, 'final_video', outName)
   const outAbs = absPathOf(outRel)
   // 多画幅原生渲染目标（与主画幅同比例者剔除；派生件落 video/ 子目录 purpose=final_video_derived）
-  const multiAspect = strict ? null : readMultiAspect(composeCfg)
+  const multiAspect = readMultiAspect(composeCfg)
   const maTargets = multiAspect
     ? multiAspect.aspects
         .filter((a) => !isSameAspect(width, height, a))
@@ -500,7 +455,7 @@ export async function runFfmpegMerge(
     log: (msg) => ctx.log(msg),
   })
   const dplan = await planDisplaySubtitle({
-    strict, srtRelPath, subtitleBurn, alignPlan,
+    srtRelPath, subtitleBurn, alignPlan,
     voiceLineIds: voiceMetas.map((v) => v.lineId!), voiceCount: voiceMetas.length,
     introShift, readSource: () => ctx.readText(subtitleIds[0]!),
     outDir: dirname(outAbs), runId: ctx.run.id, manual, log: (msg) => ctx.log(msg),
@@ -510,8 +465,8 @@ export async function runFfmpegMerge(
     srtAbs: dplan.srtAbs,
     shiftedText: dplan.shiftedText,
     sourceAssetId: subtitleIds[0] ?? null,
-    // 对白路线时间源：估算/实测已验；其余（含严格旁白）不冒充可信来源
-    timingSource: dialogueClips && approved ? (approved.estimatedDialogue ? 'estimated' : 'measured') : 'unknown',
+    // 合成侧不逐句计时核验，一律按 unknown 登记（不冒充可信来源）
+    timingSource: 'unknown',
     origin: manual ? 'manual' : 'source',
     versionId: manual?.versionId ?? null,
     readSource: () => ctx.readText(subtitleIds[0]!),
@@ -570,8 +525,6 @@ export async function runFfmpegMerge(
   // 合规标识：隐式元数据恒写（不可关）；显式角标默认开、enabled:false 逐级关闭；无 CJK 字体 → 跳过角标（warn）——实装 ./compliance.ts
   const { aigc, complianceArg, compose } = resolveMergeCompliance(brand, (msg) => ctx.log(msg))
   const { args, cwd, totalAll, derived, audio } = buildComposeArgs({
-    strictDelivery: strict,
-    ...(dialogueClips ? { nativeAudio: dialogueClips.map((clip) => clip.timing) } : {}),
     segments: montageOn ? montageSegments : segments,
     width,
     height,
@@ -619,7 +572,7 @@ export async function runFfmpegMerge(
   // 无烧录快速路径（步骤 5）：仅改显示字幕 → 逐字节复制基准成片/派生画幅零编码；
   // 任一其他依赖不一致 → 返回 null 继续下方正常重合成（台词/音频位置不变红线由不进入编码路径保证）；现场轨并入时基准成片不含该轨，复制等于丢弃改动 → 同样排除
   const fastIds = await tryNoBurnManualRecompose({
-    ctx, manual, eligible: !strict && !!manual && !subtitleBurn && !dialogueClips && !montageOn && !audio.live,
+    ctx, manual, eligible: !!manual && !subtitleBurn && !montageOn && !audio.live,
     outName, outRel, outAbs, coverAt, wantCover, ffmpeg, runFfmpeg, derived,
     cur: { fps, resolution, width, height, totalAll, imageCount: segments.filter((s) => s.kind === 'image').length, motionCount: segments.filter((s) => s.kind === 'video').length, voiceCount: voicePaths.length, style, srtRelPath, subtitleAssetId: subtitleIds[0] ?? null, inputs: { images: mode === 'images' ? imageIds : null, motion_clips: mode === 'clips' ? clipIds : null, shots_source: shotsIds[0] ?? null }, skipped, alignPlan, alignReason, xfade: xfadePlan, bgm: bgmPath && bgmAsset ? { asset_id: bgmAsset.id, volume: bgmVolume, fade: bgmFade } : null, watermark: watermarkArg, intro: introArg ? { source: brand.intro!.source, duration: round3(introArg.durSec) } : null, outro: outroArg ? { source: brand.outro!.source, duration: round3(outroArg.durSec) } : null, sfxCount: sfxList.length, sfxVolume },
     recordProvenance: () => recordMergeProvenance(ctx, { rows, usedSegments: segments, skipped, voiceIds: voiceMetas.map((v) => v.assetId), subtitleIds, bgmAssetId: bgmAsset?.id ?? null, shotsAssetId: shotsIds[0] ?? null }),
@@ -627,7 +580,7 @@ export async function runFfmpegMerge(
   if (fastIds) return { assetIds: fastIds }
 
   ctx.log(
-    `ffmpeg 开始合成（${segments.length} 段${hasMainAudio ? ' + 音频轨' : ''}${audio.live?.shape === 'per_shot_ducked' ? ' + 现场轨(压低)' : !audio.live && audio.liveRequested && audio.mode !== 'dialogue_native' ? ' + 现场轨未取(镜无原声)' : ''}${subtitleBurned ? ' + 字幕' : ''}${bgmPath ? ' + BGM' : ''}${xfadePlan.enabled ? ' + 转场' : ''}${watermarkArg ? ' + 水印' : ''}${introArg ? ' + 片头' : ''}${outroArg ? ' + 片尾' : ''}${sfxList.length > 0 ? ` + 音效×${sfxList.length}` : ''}）…`,
+    `ffmpeg 开始合成（${segments.length} 段${hasMainAudio ? ' + 音频轨' : ''}${audio.live?.shape === 'per_shot_ducked' ? ' + 现场轨(压低)' : !audio.live && audio.liveRequested ? ' + 现场轨未取(镜无原声)' : ''}${subtitleBurned ? ' + 字幕' : ''}${bgmPath ? ' + BGM' : ''}${xfadePlan.enabled ? ' + 转场' : ''}${watermarkArg ? ' + 水印' : ''}${introArg ? ' + 片头' : ''}${outroArg ? ' + 片尾' : ''}${sfxList.length > 0 ? ` + 音效×${sfxList.length}` : ''}）…`,
   )
   try {
     await runFfmpeg(ctx, ffmpeg, args, cwd)
@@ -641,14 +594,12 @@ export async function runFfmpegMerge(
       }
     }
   }
-  approved?.assertOutput(outAbs)
-  if (dialogueClips && approved) approved.inspectOutput(outAbs)
   const size = statSync(outAbs).size
   const outSha256 = await sha256File(outAbs)
   // 重复合成幂等复用：同 run 同字节且同交付身份 → 清理本次新生成的主/派生文件并返回既有成片
   const reuseIdentity = finalVideoIdentity({
     subtitle: subtitleBurned ? 1 : 0, subtitleSha: srtRelPath ? (subtitleSnapExt.sha256 ?? null) : null,
-    subtitleVersionId: srtRelPath ? (manual?.versionId ?? null) : null, strict, cover: wantCover, coverAt, derivedAspects: derived.map((d) => d.aspect),
+    subtitleVersionId: srtRelPath ? (manual?.versionId ?? null) : null, strict: false, cover: wantCover, coverAt, derivedAspects: derived.map((d) => d.aspect),
   })
   const reusable = await findReusableFinalVideo(ctx.run.id, outSha256, reuseIdentity)
   if (reusable) {
@@ -676,8 +627,6 @@ export async function runFfmpegMerge(
     duration: Math.round(totalAll),
     sha256: outSha256,
     params: {
-      ...(strict ? { strict_delivery: true, delivery_checked: true } : {}),
-      ...(dialogueClips ? { performance: 'dialogue', dialogue_review_required: true, ...(approved?.estimatedDialogue ? { dialogue_subtitles_estimated: true } : {}), dialogue_clips: dialogueClips } : {}),
       fps,
       resolution,
       images: segments.filter((s, i) => !s.card && (montageOn ? segKindOrig[i] : s.kind) === 'image').length,

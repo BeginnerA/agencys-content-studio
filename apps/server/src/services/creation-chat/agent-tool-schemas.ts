@@ -5,7 +5,7 @@
  * 创作方案的载荷形状不在这里手写：它由宿主方案校验器派生（agent-plan-shape.ts），
  * 声明与判定同源，改校验器即改声明，漂移会被对账探针打红。
  */
-import { PLAN_SHOT_ITEM_SCHEMA, PLAN_SHAPE_BRIEF, PLAN_SHAPE_SCHEMA, SHOT_ASSET_SHAPE_TEXT } from './agent-plan-shape'
+import { PLAN_SHAPE_BRIEF, PLAN_SHAPE_SCHEMA, SHOT_ASSET_SHAPE_TEXT } from './agent-plan-shape'
 
 export interface ToolSchema {
   type: 'function'

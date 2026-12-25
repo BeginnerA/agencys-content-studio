@@ -498,9 +498,6 @@ function shouldStop(ctx: ExecutionContext, _currentOverallScore: number): StopCh
   return { shouldStop: false }
 }
 
-export function needsMoreRepair(ctx: ExecutionContext, currentOverallScore: number): boolean {
-  return !shouldStop(ctx, currentOverallScore).shouldStop
-}
 
 // ─── 定向重跑 ────────────────────────────────────────────────────────────────
 

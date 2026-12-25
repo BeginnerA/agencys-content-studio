@@ -1,35 +1,10 @@
 import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm'
 import { db } from '../../db'
-import { assets, creationMessages, creationSessions, pipelineRuns, pipelineSteps, projects, type CreationSession, type PipelineRun } from '../../db/schema'
+import { assets, creationMessages, creationSessions, pipelineRuns, pipelineSteps, projects, type PipelineRun } from '../../db/schema'
 import { CreationError } from './contract'
 import { creationWrite } from './store'
 import type { AgentLoopSummary } from './agent-loop'
 import { outputAssetIdsOfSteps, summarizeStepHealth, usableRunArtifactsOf, type AgentStepHealth } from './diagnosis'
-
-/** 仅 agent 会话追加的直接执行提示：不等待确认，直接产出并交付；legacy 提示词不注入这一条 */
-export const DIRECT_EXECUTION_SYSTEM_MESSAGE =
-  '【直接执行模式】本会话为直接执行模式：你可以直接调用工具完成制作并产出真实资产，无需等待用户确认方案。任务完成时不再调用工具，直接输出 JSON 对象：{"delivery":{"asset_ids":[最终产物资产编号...],"summary":"中文交付说明"}}。asset_ids 只能填本轮工具真实返回过的资产编号，不得编造。'
-
-/**
- * 规划轮创建 run 后立即把 session.runId 盖戳：下一次读面（creationDetail）即可投影该 run 的步骤态；
- * 仅规划中会话可绑定（失败/重置路径统一清 runId，不留悬空指向）。
- */
-export async function bindPlanningSessionRun(sessionId: number, runId: number): Promise<void> {
-  await creationWrite(() =>
-    db
-      .update(creationSessions)
-      .set({ runId, updatedAt: Date.now() })
-      .where(and(eq(creationSessions.id, sessionId), eq(creationSessions.status, 'planning'), or(isNull(creationSessions.runId), eq(creationSessions.runId, runId)))),
-  )
-}
-
-export interface AgentPlanningDeliveryInput {
-  sessionId: number
-  claimed: CreationSession
-  run: PipelineRun
-  delivery: { asset_ids: number[]; summary: string }
-  runSummary: AgentLoopSummary
-}
 
 type DeliveryTx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -91,43 +66,6 @@ export function groundedDeliveryText(input: { runId: number; assetIds: number[];
   return `${narration}${/[。！？!?]$/.test(narration) ? '' : '。'}${facts}`
 }
 
-/** 规划轮交付跳过确认：run 完成、会话挂 run 并置 started、草稿项目转 active、插 kind:'run' 助手消息 */
-export async function persistAgentDelivery(input: AgentPlanningDeliveryInput): Promise<void> {
-  await creationWrite(() =>
-    db.transaction(async (tx) => {
-      const now = Date.now()
-      const [project] = await tx.select().from(projects).where(and(eq(projects.id, input.claimed.projectId), isNull(projects.deletedAt)))
-      if (!project) throw new CreationError('project_deleted', '项目已删除，制作结果未采纳', 409)
-      const facts = await stepHealthOf(tx, input.run.id, input.claimed.projectId, input.delivery.asset_ids)
-      const summary = { ...input.runSummary, step_health: facts.health }
-      await tx
-        .update(pipelineRuns)
-        .set({ status: 'completed', summary: JSON.stringify(summary), error: null, completedAt: now, updatedAt: now })
-        .where(eq(pipelineRuns.id, input.run.id))
-      const updated = await tx
-        .update(creationSessions)
-        .set({ status: 'started', runId: input.run.id, error: null, preflight: null, updatedAt: now })
-        .where(and(eq(creationSessions.id, input.sessionId), eq(creationSessions.status, 'planning'), eq(creationSessions.planRevision, input.claimed.planRevision)))
-        .returning()
-      if (!updated.length) throw new CreationError('conflict', '会话版本已变化，交付结果未采纳', 409)
-      await tx.update(projects).set({ status: 'active', updatedAt: now }).where(eq(projects.id, project.id))
-      const text = groundedDeliveryText({ runId: input.run.id, assetIds: input.delivery.asset_ids, usableCount: facts.usableCount, referencedCount: facts.referencedCount, health: facts.health, summary: input.delivery.summary })
-      await tx.insert(creationMessages).values({
-        sessionId: input.sessionId,
-        role: 'assistant',
-        content: text,
-        payload: JSON.stringify({
-          kind: 'run',
-          runId: input.run.id,
-          delivery: { asset_ids: input.delivery.asset_ids, summary: text },
-          termination: 'delivered',
-        }),
-        createdAt: now,
-      })
-    }),
-  )
-}
-
 export interface AgentReentryDeliveryInput {
   sessionId: number
   run: PipelineRun
@@ -146,8 +84,10 @@ function payloadRunId(payload: unknown): number | null {
 }
 
 /**
- * 自愈再入成功的规划轮落账：与首次交付同一形状（session runId 绑定、status、项目转 active、kind:run 消息），
+ * 交付落账在本仓的唯一写面（自愈再入成功轮）：落库形状沿用退场前的首次交付——run 置 completed 带
+ * step_health、会话挂 run 并置 started、草稿项目转 active、插 kind:run 助手消息；
  * 以既有会话/消息事实判重，重复落地不重复绑定、不重复转项目状态、不重复插消息。
+ * 仅当运行输入带 session_id（历史创作会话派生的自主循环）才被调用；新对话工作区的每轮结果落在自己的 turn 记录里。
  */
 export async function persistAgentLoopReentryDelivery(input: AgentReentryDeliveryInput): Promise<void> {
   await creationWrite(() =>
@@ -209,43 +149,6 @@ export async function persistAgentLoopReentryDelivery(input: AgentReentryDeliver
           createdAt: now,
         })
       }
-    }),
-  )
-}
-
-export interface AgentPlanningFailureInput {
-  sessionId: number
-  claimed: CreationSession
-  run: PipelineRun | null
-  runSummary: AgentLoopSummary | null
-  termination: string
-  error: string
-}
-
-/** 规划轮非交付终止：失败 run 留痕、会话回 draft 带可见原因、插失败说明消息；不静默成功 */
-export async function persistAgentLoopFailure(input: AgentPlanningFailureInput): Promise<void> {
-  await creationWrite(() =>
-    db.transaction(async (tx) => {
-      const now = Date.now()
-      if (input.run && input.runSummary) {
-        await tx
-          .update(pipelineRuns)
-          .set({ status: 'failed', summary: JSON.stringify(input.runSummary), error: input.error, completedAt: now, updatedAt: now })
-          .where(eq(pipelineRuns.id, input.run.id))
-      }
-      // 已知设计取舍：此处 UPDATE 不校验影响行数；现网进入 planning 的写路径不会并发改 planRevision。
-      // 日后若放开任何 planning 态写 planRevision 的入口，必须同批为这里补影响行数校验。
-      await tx
-        .update(creationSessions)
-        .set({ status: 'draft', error: input.error, preflight: null, planHash: null, runId: null, updatedAt: now })
-        .where(and(eq(creationSessions.id, input.sessionId), eq(creationSessions.status, 'planning'), eq(creationSessions.planRevision, input.claimed.planRevision)))
-      await tx.insert(creationMessages).values({
-        sessionId: input.sessionId,
-        role: 'assistant',
-        content: `制作未完成：${input.error}。可调整要求后重新发送。`,
-        payload: JSON.stringify({ kind: 'failure', termination: input.termination, runId: input.run?.id ?? null, error: input.error }),
-        createdAt: now,
-      })
     }),
   )
 }

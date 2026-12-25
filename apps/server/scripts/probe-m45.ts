@@ -22,7 +22,40 @@ process.env.PROBE_M45_KEY = 'probe-offline-secret-key-45a1'
 
 const SECTIONS = ['gate', 'preflight', 'confirm'] as const
 
-const ORPHAN_SYMBOLS = ['rePin' + 'Endpoint', 'recipe' + 'HashOf', 'remaining' + 'Cost', 'Retry' + 'Link', 'retryCreation' + 'Schema']
+// 符号名一律按拼接书写：改名保留同样判红，且字面量不会在按名扫描里被当成在册导出。
+// 其中一组是旧版批准链写侧的请求体契约——路由整批 410 退场后，历史留痕按落库 JSON 直读，
+// 不经请求体 schema 校验，因此契约本体也不留（连同候选步白名单对外导出的口子一起收掉）。
+// 「规划期决策落库」整件也已删除：新对话工作区每轮直接起 run，结构闸与落库助手、以及那条整体回退开关
+// 的 env 键都没有触发者了（历史决策行的两态回显由预检探针按落库口径继续钉住）。
+// 交付/失败落账写口与它的盖戳钩子同批删除：交付落账只剩自愈再入一条写面，
+// 首帧交付写口、失败留痕写口、规划轮盖戳钩子都无触发者（前端同名 onRunCreated 是另一个符号，不进本针）。
+// 另有三只旧读侧/工具件：数组契约的列表包装（界面改吃分页入口）、参考内容摘要（附件登记已带同一份摘要）、
+// 角色附加调度闸谓词（读取者随路由提示词渲染退场，探针侧改为自带副本）。
+// 立项信息整块（载体字典与长度上限、严格形与容错形、派生/归一/提示注入/备注渲染）连同老的两形回复契约
+// 与它的解析器也一并删除：新对话工作区的项目行按内容自建，那条建议既无写侧也无读侧；
+// 回复结构契约由 Agent 三形那一份独担。末尾三只是没有任何消费者的导出类型别名（对应 schema 值本身仍在用）。
+// 规划进度的内存旁信道整模块也删了：写侧（阶段登记与收尾）随同步规划调用退场后，读侧只剩一条恒为 null 的取值，
+// 界面也从没渲染过这个字段——留着空转的读臂只会让人以为进度还在。
+// 「项目未删除才允许新增制作」那道校验同批删除：它的调用者是规划写侧与执行决策落库，两者都已退场。
+// 末尾两只是旧版轻松创作的风格预设绑定写侧（模块导出与它的绑定上限常量）：入参里那条承载字段随批准链
+// 一起退场后，全仓再没有生产者，界面改走项目表单直接写设置键，出图侧的读臂不受影响。
+const ORPHAN_SYMBOLS = ['rePin' + 'Endpoint', 'recipe' + 'HashOf', 'remaining' + 'Cost', 'Retry' + 'Link', 'retryCreation' + 'Schema',
+  'confirmation' + 'Schema', 'recompose' + 'Schema', 'createSession' + 'Schema', 'message' + 'Schema', 'message' + 'Fingerprint',
+  'ref' + 'BindSchema', 'music' + 'BindSchema', 'Ref' + 'Bind', 'CREATION_' + 'CANDIDATE_STEPS',
+  'preflight' + 'Decision', 'persistRoute' + 'Decision', 'readyStatus' + 'FromPreflight', 'agentMode' + 'Enabled',
+  'Decision' + 'Preflight', 'entry' + 'Fresh', 'insertHandoff' + 'IfChanged', 'Creation' + 'Tx', 'CREATION_' + 'AGENT_MODE',
+  'persist' + 'AgentDelivery', 'bindPlanning' + 'SessionRun', 'persistAgentLoop' + 'Failure',
+  'AgentPlanning' + 'DeliveryInput', 'AgentPlanning' + 'FailureInput', 'DIRECT_EXECUTION_' + 'SYSTEM_MESSAGE',
+  'list' + 'CreationSessions', 'ref' + 'ContentHash', 'has' + 'ExtraGate',
+  'planning' + 'ReplySchema', 'parsePlanning' + 'Reply', 'Planning' + 'Reply',
+  'projectMeta' + 'Schema', 'projectMeta' + 'InputSchema', 'Project' + 'MetaInput', 'Project' + 'Meta',
+  'sanitizeProject' + 'Meta', 'deriveProject' + 'Meta', 'projectMeta' + 'Prompt', 'renderMeta' + 'Notes',
+  'projectGenre' + 'Label', 'Project' + 'Genre', 'PROJECT_GENRE_' + 'VALUES',
+  'PROJECT_' + 'NAME_MAX', 'PROJECT_' + 'BRIEF_MAX', 'PROJECT_' + 'TAG_MAX', 'PROJECT_TAG_' + 'COUNT_MAX',
+  'RefsAnalysis' + 'Entry', 'ImageAnalysis' + 'Entry', 'Creation' + 'Aspect',
+  'planning' + 'Progress', 'beginPlanning' + 'Progress', 'endPlanning' + 'Progress',
+  'setPlanning' + 'Phase', 'Planning' + 'Phase', 'active' + 'Project',
+  'applyCreation' + 'Presets', 'MAX_STYLE_' + 'PRESET_BIND']
 
 function appSourceFiles(dir: string): string[] {
   const out: string[] = []
@@ -133,35 +166,23 @@ async function main(): Promise<void> {
       const { readComposeConfig } = await import('../src/services/compose-config')
       const { resolveBrandConfig } = await import('../src/services/brand-config')
       await seedEndpoints()
-      check(isCreationTemplate('easy-video') && isCreationTemplate('easy-video-review') && isCreationTemplate('easy-dialogue'), '创作批准链模板集合 → 严格 run 获得默认继承资格')
+      check(isCreationTemplate('easy-video') && isCreationTemplate('easy-video-review') && isCreationTemplate('easy-dialogue'), '轻松创作模板集合命中（对话内部模板判定的真源）')
       check(!isCreationTemplate('talking-head') && !isCreationTemplate('short-video'), '非创建模板键不在集合内')
 
-      check(readComposeConfig(null).brandApply === undefined, '空 input → brandApply=undefined（缺省继承，不误判为关）')
-      check(readComposeConfig('{"_compose":{"brandApply":false}}').brandApply === false, '解析 _compose.brandApply=false')
-      check(readComposeConfig('{"_compose":{"brandApply":true}}').brandApply === true, '解析 _compose.brandApply=true')
-      const both = readComposeConfig('{"_compose":{"brand":{"subtitle":{"color":"#FFFFFF"}},"brandApply":false}}')
-      check(both.brandApply === false && !!both.brand, 'brand（对象覆盖）与 brandApply（开关）同级不同键，无碰撞')
-
-      // 字幕烧录开关解析（与 brandApply 同族：缺省=烧录，不误判为关）
+      // 字幕烧录开关解析（缺省=烧录，不误判为关）
       check(readComposeConfig(null).subtitleBurn === undefined, '空 input → subtitleBurn=undefined（缺省烧录，不误判为关）')
       check(readComposeConfig('{"_compose":{"subtitleBurn":false}}').subtitleBurn === false, '解析 _compose.subtitleBurn=false（关字幕烧录）')
       check(readComposeConfig('{"_compose":{"subtitleBurn":true}}').subtitleBurn === true, '解析 _compose.subtitleBurn=true')
-      const bothSub = readComposeConfig('{"_compose":{"brandApply":false,"subtitleBurn":false}}')
-      check(bothSub.brandApply === false && bothSub.subtitleBurn === false, 'brandApply（品牌样式）与 subtitleBurn（有无硬字幕）同级不同键，无碰撞')
+      const bothSub = readComposeConfig('{"_compose":{"brand":{"subtitle":{"color":"#FFFFFF"}},"subtitleBurn":false}}')
+      check(bothSub.subtitleBurn === false && bothSub.brand?.subtitle?.color === '#FFFFFF', 'brand（对象覆盖）与 subtitleBurn（有无硬字幕）同级不同键，无碰撞')
+      check(readComposeConfig(null).brand === undefined, '空 input → brand 缺位（不误判成已覆盖）')
+      check(readComposeConfig('{"_compose":{"brand":{"subtitle":{"color":"#FFFFFF"}}}}').brand?.subtitle?.color === '#FFFFFF', '解析 _compose.brand 对象覆盖')
 
       // 烧录门真值表：burn = srtExists && subtitleBurn !== false（ffmpeg-merge index.ts L423 同口径）
       const burn = (srtExists: boolean, subtitleBurn: boolean | undefined): boolean => srtExists && subtitleBurn !== false
       check(burn(true, undefined) === true, '缺省 subtitleBurn → 烧录（现状逐字节不变）')
       check(burn(true, false) === false, 'subtitleBurn=false → 不烧（srtAbs 置空，无 subtitles 滤镜）')
       check(burn(false, undefined) === false, '无 SRT 资产 → 无从烧录（与开关无关）')
-
-      // ffmpeg-merge 门条件真值表：apply = !strict || (isCreationTemplate(key) && brandApply !== false)
-      const apply = (strict: boolean, key: string, brandApply: boolean | undefined): boolean =>
-        !strict || (isCreationTemplate(key) && brandApply !== false)
-      check(apply(false, 'talking-head', undefined) && apply(false, 'talking-head', false), '非严格（专业）→ resolve（应用品牌，行为不变，即便误带 false）')
-      check(apply(true, 'easy-video', undefined) === true, '严格+创建+缺省 → resolve（新默认继承）')
-      check(apply(true, 'easy-video', false) === false, '严格+创建+逐次关 → 不 resolve（brand={}）')
-      check(apply(true, 'talking-head', undefined) === false, '严格+非创建 → 从不 resolve（爆炸半径受 isCreationTemplate 限定）')
 
       const brandless = await mkProject('m45-gate-brandless')
       const rb0 = await resolveBrandConfig(brandless, null)
@@ -190,29 +211,14 @@ async function main(): Promise<void> {
       check(mediaCalls === 0, 'preflight 节零媒体调用')
     },
 
-    // ============ confirm：easy 批准链写侧已切断，历史会话确认/续跑统一 410；契约与重合成契约保持 ============
+    // ============ confirm：easy 批准链写侧已切断，历史会话确认/续跑统一 410；写侧请求体契约不保留 ============
     confirm: async () => {
       const { app } = await import('../src/app')
-      const { confirmCreation, retryCreation } = await import('../src/services/creation-chat/execution')
-      const { confirmationSchema, recomposeSchema } = await import('../src/services/creation-chat/contract')
       await seedEndpoints()
 
       const d = await makeReadySession('dynamic', { branded: true })
       const s = await sessRow(d.sessionId)
-      const retiredError = async (fn: () => Promise<unknown>): Promise<{ status?: number; code?: string; message: string }> => {
-        try {
-          await fn()
-          return { message: '未抛错' }
-        } catch (err) {
-          const e = err as { status?: number; code?: string; message: string }
-          return { status: e.status, code: e.code, message: e.message }
-        }
-      }
-      const cf = await retiredError(() => confirmCreation(d.sessionId, { planRevision: s.planRevision, planHash: s.planHash, idempotencyKey: 'm45-def001', acceptUnpriced: false }))
-      check(cf.status === 410 && cf.code === 'easy_retired' && cf.message.includes('轻松创作批准链已下线'), '历史 easy 会话确认入口已下线：410 easy_retired 中文提示')
-      const rt = await retiredError(() => retryCreation(d.sessionId, { runId: 1, planRevision: s.planRevision, planHash: s.planHash, idempotencyKey: 'm45-retry1', acceptUnpriced: false, verifiedFailedTaskIds: [] }))
-      check(rt.status === 410 && rt.code === 'easy_retired' && rt.message.includes('仅可查看历史产物'), '历史 easy 会话续跑入口已下线：410 easy_retired 中文提示')
-
+      // 服务层确认/续跑腿已随批准链删除（无可调实现），退场承诺只在下面的真实 HTTP 腿上断。
       const httpConfirm = await app.request(`/api/v1/creation-sessions/${d.sessionId}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planRevision: s.planRevision, planHash: s.planHash, idempotencyKey: 'm45-http', acceptUnpriced: false, brandApply: false }) })
       const httpConfirmBody = (await httpConfirm.json()) as { error?: { code?: string; message?: string } }
       check(httpConfirm.status === 410 && httpConfirmBody.error?.code === 'easy_retired' && (httpConfirmBody.error?.message ?? '').includes('轻松创作批准链已下线'), '确认路由透出 410 easy_retired（不落 503/500）')
@@ -228,17 +234,9 @@ async function main(): Promise<void> {
       const httpResumeBody = (await httpResume.json()) as { error?: { code?: string; message?: string } }
       check(httpResume.status === 410 && httpResumeBody.error?.code === 'easy_retired' && (httpResumeBody.error?.message ?? '').includes('仅可查看历史产物'), '历史 easy run 续跑路由统一退场：410 easy_retired（不落 409 核验引导、不触发任何续跑生成）')
 
-      // 契约：确认与重合成 schema 保留（历史读侧契约兼容），默认值与 strict 语义不变
-      check(recomposeSchema.parse({ idempotencyKey: 'm45-rec-absent' }).subtitleBurn === undefined, 'recomposeSchema 不传 subtitleBurn → undefined（不传=不改，沿用 run 既有值）')
-      check(recomposeSchema.parse({ idempotencyKey: 'm45-rec-off', subtitleBurn: false }).subtitleBurn === false, 'recomposeSchema 接受 subtitleBurn=false（重合成时逐次关硬字幕）')
-      let recThrew = false
-      try { recomposeSchema.parse({ idempotencyKey: 'm45-rec-strict', hacker: 1 }) } catch { recThrew = true }
-      check(recThrew, 'recomposeSchema .strict() 拒未知键（与 confirm 两端契约对齐）')
-      const confirmDefaults = confirmationSchema.parse({ planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: 'm45-key-default', acceptUnpriced: false })
-      check(confirmDefaults.brandApply === true && confirmDefaults.subtitleBurn === true, 'confirmationSchema 缺省 brandApply=true、subtitleBurn=true（不传=维持默认）')
-      let threw = false
-      try { confirmationSchema.parse({ planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: 'm45-key-strict', acceptUnpriced: false, hacker: 1 }) } catch { threw = true }
-      check(threw, 'confirmationSchema .strict() 拒未知键（两端契约对齐）')
+      // 确认卡与重合成的请求体契约（缺省 brandApply/subtitleBurn=true、.strict() 拒未知键那批断言）随写侧一起删除：
+      // 能把它们喂进去的入口只有上面这两条已 410 的路由，历史 run 的品牌/字幕取值直读落库的 _compose，不经请求体校验。
+      // 导出面消失由本节的孤儿符号全仓零命中针看守，不在此另立断言。
       check(mediaCalls === 0, 'confirm 节零媒体调用（退场拒绝不触发任何生成）')
 
       // 退场收口静态针：retryCreation 在 410 抛错后无任何可达语句，孤儿件与相关符号全仓 apps/ 零命中
@@ -257,9 +255,17 @@ async function main(): Promise<void> {
           if (new RegExp(`\\b${token}\\b`).test(text)) orphanHits.push(`${file.replace(/\\/g, '/').slice(REPO_ROOT.length + 1)}@${token}`)
         }
       }
-      check(orphanHits.length === 0, `五个孤儿件在全仓 apps/ 零命中（命中：${orphanHits.join('、') || '无'}）`)
+      check(orphanHits.length === 0, `${ORPHAN_SYMBOLS.length} 个孤儿件在全仓 apps/ 零命中（命中：${orphanHits.join('、') || '无'}）`)
+      // 路由侧收口：easy 分支只委派退场入口、零成功回执。若将来给 retryCreation 加回可达实现，
+      // 本分支仍不得落到通用 resume——那会把已拿到外部 taskId 的在途任务归零重投。
+      const runsSrc = readFileSync(join(REPO_ROOT, 'apps', 'server', 'src', 'routes', 'runs.ts'), 'utf8')
+      const easyAt = runsSrc.indexOf('if (isEasyChainRun(src)) {')
+      const easyEnd = easyAt < 0 ? -1 : easyAt + runsSrc.slice(easyAt).search(/\r?\n {2}\}/)
+      const easyBranch = easyEnd > easyAt ? runsSrc.slice(easyAt, easyEnd) : ''
+      check(easyBranch.includes('await retryCreation(s.id)'), '历史 easy run 分支委派会话退场入口（拒绝句子不在路由里另写一套）')
+      check(!!easyBranch && !easyBranch.includes('c.json') && !easyBranch.includes('claimRunForResume'), 'easy 分支零成功回执、不触达续跑写入（不会落入通用 resume）')
       const executionLines = executionSrc.split(/\r?\n/).length - 1
-      check(executionLines < 288, `execution.ts 行数严格小于 288（实得 ${executionLines}）`)
+      check(executionLines < 20, `execution.ts 只剩退场桩、须保持桩形态（行数上限 20，实得 ${executionLines}）`)
     },
   }
 

@@ -17,7 +17,7 @@ export async function runRework(ctx: M42Ctx): Promise<void> {
       const { assets, creationMessages, creationSessions, genTasks, pipelineRuns, pipelineSteps } = await import('../../../src/db/schema')
       const { and, eq } = await import('drizzle-orm')
       const { app } = await import('../../../src/app')
-      const { recipeOf, assertRecipeSources } = await import('../../../src/services/creation-chat/recipe')
+      const { recipeOf } = await import('../../../src/services/creation-chat/recipe')
       const { resetShotsForRework } = await import('../../../src/services/shot/reset')
       const { ensureProjectDirs } = await import('../../../src/services/storage')
       const engine = await import('../../../src/pipeline/engine')
@@ -111,7 +111,12 @@ export async function runRework(ctx: M42Ctx): Promise<void> {
           `同幂等键重放退场入口 → 仍 410、仍零写入、仍零启动（旧幂等锚点已不存在，重试安全由拒绝本身保证）`,
         )
         // —— 与被拒机器无关的旁证针（原册同项保留，退场后仍成立） ——
-        check((await errOf(async () => assertRecipeSources(await a.runRow(), recipeOf(await a.runRow())!))) === null, '对照基线：拒绝未篡改批准方案——该 easy run 的执行期自校验仍全链通过（三处退场钉不是因为夹具坏）')
+        // 原「执行期来源核验全链通过」这条对照针随核验本体删除；改用读侧自证：run 的 recipe 投影与会话批准锚点仍自洽
+        const ctrlRecipe = recipeOf(await a.runRow())
+        const ctrlApproved = (await a.sessRow()).approvedPlan
+          ? (JSON.parse(String((await a.sessRow()).approvedPlan)) as { plan?: { title?: string } })
+          : null
+        check(!!ctrlRecipe && !!ctrlApproved && ctrlApproved.plan?.title === ctrlRecipe.plan.title, '对照基线：拒绝未篡改批准方案——run 的 recipe 投影与会话批准锚点仍自洽（退场钉不是因为夹具坏）')
         const regen = await app.request(`/api/v1/runs/${a.runId}/shots/regenerate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ step_key: 'images', shot_id: 's2' }) })
         const regenBody = await errOfRes(regen)
         check(regen.status === 410 && regenBody.error?.code === 'easy_retired' && regenBody.error?.message === '所属运行来自已下线的轻松创作批准链，不再提供单步重跑、镜头返修或重新合成；历史产物可在运行详情与素材库查看', '通用工作台单镜重生成对历史 easy run → 410 easy_retired 且透出执行侧同一句退场文案（退场闸先于创作模板分档）')

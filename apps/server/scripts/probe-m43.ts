@@ -1,15 +1,20 @@
 /**
- * 探针（轻松创作第三批：画质选择 / 跨轮参考合并）——手动执行：
- *   cd apps/server && npx tsx scripts/probe-m43.ts [--section=quality|carry]
+ * 探针（轻松创作第三批：画质档位投影）——手动执行：
+ *   cd apps/server && npx tsx scripts/probe-m43.ts
  *
  * 原「逐镜参考绑定」分册整族删除：它直调 services/creation-chat/ref-bind.ts 的 bindCreationRef，该机器已随
  * 旧版轻松创作会话写入口退场删除（PATCH /:id/attachments/:assetId/ref 现统一 410，退场形状与零写库由
  * probe-creation-chat-retired 看守；参考编译与按镜消费的读侧断言在 probe-m31）。
  *
+ * 原「跨轮参考合并」分册整族删除：它直调 services/creation-chat/planning 的 sendCreationMessage，该规划写侧
+ * 模块已随旧版批准链退场整体删除，运行时没有任何入口能再触发「第 13 张参考在调用 LLM 前被拒」这段行为——
+ * 承载上限的 resolveAttachmentRefs 已随该模块退场删除（在线的附件上传入口只登记附件、不按张数拒绝）。
+ * 旧版会话写入口的退场形状与零写库仍由 probe-creation-chat-retired 看守。
+ *
  * 隔离策略：isolatedEnv('m43') 一次性临时目录（独立 studio.db + workspace），必须在任何 src import 前调用。
  * 模板目录只读拷贝进隔离区（preflight 的 templateHash 需要 easy-video 模板），prompts 走 junction 桥接。
  * 零网络、零付费：fetch 全阻断，只放行 seedEndpoints 的假 LLM 端点（/chat/completions）；
- * 媒体调用计数断言 =0（画质选择与跨轮合并都不得起任何生成）。engine.startRun 全程 stub。
+ * 媒体调用计数断言 =0（画质档位投影不得起任何生成）。engine.startRun 全程 stub。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
@@ -21,7 +26,7 @@ const { cleanup: envCleanup, tmp } = isolatedEnv('m43', { bridge: ['prompts'] })
 cpSync(join(REPO_ROOT, 'workspace', 'templates'), join(tmp, 'workspace', 'templates'), { recursive: true })
 process.env.PROBE_M43_KEY = 'probe-offline-secret-key-43c7'
 
-const SECTIONS = ['quality', 'carry'] as const
+const SECTIONS = ['quality'] as const
 
 /** 3 镜 × 10 秒 = 30 秒（与此前同夹具，最小化漂移） */
 function makePlan(mode: 'dynamic' | 'slideshow') {
@@ -64,27 +69,18 @@ async function main(): Promise<void> {
   const check = checker.check
   const originalFetch = globalThis.fetch
 
-  let llmCalls = 0
   let mediaCalls = 0
-  let llmReply = '{}'
+  const llmReply = '{}'
   globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input)
     if (!url.startsWith('http://localhost:0/offline')) { mediaCalls += 1; throw new Error('探针禁止外部网络') }
     if (!url.includes('/chat/completions')) { mediaCalls += 1; throw new Error('M43 写路径不得直接调媒体生成') }
-    llmCalls += 1
     void init
     return Response.json({ choices: [{ message: { content: llmReply }, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 30, total_tokens: 50 } })
   }
-  // engine.startRun 全程 stub：confirm 只落 run 行不真执行管线（断言零引擎语义改动；文件头承诺）
+  // engine.startRun 全程 stub：即便退场闸漏判也不会真执行管线（断言零引擎语义改动；文件头承诺）
   const { engine } = await import('../src/pipeline/engine')
   engine.startRun = ((runId: number) => { void runId; return 'started' }) as typeof engine.startRun
-  const errOf = async (fn: () => Promise<unknown>): Promise<Error | null> => {
-    try { await fn(); return null } catch (err) { return err instanceof Error ? err : new Error(String(err)) }
-  }
-  const codeOf = async (fn: () => Promise<unknown>): Promise<string> => {
-    const e = await errOf(fn)
-    return e && typeof (e as { code?: unknown }).code === 'string' ? (e as unknown as { code: string }).code : e ? 'other' : 'none'
-  }
 
   const mkProject = async (name: string): Promise<number> => {
     const { initDb, db } = await import('../src/db')
@@ -133,112 +129,61 @@ async function main(): Promise<void> {
     const { eq } = await import('drizzle-orm')
     return (await db.select().from(creationSessions).where(eq(creationSessions.id, id)))[0]!
   }
-  /** 历史方案夹具：规划写侧（kind:'plan' 落方案）已退场，仍经仍在位的 resolveAttachmentRefs 编译参考后直写方案行。 */
-  const adoptPlanRefs = async (sess: { projectId: number; sessionId: number; plan: unknown }, assetIds: number[]) => {
-    const { db } = await import('../src/db')
-    const { creationSessions } = await import('../src/db/schema')
-    const { eq } = await import('drizzle-orm')
-    const { resolveAttachmentRefs } = await import('../src/services/creation-chat/attachments')
-    const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
-    const { hashJson } = await import('../src/hash')
-    const { preflightPlan } = await import('../src/services/creation-chat/preflight')
-    const refs = await resolveAttachmentRefs(sess.sessionId, sess.projectId, assetIds)
-    const nextPlan = { ...creationPlanSchema.parse(sess.plan), refs }
-    const pf = await preflightPlan(sess.projectId, nextPlan)
-    const cur = await sessRow(sess.sessionId)
-    await db.update(creationSessions).set({
-      plan: JSON.stringify(nextPlan), preflight: JSON.stringify(pf),
-      planHash: hashJson({ plan: nextPlan, execution: pf.execution }), planRevision: cur.planRevision + 1,
-    }).where(eq(creationSessions.id, sess.sessionId))
-    return nextPlan
-  }
-  /** 独立 png 内容 → 独立 sha256（importFiles 按哈希去重，探针要的是彼此不同的资产） */
-  const pngData = (n: number): Uint8Array => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, n & 0xff, (n * 7) & 0xff, (n * 13) & 0xff, n & 0xff])
 
   const runners: Record<string, () => Promise<void>> = {
-    // ============ quality：预检档位投影保留；easy 确认写侧退场（携档/默认档一律 410、零副作用） ============
+    // ============ quality：预检档位投影保留；easy 确认入口退场（真实路由统一 410、零副作用） ============
     quality: async () => {
       const { db } = await import('../src/db')
       const { pipelineRuns } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
       const { app } = await import('../src/app')
-      const { confirmCreation } = await import('../src/services/creation-chat/execution')
       await seedEndpoints(ALIYUN)
       const dyn = await makeReadySession('dynamic')
       check(!!dyn.pf.ready && dyn.pf.resolutionOptions?.choices.join(',') === '480p,720p,1080p' && dyn.pf.resolutionOptions?.default === '720p', '真源表自动背书 → 全档透出且 default 与候选同为 canonical 档形')
       const slide = await makeReadySession('slideshow')
       check(slide.pf.resolutionOptions === null, 'slideshow 无视频步 → 无画质候选（不虚构档位）')
 
-      // —— 历史 easy 会话确认入口已退场：携带画质档亦不进入覆写逻辑，统一 410 easy_retired ——
+      // —— 历史 easy 会话确认入口已退场：携带画质档亦不进入覆写逻辑，路由入口统一 410 easy_retired ——
       // 原「默认档冻结 720P / 选 1080p 覆写 recipe / 越界 2K 与 slideshow 带档拒绝 / 旧哈希 stale_plan 优先 / 像素通道 null」
-      // 等确认写链案例随写侧切断退役；保留预检投影与路由严格 schema 断言，并以退场 410 + 零副作用钉住新口径。
-      // 服务层 confirmCreation 与路由入口各钉自己那句：确认开工的退场句就近声明在 execution.ts（route 会话仍复用同一服务入口），
-      // 路由的旧会话写入口整族共用 retired-entry 导出的「写入口」句，两句话术漂移都要判红。
+      // 等确认写链案例随写侧服务删除而退役（运行时已无入口可触发）；保留预检档位投影与路由退场形状断言。
+      // 退场句整句硬编码在本探针：它是路由层 retired-entry 对外承诺的口径，与常量同源自证会让话术漂移悄悄溜过。
+      const confirmPost = async (sessionId: number, payload: Record<string, unknown>): Promise<{ status: number; code?: string; message?: string }> => {
+        const res = await app.request(`/api/v1/creation-sessions/${sessionId}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+        const body = (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string } }
+        return { status: res.status, code: body.error?.code, message: body.error?.message }
+      }
       const before = await sessRow(dyn.sessionId)
-      const defErr = await errOf(() => confirmCreation(dyn.sessionId, { planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: 'm43q-def001', acceptUnpriced: false })) as (Error & { code?: string; status?: number }) | null
+      const defBlocked = await confirmPost(dyn.sessionId, { planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: 'm43q-def001', acceptUnpriced: false })
       check(
-        defErr?.code === 'easy_retired' && defErr?.status === 410 && defErr.message === '轻松创作批准链已下线，请改用自主循环，历史会话仅可查看产物',
-        `历史 easy 会话默认档确认入口已下线：410 easy_retired 整句等值（实得 ${String(defErr?.code)}/${String(defErr?.status)}「${defErr?.message ?? ''}」）`,
+        defBlocked.status === 410 && defBlocked.code === 'easy_retired' && defBlocked.message === '轻松创作批准链已下线，旧版会话写入口不再受理，请使用智能创作对话工作区；历史产物仍可查看',
+        `历史 easy 会话默认档确认走路由入口回 410 easy_retired 并透出「写入口」整句（实得 ${defBlocked.status}/${String(defBlocked.code)}）`,
       )
-      const resErr = await errOf(() => confirmCreation(dyn.sessionId, { planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: 'm43q-1080-1', acceptUnpriced: false, resolution: '1080p' })) as (Error & { code?: string; status?: number }) | null
-      check(resErr?.code === 'easy_retired' && resErr?.status === 410, '携带合法画质档确认同样 410 easy_retired（画质覆写随批准链退场）')
+      const resBlocked = await confirmPost(dyn.sessionId, { planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: 'm43q-1080-1', acceptUnpriced: false, resolution: '1080p' })
+      check(resBlocked.status === 410 && resBlocked.code === 'easy_retired', '携带合法画质档确认同样 410 easy_retired（画质覆写随批准链退场）')
       const dynRuns = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, dyn.projectId))
       const after = await sessRow(dyn.sessionId)
       check(dynRuns.length === 0 && after.status === 'ready' && after.runId === null && after.planHash === before.planHash && after.planRevision === before.planRevision, '退场确认拒绝：不建 run、不改会话状态/哈希/版本')
-      const strictRes = await app.request(`/api/v1/creation-sessions/${dyn.sessionId}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: 'm43q-strict', acceptUnpriced: false, hacker: 1 }) })
-      const strictBody = await strictRes.json() as { error?: { code?: string; message?: string } }
+      const strictBlocked = await confirmPost(dyn.sessionId, { planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: 'm43q-strict', acceptUnpriced: false, hacker: 1 })
       check(
-        strictRes.status === 410 && strictBody.error?.code === 'easy_retired' &&
-        strictBody.error?.message === '轻松创作批准链已下线，旧版会话写入口不再受理，请使用智能创作对话工作区；历史产物仍可查看',
-        `历史 easy 确认路由入口统一 410 easy_retired 并透出「写入口」整句（早于请求体校验，写侧已切；实得 ${strictRes.status}/${String(strictBody.error?.code)}）`,
+        strictBlocked.status === 410 && strictBlocked.code === 'easy_retired',
+        `携未知键的确认请求也直接回 410，写侧闸排在请求体契约校验之前（未被拒成 400；实得 ${strictBlocked.status}/${String(strictBlocked.code)}）`,
       )
-      const { confirmationSchema } = await import('../src/services/creation-chat/contract')
-      check(!confirmationSchema.safeParse({ planRevision: before.planRevision, planHash: before.planHash, idempotencyKey: 'm43q-strict', acceptUnpriced: false, hacker: 1 }).success, '确认请求契约 .strict() 拒未知键（route 确认路径仍在用）')
 
       // —— 声明式单档：换无背书种子后新建会话（重播种改了 audio/image 行，旧会话必现 configuration_changed，故哈希链须自洽）——
       await seedEndpoints(UNBACKED)
       const fixed = await makeReadySession('dynamic')
       check(JSON.stringify(fixed.pf.resolutionOptions?.choices) === '["720p"]', `实例显式声明即固定档位：只透出声明档（不放开真源全档）（实得 ${JSON.stringify(fixed.pf.resolutionOptions ?? null)}；ready=${fixed.pf.ready}；issues=${JSON.stringify((fixed.pf.issues ?? []).map((i) => i.message))}）`)
       const fixedS = await sessRow(fixed.sessionId)
-      const fixedErr = await errOf(() => confirmCreation(fixed.sessionId, { planRevision: fixedS.planRevision, planHash: fixedS.planHash, idempotencyKey: 'm43q-bad-2', acceptUnpriced: false, resolution: '1080p' })) as (Error & { code?: string; status?: number }) | null
-      check(fixedErr?.code === 'easy_retired' && fixedErr?.status === 410, '声明式单档实例携其他档确认 → 410 easy_retired（档位越界拒绝随写侧退役）')
+      const fixedBlocked = await confirmPost(fixed.sessionId, { planRevision: fixedS.planRevision, planHash: fixedS.planHash, idempotencyKey: 'm43q-bad-2', acceptUnpriced: false, resolution: '1080p' })
+      check(fixedBlocked.status === 410 && fixedBlocked.code === 'easy_retired', '声明式单档实例携其他档确认 → 路由入口 410 easy_retired（档位越界拒绝随写侧退役）')
       check((await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, fixed.projectId))).length === 0, '声明式单档退场拒绝：零 run')
 
       // —— 只认像素尺寸的通道：档位声明不升格成候选（预检读侧仍活） ——
       await seedEndpoints(PIXEL_FORM)
       const pixel = await makeReadySession('dynamic')
       check(pixel.pf.ready && pixel.pf.resolutionOptions === null, `ComfyUI 按 WxH 消费画质 → 无档位候选可给（实得 ${JSON.stringify(pixel.pf.resolutionOptions ?? null)}）`)
-      const pixelS = await sessRow(pixel.sessionId)
-      const pixelErr = await errOf(() => confirmCreation(pixel.sessionId, { planRevision: pixelS.planRevision, planHash: pixelS.planHash, idempotencyKey: 'm43q-pixel-1', acceptUnpriced: false, resolution: '720p' })) as (Error & { code?: string; status?: number }) | null
-      check(pixelErr?.code === 'easy_retired' && pixelErr?.status === 410 && (await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, pixel.projectId))).length === 0, '像素通道会话确认入口同样 410 easy_retired 且零 run')
-    },
-
-    // ============ carry：跨轮合并落方案已退场；保留编译链与合并超限事前拒绝（不花 LLM 钱） ============
-    carry: async () => {
-      const { sendCreationMessage } = await import('../src/services/creation-chat/planning')
-      const { addAttachment, resolveAttachmentRefs } = await import('../src/services/creation-chat/attachments')
-      await seedEndpoints(ALIYUN)
-      llmReply = JSON.stringify({ kind: 'plan', message: '分轮采纳参考', plan: makePlan('dynamic') })
-      // 原「跨轮 refs 保位/追加/覆盖」依赖规划 kind:'plan' 持久化方案，随批准链退场；保留编译链断言。
-      const s = await makeReadySession('dynamic')
-      const a1 = await addAttachment(s.sessionId, { name: `m43-c1-${Date.now()}.png`, data: pngData(11) })
-      const compiled = await resolveAttachmentRefs(s.sessionId, s.projectId, [a1.assetId])
-      check(compiled.length === 1 && compiled[0]?.assetId === a1.assetId, '附件经 resolveAttachmentRefs 编译为方案参考（编译链仍活）')
-
-      // —— 合并超上限：服务端权威拒绝且不花 LLM 钱（方案已含 12 参考 + 本轮第 13 张）——
-      const big = await makeReadySession('dynamic')
-      const ids: number[] = []
-      for (let i = 0; i < 12; i++) ids.push((await addAttachment(big.sessionId, { name: `m43-full-${i}-${Date.now()}.png`, data: pngData(20 + i) })).assetId)
-      await adoptPlanRefs(big, ids)
-      const fullRow = await sessRow(big.sessionId)
-      check(!!fullRow.plan && (JSON.parse(String(fullRow.plan)).refs as unknown[]).length === 12, '12 张整收编进方案（上限内正常）')
-      const extra = await addAttachment(big.sessionId, { name: `m43-extra-${Date.now()}.png`, data: pngData(99) })
-      const callsBefore = llmCalls
-      const rejected = await sendCreationMessage(big.sessionId, { content: '再加第 13 张', requestKey: `m43c-13-${Date.now()}`, attachments: [extra.assetId] })
-      check(llmCalls === callsBefore, '合并超限在调用 LLM 前拒绝（注定无效的轮次不先花钱）')
-      check(rejected.session.status === 'draft' && String(rejected.session.error).includes('最多 12'), '第 13 张 → too_many_refs 明告（不静默截断丢参考）')
-      check((JSON.parse(String((await sessRow(big.sessionId)).plan)).refs as unknown[]).length === 12, '被拒轮次旧方案与 refs 原样（零部分写入）')
-      check(mediaCalls === 0, '跨轮合并节零媒体调用')
+      check((await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, pixel.projectId))).length === 0, '像素通道夹具零 run（预检投影不触发任何执行）')
+      check(mediaCalls === 0, '画质节全程零媒体调用')
     },
   }
 

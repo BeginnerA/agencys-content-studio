@@ -1,6 +1,6 @@
 /**
- * 合成落盘尺寸的读序（唯一声明处）。四个来源按精确度递减排优先级：
- * 严格批准的尺寸 → 步级 `params.resolution` → `settings.video.output_size`
+ * 合成落盘尺寸的读序（唯一声明处）。三个来源按精确度递减排优先级：
+ * 步级 `params.resolution` → `settings.video.output_size`
  * → 存量写在 `settings.video.resolution` 上的像素串 → 出厂默认。
  *
  * 画质档位（`720p` 这类）不会被当成本文件的尺寸用：它是发给供应商的画质档，与合成输出尺寸
@@ -12,8 +12,6 @@ import { parsePixelSize } from '../../../adapters/video-capabilities'
 export const DEFAULT_MERGE_OUTPUT_SIZE = '1080x1920'
 
 export interface MergeOutputSizeInput {
-  /** 严格合成批准链给出的尺寸（批准即定稿，优先级最高） */
-  approved?: string
   /** 步级 `params.resolution` */
   stepValue?: unknown
   /** `ctx.settings.video` */
@@ -24,8 +22,6 @@ const nonEmpty = (v: unknown): string | null => (typeof v === 'string' && v.trim
 
 /** 取本次合成的输出尺寸字符串（形状与偶数由调用侧的拒绝出口把关，这里只管来源优先级） */
 export function resolveMergeOutputSize(input: MergeOutputSizeInput): string {
-  const approved = nonEmpty(input.approved)
-  if (approved) return approved
   const step = nonEmpty(input.stepValue)
   if (step) return step
   const fromCfg = nonEmpty(input.videoCfg?.['output_size'])

@@ -17,6 +17,7 @@ export async function runEasyRetiredWriteSection(checker: Checker): Promise<void
   const schema = await import('../src/db/schema')
   const { EASY_CHAIN_EXECUTE_DENIED_MESSAGE } = await import('../src/pipeline/chain')
   const { EASY_CHAIN_REWORK_DENIED_MESSAGE } = await import('../src/services/easy-chain-retire')
+  const { OLD_CREATION_WRITE_RETIRED_MESSAGE } = await import('../src/services/creation-chat/retired-entry')
   const CASCADE_DENIED_MESSAGE = '所属运行来自已下线的轻松创作批准链，不再提供级联重跑；历史产物可在运行详情与素材库查看'
 
   const easyRunId = await mkRun('completed')
@@ -138,7 +139,7 @@ export async function runEasyRetiredWriteSection(checker: Checker): Promise<void
     await easyCall('历史 easy run 重新合成', () => post(`/runs/${easyRunId}/recompose`, { step_key: 'compose' }), EASY_CHAIN_REWORK_DENIED_MESSAGE)
     await easyCall('历史 easy run 单步重跑', () => post(`/runs/${easyRunId}/steps/compose/rerun`, {}), EASY_CHAIN_REWORK_DENIED_MESSAGE)
     await easyCall('历史 easy run 级联重跑', () => post(`/runs/${easyRunId}/steps/compose/rerun-cascade`, {}), CASCADE_DENIED_MESSAGE)
-    await easyCall('历史 easy run 会话选片', () => post(`/creation-sessions/${easySessionId}/selection`, { stepKey: 'frames', picks: [{ shot_id: 's1', asset_id: 1 }], idempotencyKey: 'easy-ret-sel' }), EASY_CHAIN_REWORK_DENIED_MESSAGE)
+    await easyCall('历史 easy run 会话选片', () => post(`/creation-sessions/${easySessionId}/selection`, { stepKey: 'frames', picks: [{ shot_id: 's1', asset_id: 1 }], idempotencyKey: 'easy-ret-sel' }), OLD_CREATION_WRITE_RETIRED_MESSAGE)
     await easyCall('历史 easy run 合成配置写入', () => post(`/runs/${easyRunId}/compose/config`, { transition: 'fade' }, 'PUT'), EASY_CHAIN_REWORK_DENIED_MESSAGE)
     await easyCall('历史 easy run 参数热调', () => post(`/runs/${easyRunId}/params`, {}, 'PATCH'))
     check(netCalls === 0 && engineStarts === 0, `历史 easy run 全写面拒绝全程零出网零启动（net=${netCalls} starts=${engineStarts}）`)

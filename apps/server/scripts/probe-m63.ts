@@ -3,15 +3,16 @@
  *   cd apps/server && npx tsx scripts/probe-m63.ts [--section=route|confirm|side-cards|legacy|roles|role-gates]
  *
  * 隔离策略：isolatedEnv('m63', bridge templates+prompts) 即可——本探针只断言「纯函数契约」：
- *   决策 schema / 归一 / preflightDecision 结构闸 / computeSideCards 投影 / roles 注册表。
- *   零 DB、零网络、零模型调用、零 run/workflow（确认执行链由确认环节落地，其可测部分收敛到 routeDecisionOf 分派 + preflightDecision）。
+ *   决策 schema / 归一 / computeSideCards 投影 / roles 注册表。
+ *   零 DB、零网络、零模型调用、零 run/workflow（旧批准链的确认执行分派、以及把决策冻成待确认方案的
+ *   「规划期决策落库」整段已随写入口退场，此处只留仍存活的输入物化：它由一句话任务链与连续性目标定位侧共用）。
  *
  * 断言聚焦本交付契约（护栏「可见不静默」逐条锚定）：
  *   - route：agentRouteReplySchema/agentReplySchema strict；buildTemplateCatalog 非空且排除 easy-*（conversationOnly）；
  *     normalizeAgentReply 四形归一（clarify→null / plan→easy 旁注 / template / chain / synth）；route 承载 easy 抛错；
  *     未注册 roleKey / 能力越界回落 planner 并留痕；幽灵 asset 剔除；synth 高危 action / 步数上限拒绝；decisionHash 确定性。
- *   - confirm：routeDecisionOf 分派（agentMode≠1 / easy 决策 → null；route 决策 → 权威决策）；preflightDecision 目录漂移 /
- *     链段漂移 / synth 正过闸 / route 缺载荷；materializeInputSpec + toWorkflowToken 的 prev 语义。
+ *   - confirm：历史 easy 决策行的读写侧 schema 宽严差异；决策结构闸随落库段退场后导出面不复活（拼接名针）；
+ *     materializeInputSpec + toWorkflowToken 的 prev 语义。
  *   - side-cards：planning / ready+route / ready+plan / ready 空 / draft / 有 run（review→chainProgress→result→progress→artifacts）逐态断言。
  *   - legacy：无 roleKey/team 的旧 plan 形归一为 easy·planner；agentMode=false 会话侧卡走 planCard；老 clarify/plan 形仍可解析（零回归）。
  *   - roles：注册表规模下限、resolveRole 回落、兜底角色不变式（templateKeys='*' 且独占 synth）、声明面禁 easy、
@@ -67,10 +68,14 @@ async function main(): Promise<void> {
   const { normalizeAgentReply, decisionHashOf, toWorkflowToken } = await import('../src/services/creation-chat/agent/normalize')
   const { buildTemplateCatalog } = await import('../src/services/creation-chat/agent/template-catalog')
   const { computeSideCards } = await import('../src/services/creation-chat/side-cards')
-  const { preflightDecision, materializeInputSpec } = await import('../src/services/creation-chat/agent-run')
-  const { routeDecisionOf } = await import('../src/services/creation-chat/route-execution')
-  const { ROLE_CARDS, resolveRole, getRole, isRegisteredRole, roleCan, renderRolesForPrompt, personaPrompt, rolePersonaBundle, selectPersonaCandidates, PERSONA_CANDIDATES_MAX, FALLBACK_ROLE, hasExtraGate } = await import('../src/services/creation-chat/agent/roles')
+  const agentRunMod = await import('../src/services/creation-chat/agent-run')
+  const { materializeInputSpec } = agentRunMod
+  const { ROLE_CARDS, resolveRole, getRole, isRegisteredRole, roleCan, renderRolesForPrompt, personaPrompt, rolePersonaBundle, selectPersonaCandidates, PERSONA_CANDIDATES_MAX, FALLBACK_ROLE } = await import('../src/services/creation-chat/agent/roles')
   const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+  // 附加调度闸判据的探针侧副本：产品侧读取者（路由提示词渲染）随批准链退场后已无调用方，
+  // 这里只用来分辨「范围闸样本」与「附加闸样本」。旗标名直接写在角色卡类型上，注册表改名会在这里编译报错。
+  const extraGateOf = (role: (typeof ROLE_CARDS)[number]) =>
+    !!role.chainNextOnly || !!role.reviewGateOnly || !!role.voiceTrackOnly || !!role.postEditOnly || !!role.complianceOnly
 
   const catalog = buildTemplateCatalog()
   const ctx = { sessionId: 7, allowedAssetIds: new Set<number>([1, 2]) }
@@ -97,6 +102,11 @@ async function main(): Promise<void> {
       let badJson = false
       try { parseAgentReply('not json') } catch { badJson = true }
       check(badJson, 'parseAgentReply 非 JSON → 抛 invalid_plan')
+      // 拒绝必须落在确定的码上（上层按码分流，不会把结构不符误读成可重试的传输故障）：三形皆不合的典型输出逐一钉住
+      const parseCode = (c: string): string => { try { parseAgentReply(c); return 'none' } catch (e) { return e && typeof (e as { code?: unknown }).code === 'string' ? (e as { code: string }).code : 'other' } }
+      check(parseCode('这张图的提示词大概是：一个女孩在雨中') === 'invalid_plan', '散文非 JSON → invalid_plan（模型直答文本的典型失败形）')
+      check(parseCode(JSON.stringify({ kind: 'clarify', message: '这属于图片反推，我可以帮你…' })) === 'invalid_plan', 'clarify 缺 questions → invalid_plan（撞 min(1) 下界）')
+      check(parseCode(JSON.stringify({ kind: 'route', mode: 'synth', message: '临时' })) === 'invalid_plan', 'route 缺 rationale → invalid_plan')
       // normalizeAgentReply 四形
       check(normalizeAgentReply({ kind: 'clarify', message: 'x', questions: ['y'] } as never, catalog, ctx) === null, 'clarify 归一 → null（无决策）')
       const planDecision = normalizeAgentReply({ kind: 'plan', message: '好', plan: makePlan() } as never, catalog, ctx)
@@ -162,30 +172,15 @@ async function main(): Promise<void> {
       check(!inputSpecItemSchema.safeParse({ kind: 'unknown', value: 1 }).success, 'inputSpec kind 越界 → 契约拒绝')
     },
 
-    // ================= confirm：routeDecisionOf 分派 + preflightDecision 结构闸 =================
+    // ================= confirm：历史决策行的读写侧宽严差异 + 输入物化 =================
     confirm: async () => {
-      // routeDecisionOf：agentMode≠1 → null（legacy/easy 会话逐字走旧路）
-      const asSession = (o: Record<string, unknown>) => o as unknown as Parameters<typeof routeDecisionOf>[0]
-      check(routeDecisionOf(asSession({ agentMode: 0, decision: null })) === null, 'agentMode=0 会话 routeDecisionOf → null（分派回 easy）')
-      // 历史 mode=easy 决策行：读宽容 schema 可解析，写侧 schema 拒收，routeDecisionOf 返回 null（不走确认）
+      // 历史 mode=easy 决策行：读宽容 schema 可解析、写侧 schema 拒收——存量旁注仍读得出，但再也写不出去
       const legacyEasyRaw = { mode: 'easy', roleKey: 'planner', team: [], confidence: 1, rationale: '历史旁注', plan: makePlan() }
-      check(!agentDecisionSchema.safeParse(legacyEasyRaw).success && storedAgentDecisionSchema.safeParse(legacyEasyRaw).success && routeDecisionOf(asSession({ agentMode: 1, decision: JSON.stringify(legacyEasyRaw) })) === null, '历史 mode=easy 行：仅读宽容可解析，写侧拒收且 routeDecisionOf 返回 null（只读旁注，不走确认）')
-      const tplDecision = normalizeAgentReply({ kind: 'route', mode: 'template', message: 'm', rationale: 'r', templateRun: { templateKey: catalog[0]!.key } } as never, catalog, ctx)
-      check(routeDecisionOf(asSession({ agentMode: 1, decision: JSON.stringify(tplDecision) }))?.mode === 'template', 'agent 会话 mode=template → routeDecisionOf 返回权威决策（分派 confirmRoute）')
-      check(routeDecisionOf(asSession({ agentMode: 1, decision: '{bad json' })) === null, 'decision 解析失败 → routeDecisionOf 兜底 null（不崩）')
-      // preflightDecision：目录漂移（版本不符）→ template_drift，绝不 ready
-      const staleTpl = normalizeAgentReply({ kind: 'route', mode: 'template', message: 'm', rationale: 'r', templateRun: { templateKey: catalog[0]!.key } } as never, catalog, ctx)!
-      const drifted = { ...staleTpl, templateRun: { ...staleTpl.templateRun!, catalogSnapshot: { key: staleTpl.templateRun!.catalogSnapshot.key, version: staleTpl.templateRun!.catalogSnapshot.version + 999 } } }
-      const pfDrift = preflightDecision(drifted, catalog)
-      check(pfDrift.ready === false && pfDrift.issues.some((i) => i.code === 'template_drift'), 'preflight：模板版本漂移 → template_drift 且不 ready')
-      // preflight：synth 正例 YAML → ready（validateTemplateText 过、无 warnings）
-      const synthDecision = normalizeAgentReply({ kind: 'route', mode: 'synth', message: 'm', rationale: 'r', synth: { yaml: SYNTH_OK_YAML } } as never, catalog, ctx)!
-      const pfSynth = preflightDecision(synthDecision, catalog)
-      check(pfSynth.ready === true && pfSynth.summary?.mode === 'synth', 'preflight：合法 synth 模板 → ready（结构闸通过）')
-      // preflight：route 缺载荷 → route_invalid
-      const emptyDecision = agentDecisionSchema.parse({ mode: 'template', roleKey: 'planner', confidence: 0.6, rationale: 'r' })
-      const pfEmpty = preflightDecision(emptyDecision, catalog)
-      check(pfEmpty.ready === false && pfEmpty.summary === null, 'preflight：template 决策缺 templateRun 载荷 → route_invalid·summary=null')
+      check(!agentDecisionSchema.safeParse(legacyEasyRaw).success && storedAgentDecisionSchema.safeParse(legacyEasyRaw).success, '历史 mode=easy 行：仅读宽容 schema 可解析、写侧 schema 拒收（旁注只读，不产生新决策）')
+      // 规划期的决策结构闸（目录版本漂移 / 链段漂移 / synth 过闸 / route 缺载荷四道判据）随「决策落库」整段删除：
+      // 新对话工作区每轮直接起 run，模板漂移与必填输入缺项由引擎加载模板、校验输入那一步响亮拒绝，
+      // 盘上已无「把决策冻成待确认方案再校验」的入口，因此那三腿断言一并摘除，只钉导出面不复活。
+      check(!('preflight' + 'Decision' in agentRunMod), '决策结构闸已从编排模块导出面消失（符号名拼接匹配，改名保留同样判红）')
       // materializeInputSpec + toWorkflowToken：prev 语义
       const withInput = normalizeAgentReply({
         kind: 'route', mode: 'template', message: 'm', rationale: 'r',
@@ -337,7 +332,7 @@ async function main(): Promise<void> {
       // 链式：任一段越界即整链换署名（一条决策只有一个署名位，逐段换角会撕开问责面）。
       // 样本只取不带附加调度闸的专精角色：范围内但未登记衔接／未带审片闸的链会被那道闸另外拉回，
       // 那是另一道题（由角色附加调度闸段逐条核验），混进来会把两道闸的判据读成一道。
-      const plainRows = scopeRows.filter(({ role }) => !hasExtraGate(role))
+      const plainRows = scopeRows.filter(({ role }) => !extraGateOf(role))
       check(plainRows.length >= 2, `范围闸样本能取到不带附加调度闸的专精角色（实得 ${plainRows.length} 枚：${plainRows.map((r) => r.role.key).join(', ') || '无'}）`)
       const chainRows = plainRows.map(({ role, inside, inside2, outside }) => ({
         key: role.key,
@@ -452,7 +447,7 @@ async function main(): Promise<void> {
         !!d && d.roleKey === roleKey && d.capabilityNotes.length === 0
 
       // 附加调度闸的在册判据全部从「注册表 × 可调度目录」派生：不认角色名也不认模板名
-      const gateOwners = ROLE_CARDS.filter(hasExtraGate)
+      const gateOwners = ROLE_CARDS.filter(extraGateOf)
       check(gateOwners.length >= 5, `至少五枚角色自带附加调度闸（在册：${gateOwners.map((r) => r.key).join(', ') || '无'}）`)
       const ghosts = ROLE_CARDS.filter((r) => r.templateKeys !== '*')
         .flatMap((r) => (r.templateKeys as string[]).filter((k) => !catalogKeys.includes(k)).map((k) => `${r.key}:${k}`))

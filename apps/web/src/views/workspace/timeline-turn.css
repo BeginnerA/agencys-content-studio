@@ -177,6 +177,18 @@
   color: color-mix(in srgb, var(--bad) 55%, var(--text));
 }
 
+.resume-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.resume-hint {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
 .cursor {
   display: inline-block;
   width: 7px;

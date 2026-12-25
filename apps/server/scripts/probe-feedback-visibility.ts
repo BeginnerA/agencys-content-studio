@@ -1,6 +1,6 @@
 /**
  * 轻松创作「创作过程」反馈可见性探针——离线零付费、隔离数据目录。
- * 覆盖：规划建 run 即盖 session.runId（含失败清空反例）/ planning 有 run 侧栏进度卡 /
+ * 覆盖：存量行 runId 在案时读面进度可见（含重启对账回落清空反例）/ planning 有 run 侧栏进度卡 /
  * agent 工具步骤标题人话映射（含真实 bind_bgm 落库步骤行）/ 交付消息只落可核验事实 /
  * 步骤健康度与降级判定（历史 delivered 反例、存储快照单点化、跨 run 资产拒绝）。
  * 房间订阅与成果墙空态两条前端针随旧版页面退场删除；新版工作台的流生命周期没有等价静态针。
@@ -59,9 +59,8 @@ await runSections({
     'run-binding': async () => {
       const { db } = await import('../src/db')
       const { creationSessions, pipelineRuns, pipelineSteps, projects } = await import('../src/db/schema')
-      const { bindPlanningSessionRun, persistAgentLoopFailure } = await import('../src/services/creation-chat/planning-agent-delivery')
       const { creationDetail } = await import('../src/services/creation-chat/store')
-      const { eq } = await import('drizzle-orm')
+      const { and, eq } = await import('drizzle-orm')
       const t = Date.now()
       const [project] = await db
         .insert(projects)
@@ -72,47 +71,34 @@ await runSections({
         .insert(creationSessions)
         .values({ projectId: project!.id, requestKey: `fb-bind-${++sequence}-${t}`, status: 'planning', agentMode: 1, planRevision: 1, runHistory: '[]', createdAt: t, updatedAt: t })
         .returning()
+      // 规划期「建 run 即盖 session.runId」的写入口随批准链退场（新对话工作区每轮结果落在自己的 turn 记录里），
+      // 这里以直接落库布置出存量行的形状，只钉读面：runId 一旦在案，下一次读必须看到该 run 的步骤态。
+      const stampRunId = async (sessionId: number) => {
+        await db
+          .update(creationSessions)
+          .set({ runId: run!.id, updatedAt: Date.now() })
+          .where(and(eq(creationSessions.id, sessionId), eq(creationSessions.status, 'planning')))
+      }
       check((await creationDetail(session!.id)).progress === null, '未绑定 runId 前读面 projection=null（复现原断点）')
-      await bindPlanningSessionRun(session!.id, run!.id)
+      await stampRunId(session!.id)
       await db.insert(pipelineSteps).values({ runId: run!.id, seq: 1, stepKey: 'generate_text:turn1', actionKey: 'ai_text', title: 'AI 写文本', status: 'running', createdAt: t, updatedAt: t })
       const detail = await creationDetail(session!.id)
-      check(detail.session.runId === run!.id && detail.progress?.runId === run!.id && detail.progress.steps.length === 1 && detail.progress.steps[0]?.status === 'running', '建 run 即盖 session.runId：下一次读面拿到该 run 步骤态（不再 projection=null）')
+      check(detail.session.runId === run!.id && detail.progress?.runId === run!.id && detail.progress.steps.length === 1 && detail.progress.steps[0]?.status === 'running', '存量行的 runId 在案：读面拿到该 run 步骤态（不再 projection=null）')
       check(detail.sideCards.some((c) => c.key === 'planning') && detail.sideCards.some((c) => c.key === 'progress'), '规划中侧栏可读：planning 卡 + 真实步骤 progress 卡')
-      const claimed = (await db.select().from(creationSessions).where(eq(creationSessions.id, session!.id)))[0]!
-      await persistAgentLoopFailure({ sessionId: session!.id, claimed, run: run!, runSummary: baseSummary(0), termination: 'model_error', error: 'probe failure' })
-      const afterFail = await creationDetail(session!.id)
-      check(afterFail.session.status === 'draft' && afterFail.session.runId === null && afterFail.progress === null, '失败路径清空 runId 且读面不再指向失效 run（无悬空 runId）')
-      const [draftSession] = await db
-        .insert(creationSessions)
-        .values({ projectId: project!.id, requestKey: `fb-draft-${++sequence}-${t}`, status: 'draft', agentMode: 1, planRevision: 1, runHistory: '[]', createdAt: t, updatedAt: t })
-        .returning()
-      await bindPlanningSessionRun(draftSession!.id, run!.id)
-      const [draftAfter] = await db.select().from(creationSessions).where(eq(creationSessions.id, draftSession!.id))
-      check(draftAfter?.runId === null, '非 planning 会话绑定为 no-op（不悬空盖上失效 runId）')
-      // 重启对账（规划中断）与解析兜底回落 draft 同样清 runId（反例：不留悬空 runId）
+      // 重启对账（规划中断）回落 draft 时同样清 runId（反例：不留悬空 runId）
       const { reconcileCreationSessions } = await import('../src/services/creation-chat/store')
       const [reconcileSession] = await db
         .insert(creationSessions)
         .values({ projectId: project!.id, requestKey: `fb-reconcile-${++sequence}-${t}`, status: 'planning', agentMode: 1, planRevision: 1, runHistory: '[]', createdAt: t, updatedAt: t })
         .returning()
-      await bindPlanningSessionRun(reconcileSession!.id, run!.id)
+      await stampRunId(reconcileSession!.id)
       await reconcileCreationSessions()
       const [reconciled] = await db.select().from(creationSessions).where(eq(creationSessions.id, reconcileSession!.id))
       check(reconciled?.status === 'draft' && reconciled?.runId === null, '重启对账回落 draft 时清空 runId（不把已中断规划留成悬空绑定）')
-      const { persistParseFallback } = await import('../src/services/creation-chat/planning')
-      const [fallbackSession] = await db
-        .insert(creationSessions)
-        .values({ projectId: project!.id, requestKey: `fb-fallback-${++sequence}-${t}`, status: 'planning', agentMode: 1, planRevision: 1, runHistory: '[]', createdAt: t, updatedAt: t })
-        .returning()
-      await bindPlanningSessionRun(fallbackSession!.id, run!.id)
-      const [fallbackClaimed] = await db.select().from(creationSessions).where(eq(creationSessions.id, fallbackSession!.id))
-      await persistParseFallback(fallbackSession!.id, fallbackClaimed!, { montage: false })
-      const [fallbackAfter] = await db.select().from(creationSessions).where(eq(creationSessions.id, fallbackSession!.id))
-      check(fallbackAfter?.status === 'draft' && fallbackAfter?.runId === null, '规划解析兜底回落 draft 时清空 runId（不留悬空绑定）')
-      const planningSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/planning.ts'), 'utf8')
-      const loopSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/agent-loop.ts'), 'utf8')
-      check(/await bindPlanningSessionRun\(id, created\.id\)/.test(planningSrc) && planningSrc.includes('onRunCreated: (created) => bindPlanningSessionRun(id, created.id)'), '规划主链与 plan 安全网均在 run 创建时绑定 session.runId')
-      check(loopSrc.includes('if (opts.onRunCreated) await opts.onRunCreated(run)'), 'executeAgentLoopAssembly 在新建 run 后立即回调（主链同源）')
+      const afterReconcile = await creationDetail(reconcileSession!.id)
+      check(afterReconcile.session.runId === null && afterReconcile.progress === null, '回落后的读面不再指向失效 run（悬空 runId 不可见）')
+      // 「解析兜底回落 draft 清 runId」这条反例原先由旧版规划的 persistParseFallback 产生；该写侧已随批准链退场，
+      // 运行时不再有触发者，故只保留上面重启对账那条仍可达的回落反例。被删写口的导出面不复活由全仓孤儿符号针看守。
     },
 
     'side-cards': async () => {
@@ -170,7 +156,7 @@ await runSections({
       const { db } = await import('../src/db')
       const { creationMessages, creationSessions, pipelineRuns, pipelineSteps, projects } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { groundedDeliveryText, supportedDeliveryNarration, persistAgentDelivery, persistAgentLoopReentryDelivery } = await import('../src/services/creation-chat/planning-agent-delivery')
+      const { groundedDeliveryText, supportedDeliveryNarration, persistAgentLoopReentryDelivery } = await import('../src/services/creation-chat/planning-agent-delivery')
       const { creationDetail } = await import('../src/services/creation-chat/store')
       const { writeTextAsset } = await import('../src/services/storage')
       const t = Date.now()
@@ -189,9 +175,8 @@ await runSections({
         { runId: run!.id, seq: 2, stepKey: 'generate_text:ok', actionKey: 'ai_text', title: 'AI 写文本', status: 'succeeded', output: JSON.stringify({ asset_ids: [asset.id] }), createdAt: t, updatedAt: t },
       ])
       const modelSummary = '按你选的电影模式为你制作 3 个镜头'
-      await persistAgentDelivery({
+      await persistAgentLoopReentryDelivery({
         sessionId: session!.id,
-        claimed: (await db.select().from(creationSessions).where(eq(creationSessions.id, session!.id)))[0]!,
         run: run!,
         delivery: { asset_ids: [asset.id], summary: modelSummary },
         runSummary: baseSummary(asset.id, modelSummary),
@@ -238,18 +223,16 @@ await runSections({
         runSummary: baseSummary(asset2.id, '按你选的模式继续制作'),
       })
       const msg2 = (await db.select().from(creationMessages).where(eq(creationMessages.sessionId, session2!.id)))[0]
-      check(!!msg2 && msg2.content.includes(`运行 #${run2!.id}`) && msg2.content.includes('可用产物 1 个') && msg2.content.includes('未降级') && !msg2.content.includes('按你选'), '自愈再入交付消息同样只写可核验事实（与首次交付同源）')
+      check(!!msg2 && msg2.content.includes(`运行 #${run2!.id}`) && msg2.content.includes('可用产物 1 个') && msg2.content.includes('未降级') && !msg2.content.includes('按你选'), '全成功步骤的交付消息同样只写可核验事实、叙述经单点过滤')
     },
 
     'review-19': async () => {
       const { db } = await import('../src/db')
-      const { assets, creationMessages, creationSessions, pipelineRuns, pipelineSteps, projects } = await import('../src/db/schema')
+      const { creationSessions, pipelineRuns, pipelineSteps, projects } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
       const { creationDetail } = await import('../src/services/creation-chat/store')
       const { stepHealthLabel } = await import('../../web/src/lib/format')
-      const { supportedDeliveryNarration, groundedDeliveryText, persistAgentDelivery } = await import('../src/services/creation-chat/planning-agent-delivery')
-      const { classifyReverseIntent, classifyTextOnlyIntent, wantsPhotoMontage } = await import('../src/services/creation-chat/route-hint')
-      const { persistTextOnlyDelivery } = await import('../src/services/creation-chat/reverse-delivery')
+      const { supportedDeliveryNarration, groundedDeliveryText, persistAgentLoopReentryDelivery } = await import('../src/services/creation-chat/planning-agent-delivery')
       const { runAgentToolLoop } = await import('../src/services/creation-chat/agent-loop')
       const { outputAssetIdsOfSteps, usableRunArtifactsOf, summarizeStepHealth } = await import('../src/services/creation-chat/diagnosis')
       const { writeTextAsset } = await import('../src/services/storage')
@@ -340,8 +323,7 @@ await runSections({
       const legacyAsset = await writeTextAsset(p2.id, { name: 'rv-legacy.txt', content: 'old', purpose: 'text' })
       await addStep(rB.id, 1, 'generate_text:ok', 'ai_text', 'succeeded', JSON.stringify({ asset_ids: [ownedAsset.id] }))
       const sB = await mkSession(p2.id, 'planning', rB.id)
-      const claimedB = (await db.select().from(creationSessions).where(eq(creationSessions.id, sB.id)))[0]!
-      await persistAgentDelivery({ sessionId: sB.id, claimed: claimedB, run: rB, delivery: { asset_ids: [ownedAsset.id, legacyAsset.id], summary: '完成交付。' }, runSummary: baseSummary(ownedAsset.id, '完成交付。') })
+      await persistAgentLoopReentryDelivery({ sessionId: sB.id, run: rB, delivery: { asset_ids: [ownedAsset.id, legacyAsset.id], summary: '完成交付。' }, runSummary: baseSummary(ownedAsset.id, '完成交付。') })
       const dB = await creationDetail(sB.id)
       const msgB = dB.messages.find((m) => (m.payload as { kind?: string } | null)?.kind === 'run') as { content: string } | undefined
       const [rBafter] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, rB.id))
@@ -355,40 +337,8 @@ await runSections({
       ]
       const ownedRows = usableRunArtifactsOf(helperRows, 5)
       check(ownedRows.length === 1 && ownedRows[0]?.id === 1 && outputAssetIdsOfSteps([{ seq: 0, stepKey: 's', actionKey: 'a', status: 'succeeded', output: JSON.stringify({ asset_ids: [1] }) }]).has(1) && summarizeStepHealth([{ seq: 0, stepKey: 's', actionKey: 'a', status: 'succeeded', output: JSON.stringify({ asset_ids: [1] }) }], true).degraded === false, 'F2/F8 单点谓词：跨 run/已删除/无主资产均不计入本 run 可用产物')
-      const planningSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/planning.ts'), 'utf8')
-      check(planningSrc.includes('core.tool_events.length === 0') && planningSrc.includes("termination: 'empty_delivery'"), 'F2 零工具事件：delivered 不受理，走可见失败（不建 run/不写 completed+active+kind:run）')
-
-      // ---- 意图闸 7 句式对照 + 纯文本交付保留方案/决策 ----
-      const image = { hasImageRef: true, hasVideoContentRef: false }
-      const video = { hasImageRef: false, hasVideoContentRef: true }
-      const none = { hasImageRef: false, hasVideoContentRef: false }
-      const intentRows: Array<{ text: string; refs: typeof none; rev?: string; textOnly?: string; mont?: boolean }> = [
-        { text: '不要字幕，做成视频', refs: none, rev: 'none', textOnly: 'none', mont: false },
-        { text: '我不用字幕，直接出片', refs: none, rev: 'none', textOnly: 'none', mont: false },
-        { text: '字幕错了，帮我改一下重新出片', refs: none, rev: 'none', textOnly: 'none', mont: false },
-        { text: '帮我做一条关于手工皂的视频', refs: none, rev: 'none', textOnly: 'none', mont: false },
-        { text: '把这几张图剪辑成一个视频', refs: image, rev: 'none', textOnly: 'none', mont: true },
-        { text: '给我写个标题和简介还有话题标签', refs: none, rev: 'none', textOnly: 'text_only', mont: false },
-        { text: '把这个视频反推成提示词', refs: video, rev: 'prompt_only', mont: false },
-      ]
-      intentRows.forEach((row, i) => {
-        const rev = classifyReverseIntent(row.text, row.refs)
-        const textOnly = classifyTextOnlyIntent(row.text, row.refs)
-        const mont = wantsPhotoMontage(row.text, row.refs.hasImageRef === true)
-        const ok = (row.rev === undefined || rev === row.rev) && (row.textOnly === undefined || textOnly === row.textOnly) && (row.mont === undefined || mont === row.mont)
-        check(ok, `F3 七句式#${i + 1}「${row.text}」→ rev=${rev} / textOnly=${textOnly} / montage=${mont}`)
-      })
-      const pIntent = await mkProject('intent')
-      const planJson = JSON.stringify({ title: '待确认方案' })
-      const decisionJson = JSON.stringify({ mode: 'template' })
-      const sReady = await mkSession(pIntent.id, 'ready', null, { plan: planJson, planHash: 'a'.repeat(64), decision: decisionJson, decisionHash: 'b'.repeat(64), preflight: JSON.stringify({ ready: true }), planRevision: 3 })
-      const claimedReady = (await db.select().from(creationSessions).where(eq(creationSessions.id, sReady.id)))[0]!
-      await db.update(creationSessions).set({ status: 'planning' }).where(eq(creationSessions.id, sReady.id))
-      await persistTextOnlyDelivery(sReady.id, claimedReady, 'text_only')
-      const [sReadyAfter] = await db.select().from(creationSessions).where(eq(creationSessions.id, sReady.id))
-      const intentMsgs = await db.select().from(creationMessages).where(eq(creationMessages.sessionId, sReady.id))
-      const intentPayload = intentMsgs[0]?.payload ? (JSON.parse(intentMsgs[0].payload) as { textDelivery?: string }) : {}
-      check(sReadyAfter?.status === 'ready' && sReadyAfter?.plan === planJson && sReadyAfter?.planHash === 'a'.repeat(64) && sReadyAfter?.decision === decisionJson && sReadyAfter?.decisionHash === 'b'.repeat(64) && sReadyAfter?.preflight === JSON.stringify({ ready: true }) && sReadyAfter?.planRevision === 3 && sReadyAfter?.runId === null && intentPayload.textDelivery === 'text_only', 'F3 纯文本交付零副作用：保留 plan/planHash/decision/decisionHash/preflight 与修订号，状态回 ready（确认键不失效）')
+      // 原「零工具事件不受理交付」与「专业链方向建议七句式对照」「纯文本交付保留方案」三条腿分别钉在旧版规划的
+      // 解析闸、服务端派生方向建议与反推交付台账上；这些写侧已随批准链退场，运行时不再有触发者，故整块摘除。
 
       // ---- 无据归属第四支收窄（5 句有据事实保留；无据归属仍剔除；漏网三句不收紧） ----
       const keepFive = ['帮你把画面调成复古风格。', '为你生成 9:16 模式的成片。', '给你两条不同风格的口播稿。', '帮你按 15 秒时长做了剪辑，成片可直接发布。', '给你做好的封面图风格偏明亮。']

@@ -296,10 +296,10 @@ await runSections({
       const helpersOk = shotHelpersSrc.includes('步骤 ${stepDisplayTitle(null, stepKey)} 不存在') && shotHelpersSrc.includes('404, [stepKey])') && shotHelpersSrc.includes("from '../creation-chat/agent-tool-schemas'") && !shotHelpersSrc.includes('步骤 ${stepKey} 不存在') && helpersRawOff.length === 0
       check(helpersOk, `shot/helpers 步骤 404 逐点：经 stepDisplayTitle、keys 保留、无裸键（违规：${helpersRawOff.join('、') || '无'}）`)
 
-      const gateSrc = serverSource('apps/server/src/services/creation-chat/gate.ts')
-      const gateRawOff = offendingFiles(/步骤「\$\{request\.stepKey\}」/)
-      const gateOk = gateSrc.includes('步骤「${stepDisplayTitle(null, request.stepKey)}」不在等待审阅状态') && !gateSrc.includes('步骤「${request.stepKey}」') && gateRawOff.length === 0
-      check(gateOk, `creation-chat/gate 等待审阅步骤句逐点：经 stepDisplayTitle、无裸键（违规：${gateRawOff.join('、') || '无'}）`)
+      // 「不在等待审阅状态」这句随批准链写入口一起退场（该入口现在只回 410 退场句），服务端已无它的落点；
+      // 留下的判据是全局写法针：任何文件出现未经步骤名真源的「步骤「裸键」」写法即判红。
+      const gateRawOff = offendingFiles(/「\$\{(?!stepDisplayTitle)[^}]*[sS]tepKey[^}]*\}」/)
+      check(gateRawOff.length === 0, `服务端审阅步骤句无裸键写法（违规：${gateRawOff.join('、') || '无'}）`)
 
       const reviewSrc = serverSource('apps/server/src/services/review/service.ts')
       const reviewRawOff = offendingFiles(/步骤 \$\{(?:stepKey|row\.stepKey)\} 当前没有成片/)
@@ -335,9 +335,6 @@ await runSections({
       const composeCfgSrc = serverSource('apps/server/src/services/compose-config.ts')
       const aspectsList = composeCfgSrc.match(/export const ASPECTS = \[([^\]]+)\]/)?.[1] ?? ''
       for (const m of aspectsList.matchAll(/'([^']+)'/g)) addCandidate(tagCandidates, m[1]!.replace(':', 'x'), 'apps/server/src/services/compose-config.ts:ASPECTS')
-      const reversePackSrc = serverSource('apps/server/src/services/creation-chat/reverse-pack.ts')
-      const packKinds = reversePackSrc.match(/z\.enum\(\[([^\]]*'mixed'[^\]]*)\]\)/)?.[1] ?? ''
-      for (const m of packKinds.matchAll(/'([^']+)'/g)) addCandidate(tagCandidates, m[1]!, 'apps/server/src/services/creation-chat/reverse-pack.ts:pack.kind')
       const storageSrc = serverSource('apps/server/src/services/storage.ts')
       const purposeSubDirBody = storageSrc.match(/export function purposeSubDir[\s\S]*?\n\}/)?.[0] ?? ''
       for (const m of purposeSubDirBody.matchAll(/case '([^']+)'/g)) addCandidate(purposeCandidates, m[1]!, 'apps/server/src/services/storage.ts:purposeSubDir')

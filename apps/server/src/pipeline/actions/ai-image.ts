@@ -1,6 +1,6 @@
 import { and, eq } from 'drizzle-orm'
 import { db } from '../../db'
-import { genTasks, type CharacterRow, type GenTask } from '../../db/schema'
+import { genTasks, type GenTask } from '../../db/schema'
 import { buildImageRequest, getImageAdapter, resolveImageRoute } from '../../adapters/provider'
 import {
   classifyEndpointFingerprint,
@@ -34,7 +34,7 @@ import {
   injectStyleAnchor,
   matchedEntityIds,
 } from './ai-image/anchors'
-import type { AiImageApprovedPolicy, AiImagePolicy, ShotSpec } from './ai-image/types'
+import type { ShotSpec } from './ai-image/types'
 
 export {
   injectCharacterAnchors,
@@ -42,7 +42,7 @@ export {
   injectSetAnchors,
   injectStyleAnchor,
 } from './ai-image/anchors'
-export type { AiImageApprovedPolicy, AiImagePolicy, ShotSpec } from './ai-image/types'
+export type { ShotSpec } from './ai-image/types'
 
 const nowMs = (): number => Date.now()
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -66,13 +66,6 @@ const IDENTITY_LOCK_PREFIX =
  * failed 且有变化的任务归零重排队。
  */
 export async function aiImage(ctx: StepContext): Promise<StepResult> {
-  return runAiImage(ctx)
-}
-
-export async function runAiImage(
-  ctx: StepContext,
-  policy: AiImagePolicy = {},
-): Promise<StepResult> {
   const batch = ctx.def.batch ?? { field: 'shots', maxConcurrent: 2, retry: 1 }
   const field = batch.field ?? 'shots'
   const concurrency = Math.max(1, batch.maxConcurrent ?? 2)
@@ -97,15 +90,12 @@ export async function runAiImage(
     }
   }
   // 锚定注入（快照即一致性硬证据）：角色→ 场景/道具→ 风格，逐段叠加
-  const review = reviewNoteOf(ctx.input, policy.approved !== undefined, ctx.log)
-  const dialogue = policy.approved?.dialogue ?? false
-  policy.approved?.assertShots(shots)
-  // 对白只消费批准角色与参考，不从同名项目实体补入未批准外貌。
-  const charIndex = dialogue ? new Map<string, CharacterRow>() : await loadEntityIndex(ctx.run.projectId, 'character')
-  const sceneIndex = dialogue ? new Map<string, CharacterRow>() : await loadEntityIndex(ctx.run.projectId, 'scene')
-  const propIndex = dialogue ? new Map<string, CharacterRow>() : await loadEntityIndex(ctx.run.projectId, 'prop')
+  const review = reviewNoteOf(ctx.input, ctx.log)
+  const charIndex = await loadEntityIndex(ctx.run.projectId, 'character')
+  const sceneIndex = await loadEntityIndex(ctx.run.projectId, 'scene')
+  const propIndex = await loadEntityIndex(ctx.run.projectId, 'prop')
   const indexes = { characters: charIndex, scenes: sceneIndex, props: propIndex }
-  // 分层参考登记索引：三索引命中实体并集一次性载入其 enabled 分层行（dialogue 分支三索引为空 → 自然得空索引，选择策略自动回落隐式基准）
+  // 分层参考登记索引：三索引命中实体并集一次性载入其 enabled 分层行
   const refEntityIds = [...new Set([...charIndex.values(), ...sceneIndex.values(), ...propIndex.values()].map((r) => r.id))]
   const refIndex = await loadRefIndex(refEntityIds)
   const { shots: charShots, injected, missing } = injectCharacterAnchors(shots, charIndex)
@@ -137,11 +127,11 @@ export async function runAiImage(
   const size = typeof stepParams['image_size'] === 'string' && stepParams['image_size']
     ? stepParams['image_size']
     : (typeof imgCfg['size'] === 'string' ? imgCfg['size'] : '832x1248')
-  const useRefs = dialogue || stepParams['use_character_refs'] !== false // 语义：参考图注入总开关（角色 + 场景/道具；参数名保持兼容）
+  const useRefs = stepParams['use_character_refs'] !== false // 语义：参考图注入总开关（角色 + 场景/道具；参数名保持兼容）
   const outputPurpose =
     typeof stepParams['output_purpose'] === 'string' && stepParams['output_purpose'] ? stepParams['output_purpose'] : 'shot_image'
   // 风格锚定注入（支持多预设叠加）：项目绑定预设（可多个）→ 运行时解析→ 逐块拼接尾追「视觉风格：…」；未绑定/停用→ 零注入 + 日志
-  const useStylePreset = !dialogue && stepParams['use_style_preset'] !== false
+  const useStylePreset = stepParams['use_style_preset'] !== false
   const styleResolved = useStylePreset ? await resolveProjectStyleSnippets(ctx.run.projectId) : []
   if (useStylePreset && styleResolved.length === 0) ctx.log('项目未绑定风格预设 / 预设已停用，跳过风格注入')
   const finalShots = injectStyleAnchor(setShots, combineStyleSnippets(styleResolved.map((s) => s.snippet)))
@@ -155,11 +145,9 @@ export async function runAiImage(
     : finalShots
   if (styleNegatives.length > 0) ctx.log(`风格负向锚定注入 ${styleNegatives.length} 条`)
   // 参考图能力判定：入队前 resolve 一次（失败视为 none，不阻断主线）；data URI 缓存 step 级（同图多镜只算一次）
-  // 批准的参考图片（风格/主体/首帧）并入本镜参考图通道（确定性、可幂等：recipe 固定 → params 稳定）
   // 能力 = 传输层上限 × 型号级目录事实（pin 与出图请求同源）；unknown（未核实）按通道尝试，仅已证伪才降级纯文本
   const caps = await resolveImageCaps(provider, model, pinOf(imgCfg))
   const refCap: 'none' | 'base64' = caps.supportsRefs ? 'base64' : 'none'
-  policy.approved?.assertRefCapability(shots, refCap)
   // 能力解析失败的留痕：端点未配置/适配器未注册 与 该模型确实不支持参考图 都会落到 supportsRefs:false，
   // 但只有前者会在 caps.notes 里带出失败原因——单独记一行日志，运行日志与参数快照才能区分两种成因
   const capsFailure = capsResolutionFailure(caps)
@@ -174,7 +162,7 @@ export async function runAiImage(
   const uriCache = new Map<number, string>()
   ctx.log(`批量出图：${refReadyShots.length} 镜头 × ${provider ?? '默认供应商'}（并发 ${concurrency}，失败重试 ${maxRetry} 次）`)
   // 降级警告（一次/step）：能力不支持但确有参考图可用（用户主动关闭时静默）
-  if (useRefs && refCap !== 'base64' && refReadyShots.some((s) => collectRefAssetIds(selectionView(s), indexes, refIndex, { episode }, effectiveRefLimit).length > 0 || (policy.approved?.approvedRefIds(s.id) ?? []).length > 0)) {
+  if (useRefs && refCap !== 'base64' && refReadyShots.some((s) => collectRefAssetIds(selectionView(s), indexes, refIndex, { episode }, effectiveRefLimit).length > 0)) {
     ctx.log('当前图片供应商不支持参考图，已降级纯文本锚定（锚定注入仍生效）')
   }
   // 定妆照身份锚定（identity-lock）：步级 inputs.ref_images 指向用户按「文件名=角色名」上传的参考图资产，
@@ -289,46 +277,44 @@ export async function runAiImage(
     }
     const existingTask = taskByShotId.get(shot.id)
     // 存量兼容：旧行（未写模型能力快照）续跑时按未收紧的总量上限取参考、且不补写快照字段，
-    // 保持本能力上线前已批准 run 的发送口径不变（详见参数漂移守卫）
+    // 保持该能力上线前存量任务的发送口径不变（详见参数漂移守卫）
     const legacyRow =
       existingTask != null && existingTask.status !== 'succeeded' && existingTask.status !== 'cancelled' && !paramsHasCaps(existingTask.params)
     const shotRefLimit = legacyRow ? MAX_REFS_PER_SHOT : effectiveRefLimit
     const identityId = identityRefByShot.get(shot.id)
-    let promptText = policy.approved?.promptForShot(shot.id, shot.image_prompt.trim()) ?? shot.image_prompt.trim()
+    let promptText = shot.image_prompt.trim()
     if (identityId !== undefined) promptText = `${IDENTITY_LOCK_PREFIX}${promptText}`
     promptText = review.apply(promptText, shot.id)
     // 分层参考选择：以登记索引 + 集上下文逐实体取用，产出入列 id 与逐镜语义快照。
     // shotRefLimit 必须进选择层（而不是只在合并处切片）：模型能力比宿主总量紧时，被能力砍掉的候选
     // 既不进实发列表也不进裁剪记录，params 快照会按「六张口径」谎报本镜取用了哪些参考。
     const sel = collectRefSelection(selectionView(shot), indexes, refIndex, { episode }, shotRefLimit)
-    const approvedRefs = policy.approved?.approvedRefIds(shot.id) ?? []
     const refAssetIds = mergeRefIds(
       identityId !== undefined ? [identityId] : [],
-      mergeRefIds(approvedRefs, sel.ids, shotRefLimit),
+      sel.ids,
       shotRefLimit,
     )
-    // 上报口径收口：params.refSelection 只描述「本镜实发」的参考。选择层按自身名额选中、但在与画布直通/
-    // 批准参考合并后被挤出实发列表的项，从逐实体选择结果移入 refDropped 并写明合并口径的原因——
-    // 不收口的话快照会说「这张已入选」而实发列表里根本没有它，既不在实发也不在裁剪，追溯失真。
+    // 上报口径收口：params.refSelection 只描述「本镜实发」的参考。选择层按自身名额选中、但在与画布直通参考图
+    // 合并后被挤出实发列表的项，从逐实体选择结果移入 refDropped 并写明合并口径的原因——
+    // 不收口的话快照会说「这一镜已入选」而实发列表里根本没有它，既不在实发也不在裁剪，追溯失真。
     const sentIds = new Set(refAssetIds)
     const refDropped: SelectedRef[] = [...sel.dropped]
     const refSelection = sel.perEntity.map((ent) => {
       const kept: SelectedRef[] = []
       for (const r of ent.refs) {
         if (sentIds.has(r.assetId)) kept.push(r)
-        else refDropped.push({ assetId: r.assetId, role: r.role, reason: `与画布/批准参考合并后超出上限(${shotRefLimit})` })
+        else refDropped.push({ assetId: r.assetId, role: r.role, reason: `与画布参考图合并后超出上限(${shotRefLimit})` })
       }
       return { entityId: ent.entityId, name: ent.name, refs: kept }
     })
-    // 实发列表里不由分层选择解释的差额（定妆照身份锚定 / 画布直通 / 批准的参考图）逐条注明来处：
+    // 实发列表里不由分层选择解释的差额（定妆照身份锚定 / 画布直通参考图）逐条注明来处：
     // refSelection ∪ refMerged 覆盖全部实发参考，运行数据里不该出现「来路不明的参考图」
     const explained = new Set(refSelection.flatMap((ent) => ent.refs.map((r) => r.assetId)))
     const directIds = new Set((shot.ref_asset_ids ?? []).filter((n) => Number.isInteger(n) && n > 0))
     const mergedReason = (id: number): string => {
       if (identityId !== undefined && id === identityId) return '定妆照身份参考图（按角色文件名命中，前插）'
-      if (approvedRefs.includes(id)) return '批准的参考图（风格/主体/首帧，随批准计划固定）'
       if (directIds.has(id)) return '画布直通参考图（镜头 ref_asset_ids 前插）'
-      return '与画布/批准参考合并入列'
+      return '与画布参考图合并入列'
     }
     const refMerged = refAssetIds.filter((id) => !explained.has(id)).map((id) => ({ assetId: id, reason: mergedReason(id) }))
     // refUsed 口径：计划注入数（0=降级）；实际注入量以执行日志为准
@@ -374,7 +360,6 @@ export async function runAiImage(
       const endpointChanged = endpointMatch === 'mismatch'
       const changed = existingTask.prompt !== promptText || paramsDrifted(existingTask.params, paramsJson) || endpointChanged
       if (changed) {
-        if (policy.approved) policy.approved.rejectParamDrift()
         const requeue = existingTask.status === 'failed'
         await db
           .update(genTasks)
@@ -414,15 +399,13 @@ export async function runAiImage(
   if (doneCount > 0) ctx.log(`跳过已有成功产物的 ${doneCount} 个镜头`)
   if (queue.length === 0) ctx.log(reuseByShot.size > 0 ? '无待生成镜头（库内已有 / 已成功覆盖全部）' : '全部镜头已有成功产物，无新生成')
 
-  const failures: Array<{ shotId: string; error: string; refReadFailure?: string }> = []
+  const failures: Array<{ shotId: string; error: string }> = []
   await runPool(queue, concurrency, async (task) => {
-    const fail = await runOneTask(ctx, task, { provider, model, maxRetry, refCap, useRefs, uriCache, sbAssetId: sbIds[0]!, approved: policy.approved })
+    const fail = await runOneTask(ctx, task, { provider, model, maxRetry, refCap, useRefs, uriCache, sbAssetId: sbIds[0]! })
     if (fail) failures.push(fail)
   })
 
   if (failures.length > 0) {
-    const refReadFailure = failures.find((failure) => failure.refReadFailure)?.refReadFailure
-    if (failures.length === 1 && refReadFailure) throw new Error(refReadFailure)
     const sample = failures
       .slice(0, 3)
       .map((f) => `shot ${f.shotId}: ${f.error}`)
@@ -454,9 +437,8 @@ async function runOneTask(
     uriCache: Map<number, string>
     /** 分镜 JSON 文本资产 id（本步所有镜共用的文本来料，携版本指针） */
     sbAssetId?: number
-    approved?: AiImageApprovedPolicy
   },
-): Promise<{ shotId: string; error: string; refReadFailure?: string } | null> {
+): Promise<{ shotId: string; error: string } | null> {
   const parsed = JSON.parse(task.params) as {
     size?: string
     shotId?: string
@@ -470,8 +452,7 @@ async function runOneTask(
   // 发送切片口径与入队一致：登记了能力快照的按 min(总量, 快照上限) 收紧；
   // 未写能力快照的存量旧行按总量上限发送，保持本能力上线前的发送口径不变
   const taskRefLimit = Math.min(MAX_REFS_PER_SHOT, parsed.caps?.maxRefs ?? MAX_REFS_PER_SHOT)
-  const maxAttempts = cfg.approved?.maxAttempts ?? cfg.maxRetry + 1
-  cfg.approved?.assertCanSubmit(task)
+  const maxAttempts = cfg.maxRetry + 1
   let attempts = task.attempts
   for (;;) {
     if (await runCancelled(ctx.run.id)) {
@@ -500,7 +481,6 @@ async function runOneTask(
             uris.push(await assetToDataUri(id, ctx.run.projectId, cfg.uriCache))
             refInputs.push(await assetInput('reference', id, { shotId, port: 'reference', ordinal: ordinal++ }))
           } catch (err) {
-            if (cfg.approved?.refReadFailureMessage) throw new Error(cfg.approved.refReadFailureMessage)
             ctx.log(`参考图 asset#${id} 跳过（${(err as Error).message}）`)
             refInputs.push(await assetInput('reference', id, { used: false, skipReason: (err as Error).message, shotId, port: 'reference', ordinal: ordinal++ }))
           }
@@ -528,7 +508,6 @@ async function runOneTask(
       await applyTaskEndpointFingerprint(task, fp, {
         label: `shot ${shotId} `,
         log: (msg) => ctx.log(msg),
-        ...(cfg.approved ? { rejectParamDrift: () => cfg.approved!.rejectParamDrift() } : {}),
       })
       if (task.taskId) {
         ctx.log(`shot ${shotId} 复用已受理图像任务（task_id=${task.taskId}），只查询不重新提交`)
@@ -576,7 +555,6 @@ async function runOneTask(
         quantity: 1,
         provider: adapter.provider,
         model: request.model ?? cfg.model ?? null,
-        ...(cfg.approved ? { unitPrice: cfg.approved.unitPrice } : {}),
       })
       ctx.log(`shot ${shotId} 出图完成 → asset#${asset.id}`)
       // 冻结本镜真实输入：分镜文本资产 + 参考图 used/skipped + 命中实体（版本指针），按 shotId 定位
@@ -597,7 +575,7 @@ async function runOneTask(
       }
       return null
     } catch (err) {
-      let msg = endpointPolicyErrorMessage(err) ?? mediaFailure(err, cfg.approved !== undefined)
+      let msg = endpointPolicyErrorMessage(err) ?? mediaFailure(err, false)
       const acceptedId = extractAcceptedTaskId(err) ?? (task.taskId || undefined)
       if (acceptedId) {
         task.taskId = acceptedId
@@ -621,13 +599,7 @@ async function runOneTask(
         ctx.log(
           `shot ${shotId} 出图失败（${retryable ? `已尝试 ${attempts}/${maxAttempts} 次` : '不可重试或结果未知，不自动重投'}）：${msg}`,
         )
-        // 任务行保留 pinned 错误快照；批准参考图读取失败另向分派调用方原样暴露策略消息。
-        const refReadFailure = cfg.approved?.refReadFailureMessage
-          && err instanceof Error
-          && err.message === cfg.approved.refReadFailureMessage
-          ? cfg.approved.refReadFailureMessage
-          : undefined
-        return { shotId, error: msg, ...(refReadFailure ? { refReadFailure } : {}) }
+        return { shotId, error: msg }
       }
       ctx.log(`shot ${shotId} 第 ${attempts}/${maxAttempts} 次失败，1.5s 后重试：${msg}`)
       await sleep(1500)
@@ -682,9 +654,9 @@ function paramsHasCaps(paramsJson: string): boolean {
  * 参数漂移守卫：断点续跑时，对已存在且未成功的任务重算出新的 params 快照，需判断「参数是否真的变了」。
  * 判定只按旧行本就存在的键逐项比对——旧行没有的键（后续能力新增的可选快照字段，如模型能力快照、逐镜分层选择快照、
  * 被裁剪参考记录等）一律忽略，不计入漂移、也不触发重排队。
- * 这保护的是「存量已批准运行在新能力上线后继续断点续跑」的场景：若直接整串比较，仅因新增可选快照键就会被误判为
- * 「已批准图像任务参数发生变化」而强制重新规划；同时保留既有语义——旧行已有的任一键值发生变化（或被删除）仍判为漂移，
- * 走原有的同步 / 重排队 / 已批准链报错分支。
+ * 这保护的是「存量运行在新能力上线后继续断点续跑」的场景：若直接整串比较，仅因新增可选快照键就会被误判为
+ * 「任务参数发生变化」而强制归零重排队；同时保留既有语义——旧行已有的任一键值发生变化（或被删除）仍判为漂移，
+ * 走原有的同步 / 重排队分支。
  * 任一参数无法解析为对象时按最严处理（判为漂移），沿用既有防护路径。
  */
 function paramsDrifted(oldParams: string, newParams: string): boolean {

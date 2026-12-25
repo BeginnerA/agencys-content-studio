@@ -1,5 +1,5 @@
 /**
- * 对话工作区 REST 与事件流路由：准备会话、发起/回答/取消轮次、详情与列表、SSE 事件流。
+ * 对话工作区 REST 与事件流路由：准备会话、发起/恢复/回答/取消轮次、删除记录、详情与列表、SSE 事件流。
  * 领域错误沿用统一错误响应；未分类异常记响亮日志后回 503，不把缺陷伪装成业务拒绝。
  */
 import { Hono, type Context } from 'hono'
@@ -9,13 +9,16 @@ import { ZodError } from 'zod'
 import { db } from '../db'
 import { creationTurnEvents } from '../db/schema'
 import { CreationError } from '../services/creation-chat/contract'
+import { deleteCreationSession } from '../services/creation-chat/session-delete'
 import { sessionRow } from '../services/creation-chat/store'
+import { CALLER_HEADER, CONFIRM_FOREIGN_QUERY } from '../services/run-delete'
 import { BudgetBlockedError } from '../services/budget'
 import { jsonError } from '../services/http-error'
 import { onStudioEvent } from '../services/events'
 import { createLogger } from '../logger'
-import { workspaceAnswerSchema, workspacePrepareSchema, workspaceTurnSchema } from '../services/creation-workspace/contract'
+import { workspaceAnswerSchema, workspacePrepareSchema, workspaceTurnSchema, WORKSPACE_RUNTIME_VERSION } from '../services/creation-workspace/contract'
 import { answerTurn, cancelTurn, prepareWorkspace, startTurn } from '../services/creation-workspace/turn-engine'
+import { resumeTurn } from '../services/creation-workspace/resume'
 import { pageWorkspaces, workspaceDetail } from '../services/creation-workspace/read'
 
 export const workspaceRoutes = new Hono()
@@ -92,7 +95,7 @@ function pageQuery(c: Context): { limit: number; offset: number } {
 
 workspaceRoutes.post('/creation-workspaces', route(async (c) => {
   const input = workspacePrepareSchema.parse(await jsonBody(c))
-  const out = await prepareWorkspace(input)
+  const out = await prepareWorkspace(input, c.req.header(CALLER_HEADER))
   return c.json(out, 201)
 }))
 
@@ -199,11 +202,33 @@ workspaceRoutes.get(`${BASE}/:id/events`, async (c) => {
 
 workspaceRoutes.get(`${BASE}/:id`, route(async (c) => c.json(await workspaceDetail(sessionIdOf(c)))))
 
+// 删除创作记录：未立项的连同其草稿影子项目一并清除，已立项的只删对话与版本台账。
+// 旧版会话（runtime_version≠2）不在本面管理，仍走旧创作会话的删除入口。
+workspaceRoutes.delete(`${BASE}/:id`, route(async (c) => {
+  const sessionId = sessionIdOf(c)
+  const session = await sessionRow(sessionId)
+  if (session.runtimeVersion !== WORKSPACE_RUNTIME_VERSION) {
+    throw new CreationError('legacy_session', '该会话属于旧版创作链路，不在对话工作区管理范围内', 409)
+  }
+  return c.json(
+    await deleteCreationSession(sessionId, {
+      callerHeader: c.req.header(CALLER_HEADER),
+      confirmed: c.req.query(CONFIRM_FOREIGN_QUERY) === '1',
+      ownership: 'gate',
+    }),
+  )
+}))
+
 workspaceRoutes.post(`${BASE}/:id/turns`, route(async (c) => {
   const sessionId = sessionIdOf(c)
   const input = workspaceTurnSchema.parse(await jsonBody(c))
   const started = await startTurn({ sessionId, ...input })
   return c.json({ turnId: started.turnId, duplicate: started.duplicate }, 202)
+}))
+
+workspaceRoutes.post(`${BASE}/:id/turns/:turnId/resume`, route(async (c) => {
+  const resumed = await resumeTurn({ sessionId: sessionIdOf(c), turnId: turnIdOf(c) })
+  return c.json({ turnId: resumed.turnId, duplicate: resumed.duplicate }, 202)
 }))
 
 workspaceRoutes.post(`${BASE}/:id/turns/:turnId/answer`, route(async (c) => {

@@ -9,9 +9,9 @@ export async function runReviewTemplate(ctx: M42Ctx): Promise<void> {
       const { eq } = await import('drizzle-orm')
       const { listTemplates } = await import('../../../src/pipeline/loader')
       const { hashJson } = await import('../../../src/hash')
-      const { isCreationTemplate, recipeOf, assertRecipeSources } = await import('../../../src/services/creation-chat/recipe')
+      const { isCreationTemplate, recipeOf } = await import('../../../src/services/creation-chat/recipe')
       const { isEasyChainRun } = await import('../../../src/pipeline/chain')
-      const { confirmCreation, retryCreation } = await import('../../../src/services/creation-chat/execution')
+      const { retryCreation } = await import('../../../src/services/creation-chat/execution')
       const engine = await import('../../../src/pipeline/engine')
       const origStart = engine.engine.startRun.bind(engine.engine)
       let started = 0
@@ -32,13 +32,22 @@ export async function runReviewTemplate(ctx: M42Ctx): Promise<void> {
         check(variant.inputs.map((i) => i.key).join() === base.inputs.map((i) => i.key).join(), '变体启动输入契约与原模板一致（run.input 复用）')
 
         await seedEndpoints()
-        // —— 确认入口已退场（批次②写侧切断）：历史 ready 会话调确认 → 410 easy_retired、零副作用 ——
+        const { app } = await import('../../../src/app')
+        /** 退场写入口一律走真实 HTTP：断的是路由对外承诺的状态码与错误体，不是服务函数内部抛形。 */
+        const retiredPost = async (sessionId: number, action: string, payload: Record<string, unknown>) => {
+          const res = await app.request(`/api/v1/creation-sessions/${sessionId}/${action}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          })
+          return { status: res.status, body: (await res.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null }
+        }
+        // —— 确认/恢复入口已退场（写侧切断后无服务体可调）：历史 ready 会话调确认 → 410 easy_retired、零副作用 ——
         const r0 = await makeReadySession('slideshow')
         const s0 = (await db.select().from(creationSessions).where(eq(creationSessions.id, r0.sessionId)))[0]!
         const runs0 = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, r0.projectId))
-        const confirmErr = await errOf(() => confirmCreation(r0.sessionId, { planRevision: s0.planRevision, planHash: s0.planHash, idempotencyKey: 'm42rev-retired-1', acceptUnpriced: false, reviewGate: true }))
-        const confirmE = confirmErr as (Error & { code?: unknown; status?: unknown }) | null
-        check(confirmE?.code === 'easy_retired' && confirmE?.status === 410 && confirmE.message.includes('轻松创作批准链已下线'), '历史 easy 会话确认入口 → 410 easy_retired 中文提示（批准链已下线）')
+        const confirmRes = await retiredPost(r0.sessionId, 'confirm', { planRevision: s0.planRevision, planHash: s0.planHash, idempotencyKey: 'm42rev-retired-1', acceptUnpriced: false, reviewGate: true })
+        check(confirmRes.status === 410 && confirmRes.body?.error?.code === 'easy_retired' && (confirmRes.body?.error?.message ?? '').includes('轻松创作批准链已下线'), '历史 easy 会话确认入口经真实 HTTP → 410 easy_retired 中文提示（批准链已下线）')
         const [p0] = await db.select().from(projects).where(eq(projects.id, r0.projectId))
         const [s0After] = await db.select().from(creationSessions).where(eq(creationSessions.id, r0.sessionId))
         check(
@@ -47,18 +56,17 @@ export async function runReviewTemplate(ctx: M42Ctx): Promise<void> {
             p0!.status === 'draft' && p0!.templateKey === 'talking-clip' && s0After!.status === 'ready' && s0After!.runId == null,
           '退场确认拒绝：零新建 run、项目保持草稿与专业模板键、会话仍为待确认态',
         )
-        const retryErr = await errOf(() => retryCreation(r0.sessionId, { planRevision: s0.planRevision, planHash: s0.planHash, idempotencyKey: 'm42rev-retired-2', acceptUnpriced: false, runId: 1 }))
-        const retryE = retryErr as (Error & { code?: unknown; status?: unknown }) | null
-        check(retryE?.code === 'easy_retired' && retryE?.status === 410 && retryE.message.includes('轻松创作批准链已下线'), '历史 easy 会话恢复入口 → 410 easy_retired（不再触达任何执行）')
+        const retryRes = await retiredPost(r0.sessionId, 'retry', { planRevision: s0.planRevision, planHash: s0.planHash, idempotencyKey: 'm42rev-retired-2', acceptUnpriced: false, runId: 1 })
+        check(retryRes.status === 410 && retryRes.body?.error?.code === 'easy_retired' && (retryRes.body?.error?.message ?? '').includes('轻松创作批准链已下线'), '历史 easy 会话恢复入口经真实 HTTP → 410 easy_retired（不再触达任何执行）')
 
-        // —— 历史审阅变体 run 夹具（按已下线确认链落库口径直建）：读侧投影与执行期自校验仍在位 ——
+        // —— 历史审阅变体 run 夹具（按已下线确认链落库口径直建）：读侧投影与快照/recipe 自洽性 ——
         const a = await makeReadySession('slideshow')
         const fxA = await makeEasyRun(a, { templateKey: 'easy-video-review' })
         const runA = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, fxA.runId)))[0]!
         const recipeA = recipeOf(runA)!
         check(runA.templateKey === 'easy-video-review' && recipeA.templateHash === hashJson(await easyFixtureTemplate('easy-video-review')), '历史审阅变体 run：recipe 模板哈希与冻结夹具的变体一致')
         check(JSON.parse(String(runA.templateSnapshot)).steps.some((s: { key: string; gate?: unknown }) => s.key === 'images' && !!s.gate), 'run 模板快照固化 gate（执行期不读在线模板）')
-        check((await errOf(() => assertRecipeSources(runA, recipeA))) === null, '审阅变体 run 的执行期自校验通过（recipe/快照/源资产三重一致）')
+        check(hashJson(JSON.parse(String(runA.templateSnapshot))) === recipeA.templateHash, '审阅变体 run 的模板快照哈希与 recipe.templateHash 一致（落库夹具三处自洽）')
         const [projA] = await db.select().from(projects).where(eq(projects.id, a.projectId))
         check(projA!.templateKey === 'talking-clip' && projA!.status === 'active', '项目专业默认模板（talking-clip）与 run 执行模板（easy-video-review）解耦；不会把 easy-* 写回项目默认字段')
         check(a.pf.execution !== undefined && hashJson({ plan: a.plan, execution: a.pf.execution }) === (await db.select().from(creationSessions).where(eq(creationSessions.id, a.sessionId)))[0]!.planHash, '审阅变体选择不入 planHash（方案哈希仅由 plan + execution 决定）')
@@ -82,33 +90,18 @@ export async function runReviewTemplate(ctx: M42Ctx): Promise<void> {
         check(nullRecipe, '未回填 NULL run 连 recipe 投影也不得按实时模板猜链')
         check(recipeOf({ ...runB, chainKind: 'easy', templateKey: 'ghost' }) !== null, '批准链标记优先：chainKind=easy 即解析 recipe、即便模板名被改成非 easy-*（证明运行模式不再依赖模板名）')
 
-        // —— 恢复入口已退场（410）且执行期篡改守卫仍独立生效 ——
+        // —— 恢复入口已退场（410）：拒绝零状态写入，也不留下任何重排队痕迹 ——
         await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.id, runA.id))
-        const retryRunA = await errOf(() => retryCreation(a.sessionId, { planRevision: 1, planHash: String(s0!.planHash), idempotencyKey: 'm42revA0002', acceptUnpriced: false, runId: runA.id }))
+        const retryRunA = await errOf(() => retryCreation(a.sessionId))
         const retryRunAE = retryRunA as (Error & { code?: unknown; status?: unknown }) | null
         check(retryRunAE?.code === 'easy_retired' && retryRunAE?.status === 410, '历史失败审阅 run 调会话恢复入口 → 410 easy_retired')
         check((await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runA.id)))[0]!.status === 'failed', '退场恢复拒绝不改写 run 状态（不重排队、不起引擎）')
-        const rowA = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runA.id)))[0]!
-        const wrongHash = JSON.stringify({ ...recipeA, templateHash: hashJson(await easyFixtureTemplate('easy-video')) })
-        await db.update(pipelineRuns).set({ input: JSON.stringify({ ...JSON.parse(rowA.input), recipe: wrongHash }) }).where(eq(pipelineRuns.id, runA.id))
-        const orphanErr = await errOf(async () => {
-          const r = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runA.id)))[0]!
-          await assertRecipeSources(r, recipeOf(r)!)
-        })
-        check(!!orphanErr && /方案/.test(orphanErr.message), '只改 run 内 recipe 与已批准方案不一致 → 执行期自校验仍拦截（不越权执行）')
-        await db.update(creationSessions).set({ approvedPlan: wrongHash }).where(eq(creationSessions.id, a.sessionId))
-        const tamperErr = await errOf(async () => {
-          const r = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, runA.id)))[0]!
-          await assertRecipeSources(r, recipeOf(r)!)
-        })
-        check(!!tamperErr && /模板/.test(tamperErr.message), '审阅 run 的模板哈希被换成原模板值 → 执行期自校验继续拦截')
         await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.id, runB.id))
-        const retryRunB = await errOf(() => retryCreation(b.sessionId, { planRevision: 1, planHash: String(s0!.planHash), idempotencyKey: 'm42revB0002', acceptUnpriced: false, runId: runB.id }))
+        const retryRunB = await errOf(() => retryCreation(b.sessionId))
         check((retryRunB as (Error & { code?: unknown }) | null)?.code === 'easy_retired', '原 easy-video 失败会话恢复入口同样 410 easy_retired')
         await db.update(pipelineRuns).set({ status: 'failed' }).where(eq(pipelineRuns.status, 'queued'))
 
         // —— 专业端：不得直接启动创作模板；resume 委派会话恢复入口，随退场统一 410 ——
-        const { app } = await import('../../../src/app')
         const direct = await app.request(`/api/v1/projects/${a.projectId}/runs`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ template_key: 'easy-video-review', input: {} }) })
         check(direct.status === 400, '项目页直启审阅变体 run → 400（仍须从会话确认方案）')
         const resume = await app.request(`/api/v1/runs/${runB.id}/resume`, { method: 'POST' })
@@ -143,8 +136,6 @@ export async function runReviewTemplate(ctx: M42Ctx): Promise<void> {
         const afterC5 = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, fxC5.runId)))[0]!
         const afterPin = recipeOf(afterC5)!.endpoints.image!
         check(afterC5.status === 'failed' && afterPin.configHash === imgPin.configHash && afterPin.model === imgPin.model, '退场续跑拒绝：run 保持 failed，端点快照未被重钉（不静默换模型/改价）')
-        const driftAnchorErr = await errOf(() => assertRecipeSources(afterC5, recipeOf(afterC5)!))
-        check(driftAnchorErr === null, '配置漂移下历史 run 仍通过执行期 assertRecipeSources 真源锚点校验（读侧完整）')
 
         // —— 逐段批准续跑属旧会话写面：端点保留但一律 410，且拒绝必须早于任何派生 run 与引擎启动 ——
         const advReady = await makeReadySession('slideshow')

@@ -19,7 +19,7 @@
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { isolatedEnv, makeChecker, quotedSource, REPO_ROOT } from './probe-lib'
+import { isolatedEnv, makeChecker, REPO_ROOT } from './probe-lib'
 
 const { cleanup } = isolatedEnv('resolution-domain', { bridge: ['templates', 'prompts'] })
 process.env.PROBE_RD_KEY = 'probe-resolution-domain-offline-secret-key-4f2a'
@@ -55,9 +55,10 @@ async function sectionDomain(): Promise<void> {
   check(!!creationResolutions && creationResolutions.every((r) => r === r.toLowerCase()), '声明枚举内不存在大写档名（大小写不再当不同档）')
 
   const { videoCapabilitiesSchema } = await import('../src/services/creation-chat/preflight')
-  const confirmationSchema = contract.confirmationSchema as { safeParse: (v: unknown) => { success: boolean; data?: { resolution?: string } } } | undefined
-  check(typeof videoCapabilitiesSchema?.safeParse === 'function' && typeof confirmationSchema?.safeParse === 'function', '声明与确认两级 schema 均可取到')
-  if (!videoCapabilitiesSchema || !confirmationSchema || !CAPS_RESOLUTIONS) {
+  // 确认级请求体契约（旧版批准链的 resolution 键）已随写侧整模块删除，档位归一剩下的写侧入口是
+  // 实例声明与运行参数两处——后者在「档形解析与写侧归一」节断，此处只保留声明侧。
+  check(typeof videoCapabilitiesSchema?.safeParse === 'function', '实例声明 schema 可取到（确认级请求体已退场，不再断它的档形归一）')
+  if (!videoCapabilitiesSchema || !CAPS_RESOLUTIONS) {
     skip('值域出口未就位，后续枚举级断言未执行')
     return
   }
@@ -68,10 +69,6 @@ async function sectionDomain(): Promise<void> {
   check(!declared('1280x720').success, '像素串不被当成档位声明（1280x720 拒绝）')
   check(!declared('360p').success, '值域外档名拒绝（360p）')
   check(declared(undefined).success, '实例声明允许缺 resolution：该不该缺由通道消费形态判定，不在 schema 里一刀切必填')
-  const confirmBase = { planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: `probe-${'k'.repeat(24)}` }
-  const confirm = (resolution: string) => confirmationSchema.safeParse({ ...confirmBase, resolution })
-  check(confirm('480P').success && confirm('480P').data?.resolution === '480p', `确认请求接受等价写法 480P 并归一到 ${CAPS_RESOLUTIONS[0]}（收到 ${JSON.stringify(confirm('480P').data?.resolution)}）`)
-  check(!confirm('360p').success, '确认请求仍拒绝值域外档名（360p）')
 }
 
 // ══════════════════════════ 节 2：档形解析与写侧归一 ══════════════════════════
@@ -517,7 +514,7 @@ async function sectionPixel(): Promise<void> {
  * 现在合成域另有其键 `settings.video.output_size`（与 `image.size` 同形），档位键只收档位；
  * 合成读侧对「把像素串写在档位键上」的存量保持兼容，读序单点声明在 output-size 模块。
  */
-type MergeSizeInput = { approved?: string; stepValue?: unknown; videoCfg?: Record<string, unknown> }
+type MergeSizeInput = { stepValue?: unknown; videoCfg?: Record<string, unknown> }
 let resolveMergeOutputSize: ((input: MergeSizeInput) => string) | undefined
 try {
   const mod: Record<string, unknown> = await import('../src/pipeline/actions/ffmpeg-merge/output-size')
@@ -559,7 +556,6 @@ async function sectionKeysplit(): Promise<void> {
   if (resolveMergeOutputSize) {
     const pick = resolveMergeOutputSize
     check(pick({ stepValue: '1280x720', videoCfg: { output_size: '1080x1920' } }) === '1280x720', `步级 resolution 优先于设置里的合成键（实得 ${pick({ stepValue: '1280x720', videoCfg: { output_size: '1080x1920' } })}）`)
-    check(pick({ approved: '720x1280', stepValue: '1280x720', videoCfg: { output_size: '1920x1080' } }) === '720x1280', '严格批准的尺寸最高优先')
     check(pick({ videoCfg: { output_size: '832x480', resolution: '1080x1920' } }) === '832x480', '合成键优先于存量写在档位键上的像素串')
     check(pick({ videoCfg: { resolution: '1080x1920' } }) === '1080x1920', '存量把像素写在档位键上的项目照旧出原尺寸（读侧兼容，不静默改画幅）')
     check(pick({ videoCfg: { resolution: '720p' } }) === '1080x1920', `档位不被当合成尺寸用（回落默认而非抛非法，实得 ${pick({ videoCfg: { resolution: '720p' } })}）`)

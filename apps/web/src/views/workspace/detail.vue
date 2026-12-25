@@ -45,7 +45,20 @@ const busyRunning = computed(
 )
 const waitingInput = computed(() => activeTurn.value?.status === 'waiting_user')
 const inputDisabled = computed(
-  () => ws.state.sending || busyRunning.value || waitingInput.value,
+  () =>
+    ws.state.sending ||
+    ws.state.resumingTurnId !== null ||
+    busyRunning.value ||
+    waitingInput.value,
+)
+const lastTurn = computed(() => turns.value[turns.value.length - 1] ?? null)
+const resumableLast = computed(
+  () =>
+    !!lastTurn.value &&
+    (lastTurn.value.status === 'failed' ||
+      lastTurn.value.status === 'cancelled') &&
+    !busyRunning.value &&
+    !waitingInput.value,
 )
 
 const statusBadge = computed(() => {
@@ -55,6 +68,7 @@ const statusBadge = computed(() => {
     return { label: '制作中', tone: 'running' }
   if (d.session.status === 'waiting_user')
     return { label: '等你确认', tone: 'waiting_input' }
+  if (resumableLast.value) return { label: '已中断', tone: 'failed' }
   if (d.versions.length) return { label: '可继续修改', tone: 'completed' }
   return { label: '待开始', tone: 'pending' }
 })
@@ -150,6 +164,9 @@ function onAnswer(
 function onCancel(turnId: number): void {
   void ws.cancel(turnId)
 }
+function onResume(turnId: number): void {
+  void ws.resume(turnId)
+}
 function onSelectVersion(versionId: number): void {
   focusShotId.value = null
   ws.selectVersion(versionId)
@@ -189,6 +206,8 @@ const composerHintKey = computed(() => {
 const composerPlaceholder = computed(() => {
   if (waitingInput.value) return '请先回答或确认上方的卡片，再继续对话'
   if (busyRunning.value) return '正在制作中，完成后可继续提出修改…'
+  if (resumableLast.value)
+    return '输入「继续」从断点恢复上次中断的制作，或直接描述新的修改'
   if (!detail.value?.versions.length)
     return '描述你想做的内容，或回答助手的问题'
   return COMPOSER_HINTS[composerHintKey.value] ?? COMPOSER_HINT_FALLBACK
@@ -293,8 +312,10 @@ const composerPlaceholder = computed(() => {
               :selected-version-id="ws.state.selectedVersionId"
               :current-version-id="detail?.currentVersionId ?? null"
               :budget-guard="detail?.budgetGuard"
+              :resuming="ws.state.resumingTurnId === t.id"
               @answer="onAnswer"
               @cancel="onCancel"
+              @resume="onResume"
               @select-version="onSelectVersion"
             />
           </div>

@@ -84,7 +84,7 @@ await runSections({ log, title: 'M51', checker, cleanup, sections: SECTIONS, reg
     // ④ 引用解绑：会话回落到同项目最近存活 run（删续跑链末端不打断会话），剧集直接置 NULL
     check((await db.select().from(creationSessions).where(eq(creationSessions.id, sess!.id)))[0]!.runId === survivor!.id,
       '回落：② 删除会话当前 run 后指针改指同项目最近存活 run（制作进度/续跑入口不丢）')
-    // 回落时同步把存活 run 的 input.recipe 前向对齐到批准锚点（仅端点漂移差），否则下次续跑 assertRecipeSources 被拒
+    // 回落时同步把存活 run 的 input.recipe 前向对齐到批准锚点（仅端点漂移差），否则运行详情与画布读侧按被删派生 run 之前的旧端点报漂移
     const [survivorFresh] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, survivor!.id))
     check(JSON.parse(survivorFresh!.input).recipe === approvedPlan, '回落锚点对齐：存活 run recipe 已推进到批准锚点（端点 NEW）')
     // 最后一个存活 run 也被删 → 项目内无 run 才置 NULL（会话退纯规划态）

@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import type { Checker } from '../../probe-lib'
 import type { CreationPlan } from '../../../src/services/creation-chat/contract'
 import { seedDialogueRun } from './fixture'
@@ -29,7 +29,7 @@ async function setupDialogue({ db, pipelineSteps, genTasks }: {
 }
 
 /** 修改冻结 recipe 的价格快照：run.input.recipe 与会话 approvedPlan 必须同步，
- *  否则 assertRecipeSources 会先判批准锚点漂移，测不到续跑闸门本身。 */
+ *  否则读侧先把二者判为批准锚点失配（漂移/未计价口径），测不到续跑闸门本身。 */
 async function setRecipeUnitPrice(
   ids: { runId: number; sessionId: number },
   service: 'video' | 'asr',
@@ -109,7 +109,7 @@ export async function probeDialogueRecovery({ check }: Checker, plan: CreationPl
     const startsBefore = starts
     const callsBefore = netCalls
     let code = '', status = 0
-    try { await retryCreation(f.session.id, { runId: f.run.id, planRevision: f.session.planRevision, planHash: f.session.planHash, idempotencyKey: 'm44-rec-retired' }) }
+    try { await retryCreation(f.session.id) }
     catch (err) { if (err instanceof CreationError) { code = err.code; status = err.status } }
     check(code === 'easy_retired' && status === 410, `历史 easy 会话重试入口已下线：410 easy_retired（实得 ${code}/${status}）`)
     const sessionRetryRes = await app.request(`${sessionPath}/retry`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runId: f.run.id, planRevision: f.session.planRevision, planHash: f.session.planHash, idempotencyKey: 'm44-rec-http-session' }) })

@@ -6,6 +6,12 @@
  * 「找不到导出」。该分节钉的「所属运行来自已下线的轻松创作批准链…」整句仍由运行侧探针看守
  * （precision-rework-easy-retired / probe-action-dispatch / probes/m11 cascade / probes/m42 rework），
  * 那些针打的是 POST /api/v1/runs/:id/shots/** 与 /api/v1/runs/:id/gate，不随会话侧退场。
+ *
+ * `planning` 与 `media` 两分节同批整档删除（probes/m44/planning.ts、probes/m44/media.ts）：它们断言的
+ * 方案按实例能力钳制、对白→镜头提示词编译、对白媒体核验与逐镜原声合成入参，全部只由已删除的会话侧
+ * 能力模块提供。新的对话工作区既不钳制镜头时长，也不编译对白提示词（其工具面只有询问用户、提交改动
+ * 预览、交付结果与版本查询），运行时的合成动作也不再有任何调用方装配逐镜原声时序，故这些断言的对象
+ * 已不可触发；按「留一行跳过冒充通过」的做法被排除，选择连注册一并摘除。
  */
 import { isolatedEnv, makeChecker, runSections } from './probe-lib'
 
@@ -32,13 +38,11 @@ export function dialogueFixture() {
   }
 }
 
-await runSections({ log, title: 'M44', checker, cleanup, sections: ['contract', 'providers', 'asr', 'recipe', 'asr-config', 'planning', 'media', 'preflight', 'engine', 'recovery', 'recovery-client'], runners: {
+await runSections({ log, title: 'M44', checker, cleanup, sections: ['contract', 'providers', 'asr', 'recipe', 'asr-config', 'preflight', 'engine', 'recovery', 'recovery-client'], runners: {
   recovery: async () => (await import('./probes/m44/recovery')).probeDialogueRecovery(checker, creationPlanSchema.parse(dialogueFixture())),
   'recovery-client': async () => (await import('./probes/m44/recovery')).probeRecoveryClient(checker),
   engine: async () => (await import('./probes/m44/engine')).probeDialogueEngine(checker),
   preflight: async () => (await import('./probes/m44/preflight')).probeDialoguePreflight(checker, creationPlanSchema.parse(dialogueFixture())),
-  media: async () => (await import('./probes/m44/media')).probeMedia(checker, creationPlanSchema.parse(dialogueFixture())),
-  planning: async () => (await import('./probes/m44/planning')).probePlanning(checker, creationPlanSchema.parse(dialogueFixture())),
   'asr-config': async () => (await import('./probes/m44/asr-config')).probeAsrConfig(checker),
   recipe: async () => (await import('./probes/m44/recipe')).probeRecipe(checker, creationPlanSchema.parse(dialogueFixture())),
   asr: async () => (await import('./probes/m44/asr')).probeAsr(checker),

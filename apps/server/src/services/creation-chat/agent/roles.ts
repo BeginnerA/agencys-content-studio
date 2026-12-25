@@ -141,12 +141,6 @@ export const ROLE_CARDS: readonly RoleCard[] = [
 
 const byKey = new Map(ROLE_CARDS.map((r) => [r.key, r]))
 
-/** 是否自带附加调度闸（modes / templateKeys 声明面之外的能力核验）。
- *  新增一道闸时同步这里：路由提示词渲染与探针取样都以此分辨「范围闸样本」与「附加闸样本」，避免两处各列一份旗标名。 */
-export function hasExtraGate(role: RoleCard): boolean {
-  return !!role.chainNextOnly || !!role.reviewGateOnly || !!role.voiceTrackOnly || !!role.postEditOnly || !!role.complianceOnly
-}
-
 export function isRegisteredRole(key: unknown): key is string {
   return typeof key === 'string' && byKey.has(key)
 }

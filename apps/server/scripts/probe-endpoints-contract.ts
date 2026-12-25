@@ -101,6 +101,8 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 同一个请求即被记账——判据未放宽，只是原先没法静态还原的落点换成了路由形态。实测对账：把该路径字面量前面加一个
  * 空格让扫描器认不出整串，台账回到 覆盖 262 + 余量 84 = 346（写侧余量 57）；还原后为 263 + 83 = 346（写侧 56），
  * 差集只这一条，故基线按实跑取值下调一枚。其余三条（preflight / rework/plan / rework）仍无真实请求，留在余量里。
+ * 旧版创作会话入口整批退场后 GET /creation-sessions/reverse-packs 这条端点本身被删：它原先记在覆盖侧，
+ * 删除后覆盖与余量同时少计同一枚，余量仍 83（上面 100 = 101 − 该端点那条台账就此失效，只作改动痕迹保留）。
  */
 const GAP_BASELINE = 83
 /**
@@ -112,8 +114,18 @@ const GAP_BASELINE = 83
  * （厂商账户余额两枚端点，均由 probe-balance 以真实请求覆盖：能力面纯本地读、查询面 fetch 全程打桩，余量未升）。
  * 346 = 339 + 对话工作区七枚端点（准备/列表/详情/事件流/发起轮次/回答/取消，均由 probe-workspace 的 routes
  * 分节以真实 HTTP 请求覆盖；余量不变，声明面总数随新运行时增加）。
+ * 347 = 346 + DELETE /creation-workspaces/:id（条目级删除入口，由 probe-workspace 的 delete 分节以真实 HTTP
+ * 请求覆盖六种结局：同主回收草稿项目、异主归属闸 409 零写入、带逐个确认后放行、在途轮次 409、轮次名下 run
+ * 在产 409、已立项只删对话，外加旧版会话 409 与不存在编号 404；余量不变）。
+ * 当前 346 = 347 − GET /creation-sessions/reverse-packs：反推参考包列表端点随旧版创作会话入口整批退场
+ * （反推产物改由对话工作区按轮次落库，盘上已无按 key 分页读旧包的消费者，路由声明本身被删掉）。该端点原先
+ * 记在覆盖侧，删除后既不计覆盖也不计余量，故只动总数基线、余量基线保持 83。与上方「346 = 339 + 对话工作区
+ * 七枚」同号纯属数值巧合——台账按改动顺序追加，不复用旧号。
+ * 347 = 346 + POST /creation-workspaces/:id/turns/:turnId/resume（对话工作区断点恢复入口，由 probe-workspace
+ * 的 routes 分节以真实 HTTP 请求覆盖：不存在的轮次 404；恢复语义由同探针 resume 分节经服务入口覆盖；余量不变）。
+ * 与上方历史行的 347 同号纯属数值巧合，台账按改动顺序追加，不复用旧号。
  */
-const DECLARED_BASELINE = 346
+const DECLARED_BASELINE = 347
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const
 

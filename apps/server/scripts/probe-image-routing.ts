@@ -121,7 +121,7 @@ await runSections({
       const { apiConfigs, genTasks, pipelineRuns, pipelineSteps, projects } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
       const { resolveImageCaps } = await import('../src/services/image-caps')
-      const { runAiImage } = await import('../src/pipeline/actions/ai-image')
+      const { aiImage } = await import('../src/pipeline/actions/ai-image')
       const s = await seed()
       await db.update(apiConfigs).set({ isActive: 0 }).where(eq(apiConfigs.id, s.gatewayId))
 
@@ -150,7 +150,7 @@ await runSections({
       const shots = JSON.stringify([{ id: 'S1', duration: 5, image_prompt: 'a red apple on a white table' }])
       let gateError = ''
       try {
-        await runAiImage({
+        await aiImage({
           run, step, template: { key: 'match-day-brief' } as never,
           def: { key: 'frames', action: 'ai_image', title: '首帧出图', inputs: {}, params: {}, batch: { field: 'shots', maxConcurrent: 1, retry: 0 } },
           input: {},

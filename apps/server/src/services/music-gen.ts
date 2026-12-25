@@ -26,28 +26,25 @@ import { recordUsage } from './usage'
 import { mediaFailure, extractAcceptedTaskId } from './provider-error'
 import { assets, genTasks, type Asset } from '../db/schema'
 import type { StepContext } from '../pipeline/context'
-import type { EndpointSnapshot } from './creation-chat/recipe'
 
 /** 生乐请求超时（同步长请求；超时按失败降级库内，绝不重试二次付费） */
 export const MUSIC_GEN_TIMEOUT_MS = 300_000
 
 /**
  * 生成一首纯音乐 BGM 并登记为项目音频资产（未绑定态 purpose='source'）。
- * 严格链传入已批准端点快照（pin）：确认时问过的那台实例与单价就是实际出乐用的，
- * 否则续跑重钉后的实例会与用户批准的不是同一台。非严格链不传 pin → 沿用当前默认实例。
+ * 实例沿用当前默认生乐配置（确认链退场后没有「已批准快照」需要被执行期钉住）。
  * 任何异常（未配置/HTTP 失败/契约不符/写盘失败）→ log + null（调用方降级库内，不硬断链）。
  */
-export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?: EndpointSnapshot | null): Promise<Asset | null> {
+export async function generateMusicAsset(ctx: StepContext, prompt: string): Promise<Asset | null> {
   let ep: Awaited<ReturnType<typeof resolveEndpoint>>
   try {
-    // 严格链按已批准快照钉实例（确认时问过的就是出乐用的）；非严格链不传 pin → 沿用当前默认实例
-    ep = pin ? await resolveEndpoint('music', pin.provider, pin) : await resolveEndpoint('music')
+    ep = await resolveEndpoint('music')
   } catch (err) {
     ctx.log(`AI 生乐端点不可用：${(err as Error).message}`)
     return null
   }
-  // 模型缺省传空：各适配器自带官方默认（minimax music-3.0 / 百炼 fun-music-v1 / 火山 v5.0）
-  const model = pin ? pin.model : (ep.model || (typeof ep.extra['model'] === 'string' ? ep.extra['model'] : ''))
+  // 模型缺省传空：各适配器自带官方默认（百炼 fun-music-v1 / 火山 v5.0）
+  const model = ep.model || (typeof ep.extra['model'] === 'string' ? ep.extra['model'] : '')
   // 退场判定（全域真源 model-retirement，判定不在此另立）：
   // - 已停服型号：出网前即拒并降级库内 auto——绝不静默换型号、绝不向停服端点提交付费请求；
   // - 计划下线型号：照常放行（停止新购≠停现有服务），但运行日志必须带两个日期，供面板回溯可解释。
@@ -253,8 +250,6 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?:
       model,
       quantity: duration ?? 0,
       unit: 'second',
-      // 批准单价优先（未计价则如实记 null），不走写入时的当前定价反查
-      ...(pin ? { unitPrice: pin.unitPrice } : {}),
       meta: { source: 'music_gen', bgm_asset: asset.id },
     })
     if (taskRowId != null) {
@@ -267,7 +262,7 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string, pin?:
     return asset
   } catch (err) {
     const acceptedId = extractAcceptedTaskId(err)
-    let errorMsg = mediaFailure(err, pin != null)
+    let errorMsg = mediaFailure(err, false)
     if (acceptedId) {
       let persisted = false
       if (taskRowId != null) {

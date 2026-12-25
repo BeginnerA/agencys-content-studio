@@ -12,7 +12,6 @@
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, writeFileSync } from 'node:fs'
 import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 
 // ---- 隔离环境：必须先于任何 src/env 加载 ----
@@ -48,11 +47,6 @@ async function main(): Promise<void> {
 
   const errOf = async (fn: () => Promise<unknown>): Promise<Error | null> => {
     try { await fn(); return null } catch (err) { return err instanceof Error ? err : new Error(String(err)) }
-  }
-  const codeOf = async (fn: () => Promise<unknown>): Promise<string> => {
-    const e = await errOf(fn)
-    const code = (e as (Error & { code?: unknown }) | null)?.code
-    return typeof code === 'string' ? code : e ? 'other' : 'none'
   }
 
   // ---- 共用建项目助手 ----
@@ -132,21 +126,22 @@ async function main(): Promise<void> {
   const runners: Record<string, () => Promise<void>> = {
     // ================= contract：一句话默认项 / 追问 / 非法·超长·截断计划 =================
     contract: async () => {
-      const { creationPlanSchema, parsePlanningReply } = await import('../src/services/creation-chat/contract')
+      const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
+      const { parseAgentReply } = await import('../src/services/creation-chat/agent/reply-schema')
       const minimal = { ...makePlan('dynamic') } as Record<string, unknown>
       delete minimal.duration; delete minimal.aspectRatio; delete minimal.language; delete minimal.mode
       const filled = creationPlanSchema.parse(minimal)
       check(filled.duration === 30 && filled.aspectRatio === '9:16' && filled.language === 'zh-CN' && filled.mode === 'dynamic', '一句话缺省 → 补齐 30 秒 / 竖屏 9:16 / 中文 / 动态默认项')
 
-      const clarify = parsePlanningReply(JSON.stringify({ kind: 'clarify', message: '需要更多信息', questions: ['目标平台？', '时长偏好？'] }))
+      const clarify = parseAgentReply(JSON.stringify({ kind: 'clarify', message: '需要更多信息', questions: ['目标平台？', '时长偏好？'] }))
       check(clarify.kind === 'clarify' && clarify.questions.length === 2, '追问回复解析为 clarify（至多两个问题）')
 
-      const planReply = parsePlanningReply(JSON.stringify({ kind: 'plan', message: '方案如下', plan: makePlan('slideshow') }))
+      const planReply = parseAgentReply(JSON.stringify({ kind: 'plan', message: '方案如下', plan: makePlan('slideshow') }))
       check(planReply.kind === 'plan' && planReply.plan.mode === 'slideshow', '合法方案解析为 plan')
 
-      check((await errOf(async () => { throw parsePlanningReply('这不是 JSON') })) !== null, '非 JSON 输出被拒绝（不进入可确认状态）')
-      check((await errOf(async () => { throw parsePlanningReply('{}', 'length') })) !== null, '模型输出被截断（finish=length）被拒绝')
-      check((await errOf(async () => { throw parsePlanningReply('x'.repeat(70000)) })) !== null, '超长方案（>65000 字符）被拒绝')
+      check((await errOf(async () => { throw parseAgentReply('这不是 JSON') })) !== null, '非 JSON 输出被拒绝（不进入可确认状态）')
+      check((await errOf(async () => { throw parseAgentReply('{}', 'length') })) !== null, '模型输出被截断（finish=length）被拒绝')
+      check((await errOf(async () => { throw parseAgentReply('x'.repeat(70000)) })) !== null, '超长方案（>65000 字符）被拒绝')
 
       const badMap = JSON.parse(JSON.stringify(makePlan('dynamic')))
       badMap.shots[0].lines = []
@@ -213,7 +208,7 @@ async function main(): Promise<void> {
       const { db } = await import('../src/db')
       const { assets, creationSessions, genTasks, pipelineRuns } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { confirmCreation } = await import('../src/services/creation-chat/execution')
+      const { app } = await import('../src/app')
       const engine = await import('../src/pipeline/engine')
       const origStart = engine.engine.startRun.bind(engine.engine)
       let started = 0
@@ -225,13 +220,14 @@ async function main(): Promise<void> {
         const mediaBefore = await db.select().from(assets).where(eq(assets.projectId, projectId))
         const tasksBefore = await db.select().from(genTasks).where(eq(genTasks.projectId, projectId))
         check(mediaBefore.every((a) => a.kind === 'text') && tasksBefore.length === 0, '确认前仅存在文本方案，未创建任何媒体任务/素材')
-        let err: (Error & { code?: unknown; status?: unknown }) | null = null
-        try {
-          await confirmCreation(sessionId, { planRevision: s0.planRevision, planHash: s0.planHash, idempotencyKey: 'confirmretired1', acceptUnpriced: false })
-        } catch (e) {
-          err = e as Error & { code?: unknown; status?: unknown }
-        }
-        check(err?.code === 'easy_retired' && err?.status === 410 && err.message.includes('轻松创作批准链已下线'), `历史 easy 会话确认入口已下线：410 easy_retired 中文提示（实得 ${String(err?.code)}/${String(err?.status)}）`)
+        // 打真实 HTTP 入口：确认写侧的服务体已随批准链删除，剩下可断的只有路由对外的退场承诺。
+        const confirmRes = await app.request(`/api/v1/creation-sessions/${sessionId}/confirm`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ planRevision: s0.planRevision, planHash: s0.planHash, idempotencyKey: 'confirmretired1', acceptUnpriced: false }),
+        })
+        const confirmBody = (await confirmRes.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null
+        check(confirmRes.status === 410 && confirmBody?.error?.code === 'easy_retired' && (confirmBody?.error?.message ?? '').includes('轻松创作批准链已下线'), `历史 easy 会话确认入口已下线：410 easy_retired 中文提示（实得 ${confirmRes.status}/${String(confirmBody?.error?.code)}）`)
         const runsAfter = await db.select().from(pipelineRuns).where(eq(pipelineRuns.projectId, projectId))
         const mediaAfter = await db.select().from(assets).where(eq(assets.projectId, projectId))
         const tasksAfter = await db.select().from(genTasks).where(eq(genTasks.projectId, projectId))
@@ -243,15 +239,19 @@ async function main(): Promise<void> {
       }
     },
 
-    // ================= media：严格合成参数构造纯函数保留；easy 链媒体执行案例随写侧退场 =================
-    // 原「确认生成 recipe → 本地媒体 → strict 合成正/负例」依赖 easy 链动作变体与确认链，随批次②下线；
-    // 保留 buildComposeArgs 的 strict 开关序列零漂移断言（不依赖 easy 链）。
+    // ================= media：合成 args 组装的逐镜时基裁切触发面保留；easy 链媒体执行案例随写侧退场 =================
+    // 原「确认生成 recipe → 本地媒体 → 严格合成正/负例」依赖 easy 链动作变体与确认链，随批次②下线；
+    // 保留 buildComposeArgs 的时基裁切序列零漂移断言（不依赖 easy 链）。
     media: async () => {
       const { buildComposeArgs } = await import('../src/pipeline/actions/ffmpeg-merge')
-      const legacy = buildComposeArgs({ segments: [{ id: 1, path: 'a.mp4', kind: 'video', durSec: 5 }, { id: 2, path: 'b.mp4', kind: 'video', durSec: 5 }], width: 720, height: 1280, fps: 25, xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [5, 5], offsets: [], totalDur: 10 }, voicePaths: [], lineIds: [], alignPlan: null, total: 10, srtAbs: null, style: 'x', bgmPath: null, bgmVolume: 0.25, bgmFade: 2, watermark: null, intro: null, outro: null, outAbs: 'C:/o.mp4', strictDelivery: false })
-      const strictArgs = buildComposeArgs({ segments: [{ id: 1, path: 'a.mp4', kind: 'video', durSec: 5 }, { id: 2, path: 'b.mp4', kind: 'video', durSec: 5 }], width: 720, height: 1280, fps: 25, xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [5, 5], offsets: [], totalDur: 10 }, voicePaths: [], lineIds: [], alignPlan: null, total: 10, srtAbs: null, style: 'x', bgmPath: null, bgmVolume: 0.25, bgmFade: 2, watermark: null, intro: null, outro: null, outAbs: 'C:/o.mp4', strictDelivery: true })
-      check(!legacy.args.join(' ').includes('trim=duration'), 'strict_delivery 关闭 → 旧合成不注入逐镜裁切（行为不变）')
-      check(strictArgs.args.join(' ').includes('trim=duration') && strictArgs.args.join(' ').includes('tpad='), 'strict_delivery 开启 → 逐镜裁切归零 + 尾帧补齐上限生效')
+      const base: Parameters<typeof buildComposeArgs>[0] = { segments: [{ id: 1, path: 'a.mp4', kind: 'video', durSec: 5 }, { id: 2, path: 'b.mp4', kind: 'video', durSec: 5 }], width: 720, height: 1280, fps: 25, xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [5, 5], offsets: [], totalDur: 10 }, voicePaths: [], lineIds: [], alignPlan: null, total: 10, srtAbs: null, style: 'x', bgmPath: null, bgmVolume: 0.25, bgmFade: 2, watermark: null, intro: null, outro: null, outAbs: 'C:/o.mp4' }
+      const plain = buildComposeArgs(base)
+      check(!plain.args.join(' ').includes('trim=duration'), '视频段未声明循环补齐 → 不注入逐镜裁切（行为不变）')
+      const looped = buildComposeArgs({ ...base, segments: [{ ...base.segments[0]!, loopFill: true }, base.segments[1]!] })
+      const loopedArgs = looped.args.join(' ')
+      check(loopedArgs.includes('-stream_loop -1') && loopedArgs.includes('trim=duration=5'), '循环补齐段 → -stream_loop 与 trim 到声明镜长同时生效（否则成片永不结束）')
+      const montageArgs = buildComposeArgs({ ...base, montage: true }).args.join(' ')
+      check(montageArgs.includes('tpad=stop_mode=clone:stop_duration=5') && montageArgs.includes('trim=duration=5') && !montageArgs.includes('-stream_loop'), '混剪归一段 → 兜底 tpad 撑长后 trim 到定长，不再 -loop/-t')
     },
 
     // ================= recovery：重启对账 / 退场建 run 守卫 / 历史会话确认 410 / 软删列表排除 =================
@@ -259,9 +259,9 @@ async function main(): Promise<void> {
       const { db } = await import('../src/db')
       const { creationSessions, projects } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { reconcileCreationSessions, listCreationSessions } = await import('../src/services/creation-chat/store')
+      const { reconcileCreationSessions, pageCreationSessions } = await import('../src/services/creation-chat/store')
       const { createRunRow, InvalidRunInputError } = await import('../src/services/run-create')
-      const { confirmCreation } = await import('../src/services/creation-chat/execution')
+      const { app } = await import('../src/app')
 
       // 对账：planning 悬挂态 → draft + 提示（不重发付费规划）
       const t = Date.now()
@@ -281,9 +281,14 @@ async function main(): Promise<void> {
       await db.insert(creationSessions).values({ projectId: delPid, requestKey: delKey, status: 'ready', plan: '{}', planRevision: 1, planHash: 'a'.repeat(64), preflight: '{}', runHistory: '[]', createdAt: Date.now(), updatedAt: Date.now() }).execute()
       const delSession = (await db.select().from(creationSessions).where(eq(creationSessions.requestKey, delKey)))[0]!
       await db.update(projects).set({ deletedAt: Date.now() }).where(eq(projects.id, delPid))
-      const delCode = await codeOf(() => confirmCreation(delSession.id, { planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: 'recdelkey1', acceptUnpriced: false }))
-      check(delCode === 'easy_retired', '软删项目的历史 easy 会话确认入口同样 410 easy_retired（不再触达任何执行）')
-      const listed = await listCreationSessions()
+      const delRes = await app.request(`/api/v1/creation-sessions/${delSession.id}/confirm`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ planRevision: 1, planHash: 'a'.repeat(64), idempotencyKey: 'recdelkey1', acceptUnpriced: false }),
+      })
+      const delErr = ((await delRes.json().catch(() => null)) as { error?: { code?: string } } | null)?.error
+      check(delRes.status === 410 && delErr?.code === 'easy_retired', `软删项目的历史 easy 会话确认入口同样 410 easy_retired（实得 ${delRes.status}/${String(delErr?.code)}）`)
+      const listed = (await pageCreationSessions()).items
       check(!listed.some((x) => x.id === delSession.id), '软删项目的会话从列表排除（级联可过滤，purge 依赖列在位）')
     },
   }

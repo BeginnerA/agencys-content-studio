@@ -25,9 +25,9 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const SRC_DIR = resolve(HERE, '..', 'src')
 const DEFINITION_FILE = 'services/provider-error.ts'
 
-/** 已挂归类器的调用点基线（ai-image 1 / ai-video 3 / strict-tts 1 / music-gen 1） */
-const CALL_SITE_BASELINE = 6
-const CALL_FILE_BASELINE = 4
+/** 已挂归类器的调用点基线（ai-image 1 / ai-video 3 / music-gen 1）；严格配音通道随批准链退场，其调用点一并消失 */
+const CALL_SITE_BASELINE = 5
+const CALL_FILE_BASELINE = 3
 /** 同族第二套 HTTP 文案拼装点余量（net.ts / tts.ts / tts-clone.ts）——收敛后应下降 */
 const SECOND_IMPL_BASELINE = 3
 /** 原始错误文本直写用户可见错误字段的未归类清单（相对 src，正斜杠） */
@@ -131,10 +131,11 @@ const main = async (): Promise<void> => {
 
     const pinForms = files
       .filter((f) => f.rel !== DEFINITION_FILE)
-      .flatMap((f) => matchingLines(f.abs, /mediaFailure\(err, cfg\.approved !== undefined\)/g))
-    check(pinForms.length === 2, `媒体动作的 pinned 取自配置批准态而非硬编码（实得 ${pinForms.length} 处）`)
-    const strictForm = files.filter((f) => f.rel.endsWith('strict-tts.ts')).flatMap((f) => matchingLines(f.abs, /mediaFailure\(error, true\)/g))
-    check(strictForm.length === 1, '严格配音通道显式按已钉配置归类（实得 1 处）')
+      .flatMap((f) => matchingLines(f.abs, /mediaFailure\([^)]*,\s*(?:true|false)\s*\)/g))
+    const approvedForms = files
+      .filter((f) => f.rel !== DEFINITION_FILE)
+      .flatMap((f) => matchingLines(f.abs, /mediaFailure\([^)]*approved/g))
+    check(pinForms.length === CALL_SITE_BASELINE && approvedForms.length === 0, `现存调用点一律显式传 pinned 字面量、无一处从批准快照派生（实得分流 ${pinForms.length} 处、批准态派生 ${approvedForms.length} 处）`)
 
     const unclassified = files
       .filter((f) => !/mediaFailure\(/.test(readFileSync(f.abs, 'utf8')))

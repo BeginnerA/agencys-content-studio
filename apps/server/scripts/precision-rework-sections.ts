@@ -177,21 +177,21 @@ export async function runComposeSection(check: CheckFn): Promise<void> {
   const outDir = path.join(PROJECTS_DIR, 'tmp-c')
   fs.mkdirSync(outDir, { recursive: true })
   const lgA: string[] = []
-  const pN = await md.planDisplaySubtitle({ strict: false, srtRelPath: '93/texts/src.srt', subtitleBurn: false, alignPlan: null, voiceLineIds: [], voiceCount: 3, introShift: 1.5, readSource: async () => sourceText, outDir, runId: 1, manual, log: (m) => lgA.push(m) })
+  const pN = await md.planDisplaySubtitle({ srtRelPath: '93/texts/src.srt', subtitleBurn: false, alignPlan: null, voiceLineIds: [], voiceCount: 3, introShift: 1.5, readSource: async () => sourceText, outDir, runId: 1, manual, log: (m) => lgA.push(m) })
   check(pN.srtAbs === null && pN.tempSrtAbs === null && pN.shiftedText === manualText, '人工+关烧录：无滤镜输入，有效文本即人工修订（不进入平移计算）')
   check(lgA.some((m) => m.includes('人工字幕修订生效')), '人工消费日志可审计（带版本标识）')
   const lgB: string[] = []
-  const pB = await md.planDisplaySubtitle({ strict: false, srtRelPath: '93/texts/src.srt', subtitleBurn: true, alignPlan: null, voiceLineIds: [], voiceCount: 3, introShift: 1.5, readSource: async () => sourceText, outDir, runId: 1, manual, log: (m) => lgB.push(m) })
+  const pB = await md.planDisplaySubtitle({ srtRelPath: '93/texts/src.srt', subtitleBurn: true, alignPlan: null, voiceLineIds: [], voiceCount: 3, introShift: 1.5, readSource: async () => sourceText, outDir, runId: 1, manual, log: (m) => lgB.push(m) })
   check(pB.srtAbs !== null && pB.srtAbs === pB.tempSrtAbs && fs.readFileSync(pB.srtAbs, 'utf8') === manualText, '人工+开烧录：成片轴副本直接烧录（内容即人工文本，未重复平移）')
   check(lgB.some((m) => m.includes('跳过旧逐句/片头平移')) && pB.shiftedText === manualText, '人工烧录日志声明跳过平移（成片轴预览期已固定）')
   thr = ''
-  try { await md.planDisplaySubtitle({ strict: false, srtRelPath: null, subtitleBurn: true, alignPlan: null, voiceLineIds: [], voiceCount: 0, introShift: 0, readSource: async () => '', outDir, runId: 1, manual, log: () => {} }) } catch (e) { thr = (e as Error).message }
+  try { await md.planDisplaySubtitle({ srtRelPath: null, subtitleBurn: true, alignPlan: null, voiceLineIds: [], voiceCount: 0, introShift: 0, readSource: async () => '', outDir, runId: 1, manual, log: () => {} }) } catch (e) { thr = (e as Error).message }
   check(thr.includes('没有源字幕输入'), '人工修订但无源字幕 → fail closed（源验证与显示修订分列共存）')
   const lgC: string[] = []
-  const pLegacy = await md.planDisplaySubtitle({ strict: false, srtRelPath: '93/texts/src.srt', subtitleBurn: true, alignPlan: null, voiceLineIds: [], voiceCount: 3, introShift: 1.5, readSource: async () => sourceText, outDir, runId: 2, manual: null, log: (m) => lgC.push(m) })
+  const pLegacy = await md.planDisplaySubtitle({ srtRelPath: '93/texts/src.srt', subtitleBurn: true, alignPlan: null, voiceLineIds: [], voiceCount: 3, introShift: 1.5, readSource: async () => sourceText, outDir, runId: 2, manual: null, log: (m) => lgC.push(m) })
   check(pLegacy.shiftedText === api.shiftSrtText(sourceText, [1.5, 1.5, 1.5]) && pLegacy.tempSrtAbs !== null && fs.readFileSync(pLegacy.tempSrtAbs, 'utf8') === pLegacy.shiftedText, '无人工+片头平移：旧语义逐字节保持（临时副本内容同 planSubtitleShifts）')
   check(pLegacy.srtAbs === pLegacy.tempSrtAbs && lgC.some((m) => m.includes('片头位移')), '无人工路径仍生成烧录副本与平移日志')
-  const pPlain = await md.planDisplaySubtitle({ strict: false, srtRelPath: '93/texts/src.srt', subtitleBurn: true, alignPlan: null, voiceLineIds: [], voiceCount: 0, introShift: 0, readSource: async () => sourceText, outDir, runId: 3, manual: null, log: () => {} })
+  const pPlain = await md.planDisplaySubtitle({ srtRelPath: '93/texts/src.srt', subtitleBurn: true, alignPlan: null, voiceLineIds: [], voiceCount: 0, introShift: 0, readSource: async () => sourceText, outDir, runId: 3, manual: null, log: () => {} })
   check(pPlain.srtAbs === absPathOf('93/texts/src.srt') && pPlain.tempSrtAbs === null && pPlain.shiftedText === null, '无人工且无平移：零 diff（源文件原样烧录）')
 
   /* ── tryNoBurnManualRecompose：基准依赖比对 + 逐字节复制（假 ctx，真隔离库） ── */

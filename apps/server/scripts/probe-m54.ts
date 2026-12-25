@@ -19,7 +19,7 @@
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createProbeScratchDir, isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 
@@ -69,8 +69,7 @@ await runSections({
       check(kbDirectionFor('auto', 0, { w: 104, h: 100 }) === 'in' && kbDirectionFor('auto', 0, { w: 106, h: 100 }) === 'in', '近方带内/略横（1.04/1.06）→ 推')
       check(kbDirectionFor('auto', 0, { w: 95, h: 100 }) === 'out', '略竖（0.95 ≤ 1/1.05）→ 拉')
       check(kbDirectionFor('auto', 0) === 'in' && kbDirectionFor('auto', 0, { w: null, h: 100 }) === 'in', 'auto 无 hint/缺维度 → 宽容缓推')
-      check(montageEnabled({ ken_burns: 'auto' }, { hasMixed: false, hasVideoSeg: false, strict: false }) === true, 'kb=auto → 混剪态触发')
-      check(montageEnabled({ ken_burns: 'auto' }, { hasMixed: false, hasVideoSeg: false, strict: true }) === false, 'strict_delivery 下 auto 亦不触发（红线）')
+      check(montageEnabled({ ken_burns: 'auto' }, { hasMixed: false, hasVideoSeg: false }) === true, 'kb=auto → 混剪态触发')
 
       // —— classifyAnchor / kbAnchorFor / voteSubject ——
       check(classifyAnchor('主体位于画面左侧') === 'left' && classifyAnchor('subject on the right side') === 'right', 'composition 文本中英文方位关键词分类')

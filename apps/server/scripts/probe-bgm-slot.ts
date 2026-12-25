@@ -153,7 +153,7 @@ await runSections({
       const trackA = await mkAudio(auto.pid, 'track-a.mp3', 20)
       const trackB = await mkAudio(auto.pid, 'track-b.mp3', 30)
 
-      const first = await resolveMergeBgm({ ctx: auto.ctx, strict: false, params: { bgm_mode: 'auto' }, total: 20, strictBgmAssetId: null, musicMode: null, musicPin: null, musicStyle: '' })
+      const first = await resolveMergeBgm({ ctx: auto.ctx, params: { bgm_mode: 'auto' }, total: 20 })
       const firstBinding = first.asset
       check(first.autoSelected === true && !!firstBinding && firstBinding.id !== trackA.id, '自动选曲经 bgm_mode 生效并新建独立绑定行（不是就地复用源资产行）')
       const sourceAAfterBind = await readAsset(trackA.id)
@@ -219,7 +219,7 @@ await runSections({
         throw new Error(`离线生乐桩只放行本地端点：${url}`)
       }) as typeof fetch
       try {
-        const genPick = await resolveMergeBgm({ ctx: gen.ctx, strict: false, params: { bgm_mode: 'music_gen', bgm_prompt: '轻快的纯音乐' }, total: 10, strictBgmAssetId: null, musicMode: null, musicPin: null, musicStyle: '' })
+        const genPick = await resolveMergeBgm({ ctx: gen.ctx, params: { bgm_mode: 'music_gen', bgm_prompt: '轻快的纯音乐' }, total: 20 })
         const genBinding = genPick.asset
         const genSourceId = genBinding ? Number(paramsOf(genBinding)['source_asset_id'] ?? 0) : 0
         const genSource = genSourceId > 0 ? await readAsset(genSourceId) : null
@@ -258,7 +258,7 @@ await runSections({
       }) as typeof fetch
       let negPick
       try {
-        negPick = await resolveMergeBgm({ ctx: neg.ctx, strict: false, params: {}, total: 20, strictBgmAssetId: null, musicMode: null, musicPin: null, musicStyle: '' })
+        negPick = await resolveMergeBgm({ ctx: neg.ctx, params: {}, total: 10 })
       } finally {
         globalThis.fetch = fetchBeforeNeg
       }

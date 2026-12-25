@@ -9,13 +9,12 @@ import type { Segment } from './segments'
  * 只混外部 audioPaths 的音频链，不读这里的结论。
  *
  * mode 与时长归属（决定链上哪一路是定长轨）：
- * - dialogue_native：逐镜原声经视频/音频双路 concat 直接占 [outa]，音画同轴由该 concat 保证；
  * - narration：配音 concat 占 [outa]，画面 concat 纯视频，成片长度由视频侧决定（配音 apad 补静）；
  * - live_only：现场轨占 [clipa] 并直接上映射，长度同样由视频侧决定；
  * - live_narration：现场轨与配音 amix(duration=longest) 后 atrim 到含片头尾总长，避免任一路拖尾；
  * - silent：无主轨（BGM 或音效存在时它们自成终混，否则输出不含音频映射）。
  */
-export type MergeAudioMode = 'dialogue_native' | 'narration' | 'live_narration' | 'live_only' | 'silent'
+export type MergeAudioMode = 'narration' | 'live_narration' | 'live_only' | 'silent'
 
 /** 主轨在 filter graph 上的标签：配音轨 / 现场轨 / 现场轨与配音混音后的产物 */
 export type MergeMainAudioLabel = 'outa' | 'clipa' | 'outa2'
@@ -48,7 +47,7 @@ export interface MergeAudioPolicy {
   mode: MergeAudioMode
   /** 是否存在主轨（等价于此前散落在合成链各处的「有音频」判定） */
   hasMainAudio: boolean
-  /** 是否组装配音逐句轨（对白链的原声不走这条，它由 mode 承载） */
+  /** 是否组装配音逐句轨 */
   voiceTrack: boolean
   /** 主轨标签；无主轨 → null */
   mainLabel: MergeMainAudioLabel | null
@@ -71,14 +70,11 @@ export const LIVE_AUDIO_DUCK_VOLUME = 0.35
 
 export interface MergeAudioPolicyInput {
   segments: Segment[]
-  /** 经核验的逐镜原声时序；非空即对白链（长度与镜数一致由本函数校验） */
-  nativeAudio: Array<{ videoStart: number; audioStart: number }> | null
   voiceCount: number
   hasAlignPlan: boolean
   xfadeEnabled: boolean
   hasIntro: boolean
   hasOutro: boolean
-  strictDelivery: boolean
   /** 混剪态：归一化定长段（自带 a 流） */
   montage: boolean
   /** 混剪保留分镜原声的用户意图 */
@@ -95,22 +91,16 @@ export interface MergeAudioPolicyInput {
 }
 
 /**
- * 解析合成音频策略。对白链的输入合法性一并在此收口：
- * 逐镜原声要求全镜为视频、无配音/对齐/转场/片头尾，否则整条合成中止（不静默改走旁白链）。
+ * 解析合成音频策略（唯一判断点）：主轨有无、现场轨取材范围、BGM 叠放与终映射标签在此定。
  */
 export function resolveMergeAudioPolicy(input: MergeAudioPolicyInput): MergeAudioPolicy {
-  const { segments, nativeAudio, voiceCount, montage, hasBgm, sfxCount } = input
-  if (nativeAudio && (!input.strictDelivery || nativeAudio.length !== segments.length || !segments.length ||
-    segments.some((s) => s.kind !== 'video') || voiceCount || input.hasAlignPlan || input.xfadeEnabled || input.hasIntro || input.hasOutro ||
-    nativeAudio.some((t) => !Number.isFinite(t.audioStart) || !Number.isFinite(t.videoStart)))) {
-    throw new Error('原生对白合成输入不合法，不能混入旁白、转场或片头尾')
-  }
+  const { segments, voiceCount, montage, hasBgm, sfxCount } = input
   // 现场轨取材范围：混剪态取全部归一镜（归一段必带 a 流）；旁白态只取有原声可依赖的视频镜
   // （图片镜无 a 流，循环补齐镜原声短于画面，实测无 a 流的镜会让整条合成在 graph 初始化即失败）。
   // 混剪态的分镜原声键沿用既有语义，只在混剪态生效；旁白态的并入键只在非混剪态生效。
   const liveRequested = (montage && input.clipAudioRequested === true) || input.liveAudio === 'mix'
   let live: MergeLiveTrackSpec | null = null
-  if (liveRequested && !nativeAudio) {
+  if (liveRequested) {
     if (montage) {
       live = { shape: 'montage_all', slots: segments.map((s, i) => ({ source: 'stream', segIndex: i, durSec: s.durSec })), volume: null }
     } else {
@@ -124,27 +114,23 @@ export function resolveMergeAudioPolicy(input: MergeAudioPolicyInput): MergeAudi
     }
   }
   const hasLive = live !== null
-  const hasVoice = voiceCount > 0 && !nativeAudio
+  const hasVoice = voiceCount > 0
   const liveMixesWithMain = hasLive && hasVoice
-  const hasMainAudio = !!nativeAudio || hasVoice || hasLive
-  const mainLabel: MergeMainAudioLabel | null = nativeAudio
-    ? 'outa'
+  const hasMainAudio = hasVoice || hasLive
+  const mainLabel: MergeMainAudioLabel | null = hasLive
+    ? liveMixesWithMain
+      ? 'outa2'
+      : 'clipa'
+    : hasVoice
+      ? 'outa'
+      : null
+  const mode: MergeAudioMode = hasLive && hasVoice
+    ? 'live_narration'
     : hasLive
-      ? liveMixesWithMain
-        ? 'outa2'
-        : 'clipa'
-      : hasVoice
-        ? 'outa'
-        : null
-  const mode: MergeAudioMode = nativeAudio
-    ? 'dialogue_native'
-    : hasLive && hasVoice
-      ? 'live_narration'
-      : hasLive
-        ? 'live_only'
-        : hasVoice
-          ? 'narration'
-          : 'silent'
+      ? 'live_only'
+    : hasVoice
+      ? 'narration'
+      : 'silent'
   const bgm: MergeBgmMix | null = hasBgm
     ? hasMainAudio
       ? { mix: 'over_main', outLabel: sfxCount > 0 ? 'amain' : 'aout' }

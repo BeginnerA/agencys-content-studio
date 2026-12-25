@@ -26,7 +26,7 @@ import { withContinuityIO } from '../../../src/services/continuity/runtime'
 import { initDatabase } from './bootstrap'
 import { createLifecycleFixtures } from './lifecycle-fixtures'
 import { confirmation, fakeIO, insertLedgerRow, installTargetFixture, makeStepContext, persistEntry,
-  chainDecision, templateDecisionEp, seedResumeRun, seedStory, seedUnknownUse, storyDocument } from './fixtures'
+  chainDecision, seedStartedChain, templateDecisionEp, seedResumeRun, seedStory, seedUnknownUse, storyDocument } from './fixtures'
 import { test } from './fold'
 
 const empty = { content: JSON.stringify({ subjects: [], topics: [], items: [], warnings: [], noChanges: true }),
@@ -85,7 +85,6 @@ async function runLifecycleBody(checker: Checker) {
   const { gatherEpisodeContext } = await import('../../../src/services/memory-autosummary')
   const { deleteCreationSession } = await import('../../../src/services/creation-chat/session-delete')
   const { CreationError } = await import('../../../src/services/creation-chat/contract')
-  const { createSession } = await import('../../../src/services/creation-chat/planning')
   const { agentDecisionSchema } = await import('../../../src/services/creation-chat/agent/decision-schema')
   const { hashJson } = await import('../../../src/hash')
   const { createRunRow } = await import('../../../src/services/run-create')
@@ -161,7 +160,7 @@ async function runLifecycleBody(checker: Checker) {
     ((await res.json()) as { error?: { code?: string } }).error?.code ?? ''
 
   // ---------- 复用型 fixture（构造见 ./lifecycle-fixtures）----------
-  const { countRecords, countRuns, countLiveAssets, livePurposes, freshProject, setupStory, makeRouteSession,
+  const { countRecords, countRuns, countLiveAssets, livePurposes, freshProject, setupStory, seedLegacySession, makeRouteSession,
     routeTarget, freezeRoutePack, freezeManualPack, freezeResumePack, seedSourceWithStep } =
     await createLifecycleFixtures(empty)
 
@@ -381,12 +380,12 @@ async function runLifecycleBody(checker: Checker) {
   })
 
   await t('L14 已立项会话删除不动台账（守卫：session_only，项目保留）', async () => {
-    const d = await createSession({ content: 'M70 lifecycle 探针：已立项守卫', requestKey: `lc_s14_${randomUUID()}`, deferPlanning: true })
-    const pid = d.session.projectId
-    await db.update(creationSessions).set({ status: 'ready', updatedAt: Date.now() }).where(eq(creationSessions.id, d.session.id))
+    // 旧版会话由夹具直接落库布置（建会话服务已随批准链退场）：影子项目 + 会话行 + 立项留痕。
+    const { sessionId, projectId: pid } = await seedLegacySession('M70 lifecycle 探针：已立项守卫', `lc_s14_${randomUUID()}`)
+    await db.update(creationSessions).set({ status: 'ready', updatedAt: Date.now() }).where(eq(creationSessions.id, sessionId))
     await insertLedgerRow(pid, { rowType: 'entry', status: 'confirmed' })
     await db.update(projects).set({ status: 'active', updatedAt: Date.now() }).where(eq(projects.id, pid))
-    const r = await deleteCreationSession(d.session.id)
+    const r = await deleteCreationSession(sessionId)
     assert.equal(r.mode, 'session_only')
     const [p] = await db.select().from(projects).where(eq(projects.id, pid))
     assert.ok(p, '已立项项目必须保留')
@@ -394,11 +393,10 @@ async function runLifecycleBody(checker: Checker) {
   })
 
   await t('L15 影子项目删除 draft_purged 且台账同事务清零', async () => {
-    const d = await createSession({ content: 'M70 lifecycle 探针：影子清台账', requestKey: `lc_s15_${randomUUID()}`, deferPlanning: true }, 'm70-lifecycle')
-    const pid = d.session.projectId
-    await db.update(creationSessions).set({ status: 'ready', updatedAt: Date.now() }).where(eq(creationSessions.id, d.session.id))
+    const { sessionId, projectId: pid } = await seedLegacySession('M70 lifecycle 探针：影子清台账', `lc_s15_${randomUUID()}`, 'm70-lifecycle')
+    await db.update(creationSessions).set({ status: 'ready', updatedAt: Date.now() }).where(eq(creationSessions.id, sessionId))
     await insertLedgerRow(pid, { rowType: 'entry', status: 'confirmed' })
-    const r = await deleteCreationSession(d.session.id, { callerHeader: 'm70-lifecycle' })
+    const r = await deleteCreationSession(sessionId, { callerHeader: 'm70-lifecycle' })
     assert.equal(r.mode, 'draft_purged')
     assert.equal(await countRecords(pid), 0)
     const [p] = await db.select().from(projects).where(eq(projects.id, pid))
@@ -406,17 +404,16 @@ async function runLifecycleBody(checker: Checker) {
   })
 
   await t('L16 影子项目在途台账拒绝删除（409 continuity_in_flight，会话/项目/行原样）', async () => {
-    const d = await createSession({ content: 'M70 lifecycle 探针：影子在途', requestKey: `lc_s16_${randomUUID()}`, deferPlanning: true }, 'm70-lifecycle')
-    const pid = d.session.projectId
-    await db.update(creationSessions).set({ status: 'ready', updatedAt: Date.now() }).where(eq(creationSessions.id, d.session.id))
+    const { sessionId, projectId: pid } = await seedLegacySession('M70 lifecycle 探针：影子在途', `lc_s16_${randomUUID()}`, 'm70-lifecycle')
+    await db.update(creationSessions).set({ status: 'ready', updatedAt: Date.now() }).where(eq(creationSessions.id, sessionId))
     const rid = await insertLedgerRow(pid, { rowType: 'entry', status: 'extracting' })
-    await assert.rejects(deleteCreationSession(d.session.id, { callerHeader: 'm70-lifecycle' }), (e: unknown) =>
+    await assert.rejects(deleteCreationSession(sessionId, { callerHeader: 'm70-lifecycle' }), (e: unknown) =>
       e instanceof CreationError && e.status === 409 && e.code === 'continuity_in_flight')
     const [p] = await db.select().from(projects).where(eq(projects.id, pid))
     assert.ok(p)
     const [row] = await db.select().from(records).where(eq(records.id, rid))
     assert.ok(row)
-    const [s] = await db.select().from(creationSessions).where(eq(creationSessions.id, d.session.id))
+    const [s] = await db.select().from(creationSessions).where(eq(creationSessions.id, sessionId))
     assert.ok(s)
   })
 
@@ -520,42 +517,42 @@ async function runLifecycleBody(checker: Checker) {
 
   await t('L21 failed-run 携批准冻结推进被拒（守卫：409 continuity_conflict + blocked/state 零新 run）', async () => {
     const { f, ef } = await setupStory()
-    const s = await makeRouteSession(f, chainDecision('C失败一段', 'C失败二段'))
-    const approval = await freezeRoutePack(f, ef, s.sessionId, s.revision, s.decisionHash)
+    // 起链现场由活服务布置：旧批准链的确认入口已对外退场，探针不再借它建首段 run。
+    const chain = await seedStartedChain(f, ef, 'C失败一段', 'C失败二段')
     const runs0 = await countRuns(f.projectId)
-    const ok = await withContinuityIO(ef.io, () => post('/api/v1/creation-sessions/' + s.sessionId + '/confirm',
-      { decisionRevision: s.revision, decisionHash: s.decisionHash, idempotencyKey: 'lc_confirm_21', acceptUnpriced: true, continuityApproval: approval }))
-    assert.equal(ok.status, 202)
-    const okBody = await ok.json() as { runId: number; workflowId: number }
-    await db.update(pipelineRuns).set({ status: 'failed', updatedAt: Date.now() }).where(eq(pipelineRuns.id, okBody.runId))
-    const target: TargetRequest = { kind: 'workflow', workflowId: okBody.workflowId, nextSeq: 1, previousRunId: okBody.runId }
+    await db.update(pipelineRuns).set({ status: 'failed', updatedAt: Date.now() }).where(eq(pipelineRuns.id, chain.runId))
+    const target: TargetRequest = { kind: 'workflow', workflowId: chain.workflowId, nextSeq: 1, previousRunId: chain.runId }
     await assert.rejects(withContinuityIO(ef.io, () => previewContext(f.projectId, { target, includePlans: false })),
       codeOf(409, 'continuity_conflict'))
     await assert.rejects(withContinuityIO(ef.io, () => freezeContext(f.projectId, { target, includePlans: false,
       previewHash: 'a'.repeat(64), acceptedGaps: [], operationKey: randomUUID() })), codeOf(409, 'continuity_conflict'))
-    assert.deepEqual(await requestNextSegment(okBody.workflowId), { kind: 'blocked', reason: 'state' })
-    assert.equal(await countRuns(f.projectId), runs0 + 1)
+    assert.deepEqual(await requestNextSegment(chain.workflowId), { kind: 'blocked', reason: 'state' })
+    assert.equal(await countRuns(f.projectId), runs0, '推进被拒不得另起 run')
   })
 
-  await t('L22 route 链取消投影不伪装待承接（守卫：awaiting=false/block=null/台账原样）', async () => {
+  await t('L22 链首段取消后待承接投影不伪装（守卫：负对照抬卡 / awaiting=false / block=null / 台账原样）', async () => {
     const { f, ef } = await setupStory()
-    const s = await makeRouteSession(f, chainDecision('C取消一段', 'C取消二段'))
-    const approval = await freezeRoutePack(f, ef, s.sessionId, s.revision, s.decisionHash)
-    const ok = await withContinuityIO(ef.io, () => post('/api/v1/creation-sessions/' + s.sessionId + '/confirm',
-      { decisionRevision: s.revision, decisionHash: s.decisionHash, idempotencyKey: 'lc_confirm_22', acceptUnpriced: true, continuityApproval: approval }))
-    assert.equal(ok.status, 202)
-    const okBody = await ok.json() as { runId: number }
+    const view = async (sessionId: number) => {
+      const res = await get('/api/v1/creation-sessions/' + sessionId)
+      assert.equal(res.status, 200)
+      const body = await res.json() as { session?: { chainAwaiting?: boolean; chainContinuityBlock?: unknown } }
+      return { awaiting: body.session?.chainAwaiting, block: body.session?.chainContinuityBlock ?? null }
+    }
+    // 负对照：首段落定且次段未起 → 投影确实抬待承接（否则下面的取消断言恒真）
+    const done = await seedStartedChain(f, ef, 'C对照一段', 'C对照二段')
+    await db.update(pipelineRuns).set({ status: 'completed', updatedAt: Date.now() }).where(eq(pipelineRuns.id, done.runId))
+    assert.deepEqual(await view(done.sessionId), { awaiting: true, block: null })
+    // 取消走活入口 POST /runs/:id/cancel（旧会话取消端点已退场）：被取消的段不得读成「待你批准续跑」
+    const cancelled = await seedStartedChain(f, ef, 'C取消一段', 'C取消二段')
     const before = await countRecords(f.projectId)
-    const res = await post('/api/v1/creation-sessions/' + s.sessionId + '/cancel')
+    const res = await post(`/api/v1/runs/${cancelled.runId}/cancel`)
     assert.equal(res.status, 200)
-    const body = await res.json() as { session?: { chainAwaiting?: boolean; chainContinuityBlock?: unknown } }
-    assert.equal(body.session?.chainAwaiting, false)
-    assert.equal(body.session?.chainContinuityBlock, null)
-    assert.equal(await countRecords(f.projectId), before)
-    const [row] = await db.select().from(records).where(eq(records.id, approval.contextId))
+    assert.deepEqual(await view(cancelled.sessionId), { awaiting: false, block: null })
+    assert.equal(await countRecords(f.projectId), before, '取消不得新增或翻转台账行')
+    const [row] = await db.select().from(records).where(eq(records.id, cancelled.approval.contextId))
     assert.equal(row!.status, 'bound')
-    assert.equal(row!.runId, okBody.runId)
-    const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, okBody.runId))
+    assert.equal(row!.runId, cancelled.runId)
+    const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, cancelled.runId))
     assert.equal(run!.status, 'cancelled')
   })
 

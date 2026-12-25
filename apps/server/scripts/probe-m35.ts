@@ -1,19 +1,21 @@
 /**
- * 创作流程自动化探针（创作流程自动化：G9 settings 闸门 + G7 模板推荐 + G10 clamp + G11 下一步建议）——手动执行：
- *   cd apps/server && npx tsx scripts/probe-m35.ts [--section=g9-settings|g7-recommend|g10-clamp|g11-next-steps|guards]
+ * 创作流程自动化探针（创作流程自动化：项目设置闸门 + 模板推荐 + 下一步建议）——手动执行：
+ *   cd apps/server && npx tsx scripts/probe-m35.ts [--section=g9-settings|g7-recommend|g11-next-steps|guards]
  *
  * 隔离策略：isolatedEnv('m35', bridge templates/prompts) 一次性临时目录（独立 studio.db + workspace），
  * 必须先于任何 src 动态 import。零网络、零付费、零计费：
  *   - G9 纯 schema 校验（validateProjectSettings 无 IO）
  *   - G7 embedding 无模型时（离线环境）自动回落 keyword（KEYWORDS 静态表）
- *   - G10 clamp 是纯函数（不查库、不发请求）
  *   - G11 只做 DB 读 + 模板元数据读取；端点仅走内存 app.request
  *
  * 分节：
  *   - g9-settings：非法枚举 / 类型 / 尺寸 → errors；未登记字段 / 空串 / WxH 兼容 → 放行。
  *   - g7-recommend：命中关键词 → items；garbage → empty；空 text → 400；路由歧义：/templates/mengbao-episode 仍解析到 :key。
- *   - g10-clamp：无 video → dynamic 强制 slideshow；caps 命中 → 就近上取合法 + aspect 回落 + duration 重算；未登记 caps → 不钳制。
  *   - g11-next-steps：0/1/2 三态规则命中；≤3 条；kind/route 契约稳定；端点 404/200。
+ *
+ * 「方案按实例能力钳制」这一层随旧版轻松创作批准链一起退场（钳制函数与其唯一的调用方规划链都已删除，
+ * 运行时再无入口），原 g10-clamp 分节连同它的注册条目一并摘除；实例能力声明的写侧闸与读侧预检
+ * 由仍存活的探针看守。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
@@ -22,7 +24,7 @@ import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib
 const { cleanup: envCleanup } = isolatedEnv('m35', { bridge: ['templates', 'prompts'] })
 process.env.PROBE_M35_KEY = 'probe-m35-offline-secret-key-5f7d'
 
-const SECTIONS = ['g9-settings', 'g7-recommend', 'g10-clamp', 'g11-next-steps', 'guards'] as const
+const SECTIONS = ['g9-settings', 'g7-recommend', 'g11-next-steps', 'guards'] as const
 
 async function main(): Promise<void> {
   const { createLogger } = await import('../src/logger')
@@ -335,98 +337,6 @@ async function main(): Promise<void> {
       // 路由歧义检查：/templates/:key 仍可解析真实模板（recommend 静态段不吞 :key）
       const detail = await jget('/api/v1/templates/mengbao-episode')
       check(detail.status === 200 && detail.body?.template?.key === 'mengbao-episode', 'GET /templates/:key 未被 /templates/recommend 抢占，路由顺序正确')
-    },
-
-    // ================= G10：clampPlanToCaps 纯函数（无 IO、无 LLM） =================
-    'g10-clamp': async () => {
-      const { clampPlanToCaps } = await import('../src/services/creation-chat/clamp')
-
-      const basePlan = () =>
-        ({
-          title: 't',
-          summary: 's',
-          genre: 'story',
-          duration: 45,
-          aspectRatio: '9:16',
-          language: 'zh-CN',
-          mode: 'dynamic',
-          style: 'x',
-          script: 'y',
-          lines: [
-            { id: 'L1', text: 'a' },
-            { id: 'L2', text: 'b' },
-            { id: 'L3', text: 'c' },
-          ],
-          shots: [
-            { id: 'S1', duration: 5, image_prompt: 'p', motion_prompt: 'm', lines: ['L1'] },
-            { id: 'S2', duration: 20, image_prompt: 'p', motion_prompt: 'm', lines: ['L2'] },
-            { id: 'S3', duration: 20, image_prompt: 'p', motion_prompt: 'm', lines: ['L3'] },
-          ],
-          refs: [],
-        }) as never
-
-      // ① 无 video 实例 + mode=dynamic → 强制降级 slideshow；changed=true
-      const r1 = clampPlanToCaps(basePlan(), null, false)
-      check(r1.plan.mode === 'slideshow', 'hasVideo=false + dynamic → 强制 slideshow（不猜能力）')
-      check(!!r1.report.mode && r1.report.mode.from === 'dynamic' && r1.report.mode.to === 'slideshow', 'report.mode 记录降级明细')
-      check(r1.report.changed === true && r1.report.notes.some((n) => n.includes('slideshow')), 'report.notes 含人类可读降级说明（不静默）')
-      // 原对象不被就地修改（shots 深拷贝）
-      check((basePlan() as unknown as { shots: Array<{ duration: number }> }).shots[1]!.duration === 20, '原 plan 对象不被就地修改（返回新对象）')
-
-      // ② 有 caps（durations 4/6/10/15、aspectRatios 9:16）→ shot 20 就近上取 15；duration 重算
-      const caps = {
-        modes: ['dynamic'],
-        durations: [4, 5, 6, 10, 15],
-        aspectRatios: ['9:16'],
-        resolutions: ['720p'],
-        defaultDuration: 6,
-        defaultResolution: '720p',
-      } as never
-      const r2 = clampPlanToCaps(basePlan(), caps, true)
-      check(r2.plan.shots.every((s: { duration: number }) => [4, 5, 6, 10, 15].includes(s.duration)), '所有 shot.duration 收敛到 caps.durations 合法集')
-      check(r2.plan.shots[1]!.duration === 15 && r2.plan.shots[2]!.duration === 15, '20s → 15s（就近上取；超过最大取最大）')
-      check(r2.report.shotDurations.length === 2, 'report.shotDurations 精确记录两条钳制')
-      // 新 duration = 5 + 15 + 15 = 35（∈ 10–90 契约）
-      check(r2.plan.duration === 35, 'plan.duration 重算为镜头和 35（保持 superRefine 不变式）')
-      check(r2.report.notes.some((n: string) => n.includes('镜头时长钳制')), 'report.notes 含镜头钳制说明')
-      // mode 保持 dynamic（有 caps + hasVideo=true）
-      check(r2.plan.mode === 'dynamic', 'hasVideo=true + 命中 caps → 不降级模式')
-
-      // ③ caps 命中 + aspectRatio 非法 → 回落 caps.aspectRatios[0]
-      const planWide = (() => {
-        const p = basePlan() as never as { aspectRatio: string }
-        p.aspectRatio = '1:1'
-        return p as never
-      })()
-      const capsNarrow = {
-        modes: ['dynamic'],
-        durations: [5, 15],
-        aspectRatios: ['9:16'],
-        resolutions: ['720p'],
-        defaultDuration: 5,
-        defaultResolution: '720p',
-      } as never
-      const r3 = clampPlanToCaps(planWide, capsNarrow, true)
-      check(r3.plan.aspectRatio === '9:16', 'aspectRatio 不在 caps 集 → 回落 caps.aspectRatios[0]')
-      check(!!r3.report.aspectRatio && r3.report.aspectRatio.from === '1:1' && r3.report.aspectRatio.to === '9:16', 'report.aspectRatio 记录画幅钳制')
-
-      // ④ 未登记模型（caps=null + hasVideo=true）→ 不钳制数值，交 preflight fail-closed（不猜）
-      const r4 = clampPlanToCaps(basePlan(), null, true)
-      check(r4.plan.shots[1]!.duration === 20 && r4.plan.duration === 45, 'caps=null（未登记模型）→ 不动 duration（不猜，交给 preflight 兜底）')
-      check(r4.report.changed === false, 'caps=null + hasVideo=true → changed=false')
-
-      // ⑤ 幂等：对已合法方案再跑一次不改变
-      const capsFull = {
-        modes: ['dynamic'],
-        durations: [4, 5, 6, 10, 15, 20, 30],
-        aspectRatios: ['9:16', '16:9'],
-        resolutions: ['720p'],
-        defaultDuration: 5,
-        defaultResolution: '720p',
-      } as never
-      const r5a = clampPlanToCaps(basePlan(), capsFull, true)
-      const r5b = clampPlanToCaps(r5a.plan, capsFull, true)
-      check(r5b.report.changed === false, '二次钳制幂等：合法方案再跑不改变（避免死循环）')
     },
 
     // ================= G11：resolveNextSteps 规则引擎（≤3 条，DB 读） =================

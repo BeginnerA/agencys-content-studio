@@ -212,16 +212,12 @@ export async function runGateReject(checker: Checker): Promise<void> {
     assert.ok(!taskOf(rows, '小小杨').prompt!.includes('图图的眉毛需要修正'), '小小杨提示词不应混入图图的驳回意见')
   })
 
-  // ── 轻松创作会话闸门同样支持定向驳回：走真实 `/creation-sessions/:id/gate` 端点 ──
-  // 旧版会话创建 HTTP 入口已退场；夹具按原落库口径直调服务创建会话。
-  const { createSession } = await import('../../../src/services/creation-chat/planning')
-  const sessionCreated = await createSession({
-    content: `定妆照定向驳回-${Date.now()}`,
-    requestKey: `m75-cgate-session-${Date.now()}`,
-    deferPlanning: true,
-  })
-  const sessionId = sessionCreated.session.id
-  const sessionProjectId = sessionCreated.session.projectId
+  // ── 旧版会话闸门写入口已随批准链退场：历史会话现场由夹具直接落库布置，断言判「退场即 410 且零写库」。
+  //    镜头级定向驳回的存活面由上方真实 `POST /runs/:id/gate` 各腿覆盖（同一条驳回服务，run 级入口）。
+  const { seedLegacySession } = await import('./chain-fixture')
+  const { sessionId, projectId: sessionProjectId } = await seedLegacySession(
+    `定妆照定向驳回-${Date.now()}`, `m75-cgate-session-${Date.now()}`,
+  )
 
   const cShots = [
     { id: '鹿宝', image_prompt: '鹿宝正面定妆照' },
@@ -266,12 +262,10 @@ export async function runGateReject(checker: Checker): Promise<void> {
   const cTaskOf = (rows: Awaited<ReturnType<typeof cTaskRows>>, shotId: string) =>
     rows.find((row) => (JSON.parse(row.params) as { shotId?: string }).shotId === shotId)!
   const cStepRow = async () => (await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, cStep!.id)).limit(1))[0]!
-  const gateMessage = async (): Promise<string> => {
-    const rows = await db.select().from(creationMessages).where(eq(creationMessages.sessionId, sessionId))
-    return rows[rows.length - 1]?.content ?? ''
-  }
+  const cMessageCount = async (): Promise<number> =>
+    (await db.select({ id: creationMessages.id }).from(creationMessages).where(eq(creationMessages.sessionId, sessionId))).length
 
-  await t('创作会话点名不存在的镜头：409 且零写库（不误伤其余定妆照）', async () => {
+  await t('历史会话闸门写入口已退场：点名不存在镜头的畸形驳回同样 410 easy_retired 且零写库（不误伤其余定妆照）', async () => {
     const before = await cTaskRows()
     const res = await call('POST', `/creation-sessions/${sessionId}/gate`, {
       stepKey: 'gen_refs',
@@ -280,20 +274,20 @@ export async function runGateReject(checker: Checker): Promise<void> {
       shotIds: ['不存在的角色'],
       idempotencyKey: `m75-cgate-bad-${now}`,
     })
-    assert.equal(res.status, 409, `未命中镜头的创作会话驳回应 409，实得 ${res.status}：${res.body}`)
-    assert.equal(res.code, 'gate_failed', `拒因码应为 gate_failed，实得 ${res.code}`)
-    assert.match(res.message, /没有可重跑的生成任务/, `拒因应说明该镜头没有可重跑任务，实得：${res.message}`)
+    assert.equal(res.status, 410, `已退场的会话闸门应 410，实得 ${res.status}：${res.body}`)
+    assert.equal(res.code, 'easy_retired', `退场判定码应为 easy_retired，实得 ${res.code}`)
     const after = await cTaskRows()
     assert.deepEqual(
       after.map((row) => `${row.id}:${row.status}:${row.attempts}`),
       before.map((row) => `${row.id}:${row.status}:${row.attempts}`),
-      '校验失败不得部分重排既有任务',
+      '退场入口不得部分重排既有任务',
     )
-    assert.equal((await cStepRow()).status, 'waiting_input', '校验失败时步骤仍停在待审')
+    assert.equal((await cStepRow()).status, 'waiting_input', '退场入口不得改动待审步骤')
   })
 
-  await t('创作会话定向驳回只重排点名镜头，其余定妆照保留产物', async () => {
+  await t('历史会话闸门对合法定向驳回载荷也只拒绝：410 后已成功的镜头保留产物、零拉起、零留痕', async () => {
     resetStartCalls()
+    const messagesBefore = await cMessageCount()
     const res = await call('POST', `/creation-sessions/${sessionId}/gate`, {
       stepKey: 'gen_refs',
       decision: 'reject',
@@ -301,23 +295,18 @@ export async function runGateReject(checker: Checker): Promise<void> {
       shotIds: ['夜啼怪'],
       idempotencyKey: `m75-cgate-ok-${now}`,
     })
-    assert.equal(res.status, 200, `定向驳回应 200，实得 ${res.status}：${res.body}`)
+    assert.equal(res.status, 410, `已退场的会话闸门应 410，实得 ${res.status}：${res.body}`)
+    assert.equal(res.code, 'easy_retired', `退场判定码应为 easy_retired，实得 ${res.code}`)
     const rows = await cTaskRows()
-    const redo = cTaskOf(rows, '夜啼怪')
+    const rejected = cTaskOf(rows, '夜啼怪')
     const kept = cTaskOf(rows, '鹿宝')
-    assert.equal(redo.status, 'pending', `被点名镜头应重排队，实得 ${redo.status}`)
-    assert.equal(redo.attempts, 0, '被点名镜头尝试数应归零')
-    assert.equal(redo.taskId, null, '被点名镜头应清空第三方受理号')
-    assert.equal(kept.status, 'succeeded', `未点名镜头应保留成功态，实得 ${kept.status}`)
-    assert.equal(kept.attempts, 1, '未点名镜头尝试数不应被重置')
+    assert.equal(rejected.status, 'succeeded', `拒绝即零副作用：已出图镜头不得被重排队（重排队即重复计费），实得 ${rejected.status}`)
+    assert.equal(rejected.attempts, 1, '已出图镜头尝试数不应被重置')
+    assert.equal(kept.status, 'succeeded', '未点名镜头应保留成功态')
     assert.equal(kept.resultAssetId, cDoneIds[0], '未点名镜头产物指向不应变化')
-    const gate = (JSON.parse((await cStepRow()).output!) as { gate?: { shots?: string[] } }).gate
-    assert.deepEqual(gate?.shots, ['夜啼怪'], `驳回范围应随决策留痕，实得 ${JSON.stringify(gate?.shots)}`)
-    assert.deepEqual(startCalls, [cRun!.id], '驳回后应拉起本 run 续跑（仅一次）')
-    const content = await gateMessage()
-    assert.ok(content.includes('只重做'), `会话消息应如实说明只重做点名镜头，实得：${content}`)
-    assert.ok(content.includes('夜啼怪'), `会话消息应点名实际重做镜头，实得：${content}`)
-    assert.ok(!content.includes('整体重做'), '定向驳回消息不应再声称整阶段重做')
+    assert.equal((await cStepRow()).status, 'waiting_input', '步骤应仍停在待审')
+    assert.deepEqual(startCalls, [], '退场入口不得拉起任何 run 续跑')
+    assert.equal(await cMessageCount(), messagesBefore, '退场入口不得新增会话留痕')
   })
 
   await db.update(apiConfigs).set({ isActive: 0 }).where(eq(apiConfigs.id, cfg!.id))

@@ -20,10 +20,6 @@ export interface TimingLine {
   end_ms: number
 }
 
-export interface SubtitleStrictPolicy {
-  alignVoices(voices: Asset[]): Promise<Map<string, number>>
-}
-
 /**
  * subtitle：对白/口播切句定时 → SRT 字幕资产。
  * 三模式：
@@ -46,15 +42,9 @@ export interface SubtitleStrictPolicy {
  * 模板作者可在此步挂 gate 人工核对字幕。
  */
 export async function subtitle(ctx: StepContext): Promise<StepResult> {
-  return runSubtitle(ctx)
-}
-
-export async function runSubtitle(ctx: StepContext, strictPolicy?: SubtitleStrictPolicy): Promise<StepResult> {
   const params = (ctx.def.params ?? {}) as Record<string, unknown>
   const tplFile = typeof params['prompt_tpl'] === 'string' && params['prompt_tpl'] ? params['prompt_tpl'] : 'lines-timing.md'
   const source = await collectSource(ctx)
-  const strict = params['strict_delivery'] === true
-  if (strict && !strictPolicy) throw new Error('严格字幕需要链级对齐策略')
   ctx.log(`字幕切句输入：${source.lines.length} 句台词（${source.text.length} 字符）`)
 
   // mode 判定：params.mode=fixed → 定长零 LLM；提供 voices → measured 实测对齐；params.mode 可强制 estimated
@@ -63,7 +53,6 @@ export async function runSubtitle(ctx: StepContext, strictPolicy?: SubtitleStric
   let mode: 'measured' | 'estimated' | 'fixed' = voiceIds.length > 0 ? 'measured' : 'estimated'
   if (modeParam === 'estimated') mode = 'estimated'
   if (modeParam === 'fixed') mode = 'fixed'
-  if (strict && voiceIds.length === 0) throw new Error('严格字幕需要完整配音，不允许 LLM 估时')
   if (modeParam === 'measured' && voiceIds.length === 0) {
     mode = 'estimated'
     ctx.log('mode=measured 但未提供 voices 输入，已回退 estimated（LLM 估时）')
@@ -117,7 +106,6 @@ export async function runSubtitle(ctx: StepContext, strictPolicy?: SubtitleStric
       throw new Error(`measured 字幕：voices 数量(${voiceIds.length}) 与台词句数(${source.lines.length}) 不一致（防错位）`)
     }
     const voices = await ctx.assetsOf(voiceIds)
-    const shifts = strictPolicy ? await strictPolicy.alignVoices(voices) : null
     const durationsMs: number[] = []
     let fallbackCount = 0
     for (let i = 0; i < voices.length; i++) {
@@ -125,7 +113,6 @@ export async function runSubtitle(ctx: StepContext, strictPolicy?: SubtitleStric
       const line = source.lines[i]!
       const sec = a.relPath ? probeMediaDuration(absPathOf(a.relPath)) : null
       const dMs = sec !== null ? Math.round(sec * 1000) : (line.estMs ?? line.text.length * 180)
-      if (strict && sec === null) throw new Error('严格字幕无法核验配音时长')
       if (sec === null) {
         fallbackCount += 1
         ctx.log(`句 ${line.id} 音频实测失败，回退估时 ${dMs}ms`)
@@ -134,14 +121,6 @@ export async function runSubtitle(ctx: StepContext, strictPolicy?: SubtitleStric
     }
     const lineBudget = resolveLineBudget(params)
     timed = planMeasuredSrt(source.lines, durationsMs, { maxCharsPerLine: lineBudget })
-    if (shifts) {
-      timed = timed.map((cue) => {
-        const lineId = cue.id.slice(0, cue.id.lastIndexOf('.'))
-        const shift = shifts.get(lineId)
-        if (shift === undefined) throw new Error('字幕台词 ID 不在批准方案中')
-        return { ...cue, start_ms: cue.start_ms + shift, end_ms: cue.end_ms + shift }
-      })
-    }
     const sumD = durationsMs.reduce((s, x) => s + x, 0)
     const lastEnd = timed[timed.length - 1]!.end_ms
     if (sumD > 0 && Math.abs(lastEnd - sumD) / sumD > 0.02) {
@@ -155,7 +134,6 @@ export async function runSubtitle(ctx: StepContext, strictPolicy?: SubtitleStric
       sentenceCount: source.lines.length,
       voiceCount: voiceIds.length,
       ...(lineBudget !== DEFAULT_LINE_BUDGET ? { max_chars_per_line: lineBudget } : {}),
-      ...(strict ? { timelineAligned: true } : {}),
     }
     promptSnapshot = `measured 实测对齐：voices=[${voiceIds.join(',')}] durations=[${durationsMs.join(',')}]ms`
   } else {

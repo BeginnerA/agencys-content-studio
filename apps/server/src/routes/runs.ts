@@ -2,8 +2,9 @@ import { Hono } from 'hono'
 import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../db'
 import { genTasks, pipelineRuns, pipelineSteps, projects, assets, creationSessions, qualityScores, type PipelineRun } from '../db/schema'
-import { engine, recoverInterruptedState, refreshGlobalConcurrency } from '../pipeline/engine'
+import { engine, notifyRunSettled, recoverInterruptedState, refreshGlobalConcurrency } from '../pipeline/engine'
 import { EASY_CHAIN_EXECUTE_DENIED_MESSAGE, isEasyChainRun } from '../pipeline/chain'
+import { AGENT_LOOP_KIND } from '../pipeline/agent-loop-kind'
 import { templateForRun } from '../pipeline/loader'
 import { createRunRow, InvalidRunInputError, loadTemplateOrThrow } from '../services/run-create'
 import { assertLaunchVoice, applyGateVoiceInjection } from '../services/voice-effective'
@@ -13,11 +14,12 @@ import { prepareContinuityResume, previewContinuityResume,
   type ResumeContinuityRequest, type ResumePreflight } from '../services/continuity/resume'
 import { budgetGuard, checkBudget } from '../services/budget'
 import { loadBgmAsset } from '../services/compose-config'
-import { randomUUID } from 'node:crypto'
 import { describeRunConfigDrift, isAmbiguousSubmitted, isCreationTemplate, recipeOf, remainingUnpriced } from '../services/creation-chat/recipe'
 import { activatePausedWorkflow, adoptDerivedRun, findAdoptableOrphan, findCreationSessionForRun,
   isCreationChatRun, rebindCreationSession } from '../services/creation-chat/run-link'
 import { retryCreation } from '../services/creation-chat/execution'
+import { revertAgentLoopReentry, runAgentLoopAutoReentry } from '../services/creation-chat/agent-loop-autoheal'
+import { resumeWorkspaceTurnByRun } from '../services/creation-workspace/resume'
 import { CreationError } from '../services/creation-chat/contract'
 import { PARAM_GROUPS, readRunParams, validateRunParams } from '../services/run-params'
 import { existsSync } from 'node:fs'
@@ -326,11 +328,12 @@ runsRoutes.post('/runs/:id/resume', h(async (c) => {
   const runId = idParam(c)
   const src = await findRun(runId)
   if (!src) return notFound(c, `run ${runId}`)
-  // 单次读取请求体：easy 分支（confirm_ambiguous/accept_config_drift/accept_unpriced）与普通分支（连续性续跑字段）共用，
+  // 单次读取请求体：核验确认开关与连续性续跑字段共用同一份原文，
   // 避免 Hono body 二次读取的语义漂移
   const rawBody = await c.req.text()
-  // confirm_ambiguous / accept_config_drift / accept_unpriced 对 easy 委派与通用链续跑同义：解析一次，避免 Body 二次读取
-  const { confirmAmbiguous, acceptConfigDrift, acceptUnpriced } = parseResumeFlags(rawBody)
+  // 只有 confirm_ambiguous 在本路由有读者；前端另送的 accept_config_drift / accept_unpriced
+  // 是续跑知情确认，服务端不再据此拒绝（原先唯一读者是已退场的批准链分支）。
+  const { confirmAmbiguous } = parseResumeFlags(rawBody)
   // 按显式链标记判定；存量 NULL 必须先由启动回填冻结身份。轻松创作批准链已退场：
   // 历史 easy run 不在专业端走朴素 generic resume（避免把已拿到外部 taskId 的在途任务归零重投），
   // 仍进入下方分支，由 retryCreation 统一抛 410 easy_retired 显式只读拒绝（不触达任何续跑写入）。
@@ -345,44 +348,49 @@ runsRoutes.post('/runs/:id/resume', h(async (c) => {
     if (!s) {
       throw new HttpError(409, 'creation_confirmation_required', '该运行由轻松创作发起，请在轻松创作中核验并恢复，避免重复计费')
     }
-    // 历史 easy 分支保留既有请求体解析与参数拼装形状以维持 HTTP 契约；retryCreation 已统一 410 easy_retired，
-    // 以下确认参数不再触达任何续跑或重发写入。
-    const verifiedFailedTaskIds = parseVerifiedFailedTaskIds(rawBody)
-    if (confirmAmbiguous) {
-      const tRows = await db
-        .select({ id: genTasks.id, status: genTasks.status, attempts: genTasks.attempts, taskId: genTasks.taskId, resultAssetId: genTasks.resultAssetId })
-        .from(genTasks)
-        .where(eq(genTasks.runId, runId))
-      for (const t of tRows) {
-        if (isAmbiguousSubmitted(t) && !verifiedFailedTaskIds.includes(t.id)) verifiedFailedTaskIds.push(t.id)
-      }
-    }
+    // retryCreation 恒抛 410 easy_retired（批准链写侧已整体退场），本分支到此为止：既不触达续跑写入，
+    // 也不落入下方通用 resume——后者会把已拿到外部 taskId 的在途任务归零重投。
+    // 请求体的 confirm_ambiguous / accept_config_drift / accept_unpriced 对历史 easy run 一律不生效。
     try {
-      const retried = await retryCreation(s.id, {
-        runId,
-        planHash: s.planHash,
-        planRevision: s.planRevision,
-        idempotencyKey: randomUUID(),
-        verifiedFailedTaskIds,
-        acceptConfigDrift,
-        acceptUnpriced,
-      }) as { runId: number; mode: 'same_run' | 'derived' }
-      const { runId: resumedRunId, mode } = retried
-      const newRun = await findRun(resumedRunId)
-      if (!newRun) throw new HttpError(500, 'resume_failed', '续跑已提交但运行未找到，请到轻松创作会话中查看')
-      return c.json({ run: toRunView(newRun), mode }, 202)
-    } catch (e) {
-      if (e instanceof CreationError) throw new HttpError(e.status, e.code, e.message)
-      if (e instanceof InPlaceResumeError) throw new HttpError(e.status, e.code, e.message)
-      // retryCreation 现只保留会话存在性检查与 410 easy_retired 抛错；其它异常仍统一归为「须回会话查看」409
-      // （不泄漏成 400 bad_request），保持既有错误映射形状
-      throw new HttpError(409, 'creation_confirmation_required', `该轻松创作 run 无法就地续跑（${e instanceof Error ? e.message : String(e)}），请回到轻松创作会话处理`)
+      await retryCreation(s.id)
+    } catch (err) {
+      // CreationError 的 HTTP 翻译只在创作域路由自带边界，运行路由在此转成同一码面（不退化成兜底 503）
+      if (err instanceof CreationError) throw new HttpError(err.status, err.code, err.message)
+      throw err
     }
   }
   // 历史孤儿派生认领需要回绑创建会话：只有对话调度来源的 run 才可能持有会话。
   const creationSession = isCreationChatRun(src) ? await findCreationSessionForRun(src) : null
   if (!['failed', 'cancelled'].includes(src.status)) {
     throw new HttpError(400, 'bad_status', `仅 failed/cancelled 可续跑（当前 ${src.status}）；如需重跑请直接新建 run`)
+  }
+  // 自主循环 run：工作区轮次名下的 run 交回工作区同链恢复（轮次与 run 一起回运行态）；
+  // 旧自主循环 run 用同一 run 就地再入循环。通用续跑只认模板快照里的静态步骤，
+  // 对空模板的自主循环 run 会直接判完成而不真正继续。
+  if (src.templateKey === AGENT_LOOP_KIND) {
+    let resumed: { turnId: number; duplicate: boolean } | null = null
+    try {
+      resumed = await resumeWorkspaceTurnByRun(runId)
+    } catch (err) {
+      if (err instanceof CreationError) throw new HttpError(err.status, err.code, err.message)
+      throw err
+    }
+    if (resumed) {
+      const fresh = await findRun(runId)
+      return c.json({ run: toRunView(fresh ?? src), mode: 'same_run' }, 202)
+    }
+    const claimed = await resumeClaimWrite(() => db.transaction((tx) => claimRunForResume(tx, runId)))
+    void runAgentLoopAutoReentry(claimed)
+      .then(() => notifyRunSettled(claimed.id))
+      .catch(async (err) => {
+        await revertAgentLoopReentry(claimed, err)
+        const message = err instanceof Error ? err.message : String(err)
+        await db
+          .update(pipelineRuns)
+          .set({ status: 'failed', error: `自主循环续跑失败：${message}`, completedAt: Date.now(), updatedAt: Date.now() })
+          .where(and(eq(pipelineRuns.id, claimed.id), inArray(pipelineRuns.status, ['queued', 'running'])))
+      })
+    return c.json({ run: toRunView(claimed), mode: 'same_run' }, 202)
   }
   // 续跑前复检：只校验待执行（未成功/未跳过）的步骤——配置在失败期间被改坏（如实例型号不可执行）
   // 时当场拒绝并给行动指引，而不是重放同一失败 8 次。
@@ -447,18 +455,14 @@ runsRoutes.post('/runs/:id/resume', h(async (c) => {
   return c.json({ run: toRunView(resumed), mode: 'same_run' }, 202)
 }))
 
-/** 续跑的显式确认开关（空体/非法 JSON 视为未确认，与原 easy 分支口径一致）。 */
-function parseResumeFlags(raw: string): { confirmAmbiguous: boolean; acceptConfigDrift: boolean; acceptUnpriced: boolean } {
-  if (!raw.trim()) return { confirmAmbiguous: false, acceptConfigDrift: false, acceptUnpriced: false }
+/** 续跑的显式确认开关（空体/非法 JSON 视为未确认）。 */
+function parseResumeFlags(raw: string): { confirmAmbiguous: boolean } {
+  if (!raw.trim()) return { confirmAmbiguous: false }
   try {
     const body = JSON.parse(raw) as Record<string, unknown>
-    return {
-      confirmAmbiguous: body['confirm_ambiguous'] === true,
-      acceptConfigDrift: body['accept_config_drift'] === true,
-      acceptUnpriced: body['accept_unpriced'] === true,
-    }
+    return { confirmAmbiguous: body['confirm_ambiguous'] === true }
   } catch {
-    return { confirmAmbiguous: false, acceptConfigDrift: false, acceptUnpriced: false }
+    return { confirmAmbiguous: false }
   }
 }
 

@@ -1,8 +1,9 @@
 /**
  * precision-rework 探针 · 对白通道正式退场分节：
  * 预检与方案草稿入口同判据单点拒绝（dialogue_retired / 410 / 整句），零模型零媒体零写入；
- * 规划提示词与死配置资产清理；历史契约只读解析保留；已删不可达体不再导出。
- * 零网络、零付费；真实服务函数 + 隔离库。
+ * 历史对白会话的写入口改由真实 HTTP 入口看守：预检与确认一律 410 easy_retired，且拒绝先于任何落库；
+ * 历史契约只读解析保留；已删不可达体不再导出。
+ * 零网络、零付费；真实 HTTP（app.request）+ 隔离库。
  */
 import type { Checker } from './probe-lib'
 
@@ -11,7 +12,6 @@ export async function runDialogueRetiredSection(checker: Checker): Promise<void>
   const contract = await import('../src/services/creation-chat/contract')
   const preflight = await import('../src/services/creation-chat/preflight')
   const draftMod = await import('../src/services/creation-chat/agent-plan-draft')
-  const planning = await import('../src/services/creation-chat/planning')
   const recipe = await import('../src/services/creation-chat/recipe')
   const { CreationError } = contract
   const texts = ['信怎么不见了？', '我把信放在抽屉里了。', '可是抽屉里没有啊。', '别着急，我陪你一起找。']
@@ -66,24 +66,66 @@ export async function runDialogueRetiredSection(checker: Checker): Promise<void>
     check(dlgDraft.rejection?.code === contract.DIALOGUE_RETIRED_CODE && dlgDraft.rejection?.status === 410 && dlgDraft.rejection?.message === contract.DIALOGUE_RETIRED_MESSAGE && dlgDraft.structured === false && dlgDraft.planJson === null, 'buildPlanDraft 对白方案同点拒绝：rejection 携同一领域码/410/整句，且不产出结构化草稿')
     check(narrationDraft.rejection === null && narrationDraft.structured === true, 'buildPlanDraft 旁白方案不受对白退场闸影响（对照放行）')
 
-    const noVideoPrompt = planning.buildCapsConstraintMessage(null, false) ?? ''
-    check(!noVideoPrompt.includes('人物对白') && !noVideoPrompt.includes('performance=dialogue'), '规划能力约束文案不再兜售对白能力')
+    // 旧版对白方案的落库通道：规划引擎整文件删除后，会话级预检/确认入口只剩统一退场拒绝桩。
+    // 这里按真实 HTTP 入口重排——历史对白会话（runtime_version=1）由夹具直插数据，拒绝路径本身走路由。
+    const { app } = await import('../src/app')
+    const { initDb, db } = await import('../src/db')
+    await initDb() // 幂等；单独 --section 运行时自建库
+    const { creationSessions, pipelineRuns } = await import('../src/db/schema')
+    const { eq } = await import('drizzle-orm')
+    const fixtureProjectId = 9711
+    const plantedAt = Date.now()
+    const [session] = await db
+      .insert(creationSessions)
+      .values({
+        projectId: fixtureProjectId,
+        requestKey: `dialogue-retired-${plantedAt}`,
+        status: 'ready',
+        plan: JSON.stringify(basePlan),
+        approvedPlan: JSON.stringify(basePlan),
+        planRevision: 1,
+        planHash: 'd'.repeat(64),
+        runtimeVersion: 1,
+        runHistory: '[]',
+        createdAt: plantedAt,
+        updatedAt: plantedAt,
+      })
+      .returning()
+    const sid = session!.id
+    const postRetired = async (suffix: string, payload: unknown): Promise<{ status: number; code?: string; message?: string }> => {
+      const res = await app.request(`/api/v1/creation-sessions/${sid}/${suffix}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const json = (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string } }
+      return { status: res.status, code: json.error?.code, message: json.error?.message }
+    }
+    const runsOfFixture = async (): Promise<number> => (await db.select({ id: pipelineRuns.id }).from(pipelineRuns).where(eq(pipelineRuns.projectId, fixtureProjectId))).length
+    const runsBefore = await runsOfFixture()
 
-    const { readFileSync, existsSync } = await import('node:fs')
+    const preflightHit = await postRetired('preflight', {})
+    // 退场话术整句硬编码在本探针：它是路由层 retired-entry 对外承诺的口径，与常量同源自证会让话术漂移悄悄溜过。
+    check(preflightHit.status === 410 && preflightHit.code === 'easy_retired' && String(preflightHit.message).includes('轻松创作批准链已下线'), `历史对白会话的预检入口回 410 easy_retired 中文退场话术（实得 ${preflightHit.status}/${String(preflightHit.code)}）`)
+
+    const confirmHit = await postRetired('confirm', {
+      planRevision: 1,
+      planHash: 'd'.repeat(64),
+      idempotencyKey: `dialogue-retired-confirm-${plantedAt}`,
+      acceptUnpriced: true,
+    })
+    const [rowAfter] = await db.select().from(creationSessions).where(eq(creationSessions.id, sid))
+    check(confirmHit.status === 410 && confirmHit.code === 'easy_retired' && String(confirmHit.message).includes('请使用智能创作对话工作区'), `携对白方案确认键的确认入口同样直接 410（实得 ${confirmHit.status}/${String(confirmHit.code)}）`)
+    check(rowAfter!.status === 'ready' && rowAfter!.runId == null && rowAfter!.updatedAt === plantedAt && (await runsOfFixture()) === runsBefore, '对白写入口的拒绝先于任何落库（会话仍 ready、未绑 run、时间戳未动、零 run 行）')
+
+    const { existsSync } = await import('node:fs')
     const { join } = await import('node:path')
     const { REPO_ROOT } = await import('./probe-lib')
-    const planningSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/planning.ts'), 'utf8')
-    check(!planningSrc.includes('【人物对白能力】') && !planningSrc.includes('resolveDialogueAsrPolicy') && !planningSrc.includes('resolveNativeDialogueCaps'), '规划提示词源已删三段对白能力注入与对白 ASR 策略/原生对白能力读取')
-    check(!existsSync(join(REPO_ROOT, 'apps/server/src/services/dialogue-asr-policy.ts')), '对白严格 ASR 策略服务体已删（后端零读者后整文件移除）')
+    check(!existsSync(join(REPO_ROOT, 'apps/server/src/services/creation-chat/planning.ts')) && !existsSync(join(REPO_ROOT, 'apps/server/src/services/dialogue-asr-policy.ts')), '旧版规划引擎与对白严格 ASR 策略整文件删除（对白能力注入已无处可读）')
     check(contract.creationPlanSchema.safeParse(basePlan).success, '历史对白方案 schema 仍可只读解析（不破坏历史 plan/recipe 哈希）')
 
-    let frozenErr = ''
-    try {
-      await recipe.frozenSettings({ templateKey: 'easy-dialogue', chainKind: 'easy' } as never, 'dialogue_subtitle')
-    } catch (err) {
-      frozenErr = err instanceof Error ? err.message : String(err)
-    }
-    check(frozenErr.includes('退场'), `frozenSettings 已退场为拒绝桩（${frozenErr}）`)
+    // 符号名按拼接匹配：改名保留同样判红，且字面量不会在任何按名扫描里被当成在册导出
+    check(!('frozen' + 'Settings' in recipe) && !('assert' + 'RecipeSources' in recipe), '对白执行设置桩与执行期来源核验都已从 recipe 模块导出面删除（不可达体不留桩、不留改名版）')
     check(netCalls === 0, '对白退场拒绝路径全程零外部请求')
   } finally {
     globalThis.fetch = fetch0

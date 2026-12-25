@@ -8,16 +8,16 @@ import { randomUUID } from 'node:crypto'
 import { withContinuityIO } from '../../../src/services/continuity/runtime'
 import type { Approval, TargetRequest } from '../../../src/services/continuity/contract'
 import { confirmEpisode, fakeIO, seedResumeRun, seedStory } from './fixtures'
+import { seedLegacySession } from '../legacy-session'
 
 type Story = Awaited<ReturnType<typeof seedStory>>
 
 export async function createLifecycleFixtures(empty: Parameters<typeof fakeIO>[0]) {
   const { db } = await import('../../../src/db')
   const { and, eq, isNull } = await import('drizzle-orm')
-  const { assets, contentContinuityRecords: records, creationSessions, pipelineRuns, pipelineSteps, projects } =
+  const { assets, contentContinuityRecords: records, creationMessages, creationSessions, pipelineRuns, pipelineSteps, projects } =
     await import('../../../src/db/schema')
   const { previewContext, freezeContext } = await import('../../../src/services/continuity/context')
-  const { createSession } = await import('../../../src/services/creation-chat/planning')
   const { agentDecisionSchema } = await import('../../../src/services/creation-chat/agent/decision-schema')
   const { hashJson } = await import('../../../src/hash')
   const { loadTemplate } = await import('../../../src/pipeline/loader')
@@ -45,10 +45,14 @@ export async function createLifecycleFixtures(empty: Parameters<typeof fakeIO>[0
     })
     return { f, ef }
   }
-  /** route 会话（复刻 route 节同款）：既有建会话服务（deferPlanning 零 LLM）→ 重指项目 → 冻结 decision（rev1/ready）。 */
+  /**
+   * 旧版（一次性创作链路）会话的落库口径：建会话服务已随批准链退场，探针按退场前同形状直插——
+   * draft 影子项目（携调用方归属戳）+ runtimeVersion=1 会话行 + 一条 initial_draft 系统留痕。
+   * 留痕载荷当场过立项草稿契约，保证「历史会话」的前置态不是凭空捏造的字段组合。
+   */
+  /** route 会话（复刻 route 节同款）：影子会话落库 → 重指项目 → 冻结 decision（rev1/ready）。 */
   const makeRouteSession = async (story: Story, decisionInput: unknown): Promise<{ sessionId: number; decisionHash: string; revision: number }> => {
-    const detail = await createSession({ content: 'M70 lifecycle 探针：链式生命周期', requestKey: `lc_route_${randomUUID()}`, deferPlanning: true })
-    const sessionId = detail.session.id
+    const { sessionId } = await seedLegacySession('M70 lifecycle 探针：链式生命周期', `lc_route_${randomUUID()}`)
     const decision = agentDecisionSchema.parse(decisionInput)
     const decisionHash = hashJson(decision)
     await db.update(creationSessions).set({ projectId: story.projectId, status: 'ready', decision: JSON.stringify(decision),
@@ -105,7 +109,7 @@ export async function createLifecycleFixtures(empty: Parameters<typeof fakeIO>[0
   }
 
   return {
-    countRecords, countRuns, countLiveAssets, livePurposes, freshProject, setupStory, makeRouteSession,
+    countRecords, countRuns, countLiveAssets, livePurposes, freshProject, setupStory, seedLegacySession, makeRouteSession,
     routeTarget, freezeRoutePack, freezeManualPack, freezeResumePack, seedSourceWithStep,
   }
 }

@@ -1,5 +1,3 @@
-import type { GenTask } from '../../../db/schema'
-
 export interface ShotSpec {
   id: string
   image_prompt: string
@@ -20,21 +18,4 @@ export interface ShotSpec {
   action?: string
   /** 画布直通参考图资产 id（前插注入，保序去重；与实体锚定参考共存） */
   ref_asset_ids?: number[]
-}
-
-export interface AiImageApprovedPolicy {
-  readonly dialogue: boolean
-  readonly maxAttempts: number
-  readonly unitPrice: number | null
-  readonly refReadFailureMessage: string | null
-  assertShots(shots: ShotSpec[]): void
-  assertRefCapability(shots: ShotSpec[], refCap: 'none' | 'base64'): void
-  approvedRefIds(shotId: string): number[]
-  promptForShot(shotId: string, fallback: string): string
-  rejectParamDrift(): void
-  assertCanSubmit(task: Pick<GenTask, 'attempts' | 'taskId' | 'status'>): void
-}
-
-export interface AiImagePolicy {
-  approved?: AiImageApprovedPolicy
 }

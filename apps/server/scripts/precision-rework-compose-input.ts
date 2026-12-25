@@ -144,7 +144,7 @@ export async function runComposeInputSection(check: CheckFn): Promise<void> {
   const confKey = ci.compileComposeInputChanges({ changes: [{ kind: 'compose-config', patch: { bgm_volume: 0.8 } }, { kind: 'compose-config', patch: { bgm_volume: 0.9 } }] as never, current: cur as never })
   check(!confKey.ok && confKey.errors.some((e: { code: string }) => e.code === 'conflicting_changes'), '同配置键异值多次指定冲突拒绝')
 
-  // 委托真源：clamp + 枚举 + brandApply + 未知键 bad_field
+  // 委托真源：clamp + 枚举 + 未知键 bad_field
   const clamped = ci.compileComposeInputChanges({ changes: [{ kind: 'compose-config', patch: { bgm_volume: 1.5 } }] as never, current: cur as never })
   check(clamped.ok && clamped.normalized.nextConfig?.bgm_volume === 1, 'bgm_volume 1.5 经真源 clamp 到 1（不重抄）')
   check(clamped.ok && clamped.normalized.diffs.some((d: { field: string; after: unknown }) => d.field === 'bgm_volume' && d.after === 1), 'clamp 后 diff 展示旧 0.5→新 1')
@@ -152,8 +152,8 @@ export async function runComposeInputSection(check: CheckFn): Promise<void> {
   check(!badEnum.ok && badEnum.errors.some((e: { code: string }) => e.code === 'bad_field'), 'transition 越枚举经真源拒绝')
   const badKey = ci.compileComposeInputChanges({ changes: [{ kind: 'compose-config', patch: { foo: 1 } }] as never, current: cur as never })
   check(!badKey.ok && badKey.errors.some((e: { code: string; message: string }) => e.code === 'bad_field' && e.message.includes('未知配置键')), '未知配置键经真源白名单拒绝')
-  const applyBool = ci.compileComposeInputChanges({ changes: [{ kind: 'compose-config', patch: { brandApply: false } }] as never, current: cur as never })
-  check(applyBool.ok && applyBool.normalized.nextConfig?.brandApply === false, 'brandApply=false 纳入可写配置（与确认卡同键）')
+  const applyKey = ci.compileComposeInputChanges({ changes: [{ kind: 'compose-config', patch: { brandApply: false } }] as never, current: cur as never })
+  check(!applyKey.ok && applyKey.errors.some((e: { code: string; message: string }) => e.code === 'bad_field' && e.message.includes('未知配置键')), '历史 _compose.brandApply 已退出写面白名单 → 逐次关品牌不再可写')
   const clearNull = ci.compileComposeInputChanges({ changes: [{ kind: 'compose-config', patch: { bgm_volume: null } }] as never, current: cur as never })
   check(clearNull.ok && clearNull.normalized.diffs.some((d: { field: string; after: unknown }) => d.field === 'bgm_volume' && d.after === null), '配置值 null = 统一清除回落缺省')
 

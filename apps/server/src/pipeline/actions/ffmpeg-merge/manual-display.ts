@@ -81,7 +81,6 @@ export interface DisplaySubtitlePlan {
  * （对齐逐 cue + 片头统移一次重写、Δ 全 0 不写副本、cue 数不符原样烧录）。
  */
 export async function planDisplaySubtitle(args: {
-  strict: boolean
   srtRelPath: string | null
   subtitleBurn: boolean
   alignPlan: AlignPlan | null
@@ -110,7 +109,7 @@ export async function planDisplaySubtitle(args: {
   let srtAbs: string | null = srtRelPath && subtitleBurn ? absPathOf(srtRelPath) : null
   let tempSrtAbs: string | null = null
   let shiftedText: string | null = null
-  if (!args.strict && srtRelPath && (args.alignPlan || introShift > 0)) {
+  if (srtRelPath && (args.alignPlan || introShift > 0)) {
     const sp = await planSubtitleShifts({
       alignPlan: args.alignPlan,
       voiceLineIds: args.voiceLineIds,
@@ -135,7 +134,7 @@ export async function planDisplaySubtitle(args: {
 }
 
 /**
- * 无烧录快速路径（步骤 5）：!strict && manual && 烧录关 && 非对白路线时，
+ * 无烧录快速路径（步骤 5）：人工修订在场且烧录关闭时，
  * 校验基准成片 params 溯源与本次合成计划在「显示字幕以外」逐字段一致——
  * 一致 → 逐字节复制基准成片/派生画幅（禁止编码），timeline.subtitle 换人工有效字幕快照后
  * 登记新版本资产；任一不符 → 记日志返回 null，调用方继续正常重合成。
@@ -143,7 +142,7 @@ export async function planDisplaySubtitle(args: {
 export async function tryNoBurnManualRecompose(args: {
   ctx: StepContext
   manual: ManualDisplay | null
-  /** 调用方算好的准入复合条件（!strict && manual && !subtitleBurn && !对白路线）；false 直接放弃 */
+  /** 调用方算好的准入复合条件（人工修订在场 && 烧录关 && 非混剪 && 无现场轨）；false 直接放弃 */
   eligible: boolean
   outName: string
   outRel: string

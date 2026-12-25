@@ -178,7 +178,7 @@ export function sameIds(a: number[], b: number[]): boolean {
   return true
 }
 
-/** 闸门驳回意见：镜头级驳回只注入被点名的镜头，缺省镜头范围（整步驳回）注入本次全部重跑镜头；冻结计划（已批准提示词）不吸收驳回意见，保持重新规划语义。 */
+/** 闸门驳回意见：镜头级驳回只注入被点名的镜头，缺省镜头范围（整步驳回）注入本次全部重跑镜头。 */
 export interface ReviewNote {
   note: string
   apply(prompt: string, shotId: string): string
@@ -186,11 +186,10 @@ export interface ReviewNote {
 
 export function reviewNoteOf(
   input: Record<string, unknown>,
-  frozenPlan: boolean,
   log: (message: string) => void,
 ): ReviewNote {
   const review = input['_review'] as { decision?: string; note?: string; shots?: string[] } | undefined
-  const note = !frozenPlan && review?.decision === 'reject' ? (review.note?.trim() ?? '') : ''
+  const note = review?.decision === 'reject' ? (review.note?.trim() ?? '') : ''
   const shots = new Set(Array.isArray(review?.shots) ? review.shots : [])
   if (note) log(shots.size > 0 ? `驳回意见仅注入点名镜头：${[...shots].join('、')}` : '驳回意见注入本次全部重跑镜头')
   return {

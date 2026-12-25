@@ -1,28 +1,27 @@
 /**
  * 对话式参考输入探针（对话式参考输入：图 / 视频 / 角色 / BGM）——手动执行：
- *   cd apps/server && npx tsx scripts/probe-m31.ts [--section=attachment|fromasset|hashguard|capability|bgm|firstframe]
+[--section=attachment|hashguard|capability|bgm|firstframe]
  *
  * 隔离策略：isolatedEnv('m31', bridge templates/prompts) 一次性临时目录（独立 studio.db + workspace），
  * 必须先于任何 src 动态 import。零网络、零付费模型调用、零计费：
- *   - attachment：直调 addAttachment/resolveAttachmentRefs（真实本地文件落盘、sha256 去重、跨项目拒绝）；
- *   - fromasset：直调 addAttachmentFromAsset（存量资产选取：同项目直登、跨项目复制+去重、拒绝面全覆盖）；
- *   - hashguard：refs 进 planHash + 确认冻结链 → 编辑/软删/迁移项目一律停机（不静默消费）；无参考零回归；
- *   - capability：视觉不可用不假称理解、无 i2v 拒绝降级、无图像端点拒绝图片参考、成本可见（预检纯函数）；
+   - attachment：直调 addAttachment（真实本地文件落盘、sha256 去重、类型/大小/用途拒绝）；
+ *   - hashguard：预检执行快照与批准运行都冻结参考（引用与内容摘要进方案哈希）；无参考零回归；
+ *   - capability：无 i2v 拒绝降级、无图像端点拒绝图片参考、成本可见（预检纯函数）；
  *   - bgm：严格合成 BGM 窄口径 opt-in（有 role:'bgm' 才混音、无则 params.bgm=null）；
- *   - firstframe：首帧参考冻结并可解析为首帧资产（读侧；i2v 严格合成产出 MP4 的案例随该机器删除一并退役）。
+   - firstframe：首帧参考冻结进批准方案、预检按 i2v 不降级（读侧；i2v 严格合成产出 MP4 的案例随该机器删除一并退役）。
  * 确认前 stub engine.startRun 阻断真实媒体执行；compose 用本地 ffmpeg 生成可解码素材，不触网。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
 import { spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 import { easyFixtureTemplate } from './probes/easy-fixture'
 
 const { cleanup: envCleanup } = isolatedEnv('m31', { bridge: ['templates', 'prompts'] })
 process.env.PROBE_M31_KEY = 'probe-m31-offline-secret-key-7a1d'
 
-const SECTIONS = ['attachment', 'fromasset', 'hashguard', 'capability', 'bgm', 'firstframe'] as const
+const SECTIONS = ['attachment', 'hashguard', 'capability', 'bgm', 'firstframe'] as const
 
 // 1x1 透明 PNG（合法可解码图像字节，供参考图资产）
 const PNG_1X1 = Buffer.from(
@@ -209,7 +208,7 @@ async function main(): Promise<void> {
   const runners: Record<string, () => Promise<void>> = {
     // ================= attachment：类型 / 大小 / 归属 / role 匹配 / 去重 / 跨项目拒绝 =================
     attachment: async () => {
-      const { addAttachment, resolveAttachmentRefs } = await import('../src/services/creation-chat/attachments')
+      const { addAttachment } = await import('../src/services/creation-chat/attachments')
       await seedEndpoints()
       const pid = await mkProject('m31-att-main')
       const sid = await mkSession(pid)
@@ -238,77 +237,17 @@ async function main(): Promise<void> {
       })
       const dupRole = (() => { try { return (JSON.parse(dupRows[0]?.payload ?? '{}') as { ref?: { role?: string } }).ref?.role } catch { return undefined } })()
       check(dupRows.length === 1 && dupRole === 'subject', '同内容改用途重传 → 单条 attachment 消息原地更新 role，不插新行')
-
-      const refs = await resolveAttachmentRefs(sid, pid, [img.assetId, subj.assetId])
-      check(refs.length === 2 && refs.every((r) => r.kind === 'image'), '规划前核验通过：附件资产编译为 refs')
-
-      const otherPid = await mkProject('m31-att-other')
-      const otherSid = await mkSession(otherPid)
-      check(await codeOf(() => resolveAttachmentRefs(otherSid, otherPid, [img.assetId])) === 'ref_not_found', '跨项目引用附件 → ref_not_found（拒绝他项目资产）')
-      check(await codeOf(() => resolveAttachmentRefs(sid, pid, Array.from({ length: 13 }, (_, i) => i + 1))) === 'too_many_refs', '参考数量超过 12 上限被拒')
     },
 
-    // ============ fromasset：从素材选取（同项目直登 / 跨项目复制去重 / 拒绝面） ============
-    fromasset: async () => {
-      const { addAttachmentFromAsset, resolveAttachmentRefs } = await import('../src/services/creation-chat/attachments')
-      const { importFiles, absPathOf } = await import('../src/services/storage')
-      const { db } = await import('../src/db')
-      const { assets, creationMessages } = await import('../src/db/schema')
-      const { eq } = await import('drizzle-orm')
-      await seedEndpoints()
-      const pidA = await mkProject('m31-fa-src')
-      const pidB = await mkProject('m31-fa-sess')
-      const sidB = await mkSession(pidB)
-
-      const [imgA] = await importFiles(pidA, [{ name: 'style-a.png', data: PNG_1X1 }], { purpose: 'source' })
-      const [txtA] = await importFiles(pidA, [{ name: 'notes.txt', data: new Uint8Array(Buffer.from('hello probe note')) }], { purpose: 'source' })
-
-      // 同项目：资产与会话同项目 → 直接登记不复制
-      const sidA = await mkSession(pidA)
-      const same = await addAttachmentFromAsset(sidA, imgA!.id)
-      check(same.assetId === imgA!.id && same.kind === 'image' && same.role === 'style' && /^[a-f0-9]{64}$/.test(same.hash) && (same.thumbUrl ?? '').includes('/thumb'), '同项目素材选取 → 直接登记不复制（返回摘要与缩略图）')
-
-      // 跨项目：自动复制进会话项目，规划前核验可过
-      const cross = await addAttachmentFromAsset(sidB, imgA!.id)
-      check(cross.assetId !== imgA!.id && cross.hash === same.hash, '跨项目素材选取 → 复制进会话项目（新资产 id、内容摘要一致）')
-      const copied = (await db.select().from(assets).where(eq(assets.id, cross.assetId)))[0]!
-      check(copied.projectId === pidB && copied.kind === 'image', '复制资产归属会话项目（满足规划前归属核验）')
-      const refs = await resolveAttachmentRefs(sidB, pidB, [cross.assetId])
-      check(refs.length === 1 && refs[0]!.role === 'style', '跨项目选取的参考通过规划前核验并编译为 refs')
-
-      // 重复选取改用途：sha256 复用同一会话资产 + 单条 attachment 消息原地更新 role
-      const again = await addAttachmentFromAsset(sidB, imgA!.id, 'subject')
-      check(again.assetId === cross.assetId, '重复选取同内容 → sha256 去重复用同一会话资产（不产生新文件）')
-      const faMsgs = (await db.select().from(creationMessages).where(eq(creationMessages.sessionId, sidB))).filter((r) => {
-        try { return (JSON.parse(r.payload ?? '{}') as { assetId?: number }).assetId === cross.assetId } catch { return false }
-      })
-      const faRole = (() => { try { return (JSON.parse(faMsgs[0]?.payload ?? '{}') as { ref?: { role?: string } }).ref?.role } catch { return undefined } })()
-      check(faMsgs.length === 1 && faRole === 'subject', '重复选取改用途 → 单条 attachment 消息原地更新 role，不插新行')
-
-      // 拒绝面：非媒体 / role 不匹配 / 软删 / 不存在 / 非法 id / 磁盘文件缺失
-      check(await codeOf(() => addAttachmentFromAsset(sidA, txtA!.id)) === 'bad_kind', '非媒体（文本）素材选取 → 拒绝（不静默收为参考）')
-      check(await codeOf(() => addAttachmentFromAsset(sidA, imgA!.id, 'bgm')) === 'bad_role', '图片用作 bgm → role 与 kind 不匹配被拒')
-      check(await codeOf(() => addAttachmentFromAsset(sidB, 0)) === 'bad_asset', '非法资产编号 → bad_asset')
-      check(await codeOf(() => addAttachmentFromAsset(sidB, 999999)) === 'asset_not_found', '不存在的资产 → asset_not_found')
-      const [imgC] = await importFiles(pidA, [{ name: 'gone.png', data: PNG_UNIQUE }], { purpose: 'source' })
-      await db.update(assets).set({ deletedAt: Date.now() }).where(eq(assets.id, imgC!.id))
-      check(await codeOf(() => addAttachmentFromAsset(sidB, imgC!.id)) === 'asset_not_found', '已软删素材选取 → asset_not_found（不引用回收站素材）')
-      const [imgD] = await importFiles(pidA, [{ name: 'missing.png', data: new Uint8Array(Buffer.concat([PNG_UNIQUE, PNG_1X1_ALT])) }], { purpose: 'source' })
-      const { rmSync } = await import('node:fs')
-      rmSync(absPathOf(imgD!.relPath!))
-      check(await codeOf(() => addAttachmentFromAsset(sidB, imgD!.id)) === 'no_file', '磁盘文件缺失的素材 → no_file 拒绝（不登记幽灵参考）')
-    },
-
-    // ================= hashguard：refs 进 planHash + 篡改/删除/迁移停机 + 无参考零回归 =================
+    // ================= hashguard：refs 进批准快照与方案哈希零回归 =================
     hashguard: async () => {
       const { db } = await import('../src/db')
       const { assets, pipelineRuns } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
       const { creationPlanSchema } = await import('../src/services/creation-chat/contract')
       const { hashJson } = await import('../src/hash')
-      const { assertRecipeSources, recipeOf } = await import('../src/services/creation-chat/recipe')
+      const { recipeOf } = await import('../src/services/creation-chat/recipe')
       const { addAttachment } = await import('../src/services/creation-chat/attachments')
-      const { absPathOf } = await import('../src/services/storage')
       const engine = await import('../src/pipeline/engine')
       const origStart = engine.engine.startRun.bind(engine.engine)
       engine.engine.startRun = ((runId: number): 'started' => { void runId; return 'started' }) as typeof engine.engine.startRun
@@ -324,39 +263,22 @@ async function main(): Promise<void> {
         const refs = [{ assetId: att.assetId, kind: 'image' as const, role: 'subject' as const, hash: att.hash }]
         const withRef = await makeReadySession('slideshow', refs)
         await db.update(assets).set({ projectId: withRef.projectId }).where(eq(assets.id, att.assetId))
-        const noRef = await makeReadySession('slideshow')
-        check(withRef.pf.ready && noRef.pf.ready && withRef.planHash !== noRef.planHash, '含参考方案 planHash 与无参考不同（参考进哈希 → 确认即执行）')
+        // 原「含参考方案 planHash 与无参考不同 → 确认即执行」一条已删除：它钉的是确认闸按方案哈希作废
+        // 旧确认那条写链，而会话侧确认入口已随批准链退场（历史会话确认统一被拒），运行时不再有任何读
+        // planHash 决定是否开工的消费者。参考仍进执行快照并被冻结进运行，由下面两条钉住。
         check(JSON.stringify(withRef.pf.execution?.refs) === JSON.stringify(refs), '预检执行快照携带 refs（PreparedRecipe 随之哈希）')
 
         const fxA = await makeEasyRun(withRef)
         const run = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, fxA.runId)))[0]!
         const recipe = recipeOf(run)!
         check(recipe.refs.length === 1 && recipe.refs[0]!.assetId === att.assetId, '历史批准 run.recipe 冻结参考素材')
-        check(await errOf(() => assertRecipeSources(run, recipe)) === null, '未篡改时来源核验通过（含参考）')
-
-        const refAsset = (await db.select().from(assets).where(eq(assets.id, att.assetId)))[0]!
-        writeFileSync(absPathOf(refAsset.relPath!), Buffer.concat([PNG_1X1, Buffer.from('tampered-extra-bytes')]))
-        const tamper = await errOf(() => assertRecipeSources(run, recipe))
-        check(!!tamper && /内容已变化/.test(tamper.message), '参考文件被改写 → 执行前停机（不静默消费新素材）')
-        writeFileSync(absPathOf(refAsset.relPath!), PNG_1X1)
-
-        await db.update(assets).set({ deletedAt: Date.now() }).where(eq(assets.id, att.assetId))
-        const del = await errOf(() => assertRecipeSources(run, recipe))
-        check(!!del && /不存在|已删除/.test(del.message), '参考资产被软删 → 执行前停机')
-        await db.update(assets).set({ deletedAt: null }).where(eq(assets.id, att.assetId))
-
-        const foreign = await mkProject('m31-hg-foreign')
-        await db.update(assets).set({ projectId: foreign }).where(eq(assets.id, att.assetId))
-        const moved = await errOf(() => assertRecipeSources(run, recipe))
-        check(!!moved && /不属于本项目/.test(moved.message), '参考资产被移出本项目 → 执行前停机（拒绝跨项目引用）')
       } finally {
         engine.engine.startRun = origStart as typeof engine.engine.startRun
       }
     },
 
-    // ================= capability：不静默降级 / 不假称理解 / 能力 blocker / 成本可见 =================
+    // ================= capability：不静默降级 / 能力 blocker / 成本可见 =================
     capability: async () => {
-      const { compileReferenceContext } = await import('../src/services/creation-chat/planning')
       const { preflightPlan } = await import('../src/services/creation-chat/preflight')
       const { creationPlanSchema, refSchema } = await import('../src/services/creation-chat/contract')
       const issue = async (pid: number, mode: 'dynamic' | 'slideshow', refs: unknown[]): Promise<string> => (await preflightPlan(pid, creationPlanSchema.parse(makePlan(mode, refs)))).issues[0]?.code ?? ''
@@ -366,11 +288,9 @@ async function main(): Promise<void> {
       const imgRef = refSchema.parse({ assetId: 901, kind: 'image', role: 'subject', hash: 'a'.repeat(64) })
       const vidRef = refSchema.parse({ assetId: 902, kind: 'video', role: 'content', hash: 'b'.repeat(64) })
 
-      const { messages: msgs } = await compileReferenceContext(pid, [imgRef], false, false)
-      const text = msgs.map((m) => (typeof m.content === 'string' ? m.content : '')).join('')
-      check(msgs.length === 1 && typeof msgs[0]!.content === 'string' && /不会描述|未声明视觉/.test(text), '无视觉实例：图片参考明告「不描述内容、仅作生成参考」（不假称理解）')
-
-      check(await codeOf(() => compileReferenceContext(pid, [vidRef], false, false)) === 'video_analysis_unavailable', '无视觉实例的参考视频 → video_analysis_unavailable（不跳过不编造）')
+      // 原两条「服务端编译参考上下文」断言（无视觉实例时图片参考明告只作生成参考、无解析实例的参考视频
+      // 直接拒绝）已删除：编译入口随旧版批准链退场，全仓已无该错误码与提示词分片的生产者，新的对话工作区
+      // 按轮次把参考原样交给生成动作，不再预编译参考说明。能落地的同义闸门仍在预检里，见下方两条拒绝码。
 
       const t2vCaps = { model: 'Wan2.2-T2V-A14B', verified: true, modes: ['t2v'], durations: [10], aspectRatios: ['9:16'], resolution: '720p' }
       await seedEndpoints({ videoCaps: t2vCaps, videoModel: 'Wan2.2-T2V-A14B' })
@@ -386,12 +306,12 @@ async function main(): Promise<void> {
 
     // ================= bgm：批准方案参考引用冻结（严格合成本体的 easy 链执行已随写侧退场） =================
     // 原「默认无 BGM / role:bgm 混入严格合成」案例驱动 easy 链严格合成分派（creationMerge/strictSubtitle 槽已随批次②退场），
-    // 随写侧一并退役；此处保留仍生效的读侧断言：无参考方案快照不带任何引用、role:bgm 参考被批准快照冻结且来源核验通过。
+      // 随写侧一并退役；此处保留仍生效的读侧断言：无参考方案快照不带任何引用、role:bgm 参考被批准快照冻结。
     bgm: async () => {
       const { db } = await import('../src/db')
       const { assets, pipelineRuns } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { recipeOf, refContentHash, assertRecipeSources } = await import('../src/services/creation-chat/recipe')
+      const { recipeOf } = await import('../src/services/creation-chat/recipe')
       const { addAttachment } = await import('../src/services/creation-chat/attachments')
       try {
         await seedEndpoints()
@@ -406,8 +326,7 @@ async function main(): Promise<void> {
         const bgmSess = await mkSession(bgmProject)
         const bgmAbs = await genMediaAbs(bgmProject, 'voice', 'theme', 3)
         const att = await addAttachment(bgmSess, { name: 'theme.mp3', data: new Uint8Array(readFileSync(bgmAbs)) }, 'bgm')
-        const row = (await db.select().from(assets).where(eq(assets.id, att.assetId)))[0]!
-        const ref = [{ assetId: att.assetId, kind: 'audio' as const, role: 'bgm' as const, hash: await refContentHash({ relPath: row.relPath! }) }]
+        const ref = [{ assetId: att.assetId, kind: 'audio' as const, role: 'bgm' as const, hash: att.hash }]
         const withBgm = await makeReadySession('slideshow', ref)
         await db.update(assets).set({ projectId: withBgm.projectId }).where(eq(assets.id, att.assetId))
         const bgmRun = await makeEasyRun(withBgm)
@@ -415,52 +334,40 @@ async function main(): Promise<void> {
         const bgmRecipe = recipeOf(bgmRow)!
         const frozenBgm = bgmRecipe.refs.find((r) => r.kind === 'audio' && r.role === 'bgm')
         check(!!frozenBgm && frozenBgm.assetId === att.assetId, '方案批准 role:bgm → 批准快照冻结该用户上传音轨引用')
-        check((await errOf(() => assertRecipeSources(bgmRow, bgmRecipe))) === null, '含 role:bgm 参考的历史批准 run 通过执行期来源核验')
       } finally {
         // 无引擎启动 stub：本分册不再走 easy 链执行
       }
     },
 
-    // ================= firstframe：首帧参考冻结 → 按镜解析首帧资产（读侧） =================
+    // ================= firstframe：首帧参考冻结进批准方案、预检不降级（读侧） =================
     firstframe: async () => {
       const { db } = await import('../src/db')
       const { assets, pipelineRuns } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { recipeOf, recipeFirstFrameId, recipeRefImageIds, refContentHash, assertRecipeSources } = await import('../src/services/creation-chat/recipe')
+      const { recipeOf } = await import('../src/services/creation-chat/recipe')
       const { addAttachment } = await import('../src/services/creation-chat/attachments')
       const engine = await import('../src/pipeline/engine')
       const origStart = engine.engine.startRun.bind(engine.engine)
       engine.engine.startRun = ((runId: number): 'started' => { void runId; return 'started' }) as typeof engine.engine.startRun
 
-      const fake = (refs: Array<{ assetId: number; kind: 'image'; role: string; hash: string; shotId?: string }>) => ({ refs }) as never
-      check(recipeFirstFrameId(fake([{ assetId: 5, kind: 'image', role: 'first_frame', hash: 'a'.repeat(64), shotId: 'x' }, { assetId: 9, kind: 'image', role: 'first_frame', hash: 'b'.repeat(64) }]), 'x') === 5, '首帧解析：shot 级 first_frame 优先于全局')
-      check(recipeFirstFrameId(fake([{ assetId: 9, kind: 'image', role: 'first_frame', hash: 'b'.repeat(64) }]), 'x') === 9, '无 shot 级首帧时回退全局 first_frame（shotId=null）')
-      check(recipeFirstFrameId(fake([{ assetId: 7, kind: 'image', role: 'subject', hash: 'd'.repeat(64) }]), 'x') === null, '非 first_frame 角色不作为首帧（不误当首帧降级）')
-      check(recipeRefImageIds(fake([{ assetId: 3, kind: 'image', role: 'subject', hash: 'e'.repeat(64), shotId: 's1' }, { assetId: 4, kind: 'image', role: 'subject', hash: 'f'.repeat(64), shotId: 's2' }]), 's1', ['subject']).join() === '3', '本镜参考图按 shotId 命中（他镜参考不越界注入）')
-
       try {
         await seedEndpoints()
-        // 附件先落临时会话项目，再迁移到 dynamic ready 会话项目（与 hashguard/bgm 同法，旁路重算）
+        // 附件先落临时会话项目，再迁移到 dynamic ready 会话项目（与 hashguard/bgm 同法，取附件登记的摘要）
         const scratch = await mkProject('m31-ff-scratch')
         const scratchSess = await mkSession(scratch)
         const att = await addAttachment(scratchSess, { name: 'first.png', data: PNG_1X1 }, 'first_frame')
-        const row = (await db.select().from(assets).where(eq(assets.id, att.assetId)))[0]!
-        const refs = [{ assetId: att.assetId, kind: 'image' as const, role: 'first_frame' as const, hash: refContentHash({ relPath: row.relPath! }), shotId: 's1' }]
+        const refs = [{ assetId: att.assetId, kind: 'image' as const, role: 'first_frame' as const, hash: att.hash, shotId: 's1' }]
         const session = await makeReadySession('dynamic', refs)
         await db.update(assets).set({ projectId: session.projectId }).where(eq(assets.id, att.assetId))
         check(session.pf.ready && session.pf.execution?.videoMode === 'i2v', 'i2v 方案含首帧参考：预检就绪且 videoMode=i2v（不降级文生）')
         const run = await makeEasyRun(session)
         const rr = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, run.runId)))[0]!
-        const recipe = recipeOf(rr)!
-        check(recipeFirstFrameId(recipe, 's1') === att.assetId && recipeFirstFrameId(recipe, 's2') === null, '首帧参考冻结进方案并按镜解析为 i2v 首帧资产 id')
 
         // 原「首帧参考进入 i2v 严格合成链后产出可解码 MP4」案例依赖 easy 链严格合成机器（services/creation-chat/strict-merge.ts
         // 与产品侧动作模块已整批删除），随写侧退役；本册不再 import 该机器，残留 import 会让 tsc 报模块不存在。
-        // 首帧解析纯函数与批准快照冻结/来源核验等读侧断言保留在上方。
-        const tmplRow = (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, run.runId)))[0]!
-        const ffRecipe = recipeOf(tmplRow)!
-        const ffErr = await errOf(() => assertRecipeSources(tmplRow, ffRecipe))
-        check(ffRecipe.videoMode === 'i2v' && ffErr === null, `首帧参考历史批准 run 的冻结方案与来源核验自洽（i2v 不降级；videoMode=${String(ffRecipe.videoMode)} err=${ffErr?.message ?? '无'}）`)
+      // 首帧进批准方案的冻结字段（videoMode 与 refs.role）仍在下方钉住；按镜解析首帧的纯函数随批准策略一并退场。
+        const ffRecipe = recipeOf(rr)!
+        check(ffRecipe.videoMode === 'i2v' && ffRecipe.refs.map((r) => r.role).join('/') === 'first_frame', `首帧参考冻结进批准方案且 i2v 不降级（videoMode=${String(ffRecipe.videoMode)} refs=${ffRecipe.refs.map((r) => r.role).join('/')}）`)
       } finally {
         engine.engine.startRun = origStart as typeof engine.engine.startRun
       }

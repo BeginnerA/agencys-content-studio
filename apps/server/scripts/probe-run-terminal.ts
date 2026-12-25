@@ -44,7 +44,7 @@ await runSections({
       const { db } = await import('../src/db')
       const { assets, creationSessions, pipelineRuns, pipelineSteps, projects } = await import('../src/db/schema')
       const { and, eq, isNull } = await import('drizzle-orm')
-      const { persistAgentDelivery } = await import('../src/services/creation-chat/planning-agent-delivery')
+      const { persistAgentLoopReentryDelivery } = await import('../src/services/creation-chat/planning-agent-delivery')
       const { creationDetail } = await import('../src/services/creation-chat/store')
       const { writeTextAsset } = await import('../src/services/storage')
       const { stepHealthLabel } = await import('../../web/src/lib/format')
@@ -87,11 +87,9 @@ await runSections({
 
       const deliver = async (seed: { pid: number; sid: number; runId: number }, assetIds: number[]): Promise<{ summary: Record<string, unknown>; progress: unknown }> => {
         const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, seed.runId))
-        const [claimed] = await db.select().from(creationSessions).where(eq(creationSessions.id, seed.sid))
         const base = baseSummary(assetIds[0] ?? 0)
-        await persistAgentDelivery({
+        await persistAgentLoopReentryDelivery({
           sessionId: seed.sid,
-          claimed: claimed!,
           run: run!,
           delivery: { asset_ids: assetIds, summary: base.delivery!.summary },
           runSummary: { ...base, delivery: { asset_ids: assetIds, summary: base.delivery!.summary } },
@@ -214,7 +212,7 @@ await runSections({
       const { db } = await import('../src/db')
       const { creationSessions, pipelineRuns, pipelineSteps, projects } = await import('../src/db/schema')
       const { eq } = await import('drizzle-orm')
-      const { persistAgentDelivery } = await import('../src/services/creation-chat/planning-agent-delivery')
+      const { persistAgentLoopReentryDelivery } = await import('../src/services/creation-chat/planning-agent-delivery')
       const { writeTextAsset } = await import('../src/services/storage')
       const { app } = await import('../src/app')
 
@@ -253,11 +251,9 @@ await runSections({
       }
       const deliver = async (seed: { pid: number; sid: number; runId: number }, assetIds: number[]): Promise<Record<string, unknown>> => {
         const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, seed.runId))
-        const [claimed] = await db.select().from(creationSessions).where(eq(creationSessions.id, seed.sid))
         const base = baseSummary(assetIds[0] ?? 0)
-        await persistAgentDelivery({
+        await persistAgentLoopReentryDelivery({
           sessionId: seed.sid,
-          claimed: claimed!,
           run: run!,
           delivery: { asset_ids: assetIds, summary: base.delivery!.summary },
           runSummary: { ...base, delivery: { asset_ids: assetIds, summary: base.delivery!.summary } },

@@ -2,8 +2,8 @@
  * 合成音频策略探针 —— 手动执行：npx tsx scripts/probe-merge-audio-policy.ts
  *
  * 覆盖五组判据：
- * - golden：改前抓取的 13 个音频形态场景出货面指纹（args/cwd/totalAll/derived）。live_audio 未开启时
- *   旁白/对白/混剪/静音各形态必须逐字节零漂移——金样红了说明改动顺手改了出货面，不是改金样；
+ * - golden：改前抓取的 12 个音频形态场景出货面指纹（args/cwd/totalAll/derived）。live_audio 未开启时
+ *   旁白/混剪/静音各形态必须逐字节零漂移——金样红了说明改动顺手改了出货面，不是改金样；
  * - mix：旁白链并入分镜原生音轨的图形状（逐镜取材、图片镜与循环补齐镜走静音槽不映射 [i:a]、固定音量压低、
  *   与配音 amix 后上映射），并含两条缺流感知负例（实测无 a 流的镜降为静音槽、全镜无流时整轨落空不抛）
  *   与画面锚定负例（开启态视频裁到声明镜长、关闭态不裁），避免断言恒真；
@@ -31,7 +31,7 @@ const checker: Checker = makeChecker(log)
 const check = checker.check
 
 /** 场景表归一化指纹（键序无关）：金样抓取与探针必须跑在同一份输入面上，否则「零漂移」验的不是同一件事 */
-const TABLE_INPUT_SHA = '43ca6187ad6fd8c399fddcfaa918e5a53cacd92b9dc3296a55e7ae3b88480323'
+const TABLE_INPUT_SHA = 'd94b2cf36e04cdb92d13fba6d67d03f1e3938b7b82a418297442082858071534'
 
 /** 改前（无 live_audio 键）出货面指纹，逐场景钉住 */
 const GOLDEN_ARGS_SHA: Record<string, string> = {
@@ -39,7 +39,6 @@ const GOLDEN_ARGS_SHA: Record<string, string> = {
   narration_bgm: '78f520d450d59dd4',
   narration_bgm_sfx: '0efa4755d749e379',
   narration_align: '5ea6beb3f2fdc273',
-  dialogue_native: 'f2c933cb6056ed1a',
   montage_clip: '172e09ed8fc4db7b',
   montage_clip_voice: '721a1faaa131d869',
   montage_no_clip: 'd3bd53f037b04fc3',
@@ -157,37 +156,6 @@ const SCENARIOS: Record<string, Record<string, unknown>> = {
       totalDur: 9,
       mode: 'motion',
     },
-    total: 9,
-    srtAbs: 'sub.ass',
-    style: '',
-    bgmPath: null,
-    bgmVolume: 0.3,
-    bgmFade: 0,
-    watermark: null,
-    intro: null,
-    outro: null,
-    compliance: null,
-    metadataJson: null,
-    outAbs: 'out.mp4',
-  },
-  // 对白链逐镜原声：nativeAudio 占 [outa]，视频 concat v=1:a=1
-  dialogue_native: {
-    strictDelivery: true,
-    nativeAudio: [
-      { videoStart: 0, audioStart: 0.32 },
-      { videoStart: 4, audioStart: 3.7 },
-    ],
-    segments: [
-      { id: 1, path: 'c1.mp4', kind: 'video', durSec: 4 },
-      { id: 2, path: 'c2.mp4', kind: 'video', durSec: 5 },
-    ],
-    width: 720,
-    height: 1280,
-    fps: 25,
-    xfadePlan: { enabled: false, type: 'none', durSec: 0, videoLens: [4, 5], offsets: [], totalDur: 9 },
-    voicePaths: [],
-    lineIds: [],
-    alignPlan: null,
     total: 9,
     srtAbs: 'sub.ass',
     style: '',
@@ -446,7 +414,7 @@ await runSections({
     golden: async () => {
       const { buildComposeArgs } = await import('../src/pipeline/actions/ffmpeg-merge/args')
       check(tableSha(SCENARIOS) === TABLE_INPUT_SHA, '场景表与金样抓取时是同一份输入面（归一化指纹一致）')
-      check(Object.keys(SCENARIOS).length === 13 && Object.keys(GOLDEN_ARGS_SHA).length === 13, '金样覆盖 13 个音频形态场景（枚数闭合）')
+      check(Object.keys(SCENARIOS).length === 12 && Object.keys(GOLDEN_ARGS_SHA).length === 12, '金样覆盖 13 个音频形态场景（枚数闭合）')
       let ok = 0
       for (const [name, input] of Object.entries(SCENARIOS)) {
         const built = buildComposeArgs(input as never)
@@ -455,7 +423,7 @@ await runSections({
         else log.error(`  差异场景 ${name} 实际 args=${built.args.join(' ')}`)
         check(same, `${name} 未开启现场轨 → 合成命令与改前金样逐字节一致`)
       }
-      check(ok === 13, `全部 ${Object.keys(SCENARIOS).length} 个场景零漂移（实际 ${ok}）`)
+      check(ok === 12, `全部 ${Object.keys(SCENARIOS).length} 个场景零漂移（实际 ${ok}）`)
       // 反证：指纹对图变化必须敏感（关掉策略开关后现场轨必须消失）
       const off = buildComposeArgs(SCENARIOS.narration as never)
       const mix = buildComposeArgs({ ...SCENARIOS.narration, liveAudio: 'mix' } as never)
@@ -496,13 +464,11 @@ await runSections({
             { id: 1, path: 'c1.mp4', kind: 'video', durSec: 4 },
             { id: 2, path: 'c2.mp4', kind: 'video', durSec: 5 },
           ] as never,
-          nativeAudio: null,
           voiceCount: 1,
           hasAlignPlan: false,
           xfadeEnabled: false,
           hasIntro: false,
           hasOutro: false,
-          strictDelivery: false,
           montage: false,
           clipAudioRequested: false,
           liveAudio: 'mix',
@@ -524,10 +490,6 @@ await runSections({
         allMissingErr = e instanceof Error ? e.message : String(e)
       }
       check(allMissingErr === '' && allMissingShape === 'no-track', `全镜缺 a 流 → 现场轨整轨落空走既有未取分支且不抛错（实际 ${allMissingErr || allMissingShape}）`)
-
-      // 对白链已以逐镜原声为主轨：现场轨开关不得再造第二条原声轨
-      const dialogueMix = buildComposeArgs({ ...SCENARIOS.dialogue_native, liveAudio: 'mix' } as never)
-      check(dialogueMix.audio.mode === 'dialogue_native' && dialogueMix.audio.live === null && fcOf(dialogueMix) === fcOf(buildComposeArgs(SCENARIOS.dialogue_native as never)), '对白链不受现场轨开关影响（原声已占主轨）')
 
       // 混剪态：归一段自带音轨，沿用既有全镜 concat 形态，不重复压低
       const montageMix = buildComposeArgs({ ...SCENARIOS.montage_no_clip, liveAudio: 'mix' } as never)
@@ -554,18 +516,10 @@ await runSections({
       check(gapFc.includes('[0:v]trim=duration=4,') && gapFc.includes('[1:v]scale=') && !gapFc.includes('[1:v]trim='), '只裁视频镜；照片镜输入侧 -t 已定长不重复裁')
       const xfadeNarr = fcOf(buildComposeArgs({ ...SCENARIOS.narration, xfadePlan: { enabled: true, type: 'fade', durSec: 0.5, videoLens: [4.5, 5.5], offsets: [4], totalDur: 9 }, liveAudio: 'mix' } as never))
       check(xfadeNarr.includes('[0:v]scale=') && !xfadeNarr.includes('[0:v]trim=duration=4,'), '转场链按 videoLens 喂更长入料，声明镜长裁剪不得插手（否则叠化窗口被裁短）')
-      const badNative = () => buildComposeArgs({ ...SCENARIOS.narration, nativeAudio: [{ videoStart: 0, audioStart: 0 }], strictDelivery: true } as never)
-      let msg = ''
-      try {
-        badNative()
-      } catch (e) {
-        msg = e instanceof Error ? e.message : String(e)
-      }
-      check(msg === '原生对白合成输入不合法，不能混入旁白、转场或片头尾', '对白链的输入合法性随策略一并收口（混入旁白即中止，不静默改道）')
 
       // 策略与配置枚举同源：可用档位只有 off/mix，且二者行为可判别
       const { LIVE_AUDIO_MODES } = await import('../src/services/compose-config')
-      const modesOn = LIVE_AUDIO_MODES.filter((m) => resolveMergeAudioPolicy({ segments: [{ id: 1, path: 'c1.mp4', kind: 'video', durSec: 4 } as never], nativeAudio: null, voiceCount: 1, hasAlignPlan: false, xfadeEnabled: false, hasIntro: false, hasOutro: false, strictDelivery: false, montage: false, clipAudioRequested: false, liveAudio: m, hasBgm: false, sfxCount: 0 }).live !== null)
+      const modesOn = LIVE_AUDIO_MODES.filter((m) => resolveMergeAudioPolicy({ segments: [{ id: 1, path: 'c1.mp4', kind: 'video', durSec: 4 } as never], voiceCount: 1, hasAlignPlan: false, xfadeEnabled: false, hasIntro: false, hasOutro: false, montage: false, clipAudioRequested: false, liveAudio: m, hasBgm: false, sfxCount: 0 }).live !== null)
       check(modesOn.length === 1 && modesOn[0] === 'mix', '枚举里只有 mix 会真的产出现场轨（无第三档静默生效）')
     },
 
