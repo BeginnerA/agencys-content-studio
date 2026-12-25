@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 创作画布节点层（自 CreationBoard.vue 整块迁移：节点卡 v-for + 端口 + 状态徽标）
+ * 创作画布节点层（由 board/index.vue 装配：节点卡 v-for + 端口 + 状态徽标）
  * —— 指针事件转发父级处理（node-pointerdown / out-pointerdown），保持原交互语义
  */
 import type { CanvasDocNode } from '../../../lib/types'
@@ -40,7 +40,7 @@ const emit = defineEmits<{
   'out-pointerdown': [ev: PointerEvent, n: CanvasDocNode]
 }>()
 
-// ---- 节点卡类名（自 CreationBoard.vue 逐字迁移；props.selectedIds 语义不变）----
+// ---- 节点卡类名（选中态按 props.selectedIds 判定，与 board/index.vue 的选择真源同源）----
 function cardCls(n: CanvasDocNode): Record<string, boolean> {
   const runSt = n.run?.status
   return {

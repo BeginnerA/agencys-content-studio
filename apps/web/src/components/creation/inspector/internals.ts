@@ -1,6 +1,6 @@
 /**
- * 创作画布检查器共用契约与纯函数（自 CreationInspector.vue 逐字迁移）
- * —— 迁移纪律：常量/函数体逐字保留，仅补 export 前缀供 inspector 子模块共用
+ * 创作画布检查器共用契约与纯函数（inspector 目录共享：模式文案/端口表/节点图标与状态类名等）
+ * —— 卫生约定：面板子组件与表单组合式都从这里取，不在各自文件里复刻同名判定
  */
 import type {
   AnyNodeSpec,
@@ -15,7 +15,7 @@ import type {
 } from '../../../lib/types'
 import type { CanvasNodePatch } from '../../../lib/api'
 
-// ---- 组件对外契约（自 CreationInspector.vue props/emit 定义迁移，字段与类型逐字）----
+// ---- 组件对外契约（宿主 inspector/index.vue 用内联 defineProps，本文件同名接口供表单组合式注入；字段改动两处一起动）----
 export interface InspectorProps {
   node: CanvasDocNode | null
   edge: CanvasDocEdge | null

@@ -7,7 +7,7 @@
  * - stub：OpenAI 兼容假模型，只回答剧情提取与固定文本；其余路径/模型/凭证一律拒绝
  *
  * 退出（Ctrl+C / SIGTERM）关闭本脚本创建的全部进程并删除临时目录（M70_KEEP_FIXTURE=1 保留）。
- * 运行：node .../safe-run.mjs script ../server/scripts/browser-fixture.ts 或直接 tsx。
+ * 运行：从仓库根执行 `npx tsx apps/server/scripts/browser-fixture.ts`（手动跑，非常规探针，runner 不发现它）。
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'

@@ -1,6 +1,6 @@
 /**
- * 创作画布交互组合式（自 CreationBoard.vue 逐字迁移：模式机 / 键盘 / 连线 / 框选 / fit）
- * —— 装配约定：函数体逐字保留；props/emit/依赖经参数注入；包裹层缩进 +2（机械转换）
+ * 创作画布交互组合式（模式机 / 键盘 / 连线 / 框选 / fit）
+ * —— 装配约定：props/emit 与视口、节点索引等依赖由 board/index.vue 注入；本文件只持交互过程态（模式机/拖拽/框选），文档与视口真源仍在宿主
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { ComputedRef, Ref } from 'vue'

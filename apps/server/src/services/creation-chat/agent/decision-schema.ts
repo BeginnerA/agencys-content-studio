@@ -96,7 +96,7 @@ export const agentDecisionSchema = z.object({
   templateRun: templateRunDecisionSchema.optional(),
   chain: z.array(chainSegmentDecisionSchema).min(2).max(6).optional(),
   synth: synthDecisionSchema.optional(),
-  /** 能力边界外的升级建议（沿用 routeHint 语义：目标模板/理由，非阻断提示） */
+  /** 能力边界外的升级建议（非阻断提示）：目标模板须命中可调度目录，未命中时归一化剔除并留痕 */
   escalateTo: z.object({ templateKey, reason: z.string().trim().min(1).max(300) }).strict().optional(),
   /** 角色 capability 越界被服务端拉回时记录原委（可见不静默） */
   capabilityNotes: z.array(z.string().max(300)).default([]),

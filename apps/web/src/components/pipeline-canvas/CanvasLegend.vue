@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * 画布图例（左下角；不拦截拖拽）
- * 自 CanvasBoard.vue 拆出（m26 split-audit 红线恢复，纯静态块原样迁移，行为零变更）。
+ * 由 CanvasBoard.vue 拆出的静态图例（无脚本、无状态）：宿主只在模板里 <CanvasLegend /> 挂一次，
+ * 拖拽穿透与配色都随样式走，宿主不再持有这块模板以留在行数红线内。
  */
 </script>
 

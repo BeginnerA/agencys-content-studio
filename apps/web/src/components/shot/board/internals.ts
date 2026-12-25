@@ -1,6 +1,6 @@
 /**
- * 镜头工作台共用契约与纯函数（自 ShotBoard.vue 逐字迁移）
- * —— 迁移纪律：常量/函数体逐字保留，仅补 export 前缀供 board 子模块共用
+ * 镜头工作台共用契约与纯函数（对外 props/emit 接口 + 转场档位表 TRANSITIONS 与 asTransition 归一）
+ * —— 卫生约定：卡片、合成条与两个状态组合式都从这里取，不在各自文件里复刻同名判定
  */
 import type {
   ComposeTransition,
@@ -8,7 +8,7 @@ import type {
   ShotBoardData,
 } from '../../../lib/types'
 
-// ---- 组件对外契约（自 ShotBoard.vue props/emit 定义迁移，字段与类型逐字）----
+// ---- 组件对外契约（board/index.vue 的 defineProps<ShotBoardProps> / defineEmits<ShotBoardEmits> 即这两个接口）----
 export interface ShotBoardProps {
   runId: number
   projectId: number

@@ -1,6 +1,6 @@
 /**
- * 创作画布板内共用符号（自 CreationBoard.vue 逐字迁移；无状态常量与纯函数）
- * —— 迁移纪律：常量/函数体逐字保留，仅补 export 前缀供 board 子模块共用
+ * 创作画布板内共用符号（board 目录共享的无状态常量与纯函数：尺寸/端口表/bezier/文案映射）
+ * —— 卫生约定：板内共享的常量与纯函数只声明在这里，子层（index / NodeLayer / EdgeLayer / 组合式）一律引用，不复刻
  */
 import type {
   AnyNodeSpec,
@@ -12,7 +12,7 @@ import type {
 } from '../../../lib/types'
 import { fmtMs } from '../../../lib/format'
 
-// ---- 组件对外契约（自 CreationBoard.vue props/emit 定义迁移，字段与类型逐字）----
+// ---- 组件对外契约（board/index.vue 的 defineProps<BoardProps> / defineEmits<BoardEmits> 即这两个接口）----
 export interface BoardProps {
   nodes: CanvasDocNode[]
   edges: CanvasDocEdge[]

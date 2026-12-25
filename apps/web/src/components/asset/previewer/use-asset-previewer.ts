@@ -1,6 +1,6 @@
 /**
- * 资产预览查看器状态与操作（自 AssetPreviewer.vue 逐字迁移）
- * —— 装配约定：函数体逐字保留；props/emit 经参数注入；包裹层缩进 +2（机械转换）
+ * 资产预览查看器状态与操作（弹窗 index.vue 与内联 InlineAssetPreview.vue 共用同一份，靠 inline 参数分档）
+ * —— 装配约定：props/emit 由宿主注入，本文件只持预览态（当前资产/缩放/播放/复制下载等），不复制宿主数据
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { assetApi } from '../../../lib/api'
@@ -19,7 +19,7 @@ import {
 import { registerEscLayer } from '../../../lib/esc-layer'
 import { confirmDialog } from '../../../lib/confirm'
 
-// ---- 组件对外契约（自 AssetPreviewer.vue props/emit 定义迁移，字段与类型逐字）----
+// ---- 组件对外契约（宿主 index.vue / InlineAssetPreview.vue 各自 inline defineProps，本文件按参数注入，字段改动三处一起动）----
 export interface PreviewerProps {
   assets: Asset[]
   index?: number

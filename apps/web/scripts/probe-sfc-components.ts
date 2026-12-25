@@ -26,8 +26,12 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const srcRoot = resolve(here, '../src')
 
-/** 被扫文件数下限：低于此值说明遍历坏掉了，守卫会静默空跑。 */
-const MIN_FILES = 200
+/**
+ * 被扫文件数下限：低于此值说明遍历坏掉了，守卫会静默空跑。
+ * 现盘 184 份（角色设置从多弹窗改成并排卡片后一次性少了二十余份），下限留 14 份余量：
+ * 遍历坏掉照样判红，再来一次批量退场也会先在这里响，而不是等绑定断言变空。
+ */
+const MIN_FILES = 170
 
 /** Vue / vue-router 的内置 PascalCase 组件，无需 import。 */
 const GLOBALS = new Set([

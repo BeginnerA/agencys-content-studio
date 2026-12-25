@@ -6,7 +6,7 @@
  * - CRUD + 端口规则矩阵校验（含环检测 + from 侧类型校验）；duplicate 深拷；buildTemplateDraft 低保真草案导出；
  * - extractTextNode：从 gen（spec.prompt）或文本资产提取文本节点；
  * - 回收站（软删/恢复/purge，findCanvas 为统一过滤点）+ 文档快照（保留 id 重放；恢复前自动备份）；
- * - 执行通道见 services/creation-gen.ts（本文件零网络、零适配器调用）。
+ * - 执行通道见同目录 `gen/`（gen/index.ts 预检建任务入队，gen/execute.ts 跑适配器；本文件零网络、零适配器调用）。
  * 宽容降级：坏 spec / 上游缺产物 / 实体超限截断 → readiness problems/notes 列出（不炸）。
  */
 

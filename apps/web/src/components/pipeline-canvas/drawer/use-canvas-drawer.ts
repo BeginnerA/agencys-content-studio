@@ -1,6 +1,6 @@
 /**
- * 节点抽屉状态与操作（自 CanvasDrawer.vue 逐字迁移）
- * —— 装配约定：函数体逐字保留；props/emit 经参数注入；包裹层缩进 +2（机械转换）
+ * 节点抽屉状态与操作（选择态 DrawerSel 与本组合式的入参契约在此声明；drawer/index.vue 内联 defineProps 引用 DrawerSel）
+ * —— 装配约定：props/emit 由 drawer/index.vue 注入；抽屉只持当前选中节点的编辑态与请求编排，画布文档真源仍在服务端
  */
 import { computed, nextTick, ref, watch } from 'vue'
 import type {

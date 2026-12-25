@@ -1,5 +1,5 @@
 /**
- * 决策归一（LLM 输出 = 建议值，服务端权威归一；project-meta sanitizeProjectMeta 同律）。
+ * 决策归一（LLM 输出 = 建议值，服务端权威归一）。
  * 归一不是转录：每一项越界/编造都可能变成真实计费，所以能力越界拉回、幽灵引用剔除、
  * synth 全文过校验器，全部「可见不静默」（capabilityNotes 随决策落库、面板可检视）。
  */
@@ -178,7 +178,8 @@ function sanitizeSynthYaml(rawYaml: unknown, ctx: NormalizeContext, notes: strin
 export function normalizeAgentReply(reply: AgentReply, catalog: CatalogEntry[], ctx: NormalizeContext): AgentDecision | null {
   if (reply.kind === 'clarify') return null
   const notes: string[] = []
-  // plan 形态不再派生 easy 决策：由 planning.ts 改道自主循环执行
+  // plan 形回复不产出执行决策：旧版规划写侧（方案落库、预检、确认链）已随批准链退场，
+  // 归一层的现盘调用方只取 route 形的 template/chain/synth，拿到 plan 即按「无决策」处理。
   if (reply.kind === 'plan') return null
   // route：mode 决定载荷形态，逐形归一；所有失败都是「可见拒绝」（抛错→draft 态透出，不静默执行）
   let mode = reply.mode

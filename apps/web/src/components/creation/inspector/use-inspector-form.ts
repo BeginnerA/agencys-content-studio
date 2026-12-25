@@ -1,6 +1,6 @@
 /**
- * 创作画布检查器状态与操作（自 CreationInspector.vue 逐字迁移）
- * —— 装配约定：函数体逐字保留；props/emit 经参数注入；包裹层缩进 +2（机械转换）
+ * 创作画布检查器状态与操作（由 inspector/index.vue 注入 props/emit 后调用）
+ * —— 装配约定：本文件只管检查器自身的编辑态，节点/边的落库写入仍走宿主回调
  * —— form 状态总线（reactive 代理）：供模板与各面板子组件安全读写全部状态
  */
 import { computed, reactive, ref, watch } from 'vue'
