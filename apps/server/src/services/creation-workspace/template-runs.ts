@@ -13,7 +13,7 @@
  */
 import { and, asc, eq, inArray, ne } from 'drizzle-orm'
 import { db } from '../../db'
-import { creationSessions, pipelineRuns, pipelineSteps, type CreationSession, type PipelineRun } from '../../db/schema'
+import { creationSessions, pipelineRuns, pipelineSteps, projects, type CreationSession, type PipelineRun } from '../../db/schema'
 import { engine } from '../../pipeline/engine'
 import { AGENT_LOOP_KIND } from '../../pipeline/agent-loop-kind'
 import { loadTemplate, templateForRun } from '../../pipeline/loader'
@@ -238,9 +238,12 @@ export async function runTemplateAction(ctx: TemplateRunContext, args: Record<st
     if (error instanceof ContinuityError) return fail(error.code, error.message)
     throw error
   }
-  // 挂回本会话：会话的当前制作运行指向这条模板 run（运行详情可反查会话，删除守卫按会话/轮次名下 run 活性拦截）
+  // 挂回本会话：会话的当前制作运行指向这条模板 run（运行详情可反查会话，删除守卫按会话/轮次名下 run 活性拦截）；
+  // 同时把项目模板键回写为真实跑过的模板（建影子项目时的默认键只是占位，项目页/专业端默认模板要以真跑过的为准）
   await creationWrite(async () => {
-    await db.update(creationSessions).set({ runId: run.id, updatedAt: Date.now() }).where(eq(creationSessions.id, ctx.session.id))
+    const now = Date.now()
+    await db.update(creationSessions).set({ runId: run.id, updatedAt: now }).where(eq(creationSessions.id, ctx.session.id))
+    await db.update(projects).set({ templateKey, updatedAt: now }).where(eq(projects.id, ctx.session.projectId))
   })
   engine.startRun(run.id)
   const waited = await waitUntilStable(ctx, run.id, DEFAULT_WAIT_SECONDS)

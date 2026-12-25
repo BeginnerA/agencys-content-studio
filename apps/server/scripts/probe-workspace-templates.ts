@@ -62,9 +62,10 @@ async function main(): Promise<void> {
 
   const { db, initDb } = await import('../src/db')
   const { asc, eq } = await import('drizzle-orm')
-  const { assets, creationSessions, creationTurnEvents, creationTurns, creationVersions, pipelineRuns, pipelineSteps } = await import('../src/db/schema')
+  const { assets, creationSessions, creationTurnEvents, creationTurns, creationVersions, pipelineRuns, pipelineSteps, projects } = await import('../src/db/schema')
   const engine = await import('../src/services/creation-workspace/turn-engine')
   const { loadTemplate } = await import('../src/pipeline/loader')
+  const { resolveDefaultTemplateKey } = await import('../src/services/creation-chat/project-meta')
 
   await initDb()
 
@@ -137,6 +138,8 @@ async function main(): Promise<void> {
       const projectId = prepared.projectId
       deliverables.sessionId = sessionId
       deliverables.projectId = projectId
+      const [beforeProject] = await db.select().from(projects).where(eq(projects.id, projectId))
+      check(beforeProject?.templateKey === resolveDefaultTemplateKey('other'), '影子项目初建时模板键是默认占位值')
 
       // 一轮里连发四个 run_template：目录外模板 / 缺必填 / 资产越权 / 合法启动（合法那条阻塞到运行完成）
       const script = scriptedChat([
@@ -175,6 +178,8 @@ async function main(): Promise<void> {
       check(tplRun.status === 'completed' && String(tplRun.templateSnapshot ?? '').includes('probe-ws-template'), '模板 run 走到 completed 且固化模板快照')
       const [sessionRow] = await db.select().from(creationSessions).where(eq(creationSessions.id, sessionId))
       check(sessionRow?.runId === tplRun.id, '会话当前制作运行挂回这条模板 run（session.runId）')
+      const [afterProject] = await db.select().from(projects).where(eq(projects.id, projectId))
+      check(afterProject?.templateKey === 'probe-ws-template', '模板跑过之后项目模板键回写为真实模板（template_key）')
       const stepRows = await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, tplRun.id))
       check(stepRows.length === 1 && stepRows[0]?.status === 'succeeded', '模板步骤行独立落库（挂在模板 run 名下）')
       const evs = await eventsOf(started.turnId)
@@ -218,6 +223,8 @@ async function main(): Promise<void> {
       const runs = await templateRunsOf(projectId)
       const gateRun = runs[runs.length - 1]!
       check(gateRun.templateKey === 'probe-ws-template-gate' && gateRun.status === 'waiting_input', '带审阅闸的模板 run 停在 waiting_input')
+      const [gateProject] = await db.select().from(projects).where(eq(projects.id, projectId))
+      check(gateProject?.templateKey === 'probe-ws-template-gate', '再跑另一模板后项目模板键跟着回写为最新模板')
       const [gateStep] = await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, gateRun.id))
       const previewIds = (JSON.parse(gateStep?.output ?? '{}').asset_ids ?? []) as number[]
       check(gateStep?.status === 'waiting_input' && gateStep?.stepKey === 'write' && previewIds.length === 1, '审阅闸挂起步骤带预览产物资产编号')
