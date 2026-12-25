@@ -6,7 +6,11 @@ import AssetPreviewer from '../../components/asset/previewer/index.vue'
 import StagePanel from './StagePanel.vue'
 import TimelineTurn from './TimelineTurn.vue'
 import Workbench from './Workbench.vue'
-import { pickSelectedVersion } from './selected-version'
+import {
+  pickPrimaryAssetId,
+  pickPrimaryKind,
+  pickSelectedVersion,
+} from './selected-version'
 import { useVersionAssets } from './use-version-assets'
 import { useWorkspace } from './use-workspace'
 
@@ -65,16 +69,7 @@ function openAsset(assetId: number): void {
   const index = versionAssets.value.findIndex((a) => a.id === assetId)
   if (index >= 0) previewIdx.value = index
 }
-const exportAssetId = computed(() => {
-  const v = selectedVersion.value
-  if (!v) return null
-  return (
-    v.manifest?.primary_asset_id ??
-    v.assetIds[0] ??
-    v.manifest?.assets?.[0]?.id ??
-    null
-  )
-})
+const exportAssetId = computed(() => pickPrimaryAssetId(selectedVersion.value))
 const exportUrl = computed(() =>
   exportAssetId.value
     ? `/api/v1/assets/${exportAssetId.value}/file?download=1`
@@ -170,12 +165,33 @@ function onFocusShot(shotId: string): void {
   focusShotId.value = shotId
 }
 
+/**
+ * 输入框示例按当前版本的产物形态分档。
+ * 「第三镜」「配乐」这类指称只在有分镜序列或成片的版本上成立，文本/图片产物需要各自的示例。
+ * 示例里不出现数量：占位符中的数字会被读成输入框自身的字数或时长上限。
+ */
+const COMPOSER_HINTS: Record<string, string> = {
+  shot: '继续说你想怎么改，比如「这一镜改成夜景」「配乐换轻快一点」',
+  image: '继续说你想怎么改，比如「换个更暖的光线」「背景里的杂物去掉」',
+  text: '继续说你想怎么改，比如「语气再口语一点」「再出一版更简洁的」',
+  audio: '继续说你想怎么改，比如「语速慢一点」「换个人声」',
+}
+const COMPOSER_HINT_FALLBACK = '继续说你想改哪里，说清要改的对象和想要的效果'
+
+const composerHintKey = computed(() => {
+  const version = selectedVersion.value
+  if (!version) return ''
+  if ((version.manifest?.shots?.length ?? 0) > 0) return 'shot'
+  const kind = pickPrimaryKind(version, versionAssets.value)
+  return kind === 'video' ? 'shot' : kind
+})
+
 const composerPlaceholder = computed(() => {
   if (waitingInput.value) return '请先回答或确认上方的卡片，再继续对话'
   if (busyRunning.value) return '正在制作中，完成后可继续提出修改…'
-  if (detail.value?.versions.length)
-    return '继续说你想怎么改，比如「第三镜改成夜景」「配乐换轻快一点」'
-  return '描述你想做的视频，或回答助手的问题'
+  if (!detail.value?.versions.length)
+    return '描述你想做的内容，或回答助手的问题'
+  return COMPOSER_HINTS[composerHintKey.value] ?? COMPOSER_HINT_FALLBACK
 })
 </script>
 

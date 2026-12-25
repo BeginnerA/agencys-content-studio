@@ -3,7 +3,11 @@ import { computed, ref } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import InlineAssetPreview from '../../components/asset/previewer/InlineAssetPreview.vue'
 import { KIND_TEXT } from '../../lib/format'
-import { pickSelectedVersion } from './selected-version'
+import {
+  pickPrimaryAssetId,
+  pickPrimaryKind,
+  pickSelectedVersion,
+} from './selected-version'
 import { shotLabel } from './shot-utils'
 import type { Asset, WorkspaceDetail } from '../../lib/types'
 
@@ -23,24 +27,13 @@ const version = computed(() =>
 )
 const manifest = computed(() => version.value?.manifest ?? {})
 const shots = computed(() => manifest.value.shots ?? [])
-const primaryId = computed(() => {
-  const m = manifest.value
-  return (
-    m.primary_asset_id ??
-    version.value?.assetIds[0] ??
-    m.assets?.[0]?.id ??
-    props.assets[0]?.id ??
-    null
-  )
-})
+const primaryId = computed(() =>
+  pickPrimaryAssetId(version.value, props.assets[0]?.id),
+)
 const primaryAsset = computed(
   () => props.assets.find((a) => a.id === primaryId.value) ?? null,
 )
-const primaryKind = computed(() => {
-  if (primaryAsset.value) return primaryAsset.value.kind
-  if (shots.value.length > 0) return 'image'
-  return ''
-})
+const primaryKind = computed(() => pickPrimaryKind(version.value, props.assets))
 const kindLabel = computed(
   () => KIND_TEXT[primaryKind.value] ?? primaryKind.value,
 )
