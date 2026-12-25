@@ -31,6 +31,7 @@ import {
 } from '../creation-chat/agent-tool-channel'
 import { appendWorkspaceEvent, emitWorkspaceDelta } from './events'
 import { buildTurnMessages } from './context'
+import { executeTemplateTool, isTemplateToolName } from './template-runs'
 import { WORKSPACE_MAX_STEPS, WORKSPACE_RUNTIME_VERSION, type TurnStatus } from './contract'
 import {
   WORKSPACE_TOOL_SCHEMAS,
@@ -354,6 +355,8 @@ async function runToolCall(ctx: ToolRunContext, tc: ToolCallShape, tcIndex: numb
       result = await listVersionsAction(sessionId)
     } else if (tc.name === 'get_version') {
       result = await getVersionAction(session, args)
+    } else if (isTemplateToolName(tc.name)) {
+      result = await executeTemplateTool({ session, isCancelled: () => cancelled.has(turnId) }, tc.name, args)
     } else if (deps.executeTool) {
       result = await deps.executeTool(turn, tc.name, args, tc.id)
     } else {
@@ -379,6 +382,7 @@ async function runToolCall(ctx: ToolRunContext, tc: ToolCallShape, tcIndex: numb
       title,
       ok: true,
       brief: toolBriefOf(tc.name, args),
+      ...(typeof result.run_id === 'number' ? { run_id: result.run_id } : {}),
       ...(produced.length ? { asset_ids: produced } : {}),
     })
   } else {
@@ -387,6 +391,7 @@ async function runToolCall(ctx: ToolRunContext, tc: ToolCallShape, tcIndex: numb
       name: tc.name,
       title,
       ok: false,
+      brief: toolBriefOf(tc.name, args),
       error: result.error?.message ?? '工具执行失败',
     })
   }

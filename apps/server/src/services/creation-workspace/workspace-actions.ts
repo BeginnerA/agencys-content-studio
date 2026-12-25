@@ -209,6 +209,7 @@ export async function presentResultAction(
     assets: ordered.map((a) => ({ id: a.id, kind: a.kind, name: a.name, purpose: a.purpose })),
     shots,
     run_id: state.runId,
+    ...(primary.runId && primary.runId !== state.runId ? { template_run_id: primary.runId } : {}),
     summary,
     change_note: changeNote ?? undefined,
   }

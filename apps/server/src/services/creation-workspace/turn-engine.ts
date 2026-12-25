@@ -27,6 +27,7 @@ import {
 } from './runner'
 import { isContinueCommand } from './continue-command'
 import { resumeLatestInterruptedTurn } from './resume'
+import { cancelActiveTemplateRuns } from './template-runs'
 
 export type { WorkspaceTurnDeps } from './runner'
 export { recoverWorkspaceTurns } from './runner'
@@ -262,11 +263,12 @@ export async function answerTurn(input: AnswerTurnInput, deps: WorkspaceTurnDeps
   return { done }
 }
 
-/** 取消进行中的轮次：中止流式请求并把该轮收口为 cancelled */
+/** 取消进行中的轮次：中止流式请求、停掉在途模板运行，并把该轮收口为 cancelled */
 export async function cancelTurn(sessionId: number, turnId: number): Promise<void> {
   const turn = await turnRow(turnId)
   if (!turn || turn.sessionId !== sessionId) throw new CreationError('bad_turn', '这一轮不存在或不属于该会话', 404)
   cancelled.add(turnId)
   aborts.get(turnId)?.abort()
+  await cancelActiveTemplateRuns(sessionId)
   await settleCancelled(turnId, sessionId)
 }

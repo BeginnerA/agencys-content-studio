@@ -94,6 +94,55 @@ export const WORKSPACE_TOOL_SCHEMAS: ToolSchema[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'run_template',
+      description:
+        '按模板目录里的现成模板启动一次制作（模板真源执行：模板快照、步骤与产物都落成一条独立运行），并等到运行完成、失败或停在人工审阅闸（waiting_input）后返回结果。模板目录见系统消息的「可调度模板目录」，template_key 逐字取自目录，input 的键必须取自该模板声明的输入。input 取值约定：text/select/date 传字符串，int/float 传数字，bool 传布尔，files 传本项目资产编号数组（先 list_project_assets 查看），multi_select 传选项字符串数组；省略的键取模板默认值。用户提供的照片/视频原片要直接拼成片时优先走模板（如 photo-montage 的 photos/clips 填原素材编号），不要把原片当参考另画新画面。',
+      parameters: {
+        type: 'object',
+        properties: {
+          template_key: { type: 'string', description: '模板键，逐字取自「可调度模板目录」' },
+          input: { type: 'object', description: '模板输入对象：键为模板声明的输入键，值为按类型约定的取值' },
+        },
+        required: ['template_key'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'wait_run',
+      description:
+        '继续等待一条模板运行推进：阻塞到完成/失败/停在人工审阅闸（waiting_input）或等待超时后返回当前状态。完成时 asset_ids 是各步骤产物资产编号；停在审阅闸时 gate 给出步骤、提示语与预览产物编号；失败时返回错误原因与步骤列表。上一枚工具返回 status=running（等待超时）时用它接着等。',
+      parameters: {
+        type: 'object',
+        properties: {
+          run_id: { type: 'number', description: 'run_template 返回的运行编号' },
+          timeout_seconds: { type: 'number', description: '最多等待秒数（缺省 180，上限 300）' },
+        },
+        required: ['run_id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'review_run',
+      description:
+        '对停在人工审阅闸（waiting_input）的模板运行作出审阅决定：approve 批准继续/交付；reject 驳回（可附 note 修改意见，重做或终止取决于模板）。作出决定后会等到下一个稳定点（完成/失败/再次审阅闸或等待超时）再返回。必须先经用户明确同意才能调用，不能代替用户表态。',
+      parameters: {
+        type: 'object',
+        properties: {
+          run_id: { type: 'number', description: '停在审阅闸的运行编号' },
+          decision: { type: 'string', enum: ['approve', 'reject'], description: '审阅决定' },
+          note: { type: 'string', description: '可选：审阅意见（驳回时的修改意见）' },
+        },
+        required: ['run_id', 'decision'],
+      },
+    },
+  },
 ]
 
 export const WORKSPACE_TOOL_NAMES: string[] = WORKSPACE_TOOL_SCHEMAS.map((t) => t.function.name)
@@ -104,6 +153,9 @@ export const WORKSPACE_TOOL_TITLES: Record<string, string> = {
   present_result: '交付本轮成果',
   list_versions: '查看历史版本',
   get_version: '查看版本详情',
+  run_template: '按模板制作',
+  wait_run: '等待模板制作',
+  review_run: '审阅确认',
 }
 
 export function workspaceToolTitle(name: string): string {
@@ -146,6 +198,12 @@ export function toolBriefOf(name: string, args: Record<string, unknown>): string
       return '查看历史版本'
     case 'get_version':
       return typeof args.version_no === 'number' ? `v${args.version_no}` : '当前版本'
+    case 'run_template':
+      return typeof args.template_key === 'string' ? `模板「${args.template_key}」` : '按模板制作'
+    case 'wait_run':
+      return typeof args.run_id === 'number' ? `运行 #${args.run_id}` : '等待模板制作'
+    case 'review_run':
+      return args.decision === 'approve' ? '批准' : args.decision === 'reject' ? '驳回' : '审阅决定'
     default:
       return ''
   }

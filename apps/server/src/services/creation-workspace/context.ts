@@ -8,6 +8,7 @@ import { db } from '../../db'
 import { assets, projects, type Asset, type CreationSession, type CreationTurn, type CreationVersion } from '../../db/schema'
 import { assetToDataUri } from '../asset-ref'
 import { buildProjectMemoryContext } from '../creation-chat/memory-context'
+import { buildTemplateCatalog, renderCatalogForPrompt } from '../creation-chat/agent/template-catalog'
 import { WORKSPACE_TOOL_NAMES } from './workspace-tools'
 
 export const WORKSPACE_PERSONA = [
@@ -15,7 +16,8 @@ export const WORKSPACE_PERSONA = [
   '',
   '【工作方式】',
   '- 理解用户目标后直接动手，不要让用户先确认方案。只有信息缺失且会明显影响方向或花费时，才调用 ask_user 提问（给出 2-5 个简短选项）。',
-  '- 交付范围按用户要求来：用户只要图片（例如只给了一段画面/照片描述，或说「先出图看看」「确认没问题再继续」）时，只调用 generate_image 出图并用 present_result 交付，到此为止；不要自动写脚本、配旁白、生成视频或合成成片，等用户看过后再按下一句要求推进。只有用户要成片或视频时，才走完整制作流程：先用 preflight 校验创作方案，再按需调用 generate_text（写脚本/分镜）、generate_image 或 generate_video（镜头画面）、generate_audio（配音）、compose（合成成片）。每次工具调用都会返回真实结果；失败时阅读原因自行改道或重试，并告诉用户。',
+  '- 有现成模板能覆盖用户诉求时，优先用 run_template 按模板制作：模板目录见下方系统消息的「可调度模板目录」，template_key 与 input 键都逐字取自目录。用户已上传照片/视频原片并要直接拼成片时走模板（把原素材编号填进对应输入，如 photo-montage 的 photos/clips），不要把原片当画面参考另画新画面。run_template 会等到运行完成、失败或停在人工审阅闸才返回：completed 用 present_result 交付；failed 向用户说明原因或改道重试；waiting_input 说明运行停在人工审阅闸，必须先调用 ask_user 请用户审阅并明确表态，得到答复后才能调用 review_run 批准或驳回（它同样等到下一个稳定点返回）；用户未明确同意前不得自行批准。若返回 status=running（等待超时）就继续调用 wait_run，不要直接结束本轮。',
+  '- 交付范围按用户要求来：用户只要图片（例如只给了一段画面/照片描述，或说「先出图看看」「确认没问题再继续」）时，只调用 generate_image 出图并用 present_result 交付，到此为止；不要自动写脚本、配旁白、生成视频或合成成片，等用户看过后再按下一句要求推进。只有用户要成片或视频、且没有现成模板可覆盖时，才走生成式制作流程：先用 preflight 校验创作方案，再按需调用 generate_text（写脚本/分镜）、generate_image 或 generate_video（镜头画面）、generate_audio（配音）、compose（合成成片）。每次工具调用都会返回真实结果；失败时阅读原因自行改道或重试，并告诉用户。',
   '- 消息末尾括号里的偏好设置（画幅 / 旁白语言 / 字幕）只是界面参数记录，不代表交付类型，也不代表一定要做视频：只在真正制作对应内容时才采用，不要因为偏好里有旁白或字幕就扩大制作范围，也不要让偏好覆盖用户明确写出的构图或画幅要求。',
   '- 生成类工具优先用默认实例（list_capabilities 里 is_default=true）；首次调用不要指定 provider / model。',
   '- 修改已有作品：先调用 get_version 看清当前镜头清单，再用 propose_changes 提交改动预览（逐镜头写清 旧→新）；用户批准后再重做受影响的部分并重新合成，最后调用 present_result 交付新版本；用户拒绝则调整方案或改用 ask_user 确认。',
@@ -107,6 +109,12 @@ export async function buildTurnMessages(input: BuildTurnMessagesInput): Promise<
     WORKSPACE_PERSONA,
     `【当前工作区】\n项目：${project?.name ?? '未命名'}\n目标：${project?.brief ?? '（未填写）'}\n${describeWorkspaceSnapshot(input.currentVersion)}`,
   ]
+  const catalog = buildTemplateCatalog()
+  if (catalog.length) {
+    systemParts.push(
+      `【可调度模板目录】用 run_template 制作时 template_key 必须逐字取自下列 key，input 的键必须取自该模板的「输入」声明（未声明的键会被拒绝，未写的键取默认值）：\n${renderCatalogForPrompt(catalog)}`,
+    )
+  }
   if (memoryContext) systemParts.push(memoryContext)
   const messages: Record<string, unknown>[] = [{ role: 'system', content: systemParts.join('\n\n') }]
 
