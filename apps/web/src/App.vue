@@ -15,7 +15,7 @@ import { version as appVersion } from '../../../package.json'
 const route = useRoute()
 const router = useRouter()
 
-// 菜单模式：智能创作页用精简导航（含直达「设置」），专业工作台页用完整导航。
+// 菜单模式：轻松创作页用精简导航（含直达「设置」），专业工作台页用完整导航。
 // 模式随导航「粘滞」——从精简模式点击「设置」进入 /system 时保持精简导航，
 // 不会强制展开为专业工作台菜单（降低新手认知负担）。
 function isWorkspaceRoute(path: string): boolean {
@@ -24,7 +24,7 @@ function isWorkspaceRoute(path: string): boolean {
 // 初始：落在 /create 或 /system 用精简导航，其余专业路由用完整导航
 const proMode = ref(!isWorkspaceRoute(route.path) && route.path !== '/system')
 const WORKSPACE_NAVS: NavItem[] = [
-  { to: '/create', icon: 'chat', label: '智能创作' },
+  { to: '/create', icon: 'chat', label: '轻松创作' },
   { to: '/', icon: 'folder', label: '专业工作台' },
   { to: '/system', icon: 'cog', label: '设置' },
 ]

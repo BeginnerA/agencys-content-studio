@@ -101,7 +101,7 @@ export const WORKSPACE_TOOL_NAMES: string[] = WORKSPACE_TOOL_SCHEMAS.map((t) => 
 export const WORKSPACE_TOOL_TITLES: Record<string, string> = {
   ask_user: '向你确认',
   propose_changes: '提交改动预览',
-  present_result: '交付成片',
+  present_result: '交付本轮成果',
   list_versions: '查看历史版本',
   get_version: '查看版本详情',
 }
@@ -141,7 +141,7 @@ export function toolBriefOf(name: string, args: Record<string, unknown>): string
     case 'propose_changes':
       return typeof args.reason === 'string' ? clip(args.reason, 80) : '改动预览'
     case 'present_result':
-      return typeof args.summary === 'string' ? clip(args.summary, 80) : '交付成片'
+      return typeof args.summary === 'string' ? clip(args.summary, 80) : '交付本轮成果'
     case 'list_versions':
       return '查看历史版本'
     case 'get_version':

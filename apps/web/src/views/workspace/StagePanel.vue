@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import InlineAssetPreview from '../../components/asset/previewer/InlineAssetPreview.vue'
+import { KIND_TEXT } from '../../lib/format'
 import { pickSelectedVersion } from './selected-version'
 import { shotLabel } from './shot-utils'
-import type { WorkspaceDetail } from '../../lib/types'
+import type { Asset, WorkspaceDetail } from '../../lib/types'
 
 const props = defineProps<{
   detail: WorkspaceDetail | null
+  assets: Asset[]
   selectedVersionId: number | null
   focusShotId?: string | null
 }>()
@@ -19,73 +22,72 @@ const version = computed(() =>
   pickSelectedVersion(props.detail, props.selectedVersionId),
 )
 const manifest = computed(() => version.value?.manifest ?? {})
-const assets = computed(() => manifest.value.assets ?? [])
 const shots = computed(() => manifest.value.shots ?? [])
-const primaryId = computed(
-  () =>
-    manifest.value.primary_asset_id ??
+const primaryId = computed(() => {
+  const m = manifest.value
+  return (
+    m.primary_asset_id ??
     version.value?.assetIds[0] ??
-    assets.value[0]?.id ??
-    null,
-)
+    m.assets?.[0]?.id ??
+    props.assets[0]?.id ??
+    null
+  )
+})
 const primaryAsset = computed(
-  () => assets.value.find((a) => a.id === primaryId.value) ?? null,
+  () => props.assets.find((a) => a.id === primaryId.value) ?? null,
 )
 const primaryKind = computed(() => {
   if (primaryAsset.value) return primaryAsset.value.kind
   if (shots.value.length > 0) return 'image'
   return ''
 })
-const fileUrl = computed(() =>
-  primaryId.value ? `/api/v1/assets/${primaryId.value}/file` : '',
+const kindLabel = computed(
+  () => KIND_TEXT[primaryKind.value] ?? primaryKind.value,
 )
 
-const KIND_LABELS: Record<string, string> = {
-  video: '视频',
-  image: '图片',
-  audio: '音频',
+// 滚轮横向滚分镜条：触摸板的横向手势浏览器原生就支持，这里只把纵向滚轮映射成横向滚动。
+// 没有横向余量或已到边界时不拦截，让滚轮继续驱动页面纵向滚动，不然窄档下页面会滚不动。
+const trackEl = ref<HTMLElement | null>(null)
+function onTrackWheel(e: WheelEvent): void {
+  const el = trackEl.value
+  if (!el) return
+  const max = el.scrollWidth - el.clientWidth
+  if (max <= 0) return
+  if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return
+  if (!e.deltaY) return
+  // Firefox 的滚轮按「行」报数，不换算成像素的话一次只挪 1px
+  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1
+  const next = Math.min(max, Math.max(0, el.scrollLeft + e.deltaY * unit))
+  if (next === el.scrollLeft) return
+  e.preventDefault()
+  el.scrollLeft = next
 }
-const kindLabel = computed(
-  () => KIND_LABELS[primaryKind.value] ?? primaryKind.value,
-)
 </script>
 
 <template>
   <div class="stage-body">
     <div v-if="!version" class="stage-empty">
       <span class="se-ic"><Icon name="film" :size="22" /></span>
-      <p class="se-t">成片会显示在这里</p>
+      <p class="se-t">结果会显示在这里</p>
       <p class="se-s">
         在下方的输入框描述你想做的视频；助手生成后会实时更新预览、分镜与版本。
       </p>
     </div>
 
     <template v-else>
-      <div class="viewport" :class="{ has: !!primaryId }">
-        <video
-          v-if="primaryId && primaryKind === 'video'"
-          :key="primaryId"
-          class="media"
-          :src="fileUrl"
-          controls
-          playsinline
-          preload="metadata"
-        />
-        <img
-          v-else-if="primaryId && primaryKind === 'image'"
-          :key="primaryId"
-          class="media"
-          :src="fileUrl"
-          alt="成片预览"
+      <div class="viewport" :class="{ has: !!primaryAsset }">
+        <InlineAssetPreview
+          v-if="primaryAsset"
+          :key="`${primaryAsset.id}-${primaryAsset.ext}-${primaryAsset.urls.file}`"
+          :assets="[primaryAsset]"
+          readonly
         />
         <div v-else class="media-fallback">
           <Icon name="file" :size="26" />
-          <p class="muted">
-            该版本没有可播放的画面，可在右侧资产列表查看文本产物。
-          </p>
+          <p class="muted">该版本没有可预览的产物。</p>
         </div>
 
-        <div v-if="primaryId" class="vp-badges">
+        <div v-if="primaryAsset" class="vp-badges">
           <span class="vp-pill mono">v{{ version.versionNo }} · 已生成</span>
           <span v-if="kindLabel" class="vp-pill">{{ kindLabel }}</span>
         </div>
@@ -96,7 +98,7 @@ const kindLabel = computed(
           <h3>分镜（{{ shots.length }}）</h3>
           <span class="ss-sub">版本 v{{ version.versionNo }}</span>
         </div>
-        <div class="ss-track" role="list">
+        <div ref="trackEl" class="ss-track" role="list" @wheel="onTrackWheel">
           <button
             v-for="(shot, i) in shots"
             :key="`${shotLabel(shot, i)}-${i}`"
@@ -206,15 +208,6 @@ const kindLabel = computed(
   justify-content: center;
 }
 
-.media {
-  display: block;
-  width: 100%;
-  height: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  background: var(--bg);
-}
-
 .media-fallback {
   display: flex;
   flex-direction: column;
@@ -297,7 +290,37 @@ const kindLabel = computed(
   gap: 8px;
   overflow-x: auto;
   padding: 2px 2px 8px;
+  /* 细轨常驻占位、滑块默认隐形：悬停才显形，避免滚动条出现/消失挤动卡片行。
+     这里必须同时写标准面与伪元素两套——一旦设了 scrollbar-width，Chrome 会忽略
+     全局 ::-webkit-scrollbar 配色，只留浅色的原生细滚动条。 */
   scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.ss-track:hover,
+.ss-track:focus-within {
+  scrollbar-color: #33405f transparent;
+}
+
+/* 不认 scrollbar-color 的旧内核走伪元素，同样默认隐形、悬停显形 */
+.ss-track::-webkit-scrollbar {
+  height: 8px;
+}
+
+.ss-track::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ss-track::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 8px;
+}
+
+.ss-track:hover::-webkit-scrollbar-thumb,
+.ss-track:focus-within::-webkit-scrollbar-thumb {
+  background: #33405f;
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 
 .ss-card {
@@ -412,19 +435,12 @@ const kindLabel = computed(
 }
 
 /* 自然文档流档（查询容器 wsw 在 detail.css 的 .ws-shell 上声明，界值与页面改单栏那条同值）：
-   栏高由内容决定，画面按画幅自己站。高度上限要压在媒体上而不是容器上——压在容器上时容器高度
-   是自动值，子元素的 height:100% 退化成按画幅算出的原始高，比容器高出的那截会被裁掉 */
+   栏高由内容决定，舞台改回定高封顶，让内嵌舞台按比例缩放并让长文本在舞台内部滚动 */
 @container wsw (max-width: 899px) {
   .viewport {
     flex: none;
+    height: 62vh;
     min-height: 220px;
-  }
-
-  .media {
-    width: auto;
-    max-width: 100%;
-    height: auto;
-    max-height: 62vh;
   }
 }
 

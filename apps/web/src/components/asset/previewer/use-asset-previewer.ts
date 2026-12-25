@@ -27,6 +27,8 @@ export interface PreviewerProps {
   removable?: boolean
   /** 只读宿主不开放编辑、重检、标签与还原入口。 */
   readonly?: boolean
+  /** 预览内容由宿主临时合成（如 blob: 地址）：下载端点是服务端契约，对合成地址拼 ?download=1 只会点开一个坏链接，故隐藏入口 */
+  hideDownload?: boolean
 }
 
 export interface PreviewerEmits {
@@ -45,7 +47,9 @@ export type PreviewerEmitFn = {
 export function useAssetPreviewer(
   props: PreviewerProps,
   emit: PreviewerEmitFn,
+  options: { inline?: boolean } = {},
 ) {
+  const inline = options.inline === true
   // 嵌套覆盖层（如弹窗上开预览器）时仅最顶层响应 Esc：Esc 只关预览器，不误关下层弹窗
   const escLayer = registerEscLayer()
 
@@ -590,17 +594,21 @@ export function useAssetPreviewer(
 
   let prevOverflow = ''
   onMounted(() => {
-    escLayer.hold()
-    window.addEventListener('keydown', onKey)
-    prevOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
+    if (!inline) {
+      escLayer.hold()
+      window.addEventListener('keydown', onKey)
+      prevOverflow = document.body.style.overflow
+      document.body.style.overflow = 'hidden'
+    }
     void loadText()
   })
 
   onBeforeUnmount(() => {
-    escLayer.release()
-    window.removeEventListener('keydown', onKey)
-    document.body.style.overflow = prevOverflow
+    if (!inline) {
+      escLayer.release()
+      window.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevOverflow
+    }
     if (copyTimer) window.clearTimeout(copyTimer)
   })
 

@@ -26,7 +26,7 @@ const ORIGIN_FILTERS: {
     value: 'role',
     label: '角色',
     title:
-      'Agent 角色人设提示词（prompts/roles/ 目录）：驱动智能创作各角色的说话方式，出厂者只读',
+      'Agent 角色人设提示词（prompts/roles/ 目录）：驱动轻松创作各角色的说话方式，出厂者只读',
   },
   {
     value: 'builtin',

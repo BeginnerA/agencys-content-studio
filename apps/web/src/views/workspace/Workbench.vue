@@ -4,15 +4,19 @@ import Icon from '../../components/common/Icon.vue'
 import { fmtTime } from '../../lib/format'
 import { pickSelectedVersion } from './selected-version'
 import { shotLabel } from './shot-utils'
-import type { WorkspaceDetail } from '../../lib/types'
+import type { Asset, WorkspaceDetail } from '../../lib/types'
 
 const props = defineProps<{
   detail: WorkspaceDetail
+  assets: Asset[]
   selectedVersionId: number | null
   focusShotId?: string | null
 }>()
 
-const emit = defineEmits<{ (e: 'select-version', versionId: number): void }>()
+const emit = defineEmits<{
+  (e: 'select-version', versionId: number): void
+  (e: 'open-asset', assetId: number): void
+}>()
 
 const versions = computed(() => props.detail.versions)
 const selected = computed(() =>
@@ -20,16 +24,18 @@ const selected = computed(() =>
 )
 const manifest = computed(() => selected.value?.manifest ?? {})
 const shots = computed(() => manifest.value.shots ?? [])
-const assets = computed(() => manifest.value.assets ?? [])
 
 const versionsOpen = ref(true)
 const shotsOpen = ref(shots.value.length > 0 && shots.value.length <= 6)
 const assetsOpen = ref(true)
 
+// 镜头清单默认缩略：只留瓦片与镜号，展开才显示提示词/动态/台词；展开态切版本即清空
+const expandedShots = ref<Record<string, boolean>>({})
 watch(
   () => selected.value?.id,
   () => {
     shotsOpen.value = shots.value.length > 0 && shots.value.length <= 6
+    expandedShots.value = {}
   },
 )
 
@@ -39,11 +45,13 @@ function setShotRef(label: string, el: unknown): void {
   else shotEls.delete(label)
 }
 
+// 从中间分镜条点镜头过来 = 要看这一镜：整节打开并自动展开该镜
 watch(
   () => props.focusShotId,
   (id) => {
     if (!id) return
     shotsOpen.value = true
+    expandedShots.value[id] = true
     void nextTick(() => {
       shotEls.get(id)?.scrollIntoView({ block: 'nearest' })
     })
@@ -72,7 +80,7 @@ watch(
       <div v-if="versionsOpen" class="sec-body">
         <div v-if="!versions.length" class="wb-empty">
           <Icon name="sparkles" :size="20" />
-          <p>还没有成片</p>
+          <p>还没有结果</p>
           <p class="wb-empty-s">
             在左侧描述你想做的视频，助手完成后会在这里列出每个版本与分镜。
           </p>
@@ -145,16 +153,39 @@ watch(
               <span v-if="shot.duration" class="shot-dur mono"
                 >{{ shot.duration }}s</span
               >
+              <button
+                class="shot-toggle"
+                type="button"
+                :aria-expanded="
+                  expandedShots[shotLabel(shot, i)] ? 'true' : 'false'
+                "
+                :aria-label="`${
+                  expandedShots[shotLabel(shot, i)] ? '收起' : '展开'
+                }镜头 ${shotLabel(shot, i)}`"
+                @click="
+                  expandedShots[shotLabel(shot, i)] =
+                    !expandedShots[shotLabel(shot, i)]
+                "
+              >
+                <Icon
+                  class="st-chev"
+                  :class="{ open: expandedShots[shotLabel(shot, i)] }"
+                  name="chevron-down"
+                  :size="13"
+                />
+              </button>
             </div>
-            <p v-if="shot.image_prompt" class="shot-prompt">
-              {{ shot.image_prompt }}
-            </p>
-            <p v-if="shot.motion_prompt" class="shot-motion">
-              <span class="shot-k">动态</span>{{ shot.motion_prompt }}
-            </p>
-            <p v-if="shot.lines?.length" class="shot-lines">
-              <span class="shot-k">台词</span>{{ shot.lines.join(' / ') }}
-            </p>
+            <template v-if="expandedShots[shotLabel(shot, i)]">
+              <p v-if="shot.image_prompt" class="shot-prompt">
+                {{ shot.image_prompt }}
+              </p>
+              <p v-if="shot.motion_prompt" class="shot-motion">
+                <span class="shot-k">动态</span>{{ shot.motion_prompt }}
+              </p>
+              <p v-if="shot.lines?.length" class="shot-lines">
+                <span class="shot-k">台词</span>{{ shot.lines.join(' / ') }}
+              </p>
+            </template>
           </div>
         </li>
       </ul>
@@ -177,18 +208,18 @@ watch(
         />
       </button>
       <div v-if="assetsOpen" class="alist">
-        <a
+        <button
           v-for="a in assets"
           :key="a.id"
           class="asset-row"
-          :href="`/api/v1/assets/${a.id}/file`"
-          target="_blank"
-          rel="noopener"
+          type="button"
+          title="在内置查看器中打开"
+          @click="emit('open-asset', a.id)"
         >
           <span class="asset-kind">{{ a.kind }}</span>
           <span class="asset-name">{{ a.name }}</span>
           <span class="asset-id mono">#{{ a.id }}</span>
-        </a>
+        </button>
       </div>
     </section>
   </aside>
@@ -444,8 +475,7 @@ watch(
 
 .shot-head {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
   gap: 8px;
 }
 
@@ -457,8 +487,47 @@ watch(
 
 .shot-dur {
   flex: none;
+  margin-left: auto;
   font-size: 10.5px;
   color: var(--text-3);
+}
+
+.shot-toggle {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: -4px -4px -4px auto;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition:
+    color 0.16s ease-out,
+    background 0.16s ease-out;
+}
+
+.shot-toggle:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+/* 时长已经把右侧让出来了，两个 auto 会把空隙对半分 */
+.shot-dur + .shot-toggle {
+  margin-left: 0;
+}
+
+.st-chev {
+  transform: rotate(-90deg);
+  transition: transform 0.16s ease-out;
+}
+
+.st-chev.open {
+  transform: rotate(0deg);
 }
 
 .shot-prompt {
@@ -500,8 +569,14 @@ watch(
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   padding: 5px 8px;
+  border: none;
   border-radius: 7px;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
   text-decoration: none;
   color: var(--text-2);
   font-size: 12px;
@@ -542,6 +617,8 @@ watch(
   .sec-chev,
   .vitem,
   .shot-card,
+  .shot-toggle,
+  .st-chev,
   .asset-row {
     transition: none;
   }

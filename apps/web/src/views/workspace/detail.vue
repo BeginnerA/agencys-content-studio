@@ -2,10 +2,12 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
+import AssetPreviewer from '../../components/asset/previewer/index.vue'
 import StagePanel from './StagePanel.vue'
 import TimelineTurn from './TimelineTurn.vue'
 import Workbench from './Workbench.vue'
 import { pickSelectedVersion } from './selected-version'
+import { useVersionAssets } from './use-version-assets'
 import { useWorkspace } from './use-workspace'
 
 const ws = useWorkspace()
@@ -56,6 +58,13 @@ const statusBadge = computed(() => {
 const selectedVersion = computed(() =>
   pickSelectedVersion(detail.value, ws.state.selectedVersionId),
 )
+const projectId = computed(() => detail.value?.project?.id ?? 0)
+const { assets: versionAssets } = useVersionAssets(selectedVersion, projectId)
+const previewIdx = ref<number | null>(null)
+function openAsset(assetId: number): void {
+  const index = versionAssets.value.findIndex((a) => a.id === assetId)
+  if (index >= 0) previewIdx.value = index
+}
 const exportAssetId = computed(() => {
   const v = selectedVersion.value
   if (!v) return null
@@ -73,7 +82,7 @@ const exportUrl = computed(() =>
 )
 const exportLabel = computed(() => {
   const v = selectedVersion.value
-  return v ? `v${v.versionNo} 成片` : '成片'
+  return v ? `v${v.versionNo} 结果` : '结果'
 })
 
 function scrollToBottom(): void {
@@ -107,7 +116,14 @@ watch(
   () => {
     draft.value = ''
     focusShotId.value = null
+    previewIdx.value = null
     load()
+  },
+)
+watch(
+  () => ws.state.selectedVersionId,
+  () => {
+    previewIdx.value = null
   },
 )
 onUnmounted(() => ws.leave())
@@ -169,7 +185,7 @@ const composerPlaceholder = computed(() => {
     <div class="ws">
       <header class="appbar panel">
         <RouterLink class="back" to="/create">
-          <Icon name="chevron-left" :size="16" /> 智能创作
+          <Icon name="chevron-left" :size="16" /> 轻松创作
         </RouterLink>
         <span class="sep" aria-hidden="true" />
         <div class="wt">
@@ -243,7 +259,7 @@ const composerPlaceholder = computed(() => {
             <span class="conv-ava" aria-hidden="true">
               <Icon name="sparkles" :size="13" />
             </span>
-            <span>智能创作助手</span>
+            <span>轻松创作助手</span>
           </div>
           <div ref="scroller" class="msgs" role="log" aria-live="polite">
             <div v-if="!turns.length" class="hello">
@@ -268,9 +284,10 @@ const composerPlaceholder = computed(() => {
           </div>
         </section>
 
-        <section class="col stage panel" aria-label="成片预览">
+        <section class="col stage panel" aria-label="结果预览">
           <StagePanel
             :detail="detail"
+            :assets="versionAssets"
             :selected-version-id="ws.state.selectedVersionId"
             :focus-shot-id="focusShotId"
             @focus-shot="onFocusShot"
@@ -373,12 +390,22 @@ const composerPlaceholder = computed(() => {
           v-if="detail"
           class="col ws-side"
           :detail="detail"
+          :assets="versionAssets"
           :selected-version-id="ws.state.selectedVersionId"
           :focus-shot-id="focusShotId"
           @select-version="onSelectVersion"
+          @open-asset="openAsset"
         />
       </div>
     </div>
+
+    <AssetPreviewer
+      v-if="previewIdx !== null"
+      :assets="versionAssets"
+      :index="previewIdx"
+      readonly
+      @close="previewIdx = null"
+    />
   </div>
 </template>
 

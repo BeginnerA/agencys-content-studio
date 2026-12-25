@@ -8,6 +8,7 @@ import { creationSessions, creationTurnEvents, creationTurns, creationVersions, 
 import { budgetGuard, type BudgetGuard } from '../budget'
 import { CreationError } from '../creation-chat/contract'
 import { WORKSPACE_RUNTIME_VERSION } from './contract'
+import { WORKSPACE_TOOL_TITLES, workspaceToolTitle } from './workspace-tools'
 
 function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback
@@ -83,6 +84,17 @@ export interface WorkspaceDetailView {
   budgetGuard: BudgetGuard
 }
 
+function normalizeEventPayload(
+  type: string,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  if (type !== 'tool_started' && type !== 'tool_finished') return payload
+  const name = typeof payload.name === 'string' ? payload.name : ''
+  if (!name || !WORKSPACE_TOOL_TITLES[name]) return payload
+  const title = workspaceToolTitle(name)
+  return payload.title === title ? payload : { ...payload, title }
+}
+
 export async function workspaceDetail(sessionId: number): Promise<Record<string, unknown>> {
   const [session] = await db.select().from(creationSessions).where(eq(creationSessions.id, sessionId)).limit(1)
   if (!session) throw new CreationError('not_found', '创作会话不存在', 404)
@@ -108,7 +120,7 @@ export async function workspaceDetail(sessionId: number): Promise<Record<string,
   const eventsByTurn = new Map<number, WorkspaceEventView[]>()
   for (const ev of events) {
     const list = eventsByTurn.get(ev.turnId) ?? []
-    list.push({ seq: ev.seq, type: ev.type, payload: parseJson<Record<string, unknown>>(ev.payload, {}), createdAt: ev.createdAt })
+    list.push({ seq: ev.seq, type: ev.type, payload: normalizeEventPayload(ev.type, parseJson<Record<string, unknown>>(ev.payload, {})), createdAt: ev.createdAt })
     eventsByTurn.set(ev.turnId, list)
   }
   const versionViews: WorkspaceVersionView[] = versions.map((v) => ({

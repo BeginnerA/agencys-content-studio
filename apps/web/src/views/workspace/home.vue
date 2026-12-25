@@ -6,6 +6,11 @@ import ParamSelect from './ParamSelect.vue'
 import { fmtTime } from '../../lib/format'
 import { creationChatApi, newRequestKey, workspaceApi } from '../../lib/api'
 import { ApiError } from '../../lib/api/core'
+import { confirmDialog } from '../../lib/confirm'
+import {
+  CREATION_FOREIGN_MESSAGE,
+  deleteWithOwnershipRetry,
+} from '../../lib/delete-ownership'
 import { useHomeTopics, type TopicChip } from './use-home-topics'
 import type { WorkspaceListItem } from '../../lib/types'
 
@@ -134,6 +139,45 @@ function toggleMore(): void {
   if (loadingList.value) return
   expanded.value = !expanded.value
   void loadList()
+}
+
+// ===== 删除创作记录 =====
+// 是否在途、要不要保留项目一律由服务端判定（前端不复制一份状态谓词，容易和写侧漂移），
+// 被拒时把服务端原话贴在本区下方；回执不能写在卡片里——删成功后这张卡就从列表里消失了。
+const delBusy = ref(0)
+const delNotice = ref('')
+const delError = ref('')
+
+async function removeItem(item: WorkspaceListItem): Promise<void> {
+  if (delBusy.value) return
+  const ok = await confirmDialog({
+    title: '删除创作记录',
+    message:
+      `删除「${item.title}」这条创作记录？\n` +
+      '还没立项的会连同它临时建的项目一并清除，删完不留任何记录；' +
+      '已经立项的作品连同全部产物保留在项目里，只删这条对话记录。',
+    confirmText: '删除',
+    danger: true,
+  })
+  if (!ok) return
+  delBusy.value = item.id
+  delNotice.value = ''
+  delError.value = ''
+  try {
+    const res = await deleteWithOwnershipRetry(
+      (confirmed) => workspaceApi.remove(item.id, confirmed),
+      CREATION_FOREIGN_MESSAGE,
+    )
+    await loadList()
+    delNotice.value =
+      res.mode === 'draft_purged'
+        ? '已删除（尚未立项，没留任何项目）'
+        : res.reason || '已删除创作记录（项目保留）'
+  } catch (e) {
+    delError.value = errText(e)
+  } finally {
+    delBusy.value = 0
+  }
 }
 
 function pickFiles(): void {
@@ -484,12 +528,31 @@ onMounted(() => {
                   <span v-if="item.versionCount" class="ver mono"
                     >v{{ item.versionCount }}</span
                   >
-                  <span class="redit">继续编辑</span>
+                  <button
+                    class="rdel"
+                    type="button"
+                    title="删除这条创作记录"
+                    aria-label="删除这条创作记录"
+                    :disabled="delBusy > 0"
+                    @click.prevent.stop="removeItem(item)"
+                  >
+                    <Icon
+                      :name="delBusy === item.id ? 'refresh' : 'trash'"
+                      :size="13"
+                    />
+                  </button>
                 </div>
                 <div class="rtime">{{ fmtTime(item.updatedAt) }}</div>
                 <p v-if="item.brief" class="rbrief">{{ item.brief }}</p>
               </div>
             </RouterLink>
+          </div>
+
+          <div v-if="delNotice" class="del-notice" role="status">
+            <Icon name="check" :size="13" /> {{ delNotice }}
+          </div>
+          <div v-if="delError" class="del-notice err" role="alert">
+            <Icon name="alert" :size="13" /> {{ delError }}
           </div>
         </div>
       </aside>

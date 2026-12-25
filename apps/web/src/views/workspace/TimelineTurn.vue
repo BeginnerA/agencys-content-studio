@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import BudgetGuardNote from '../../components/common/BudgetGuardNote.vue'
+import AssetPreviewer from '../../components/asset/previewer/index.vue'
 import { fmtTime } from '../../lib/format'
 import type {
+  Asset,
   BudgetGuard,
   WorkspaceEvent,
   WorkspaceTurn,
@@ -246,13 +248,86 @@ function decide(approved: boolean): void {
   answering.value = true
   emit('answer', props.turn.id, pending.callId, { approved })
 }
+
+// ===== 长输入缩略 =====
+// 是否真的被裁不看字数（中英字宽不同、少字数多换行也会超行），而是钳行后量出来的；
+// 查看全文复用统一资产查看弹窗：正文包成 blob: 地址喂给一条合成的文本资产，走它的 Markdown 渲染路径。
+const utextEl = ref<HTMLElement | null>(null)
+const userOverflowed = ref(false)
+let userRo: ResizeObserver | null = null
+function measureUserText(): void {
+  const el = utextEl.value
+  userOverflowed.value = !!el && el.scrollHeight > el.clientHeight + 1
+}
+onMounted(() => {
+  const el = utextEl.value
+  if (!el) return
+  measureUserText()
+  userRo = new ResizeObserver(measureUserText)
+  userRo.observe(el)
+})
+
+const viewerAsset = ref<Asset | null>(null)
+let msgBlobUrl = ''
+function openMessage(): void {
+  if (!userOverflowed.value || viewerAsset.value) return
+  const blob = new Blob([props.turn.userContent], { type: 'text/markdown' })
+  msgBlobUrl = URL.createObjectURL(blob)
+  const now = Date.now()
+  viewerAsset.value = {
+    id: 0,
+    projectId: 0,
+    stepId: null,
+    taskId: null,
+    kind: 'text',
+    purpose: '',
+    name: '完整消息',
+    mime: 'text/markdown',
+    ext: 'md',
+    fileSize: blob.size,
+    width: null,
+    height: null,
+    duration: null,
+    prompt: null,
+    params: null,
+    tags: [],
+    isFavorite: 0,
+    createdAt: now,
+    updatedAt: now,
+    urls: { file: msgBlobUrl, thumb: null },
+  }
+}
+function closeMessage(): void {
+  viewerAsset.value = null
+  if (msgBlobUrl) {
+    URL.revokeObjectURL(msgBlobUrl)
+    msgBlobUrl = ''
+  }
+}
+onBeforeUnmount(() => {
+  userRo?.disconnect()
+  userRo = null
+  closeMessage()
+})
 </script>
 
 <template>
   <div class="turn">
     <div class="msg user">
-      <div class="bubble">
-        <div class="utext">{{ turn.userContent }}</div>
+      <div
+        class="bubble"
+        :class="{ trunc: userOverflowed }"
+        :role="userOverflowed ? 'button' : undefined"
+        :tabindex="userOverflowed ? 0 : undefined"
+        :title="userOverflowed ? '点击查看完整消息' : undefined"
+        @click="openMessage"
+        @keydown.enter.prevent="openMessage"
+        @keydown.space.prevent="openMessage"
+      >
+        <div ref="utextEl" class="utext">{{ turn.userContent }}</div>
+        <div v-if="userOverflowed" class="umore">
+          <Icon name="doc" :size="12" /> 查看完整消息
+        </div>
         <div v-if="turn.attachments.length" class="uatt">
           附带参考 ×{{ turn.attachments.length }}
         </div>
@@ -265,7 +340,7 @@ function decide(approved: boolean): void {
       </span>
       <div class="mcol">
         <div class="who">
-          <span class="who-name">智能创作助手</span>
+          <span class="who-name">轻松创作助手</span>
           <span class="who-time mono">{{ fmtTime(turnTime) }}</span>
         </div>
 
@@ -562,6 +637,14 @@ function decide(approved: boolean): void {
         </div>
       </div>
     </div>
+
+    <AssetPreviewer
+      v-if="viewerAsset"
+      :assets="[viewerAsset]"
+      readonly
+      hide-download
+      @close="closeMessage"
+    />
   </div>
 </template>
 

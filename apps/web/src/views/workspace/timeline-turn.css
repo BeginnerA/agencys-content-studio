@@ -40,6 +40,34 @@
 
 .utext {
   white-space: pre-wrap;
+  /* 长输入默认缩略：钳到三行，是否真被裁由组件量溢出后决定；短消息不足三行，钳制无感 */
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.msg.user .bubble.trunc {
+  cursor: pointer;
+  transition: filter 0.16s ease-out;
+}
+
+.msg.user .bubble.trunc:hover {
+  filter: brightness(1.06);
+}
+
+.msg.user .bubble.trunc:focus-visible {
+  outline: 2px solid var(--accent-h);
+  outline-offset: 2px;
+}
+
+.umore {
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--text) 78%, transparent);
 }
 
 .uatt {
@@ -601,7 +629,8 @@ details[open] > .fold-sum .fold-chev {
   .fold-chev,
   .fold-sum,
   .vcard,
-  .vc-btn {
+  .vc-btn,
+  .msg.user .bubble.trunc {
     transition: none;
   }
 }

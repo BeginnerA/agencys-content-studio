@@ -15,6 +15,7 @@ const props = defineProps<{
   index?: number
   removable?: boolean
   readonly?: boolean
+  hideDownload?: boolean
 }>()
 const emit = defineEmits<{
   close: []
@@ -177,9 +178,9 @@ const {
                 {{ editDirty ? '放弃修改' : '取消' }}
               </button>
             </template>
-            <!-- 网址资产无本地文件：下载端点恒 404，只保留新标签打开外部地址 -->
+            <!-- 网址资产无本地文件、合成内容无服务端下载端点：两种情况都收掉下载入口 -->
             <a
-              v-if="vkind !== 'link'"
+              v-if="vkind !== 'link' && !hideDownload"
               class="btn sm"
               :href="downloadHref(cur)"
               :download="cur.name"
