@@ -7,17 +7,19 @@
   white-space: nowrap;
 }
 
+/* 2240 以内由 width: 100% 直接铺满主区，只有超宽屏才重新出现两侧留白 */
 .home {
   width: 100%;
-  max-width: 1440px;
+  max-width: 2240px;
   margin: 0 auto;
   padding: 0 0 40px;
 }
 
+/* 右栏与间距随屏增长；340px 下限即窄屏期望值，无需再单独写窄屏断点 */
 .desk {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 380px;
-  gap: 24px;
+  grid-template-columns: minmax(0, 1fr) clamp(340px, 26vw, 470px);
+  gap: clamp(20px, 1.5vw, 30px);
   align-items: stretch;
 }
 
@@ -95,7 +97,7 @@
 
 .title {
   margin: 16px 0 0;
-  font-size: clamp(27px, 2.2vw, 32px);
+  font-size: clamp(27px, 2.2vw, 38px);
   font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1.15;
@@ -992,13 +994,6 @@
   font-size: 12px;
   line-height: 1.65;
   color: var(--text-3);
-}
-
-@media (max-width: 1220px) {
-  .desk {
-    grid-template-columns: minmax(0, 1fr) 340px;
-    gap: 20px;
-  }
 }
 
 @media (max-width: 1000px) {
