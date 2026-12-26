@@ -154,7 +154,7 @@ export const PURPOSE_TEXT: Record<string, string> = {
   text: '文本',
   aigc: 'AI 生成',
   'agent-loop': '自主循环',
-  // 自主 Agent 规划轮的位置参数产物（写侧 services/creation-chat/agent-tools.ts 按位次传 purpose，
+  // 自主 Agent 规划轮的位置参数产物（写侧 services/creation-chat/agent-tools-exec.ts 按位次传 purpose，
   // 非 purpose: 字面量形状）；命名与画布链的「立项方案」「分镜草稿」区分开，前者固定步序、后者自主轮次
   agent_lines: '自主循环台词清单',
   agent_plan_draft: '自主循环方案草稿',

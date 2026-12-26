@@ -282,7 +282,11 @@ async function main(): Promise<void> {
 
   // ---- section: redline ----
   const redline = async (): Promise<void> => {
-    const lc = (rel: string): number => readFileSync(new URL(rel, import.meta.url), 'utf8').split(/\r?\n/).length
+    // 与单文件行数红线同口径：剥掉结尾换行再切，结尾空行不算一行
+    const lc = (rel: string): number => {
+      const text = readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r?\n$/, '')
+      return text === '' ? 0 : text.split(/\r?\n/).length
+    }
     check(lc('../src/pipeline/actions/ffmpeg-merge/index.ts') <= 800, '红线：ffmpeg-merge/index.ts ≤800')
     check(lc('../src/pipeline/actions/ffmpeg-merge/timeline-snapshot.ts') < 400, '红线：timeline-snapshot.ts <400')
     for (const f of ['index.ts', 'timeline-source.ts', 'otio.ts', 'fcpxml.ts', 'edl.ts', 'timecode.ts', 'render-context.ts']) {

@@ -7,7 +7,8 @@
  *   probe-lib     —— makeChecker 计数语义 + isolatedEnv 目录前缀隔离与清理
  *   existence-gates —— 模板校验器的两道存在性闸：清空模板目录必须判红（旧实现 0 份 0 错误判绿）、
  *                      review_variant 与 next 指向缺失模板必须判红、非出厂工作区必须打印跳过
- *   split-audit   —— ≤800 行红线扫描器在位（scripts + server/src + web/src）；基建脚本自身合规；红线存量归零门禁；registry 与 KNOWN_ACTIONS 集合相等防漂移
+ *   split-audit   —— 单文件行数红线扫描器在位（应用码 server/src + web/src ≤800、scripts 探针与夹具 ≤1200）；
+ *                    基建脚本自身合规；两档红线存量归零门禁；registry 与 KNOWN_ACTIONS 集合相等防漂移
  *   ollama-seed   —— initDb 后 api_providers 查得 ollama_llm（vendor=ollama/service_type=llm/11434）+ 幂等重放不重复插
  *   stress        —— percentile 数学对拍 + 小样本 projects/assets 落隔离库（bench-stress 种子原语背书）
  *
@@ -30,11 +31,17 @@ const SERVER_DIR = join(REPO_ROOT, 'apps', 'server')
 const SCRIPTS_DIR = join(SERVER_DIR, 'scripts')
 const WEB_SRC_DIR = join(REPO_ROOT, 'apps', 'web', 'src')
 const SRC_DIR = join(SERVER_DIR, 'src')
-const LINE_LIMIT = 800
+const APP_LINE_LIMIT = 800
+const SCRIPTS_LINE_LIMIT = 1200
 
+/**
+ * 物理行数：先剥掉结尾换行再切，否则结尾那记空行会被算成一行——
+ * 带结尾换行的 800 行文件按 split 计为 801，贴线文件的真实余量比账面少一行。
+ */
 function lineCount(file: string): number {
   try {
-    return readFileSync(file, 'utf8').split(/\r?\n/).length
+    const text = readFileSync(file, 'utf8').replace(/\r?\n$/, '')
+    return text === '' ? 0 : text.split(/\r?\n/).length
   } catch {
     return 0
   }
@@ -253,23 +260,33 @@ async function main(): Promise<void> {
       }
     },
 
-    // ============ split-audit：≤800 红线扫描 ============
+    // ============ split-audit：分档行数红线扫描 ============
     'split-audit': async () => {
       // 新基建脚本自身纪律：入口与库文件必须 ≤800
       for (const f of ['probe-lib.ts', 'run-probes.ts', 'validate-templates.ts', 'probe-m26.ts', 'probe-arch.ts']) {
         const p = join(SCRIPTS_DIR, f)
-        check(lineCount(p) <= LINE_LIMIT, `M26 基建脚本 ≤${LINE_LIMIT}: ${f}（${lineCount(p)} 行）`)
+        check(lineCount(p) <= APP_LINE_LIMIT, `M26 基建脚本 ≤${APP_LINE_LIMIT}: ${f}（${lineCount(p)} 行）`)
       }
-      // 全量红线扫描（scripts + server/src + web/src）：撞线文件一律按域拆分收敛，收口目标为 0。
-      // server/src 纳入扫描（此前仅 scripts + web/src，src 膨胀无拦截）；曾撞线的域文件已拆到各自域文件，当前无 >800 存量。
-      const over = [...walk(SCRIPTS_DIR), ...walk(SRC_DIR), ...walk(WEB_SRC_DIR)]
-        .map((f) => ({ f, n: lineCount(f) }))
-        .filter((x) => x.n > LINE_LIMIT)
-        .sort((a, b) => b.n - a.n)
-      log.warn(`[split-audit] 当前 >${LINE_LIMIT} 行文件 ${over.length} 个：${over.map((o) => `${basename(o.f)}(${o.n})`).join(' ') || '（无）'}`)
-      // 收口门禁：红线存量必须归零（scripts + server/src + web/src 不得有任何 >800 文件）
-      // 本门禁是常红约束：任何文件撞线即红。撞线的修法是按职责拆分（探针拆夹具、页面拆 composable、视图拆样式），行为零变更。
-      check(over.length === 0, `split-audit 红线存量归零（当前 ${over.length} 个 >${LINE_LIMIT}：${over.map((o) => basename(o.f)).join(' ') || '无'}）`)
+      // 红线按面分档：应用码（server/src + web/src）≤800，探针与夹具脚本 ≤1200。
+      // 探针的断言表与种子数据天然长，为过 800 把它切成 modules 只是把可读性换成绕路，认知负担不降。
+      const overOf = (dirs: string[], limit: number) =>
+        dirs
+          .flatMap((d) => walk(d))
+          .map((f) => ({ f, n: lineCount(f) }))
+          .filter((x) => x.n > limit)
+          .sort((a, b) => b.n - a.n)
+      const label = (items: Array<{ f: string; n: number }>) =>
+        items.map((o) => `${basename(o.f)}(${o.n})`).join(' ') || '（无）'
+      // 撞线文件的合规出路是按职责拆分收敛（探针拆夹具、页面拆 composable、视图拆样式），行为零变更。
+      const overApp = overOf([SRC_DIR, WEB_SRC_DIR], APP_LINE_LIMIT)
+      const overScripts = overOf([SCRIPTS_DIR], SCRIPTS_LINE_LIMIT)
+      log.warn(`[split-audit] 应用码 >${APP_LINE_LIMIT} 行文件 ${overApp.length} 个：${label(overApp)}`)
+      log.warn(`[split-audit] 脚本 >${SCRIPTS_LINE_LIMIT} 行文件 ${overScripts.length} 个：${label(overScripts)}`)
+      // 收口门禁：两档红线存量都必须归零（本门禁是常红约束，任何文件撞线即红，无豁免清单）
+      check(
+        overApp.length === 0 && overScripts.length === 0,
+        `split-audit 红线存量归零（应用码 >${APP_LINE_LIMIT}：${label(overApp)}；脚本 >${SCRIPTS_LINE_LIMIT}：${label(overScripts)}）`,
+      )
       // [L1 防漂移] action 真源双份：引擎执行经 action-registry 注册表派发（通用实现随 pipeline/actions 注册、
       //   产品专属实现由组合根 bootstrap-actions 注入）、模板加载期校验用 loader.KNOWN_ACTIONS 静态放行；
       //   两处靠注释人工同步，任一侧漏加 → 模板能过校验但运行期 getAction 抛「未注册」（或反之）。断言二者集合相等。
