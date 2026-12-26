@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import ActionMenu, {
+  type ActionMenuItem,
+} from '../../components/common/ActionMenu.vue'
 import RunFormModal from '../../components/run/RunFormModal.vue'
 import PublishModal from '../../components/run/PublishModal.vue'
 import BatchFormModal from '../../components/project/BatchFormModal.vue'
@@ -14,15 +17,48 @@ import { useProjectDetailPage } from './use-project-detail'
 import RunsPanel from './RunsPanel.vue'
 import AssetsPanel from './AssetsPanel.vue'
 import PubsPanel from './PubsPanel.vue'
-import BrandPanel from './BrandPanel.vue'
-import CreationPanel from './CreationPanel.vue'
-import UploadModal from './UploadModal.vue'
-import FetchSourceModal from './FetchSourceModal.vue'
+import AddAssetModal from './AddAssetModal.vue'
 import AgentLoopDialog from './AgentLoopDialog.vue'
 
 const s = useProjectDetailPage()
-// 自主循环弹窗开关（入口在页头动作区，与启动/批量表单并列）
+// 自主循环弹窗开关（入口在发起区，与一句话任务、批量运行并列）
 const showAgentLoop = ref(false)
+const briefExpanded = ref(false)
+const briefEl = ref<HTMLElement | null>(null)
+const briefTruncated = ref(false)
+
+/* 该不该出「展开全文」不能按字数猜：钳行是按渲染行裁的，字宽与容器宽度共同决定行数，
+   按字数判会窄屏漏判、宽屏误判。夹紧后量 scrollHeight 才是真被裁。
+   展开态量到的是全文高度，会把「收起」按钮自己收走，所以只在夹紧态取值。 */
+let briefRo: ResizeObserver | null = null
+
+function measureBrief(): void {
+  const el = briefEl.value
+  if (!el || briefExpanded.value) return
+  briefTruncated.value = el.scrollHeight > el.clientHeight + 1
+}
+
+// 简介随项目详情异步到达，元素出现晚于挂载：观察器跟着元素建、随元素换而拆
+watch(
+  briefEl,
+  (el) => {
+    briefRo?.disconnect()
+    briefRo = null
+    if (!el) return
+    briefRo = new ResizeObserver(measureBrief)
+    briefRo.observe(el)
+    measureBrief()
+  },
+  { flush: 'post' },
+)
+
+// 从展开退回夹紧时重量一次：展开期间跳过了取值，宽度可能已经变了
+watch(briefExpanded, () => measureBrief(), { flush: 'post' })
+
+onBeforeUnmount(() => {
+  briefRo?.disconnect()
+  briefRo = null
+})
 const {
   projectId,
   TABS,
@@ -39,8 +75,6 @@ const {
   assetCount,
   gotoRuns,
   cntOf,
-  showUpload,
-  showFetch,
   showRunForm,
   showBatch,
   runFormTplKey,
@@ -59,6 +93,40 @@ const {
   onEdited,
   onDeleted,
 } = s
+
+// 页头只留一枚主动作；管理动作收进溢出菜单，避免把跳转/编辑/危险操作平铺成同级按钮
+const headerMenu = computed<ActionMenuItem[]>(() => [
+  {
+    id: 'edit',
+    label: '编辑项目信息',
+    icon: 'pencil',
+    detail: '名称、简介、默认模板与平台归属',
+    disabled: !project.value,
+    action: () => {
+      showEdit.value = true
+    },
+  },
+  {
+    id: 'settings',
+    label: '项目设置',
+    icon: 'sliders',
+    detail: '成片外观与创作开关的项目级覆盖',
+    action: () => {
+      void s.router.push(`/projects/${projectId}/settings`)
+    },
+  },
+  {
+    id: 'danger',
+    label: '归档 / 彻底删除',
+    icon: 'trash',
+    danger: true,
+    separator: true,
+    disabled: !project.value,
+    action: () => {
+      showDanger.value = true
+    },
+  },
+])
 </script>
 
 <template>
@@ -84,64 +152,11 @@ const {
       <span v-if="project?.templateKey" class="sub"
         >默认模板：{{ tplName(project.templateKey) }}</span
       >
-      <div style="margin-left: auto; display: flex; gap: 8px">
-        <RouterLink
-          :to="`/projects/${projectId}/library`"
-          class="btn lib-link"
-          title="制作资产库：分类浏览、按集筛选与批量导出"
-        >
-          <Icon name="folder" :size="14" /> 制作资产库
-        </RouterLink>
-        <RouterLink
-          :to="`/projects/${projectId}/stage3d`"
-          class="btn"
-          title="3D 导演台：摆位、布光、定机位，从任意机位渲染预演图"
-        >
-          <Icon name="cube" :size="14" /> 3D 导演台
-        </RouterLink>
-        <RouterLink
-          :to="`/projects/${projectId}/timeline`"
-          class="btn"
-          title="多轨剪辑器：自由时间轴、多轨渲染与剪辑工程导出"
-        >
-          <Icon name="layers" :size="14" /> 多轨剪辑
-        </RouterLink>
-        <button class="btn" :disabled="!project" @click="showEdit = true">
-          <Icon name="pencil" :size="14" /> 编辑
-        </button>
-        <button class="btn" @click="showUpload = true">
-          <Icon name="upload" :size="14" /> 上传素材
-        </button>
-        <!-- G8 URL 抓正文入库（服务端抓取 + SSRF 守卫） -->
-        <button
-          class="btn"
-          title="抓取网页正文存为素材资产（仅供个人素材整理）"
-          @click="showFetch = true"
-        >
-          <Icon name="link" :size="14" /> 从 URL 抓取
-        </button>
-        <button class="btn" @click="showBatch = true">
-          <Icon name="bolt" :size="14" /> 批量运行
-        </button>
+      <div class="page-h-actions">
         <button class="btn primary" @click="showRunForm = true">
           <Icon name="bolt" :size="14" /> 启动流水线
         </button>
-        <button
-          class="btn"
-          title="一句话目标交给自主循环，由模型自行选工具并交付终态产物"
-          @click="showAgentLoop = true"
-        >
-          <Icon name="bolt" :size="14" /> 自主循环
-        </button>
-        <button
-          class="btn"
-          :disabled="!project"
-          title="归档 / 彻底删除项目"
-          aria-label="归档 / 彻底删除项目"
-          @click="showDanger = true"
-        >
-          <Icon name="trash" :size="14" />
-        </button>
+        <ActionMenu label="管理" icon="more" :items="headerMenu" align="end" />
       </div>
     </div>
 
@@ -149,61 +164,104 @@ const {
     <div v-if="coreLoading && !project" class="empty">加载中…</div>
 
     <template v-if="project">
-      <div class="brief muted">{{ project.brief }}</div>
-
-      <!-- KPI 指标条：状态快照，点击直达对应筛选 / 分区 -->
-      <div class="stat-strip">
+      <!-- 计数条：数字即入口，零值只降亮度不抢注意力（不做四张同形指标卡） -->
+      <div class="tally">
         <button
-          class="stat panel"
+          class="tally-item"
           type="button"
+          :class="{ live: runningCount > 0 }"
           title="按「进行中」查看运行"
           @click="gotoRuns('active')"
         >
-          <span class="v">{{ runningCount }}</span>
-          <span class="k">运行中</span>
+          <span class="tv">{{ runningCount }}</span>
+          <span class="tk">运行中</span>
         </button>
+        <span class="tally-sep" aria-hidden="true" />
         <button
-          class="stat panel"
-          :class="{ attention: waitingRuns.length > 0 }"
+          class="tally-item"
           type="button"
+          :class="{
+            live: waitingRuns.length > 0,
+            warn: waitingRuns.length > 0,
+          }"
           title="按「待审阅」查看运行"
           @click="gotoRuns('waiting')"
         >
-          <span class="v">{{ waitingRuns.length }}</span>
-          <span class="k">待审阅</span>
+          <span class="tv">{{ waitingRuns.length }}</span>
+          <span class="tk">待审阅</span>
         </button>
+        <span class="tally-sep" aria-hidden="true" />
         <button
-          class="stat panel"
+          class="tally-item"
           type="button"
+          :class="{ live: assetCount > 0 }"
           title="查看资产"
           @click="switchTab('assets')"
         >
-          <span class="v">{{ assetCount }}</span>
-          <span class="k">资产</span>
+          <span class="tv">{{ assetCount }}</span>
+          <span class="tk">资产</span>
         </button>
+        <span class="tally-sep" aria-hidden="true" />
         <button
-          class="stat panel"
+          class="tally-item"
           type="button"
+          :class="{ live: pubs.length > 0 }"
           title="查看发布记录"
           @click="switchTab('pubs')"
         >
-          <span class="v">{{ pubs.length }}</span>
-          <span class="k">已发布</span>
-          <span
-            v-if="pubSummary.views || pubSummary.interactions"
-            class="extra"
-          >
+          <span class="tv">{{ pubs.length }}</span>
+          <span class="tk">已发布</span>
+          <span v-if="pubSummary.views || pubSummary.interactions" class="tk2">
             播放 {{ fmtQty(pubSummary.views) }} · 互动
-            {{ fmtQty(pubSummary.interactions) }}
-          </span>
+            {{ fmtQty(pubSummary.interactions) }}</span
+          >
         </button>
       </div>
+
+      <!-- 待审阅是唯一需要打断的状态：有件才出现，没件不占行 -->
+      <div v-if="waitingRuns.length" class="attention" role="status">
+        <Icon name="clock" :size="14" />
+        <span> {{ waitingRuns.length }} 个运行等你审阅放行 </span>
+        <button class="btn sm" @click="gotoRuns('waiting')">去审阅</button>
+      </div>
+
+      <div
+        v-if="project.brief"
+        ref="briefEl"
+        class="brief muted"
+        :class="{ clamped: !briefExpanded }"
+      >
+        {{ project.brief }}
+      </div>
+      <button
+        v-if="briefTruncated"
+        class="brief-more"
+        type="button"
+        @click="briefExpanded = !briefExpanded"
+      >
+        {{ briefExpanded ? '收起' : '展开全文' }}
+      </button>
 
       <!-- 下一步建议（服务端规则引擎，≤3 条；run 终态自动重拉） -->
       <NextStepsBar :project-id="projectId" />
 
-      <!-- 一句话任务：自然语言 → 结构化 run 输入候选（只解析，启动仍走下方既有表单与闸） -->
+      <!-- 一句话任务：自然语言 → 结构化 run 输入候选（只解析，启动仍走既有表单与闸） -->
       <OneLinerPanel :project-id="projectId" @seed="onOneLinerSeed" />
+
+      <!-- 另两种发起方式：一次最多上百个 run / 交给自主循环，都比单条启动重一档，故不并进页头 -->
+      <div class="launch-more">
+        <span class="lm-k muted">批量发起</span>
+        <button class="btn sm" @click="showBatch = true">
+          <Icon name="bolt" :size="13" /> 批量运行
+        </button>
+        <button
+          class="btn sm"
+          title="一句话目标交给自主循环，由模型自行选工具并交付终态产物"
+          @click="showAgentLoop = true"
+        >
+          <Icon name="wand" :size="13" /> 自主循环
+        </button>
+      </div>
 
       <!-- 页内 Tab（?tab= 深链接） -->
       <div class="tabs" role="tablist" aria-label="项目分区">
@@ -231,12 +289,6 @@ const {
 
       <!-- 发布 -->
       <PubsPanel :s="s" />
-
-      <!-- 品牌（平台/项目/run 三层；项目层覆盖平台，保存后重新合成生效） -->
-      <BrandPanel :s="s" />
-
-      <!-- 对白严格 ASR 核验：项目级覆盖（继承全局默认 / 强制严格 / 强制关闭） -->
-      <CreationPanel :s="s" />
     </template>
 
     <!-- 启动 run（剧集「起作」预选项目模板 + 预填 episode_number；一句话任务带模板与解析输入） -->
@@ -258,11 +310,8 @@ const {
       @close="showAgentLoop = false"
     />
 
-    <!-- 上传素材 -->
-    <UploadModal :s="s" />
-
-    <!-- G8 从 URL 抓取 -->
-    <FetchSourceModal :s="s" />
+    <!-- 添加素材（上传 / URL 抓取两条通道同一个弹窗） -->
+    <AddAssetModal :s="s" />
 
     <!-- 批量创建 -->
     <BatchFormModal
@@ -273,7 +322,7 @@ const {
       @close="showBatch = false"
     />
 
-    <!-- [优化] 编辑项目 -->
+    <!-- 编辑项目 -->
     <ProjectFormModal
       v-if="showEdit && project"
       :project="project"
@@ -303,80 +352,150 @@ const {
 </template>
 
 <style scoped>
-.lib-link {
-  text-decoration: none;
-}
 .project-stage-nav {
   margin-bottom: 14px;
 }
-.brief {
-  margin: -6px 0 16px;
-}
-/* ---------- KPI 指标条 ---------- */
-.stat-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 14px;
+
+/* ---------- 计数条 ---------- */
+.tally {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  margin: 0 0 12px;
+  padding: 7px 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }
 
-.stat {
-  display: grid;
-  grid-template-columns: auto 1fr;
+.tally-item {
+  display: inline-flex;
   align-items: baseline;
-  column-gap: 8px;
-  row-gap: 1px;
-  padding: 10px 14px;
+  gap: 6px;
+  padding: 2px 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
   font: inherit;
-  color: inherit;
-  text-align: left;
   cursor: pointer;
   transition:
-    border-color 0.15s,
-    transform 0.12s;
+    background 0.16s,
+    color 0.16s;
 }
 
-.stat:hover {
-  border-color: rgb(99 102 241 / 45%);
-  transform: translateY(-1px);
+.tally-item:hover {
+  background: var(--hover);
 }
 
-.stat .v {
-  font-size: 20px;
+.tv {
+  font-size: 16px;
   font-weight: 700;
-  font-variant-numeric: tabular-nums;
   line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
 }
 
-.stat .k {
+/* 零值退到三级灰：没有的事不该和有的事争眼球 */
+.tk {
   font-size: 12.5px;
+  color: var(--text-3);
+}
+
+.tally-item.live .tv {
+  color: var(--text);
+}
+
+.tally-item.live .tk {
   color: var(--text-2);
 }
 
-.stat .extra {
-  grid-column: 1 / -1;
+.tally-item.warn .tv,
+.tally-item.warn .tk {
+  color: var(--warn);
+}
+
+.tk2 {
   font-size: 11px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
 
-.stat.attention {
-  border-color: rgb(245 158 11 / 45%);
-  background:
-    linear-gradient(180deg, var(--warn-weak), transparent 78%), var(--panel);
+.tally-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  background: var(--border);
 }
 
-.stat.attention .v {
+/* ---------- 待审阅提示条 ---------- */
+.attention {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid rgb(245 158 11 / 35%);
+  border-radius: 10px;
+  background: var(--warn-weak);
   color: var(--warn);
+  font-size: 12.5px;
+}
+
+.attention .btn {
+  margin-left: auto;
+}
+
+/* ---------- 项目简介 ---------- */
+.brief {
+  margin: 0 0 4px;
+  font-size: 13px;
+  line-height: 1.6;
+  /* 简介长度服务端不设上限，不夹紧就会把首屏整段吃掉 */
+  overflow-wrap: anywhere;
+}
+
+.brief.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.brief-more {
+  margin: 0 0 12px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-h);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* ---------- 批量发起 ---------- */
+.launch-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: -6px 0 14px;
+  padding-left: 2px;
+}
+
+.lm-k {
+  font-size: 12px;
 }
 
 /* ---------- 页内 Tab（全局原语 .tabs / .tab / .cnt，此处仅补间距） ---------- */
 .tabs {
   margin: 0 0 14px;
 }
-@media (max-width: 860px) {
-  .stat-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+@media (prefers-reduced-motion: reduce) {
+  .tally-item {
+    transition: none;
   }
 }
 </style>

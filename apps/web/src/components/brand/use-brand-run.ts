@@ -115,7 +115,7 @@ export function useBrandRun(
       },
       mode === 'inherit'
         ? '水印覆盖已清除（回落继承）'
-        : '水印 run 级覆盖已保存（重新合成后生效）',
+        : '水印覆盖已保存（重新合成后生效）',
     )
   }
 
@@ -135,7 +135,7 @@ export function useBrandRun(
       },
       mode === 'inherit'
         ? `${SLOT_TEXT[slot]}覆盖已清除（回落继承）`
-        : `${SLOT_TEXT[slot]} run 级覆盖已保存（重新合成后生效）`,
+        : `${SLOT_TEXT[slot]}覆盖已保存（重新合成后生效）`,
     )
   }
 

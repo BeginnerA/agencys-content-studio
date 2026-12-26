@@ -64,6 +64,11 @@ export const router = createRouter({
       component: () => import('./views/project-stages/EditStage.vue'),
     },
     {
+      path: '/projects/:id(\\d+)/settings',
+      name: 'project-settings',
+      component: () => import('./views/project-settings/index.vue'),
+    },
+    {
       path: '/runs/:id(\\d+)',
       name: 'run',
       component: () => import('./views/run-detail/index.vue'),

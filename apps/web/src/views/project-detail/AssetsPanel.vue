@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import AssetGrid from '../../components/asset/AssetGrid.vue'
 import AssetTrashModal from '../../components/asset/AssetTrashModal.vue'
+import Icon from '../../components/common/Icon.vue'
 import { tagText } from '../../lib/format'
 import type { ProjectDetailApi } from './use-project-detail'
 const props = defineProps<{ s: ProjectDetailApi }>()
@@ -25,6 +26,7 @@ const {
   assetTotal,
   assetErr,
   loadAssets,
+  showAddAsset,
   purposeFilter,
   purposes,
   tagFilter,
@@ -66,14 +68,14 @@ const {
       <div class="bh">
         <span class="bt">资产</span>
         <span class="muted">{{ filteredAssets.length }} 个</span>
-        <div
-          style="
-            margin-left: auto;
-            display: flex;
-            gap: 8px;
-            align-items: center;
-          "
-        >
+        <div class="bh-actions">
+          <button
+            class="btn sm"
+            title="上传文件，或抓取网页正文入库（按 sha256 去重）"
+            @click="showAddAsset = true"
+          >
+            <Icon name="plus" :size="13" /> 添加素材
+          </button>
           <label class="fav-ck muted">
             <input v-model="favOnly" type="checkbox" /> 仅收藏
           </label>
@@ -198,6 +200,7 @@ const {
 }
 .bh {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-bottom: 8px;
@@ -206,6 +209,15 @@ const {
 .bt {
   font-weight: 600;
   font-size: 14px;
+}
+
+/* 动作组自己也要能折：控件多到一行装不下时整组落行，而不是把右侧裁掉 */
+.bh-actions {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 .trunc {
   margin-top: 8px;

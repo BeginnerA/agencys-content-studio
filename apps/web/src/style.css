@@ -688,30 +688,49 @@ label.fld .req {
   padding: 22px 26px;
 }
 
+/* 页头动作多到装不下时整组换行，而不是把标题挤窄 */
 .page-h {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin: 0 0 18px;
 }
 
+/* 中文的 min-content 宽度是单字，不钉住整行就会被压成逐字竖排；
+   换行后动作组不再挤压标题，只有超出整行宽度的项目名才走省略号 */
 .page-h h1 {
   font-size: 20px;
   font-weight: 700;
   margin: 0;
   letter-spacing: 0.2px;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .page-h .sub {
   color: var(--text-3);
   font-size: 12px;
   font-weight: 400;
+  white-space: nowrap;
+}
+
+/* 页头右侧动作组：宽屏靠右成组，窄屏整组落到第二行后组内继续折行 */
+.page-h-actions {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .page-h .back {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex: none;
   color: var(--text-2);
   font-size: 12.5px;
   border: 1px solid transparent;

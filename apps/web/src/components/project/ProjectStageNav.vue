@@ -45,6 +45,31 @@ const STAGES: Array<{
   },
 ]
 
+// 不在这条产物链上、但同属本项目的工作台。配置面不放进来：它只从项目总览的「管理」菜单进，
+// 轨道上再挂一枚会让同一页有两个同级入口。
+const TOOLS: Array<{
+  key: string
+  label: string
+  icon: string
+  title: string
+  path: (id: number) => string
+}> = [
+  {
+    key: 'stage3d',
+    label: '3D 导演台',
+    icon: 'cube',
+    title: '摆位、布光、定机位，从任意机位渲染预演图',
+    path: (id) => `/projects/${id}/stage3d`,
+  },
+  {
+    key: 'timeline',
+    label: '多轨时间轴',
+    icon: 'layers',
+    title: '自由时间轴、多轨渲染与剪辑工程导出',
+    path: (id) => `/projects/${id}/timeline`,
+  },
+]
+
 function stageLink(stage: (typeof STAGES)[number]) {
   const query: Record<string, string> = {}
   if (props.episode != null) query.episode = String(props.episode)
@@ -81,6 +106,19 @@ function stageLink(stage: (typeof STAGES)[number]) {
         </RouterLink>
       </li>
     </ol>
+    <span class="stage-divider" aria-hidden="true" />
+    <div class="stage-tools" role="group" aria-label="项目工作台">
+      <RouterLink
+        v-for="t in TOOLS"
+        :key="t.key"
+        class="stage-tool"
+        :to="t.path(projectId)"
+        :title="t.title"
+      >
+        <Icon :name="t.icon" :size="13" />
+        {{ t.label }}
+      </RouterLink>
+    </div>
   </nav>
 </template>
 
@@ -194,16 +232,52 @@ function stageLink(stage: (typeof STAGES)[number]) {
   color: var(--text-3);
 }
 
+/* 工作台不是产物链上的一步，弱一档：无编号、无描边、退到轨道尾端 */
+.stage-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.stage-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+  transition:
+    background 0.16s,
+    color 0.16s;
+}
+
+.stage-tool:hover {
+  background: var(--hover);
+  color: var(--text);
+  text-decoration: none;
+}
+
+/* 工作台页自身不带阶段高亮，靠这一档说明「你现在在这个工具面上」 */
+.stage-tool.router-link-exact-active {
+  background: var(--accent-weak);
+  color: var(--text);
+}
+
 @media (pointer: coarse), (max-width: 600px) {
   .stage-step,
-  .stage-home {
+  .stage-home,
+  .stage-tool {
     min-height: 44px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .stage-home,
-  .stage-step {
+  .stage-step,
+  .stage-tool {
     transition: none;
   }
 }

@@ -15,7 +15,6 @@ import { useRunBatchDeletion } from './use-run-batch-deletion'
 import type {
   Asset,
   Batch,
-  BrandConfig,
   ProjectDetail,
   Publication,
   Run,
@@ -35,8 +34,6 @@ export function useProjectDetailPage() {
     { key: 'runs', label: '运行', icon: 'bolt' },
     { key: 'assets', label: '资产', icon: 'photo' },
     { key: 'pubs', label: '发布', icon: 'external' },
-    { key: 'brand', label: '品牌', icon: 'brush' },
-    { key: 'creation', label: '创作', icon: 'sliders' },
   ] as const
   type TabKey = (typeof TABS)[number]['key']
 
@@ -79,20 +76,6 @@ export function useProjectDetailPage() {
   const coreErr = ref('')
   const assetErr = ref('')
   const pubErr = ref('')
-
-  // 项目品牌预览快照（BrandSettings 表单变化时实时更新）
-  const projBrandSnap = ref<BrandConfig>({})
-  const projWmFileSnap = ref('')
-  const projIntroFileSnap = ref('')
-  const projOutroFileSnap = ref('')
-  const projWmPreviewTs = ref(0)
-  function onProjectPreview(data: { brand: BrandConfig; wmFile: string }) {
-    projBrandSnap.value = data.brand
-    projWmFileSnap.value = data.wmFile
-    projIntroFileSnap.value = (data.brand.intro?.file as string) || ''
-    projOutroFileSnap.value = (data.brand.outro?.file as string) || ''
-    projWmPreviewTs.value = Date.now()
-  }
 
   async function loadCore(opts: { silent?: boolean } = {}) {
     if (!opts.silent) coreLoading.value = true
@@ -240,39 +223,9 @@ export function useProjectDetailPage() {
     switchTab('runs')
   }
 
-  /** 项目品牌已配置槽数（品牌 tab 角标） */
-  const brandSlotCount = computed(() => {
-    const s = project.value?.settings
-    const b =
-      s && typeof s === 'object'
-        ? (s as Record<string, unknown>)['brand']
-        : undefined
-    if (!b || typeof b !== 'object' || Array.isArray(b)) return 0
-    const o = b as Record<string, unknown>
-    return (['subtitle', 'watermark', 'intro', 'outro'] as const).filter(
-      (k) => o[k] !== undefined && o[k] !== null,
-    ).length
-  })
-
-  /** 「创作」tab 角标：项目是否设了对白严格 ASR 覆盖（dialogue_asr.strict 为布尔） */
-  const creationAsrOverride = computed(() => {
-    const s = project.value?.settings
-    const d =
-      s && typeof s === 'object'
-        ? (s as Record<string, unknown>)['dialogue_asr']
-        : undefined
-    return (
-      !!d &&
-      typeof d === 'object' &&
-      typeof (d as { strict?: unknown }).strict === 'boolean'
-    )
-  })
-
   function cntOf(key: TabKey): number {
     if (key === 'runs') return runs.value.length
     if (key === 'assets') return assetCount.value
-    if (key === 'brand') return brandSlotCount.value
-    if (key === 'creation') return creationAsrOverride.value ? 1 : 0
     return pubs.value.length
   }
 
@@ -438,14 +391,14 @@ export function useProjectDetailPage() {
     onToggleCheck,
     toggleTagSelect,
     applyBulkTag,
-    showUpload,
+    showAddAsset,
+    addAssetTab,
     uploadPurpose,
     uploadFilesSel,
     uploading,
     uploadErr,
     onUploadChange,
     doUpload,
-    showFetch,
     fetchUrl,
     fetching,
     fetchErr,
@@ -529,6 +482,25 @@ export function useProjectDetailPage() {
     startEpisodeNumber.value = null
     oneLinerSeed.value = null
   }
+
+  // ?run=1&tpl=<模板键> 深链接（下一步建议条直达）：打开启动表单并预选模板。
+  // 消费后清掉这两个 query（防刷新重复弹）；已在项目页时也生效——query 变化不会重挂载组件。
+  watch(
+    () => route.query.run,
+    (v) => {
+      if (v !== '1') return
+      const tpl = route.query.tpl
+      startEpisodeNumber.value = null
+      oneLinerSeed.value =
+        typeof tpl === 'string' && tpl ? { templateKey: tpl } : null
+      showRunForm.value = true
+      const rest = { ...route.query }
+      delete rest.run
+      delete rest.tpl
+      void router.replace({ query: rest })
+    },
+    { immediate: true },
+  )
 
   function onRunCreated(runId: number) {
     showRunForm.value = false
@@ -651,12 +623,6 @@ export function useProjectDetailPage() {
     coreErr,
     assetErr,
     pubErr,
-    projBrandSnap,
-    projWmFileSnap,
-    projIntroFileSnap,
-    projOutroFileSnap,
-    projWmPreviewTs,
-    onProjectPreview,
     loadCore,
     loadAssets,
     loadPubs,
@@ -672,7 +638,6 @@ export function useProjectDetailPage() {
     waitingRuns,
     assetCount,
     gotoRuns,
-    brandSlotCount,
     cntOf,
     childrenByBatch,
     batchIdSet,
@@ -717,14 +682,14 @@ export function useProjectDetailPage() {
     loadTrash,
     restoreTrashed,
     purgeTrashed,
-    showUpload,
+    showAddAsset,
+    addAssetTab,
     uploadPurpose,
     uploadFilesSel,
     uploading,
     uploadErr,
     onUploadChange,
     doUpload,
-    showFetch,
     fetchUrl,
     fetching,
     fetchErr,

@@ -9,7 +9,7 @@
  * （服务端合并规则：键未出现=保留旧值、null=删除键），「关闭」必须写 false——删键会被读成跟随全局而非关闭。
  * 读-合并-写 projects.settings（与品牌 project scope 同构）。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { projectApi, settingsApi } from '../../lib/api'
 import { AUTO_HEAL_SETTING_KEY } from '../../lib/auto-heal'
 import { MEMORY_CONTEXT_SETTING_KEY } from '../../lib/memory-context'
@@ -28,10 +28,7 @@ import {
   switchModeOf,
   type SwitchMode,
 } from '../../lib/switch-defaults'
-import type { ProjectDetailApi } from './use-project-detail'
-
-const props = defineProps<{ s: ProjectDetailApi }>()
-const { projectId, activeTab, loadCore } = props.s
+const props = defineProps<{ projectId: number }>()
 
 type Mode = 'inherit' | 'strict' | 'off'
 
@@ -98,7 +95,7 @@ async function load() {
   try {
     const [s, p] = await Promise.all([
       settingsApi.list(),
-      projectApi.detail(projectId),
+      projectApi.detail(props.projectId),
     ])
     const g = s.items.find((it) => it.key === 'dialogue_asr')?.value
     globalStrict.value =
@@ -155,14 +152,13 @@ async function persistSettings(
   errorRef.value = ''
   noticeRef.value = ''
   try {
-    const p = await projectApi.detail(projectId)
+    const p = await projectApi.detail(props.projectId)
     const settings = {
       ...((p.project.settings ?? {}) as Record<string, unknown>),
     }
     mutate(settings)
-    await projectApi.update(projectId, { settings })
+    await projectApi.update(props.projectId, { settings })
     await load()
-    void loadCore({ silent: true })
     noticeRef.value = success
     window.setTimeout(() => {
       if (noticeRef.value === success) noticeRef.value = ''
@@ -249,20 +245,10 @@ function saveEmotionMap() {
 }
 
 onMounted(load)
-
-// 首次切到「创作」Tab 或从全局改回时重读（全局默认可能在设置页被改动）
-watch(activeTab, (t) => {
-  if (t === 'creation') void load()
-})
 </script>
 
 <template>
-  <section
-    v-show="activeTab === 'creation'"
-    role="tabpanel"
-    aria-labelledby="ptab-creation"
-    class="proj-creation"
-  >
+  <section class="proj-creation">
     <div class="pc-card panel">
       <div class="pc-head">
         <h3>人物对白严格 ASR 核验</h3>

@@ -13,10 +13,12 @@
  * 1. 无 run → 「开始制作：运行『{template.name}』」route=`/projects/:id?run=1&tpl={key}`
  * 2. 有 pending/running run → 「进行中：#{id} · {template.name} · 步 {cur}」auto:true 不行动
  * 3. 最新 run succeeded/completed + template.next 非空 → 「下一步：{next[0].name}」
- * 4. 最新 run completed + 项目无 publication → 「发布本集」route=`/projects/:id/publish`
- * 5. 最新 run completed + 有 publication + template.next 空 → 「进入专业工作台精修」route=`/projects/:id/canvas`
+ * 4. 最新 run completed + 项目无 publication → 「发布本集」route=`/projects/:id?tab=pubs`
+ * 5. 最新 run completed + 有 publication + template.next 空 → 「进入专业工作台精修」route=`/canvas?run={runId}`
  *
  * 边界：纯读现有表，不新增数据；建议 kind 是 UI 分类，不注入执行链。
+ * 每条 route 必须是前端 router 真实注册的地址（项目页 query 打开对应弹窗/分区，画布页按 run 打开运行画布），
+ * 前端不为建议路径兜底重定向——两边对不上就是点不动的死链。
  */
 import { and, desc, eq, isNull } from 'drizzle-orm'
 import { db } from '../db'
@@ -97,7 +99,7 @@ export async function resolveNextSteps(projectId: number): Promise<NextStep[]> {
       title: `开始制作：运行「${tplName}」`,
       hint: proj.brief?.trim() ? '沿用项目简介作为初始上下文' : undefined,
       cta: '新建运行',
-      route: `/projects/${projectId}/run-new?tpl=${encodeURIComponent(proj.templateKey)}`,
+      route: `/projects/${projectId}?run=1&tpl=${encodeURIComponent(proj.templateKey)}`,
       templateKey: proj.templateKey,
     })
   }
@@ -120,7 +122,7 @@ export async function resolveNextSteps(projectId: number): Promise<NextStep[]> {
         title: `下一步：${name}`,
         hint: nextKeys.length > 1 ? `候选 ${nextKeys.length} 套下游模板` : undefined,
         cta: '开始运行',
-        route: `/projects/${projectId}/run-new?tpl=${encodeURIComponent(nextKey)}`,
+        route: `/projects/${projectId}?run=1&tpl=${encodeURIComponent(nextKey)}`,
         templateKey: nextKey,
       })
     }
@@ -134,7 +136,7 @@ export async function resolveNextSteps(projectId: number): Promise<NextStep[]> {
       title: '发布本集',
       hint: '将最新成片登记到发布渠道',
       cta: '打开发布',
-      route: `/projects/${projectId}/publish`,
+      route: `/projects/${projectId}?tab=pubs`,
     })
   }
 
@@ -154,7 +156,7 @@ export async function resolveNextSteps(projectId: number): Promise<NextStep[]> {
         title: '进入专业工作台精修',
         hint: '画布节点级微调 / 参考素材重生成',
         cta: '打开画布',
-        route: `/projects/${projectId}/canvas`,
+        route: `/canvas?run=${latestDone.id}`,
       })
     }
   }

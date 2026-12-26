@@ -242,8 +242,9 @@ export function useProjectAssetOps(ctx: {
     tagSelectMode.value = false
   }
 
-  // ===== 上传素材 =====
-  const showUpload = ref(false)
+  // ===== 添加素材（同一弹窗内的两条入库通道） =====
+  const showAddAsset = ref(false)
+  const addAssetTab = ref<'file' | 'url'>('file')
   const uploadPurpose = ref('source')
   const uploadFilesSel = ref<File[]>([])
   const uploading = ref(false)
@@ -261,7 +262,7 @@ export function useProjectAssetOps(ctx: {
     try {
       await uploadFiles(projectId, uploadPurpose.value, uploadFilesSel.value)
       uploadFilesSel.value = []
-      showUpload.value = false
+      showAddAsset.value = false
       await loadAssets({ silent: true })
       await loadCore({ silent: true })
     } catch (e) {
@@ -272,7 +273,6 @@ export function useProjectAssetOps(ctx: {
   }
 
   // ===== G8 从 URL 抓取正文入库（source 资产；SSRF 守卫在后端） =====
-  const showFetch = ref(false)
   const fetchUrl = ref('')
   const fetching = ref(false)
   const fetchErr = ref('')
@@ -285,7 +285,7 @@ export function useProjectAssetOps(ctx: {
     try {
       await assetApi.fetchSource(projectId, u)
       fetchUrl.value = ''
-      showFetch.value = false
+      showAddAsset.value = false
       assetNotice.value = '已从 URL 抓取正文并入库为素材资产'
       await loadAssets({ silent: true })
       await loadCore({ silent: true })
@@ -322,14 +322,14 @@ export function useProjectAssetOps(ctx: {
     onToggleCheck,
     toggleTagSelect,
     applyBulkTag,
-    showUpload,
+    showAddAsset,
+    addAssetTab,
     uploadPurpose,
     uploadFilesSel,
     uploading,
     uploadErr,
     onUploadChange,
     doUpload,
-    showFetch,
     fetchUrl,
     fetching,
     fetchErr,

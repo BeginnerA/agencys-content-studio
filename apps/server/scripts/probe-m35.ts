@@ -348,7 +348,7 @@ async function main(): Promise<void> {
       const pidA = await insertProject('g11-a', { templateKey: 'mengbao-episode', brief: '测试' })
       const sA = await resolveNextSteps(pidA)
       check(sA.length === 1 && sA[0]!.kind === 'run', '0 run → 单条 run 建议（开始制作）')
-      check(typeof sA[0]!.route === 'string' && sA[0]!.route!.includes('run-new'), 'run 建议 route 指向 run-new?tpl=')
+      check(sA[0]!.route === `/projects/${pidA}?run=1&tpl=mengbao-episode`, 'run 建议 route 指向项目页 ?run=1&tpl=')
 
       // 规则 2：queued run → progress auto:true（不覆盖其他建议也优先展示）
       const pidB = await insertProject('g11-b', { templateKey: 'mengbao-episode' })
@@ -362,6 +362,7 @@ async function main(): Promise<void> {
       const sC = await resolveNextSteps(pidC)
       check(sC.some((s) => s.kind === 'next_tpl'), 'completed(mengbao.next=[review-restock]) → 含 next_tpl')
       check(sC.some((s) => s.kind === 'publish'), 'completed 且无 pub → 含 publish')
+      check(sC.find((s) => s.kind === 'publish')!.route === `/projects/${pidC}?tab=pubs`, 'publish 建议 route 指向项目页发布分区 ?tab=pubs')
       check(!sC.some((s) => s.kind === 'workbench'), '有 next → 不出现 workbench（避免叠加建议噪音）')
 
       // 规则 3+5：completed + next + pub → 只 next_tpl（publish 被 hasPub 关掉、workbench 被 hasNext 关掉）
@@ -373,11 +374,11 @@ async function main(): Promise<void> {
 
       // 规则 5：completed 无 next（easy-video 无 next 字段） + pub → workbench
       const pidE = await insertProject('g11-e', { templateKey: 'easy-video' })
-      await insertRun(pidE, 'easy-video', 'completed', Date.now())
+      const runE = await insertRun(pidE, 'easy-video', 'completed', Date.now())
       await insertPub(pidE, Date.now())
       const sE = await resolveNextSteps(pidE)
       check(sE.length === 1 && sE[0]!.kind === 'workbench', 'completed + pub + 无 next → workbench（引导精修）')
-      check(typeof sE[0]!.route === 'string' && sE[0]!.route!.endsWith('/canvas'), 'workbench route 指向 /canvas')
+      check(sE[0]!.route === `/canvas?run=${runE}`, 'workbench route 指向画布页该 run 的运行画布 ?run=')
 
       // 上限：≤3 条（in-flight + 已完成 + 有 pub + 有 next）
       const pidF = await insertProject('g11-f', { templateKey: 'mengbao-episode' })
