@@ -29,6 +29,7 @@ import { reworkRoutes } from './routes/rework'
 import { qcRoutes } from './routes/qc'
 import { reviewRoutes } from './routes/review'
 import { seriesRoutes } from './routes/series'
+import { stage3dRoutes } from './routes/stage3d'
 import { shotsRoutes } from './routes/shots'
 import { statsRoutes } from './routes/stats'
 import { stylePresetsRoutes } from './routes/style-presets'
@@ -66,6 +67,7 @@ api.route('/', reworkRoutes)
 api.route('/', qcRoutes)
 api.route('/', reviewRoutes)
 api.route('/', seriesRoutes)
+api.route('/', stage3dRoutes)
 api.route('/', shotsRoutes)
 api.route('/', composeRoutes)
 api.route('/', batchesRoutes)

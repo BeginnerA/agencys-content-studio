@@ -1,0 +1,640 @@
+<script setup lang="ts">
+/**
+ * 3D 导演台编辑器：左侧场景树 / 中部 WebGL 视口 / 右侧属性面板。
+ * 舞台文档（doc）是唯一真源：所有属性编辑都改 doc，由引擎增量同步到三维场景。
+ */
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
+import Icon from '../../components/common/Icon.vue'
+import type { Stage3dActor, Stage3dLight } from '../../lib/types'
+import { useStage3dEditor } from './use-stage3d-editor'
+import { createStage3dEngine, type Stage3dEngine } from './use-stage3d-engine'
+
+const ed = useStage3dEditor()
+const {
+  projectId,
+  doc,
+  name,
+  models,
+  loading,
+  err,
+  notice,
+  noticeBad,
+  saving,
+  rendering,
+  uploading,
+  selection,
+  transformMode,
+  cameraView,
+  lastRender,
+  dirty,
+  selectedActor,
+  selectedCamera,
+  activeCamera,
+  load,
+  save,
+  renderPhoto,
+  addActor,
+  removeActor,
+  addCamera,
+  removeCamera,
+  setActiveCamera,
+  usePreviewAsCamera,
+  addLight,
+  removeLight,
+  addActorModel,
+  uploadModels,
+  vecHelper,
+  setNotice,
+} = ed
+
+const viewportEl = ref<HTMLDivElement | null>(null)
+const canvasEl = ref<HTMLCanvasElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+let engine: Stage3dEngine | null = null
+
+function initEngine(): void {
+  if (engine || !viewportEl.value || !canvasEl.value) return
+  engine = createStage3dEngine(viewportEl.value, canvasEl.value, {
+    onSelect: (sel) => {
+      selection.value = sel
+    },
+    onActorTransform: (id, transform) => {
+      const actor = doc.value?.actors.find((a) => a.id === id)
+      if (actor) actor.transform = transform
+    },
+    onCameraPosition: (id, position) => {
+      const cam = doc.value?.cameras.find((c) => c.id === id)
+      if (cam) cam.position = position
+    },
+    onError: (msg) => setNotice(msg, true),
+  })
+  if (doc.value) engine.setDoc(doc.value)
+  engine.setTransformMode(transformMode.value)
+  engine.setSelection(selection.value)
+  engine.setCameraView(cameraView.value)
+}
+
+async function boot(): Promise<void> {
+  await load()
+  if (!err.value) initEngine()
+}
+
+onMounted(() => void boot())
+onBeforeUnmount(() => {
+  engine?.dispose()
+  engine = null
+})
+
+watch(
+  doc,
+  (d) => {
+    if (engine && d) engine.setDoc(d)
+  },
+  { deep: true },
+)
+watch(selection, (sel) => {
+  engine?.setSelection(sel)
+  // 机位只支持平移（朝向由 lookAt 决定），选中机位时把 gizmo 切回移动
+  if (sel?.kind === 'camera' && transformMode.value !== 'translate')
+    transformMode.value = 'translate'
+})
+watch(transformMode, (m) => engine?.setTransformMode(m))
+watch(cameraView, (on) => engine?.setCameraView(on))
+
+function onSave(): void {
+  void save()
+}
+
+function onPhoto(): void {
+  if (engine) void renderPhoto(engine)
+}
+
+function onAddCamera(): void {
+  if (engine) addCamera(engine)
+}
+
+function onUsePreview(): void {
+  const cam = selectedCamera.value
+  if (engine && cam) usePreviewAsCamera(cam.id, engine)
+}
+
+function onPickFiles(ev: Event): void {
+  const input = ev.target as HTMLInputElement
+  const files = [...(input.files ?? [])]
+  input.value = ''
+  void uploadModels(files)
+}
+
+function onModelChange(actor: Stage3dActor, ev: Event): void {
+  addActorModel(actor, (ev.target as HTMLSelectElement).value)
+}
+
+function onLightType(light: Stage3dLight, ev: Event): void {
+  light.type = (ev.target as HTMLSelectElement).value as Stage3dLight['type']
+  if (light.type !== 'ambient' && !light.position) light.position = [3, 5, 4]
+  if (light.type === 'ambient') delete light.position
+}
+
+function onLightPos(light: Stage3dLight, idx: number, ev: Event): void {
+  const raw = Number((ev.target as HTMLInputElement).value)
+  if (!Number.isFinite(raw)) return
+  const pos: [number, number, number] = light.position
+    ? [light.position[0], light.position[1], light.position[2]]
+    : [3, 5, 4]
+  pos[idx] = raw
+  light.position = pos
+}
+
+function onNum(target: [number, number, number], idx: number, ev: Event): void {
+  const raw = Number((ev.target as HTMLInputElement).value)
+  if (Number.isFinite(raw)) vecHelper(target, idx, raw)
+}
+</script>
+
+<template>
+  <div class="s3d-editor">
+    <header class="s3d-bar panel">
+      <RouterLink :to="`/projects/${projectId}/stage3d`" class="btn sm">
+        <Icon name="arrow-left" :size="13" /> 舞台列表
+      </RouterLink>
+      <input
+        v-model="name"
+        class="name-input"
+        type="text"
+        maxlength="100"
+        aria-label="舞台名称"
+        placeholder="舞台名称"
+      />
+      <span v-if="dirty" class="dirty" title="有未保存的修改">未保存</span>
+      <div class="seg" role="group" aria-label="变换模式">
+        <button
+          type="button"
+          :class="{ on: transformMode === 'translate' }"
+          title="移动选中对象"
+          @click="transformMode = 'translate'"
+        >
+          移动
+        </button>
+        <button
+          type="button"
+          :class="{ on: transformMode === 'rotate' }"
+          title="旋转选中对象"
+          @click="transformMode = 'rotate'"
+        >
+          旋转
+        </button>
+        <button
+          type="button"
+          :class="{ on: transformMode === 'scale' }"
+          title="缩放选中对象"
+          @click="transformMode = 'scale'"
+        >
+          缩放
+        </button>
+      </div>
+      <button
+        type="button"
+        class="btn sm"
+        :class="{ primary: cameraView }"
+        :title="cameraView ? '回到可自由旋转的编辑视角' : '从当前机位观察取景'"
+        @click="cameraView = !cameraView"
+      >
+        <Icon name="eye" :size="13" />
+        {{ cameraView ? '回到编辑视角' : '机位视角' }}
+      </button>
+      <span class="cur-cam muted"
+        >当前机位：{{ activeCamera?.name ?? '无' }}</span
+      >
+      <div class="bar-right">
+        <button
+          type="button"
+          class="btn sm"
+          :disabled="saving || !dirty"
+          @click="onSave"
+        >
+          <Icon name="check" :size="13" /> {{ saving ? '保存中…' : '保存' }}
+        </button>
+        <button
+          type="button"
+          class="btn sm primary"
+          :disabled="rendering"
+          title="从当前机位渲染一张 1280×720 静帧并登记为图片资产"
+          @click="onPhoto"
+        >
+          <Icon name="photo" :size="13" /> {{ rendering ? '出图中…' : '拍照' }}
+        </button>
+      </div>
+    </header>
+
+    <div v-if="err" class="err-text s3d-err">
+      {{ err }}
+      <button type="button" class="btn sm" @click="boot">重试</button>
+    </div>
+
+    <div v-else-if="loading && !doc" class="empty">加载中…</div>
+
+    <div v-else-if="doc" class="s3d-main">
+      <!-- 左：场景树与模型库 -->
+      <aside class="s3d-side left panel" aria-label="场景树">
+        <section class="sec">
+          <div class="sec-head">
+            <span><Icon name="cube" :size="13" /> 角色</span>
+            <button type="button" class="btn sm" @click="addActor">
+              <Icon name="plus" :size="12" /> 添加角色
+            </button>
+          </div>
+          <div v-if="doc.actors.length === 0" class="muted tip">
+            暂无角色，点击「添加角色」放置内置人台
+          </div>
+          <button
+            v-for="a in doc.actors"
+            :key="a.id"
+            type="button"
+            class="row"
+            :class="{
+              on: selection?.kind === 'actor' && selection.id === a.id,
+            }"
+            @click="selection = { kind: 'actor', id: a.id }"
+          >
+            <span class="dot" :style="{ background: a.color }" />
+            <span class="row-name">{{ a.name }}</span>
+            <span
+              class="row-x"
+              role="button"
+              tabindex="0"
+              title="删除角色"
+              @click.stop="removeActor(a.id)"
+              @keydown.enter.stop="removeActor(a.id)"
+            >
+              <Icon name="x" :size="12" />
+            </span>
+          </button>
+        </section>
+
+        <section class="sec">
+          <div class="sec-head">
+            <span><Icon name="video" :size="13" /> 机位</span>
+            <button type="button" class="btn sm" @click="onAddCamera">
+              <Icon name="plus" :size="12" /> 添加机位
+            </button>
+          </div>
+          <button
+            v-for="c in doc.cameras"
+            :key="c.id"
+            type="button"
+            class="row"
+            :class="{
+              on: selection?.kind === 'camera' && selection.id === c.id,
+            }"
+            @click="selection = { kind: 'camera', id: c.id }"
+          >
+            <span
+              class="dot cam"
+              :class="{ active: c.id === doc.activeCameraId }"
+            />
+            <span class="row-name">{{ c.name }}</span>
+            <span v-if="c.id === doc.activeCameraId" class="row-tag">当前</span>
+            <span
+              v-else
+              class="row-x"
+              role="button"
+              tabindex="0"
+              title="设为当前机位"
+              @click.stop="setActiveCamera(c.id)"
+              @keydown.enter.stop="setActiveCamera(c.id)"
+            >
+              <Icon name="flag" :size="12" />
+            </span>
+            <span
+              class="row-x"
+              role="button"
+              tabindex="0"
+              title="删除机位"
+              @click.stop="removeCamera(c.id)"
+              @keydown.enter.stop="removeCamera(c.id)"
+            >
+              <Icon name="x" :size="12" />
+            </span>
+          </button>
+        </section>
+
+        <section class="sec">
+          <div class="sec-head">
+            <span><Icon name="layers" :size="13" /> 模型库（GLB）</span>
+            <button
+              type="button"
+              class="btn sm"
+              :disabled="uploading"
+              @click="fileInput?.click()"
+            >
+              {{ uploading ? '上传中…' : '上传 GLB' }}
+            </button>
+          </div>
+          <input
+            ref="fileInput"
+            type="file"
+            accept=".glb"
+            multiple
+            hidden
+            @change="onPickFiles"
+          />
+          <div v-if="models.length === 0" class="muted tip">
+            尚无模型，角色默认使用内置人台
+          </div>
+          <div v-for="m in models" :key="m.id" class="model-row">
+            <Icon name="cube" :size="12" /> {{ m.name }}
+          </div>
+          <div class="muted tip">
+            渲染图在「机位视角」下点顶部「拍照」生成，直接进入资产库「图片」分类，可拖入画布与分镜。
+          </div>
+        </section>
+      </aside>
+
+      <!-- 中：WebGL 视口 -->
+      <div ref="viewportEl" class="s3d-viewport">
+        <canvas ref="canvasEl" class="s3d-canvas" />
+        <div v-if="cameraView && activeCamera" class="view-badge">
+          机位视角 · {{ activeCamera.name }}（fov {{ activeCamera.fov }}°）
+        </div>
+        <a
+          v-if="lastRender"
+          class="last-render"
+          :href="`/api/v1/assets/${lastRender.id}/file`"
+          target="_blank"
+          rel="noopener"
+          title="打开最近渲染图"
+        >
+          <img :src="lastRender.url" alt="最近渲染图" />
+          <span>最近渲染：{{ lastRender.name }}</span>
+        </a>
+      </div>
+
+      <!-- 右：属性面板 -->
+      <aside class="s3d-side right panel" aria-label="属性">
+        <!-- 角色属性 -->
+        <section v-if="selectedActor" class="sec props">
+          <div class="sec-head">
+            <span><Icon name="cube" :size="13" /> 角色属性</span>
+          </div>
+          <label class="fld">
+            <span>名称</span>
+            <input v-model="selectedActor.name" type="text" maxlength="80" />
+          </label>
+          <label class="fld">
+            <span>模型</span>
+            <select
+              :value="selectedActor.modelAssetId ?? ''"
+              @change="onModelChange(selectedActor, $event)"
+            >
+              <option value="">内置人台</option>
+              <option v-for="m in models" :key="m.id" :value="m.id">
+                {{ m.name }}
+              </option>
+            </select>
+          </label>
+          <label class="fld">
+            <span>颜色</span>
+            <input v-model="selectedActor.color" type="color" />
+          </label>
+          <label class="fld">
+            <span>姿态</span>
+            <select v-model="selectedActor.pose">
+              <option value="stand">站立</option>
+              <option value="custom">展开</option>
+            </select>
+          </label>
+          <div class="fld">
+            <span>位置（米）</span>
+            <div class="vec">
+              <input
+                v-for="i in 3"
+                :key="`ap${i}`"
+                type="number"
+                step="0.1"
+                :aria-label="`位置 ${['X', 'Y', 'Z'][i - 1]}`"
+                :value="selectedActor.transform.position[i - 1]"
+                @change="onNum(selectedActor.transform.position, i - 1, $event)"
+              />
+            </div>
+          </div>
+          <div class="fld">
+            <span>旋转（度）</span>
+            <div class="vec">
+              <input
+                v-for="i in 3"
+                :key="`ar${i}`"
+                type="number"
+                step="5"
+                :aria-label="`旋转 ${['X', 'Y', 'Z'][i - 1]}`"
+                :value="selectedActor.transform.rotation[i - 1]"
+                @change="onNum(selectedActor.transform.rotation, i - 1, $event)"
+              />
+            </div>
+          </div>
+          <div class="fld">
+            <span>缩放</span>
+            <div class="vec">
+              <input
+                v-for="i in 3"
+                :key="`as${i}`"
+                type="number"
+                step="0.1"
+                min="0.05"
+                :aria-label="`缩放 ${['X', 'Y', 'Z'][i - 1]}`"
+                :value="selectedActor.transform.scale[i - 1]"
+                @change="onNum(selectedActor.transform.scale, i - 1, $event)"
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            class="btn sm danger"
+            @click="removeActor(selectedActor.id)"
+          >
+            <Icon name="trash" :size="13" /> 删除角色
+          </button>
+        </section>
+
+        <!-- 机位属性 -->
+        <section v-else-if="selectedCamera" class="sec props">
+          <div class="sec-head">
+            <span><Icon name="video" :size="13" /> 机位属性</span>
+          </div>
+          <label class="fld">
+            <span>名称</span>
+            <input v-model="selectedCamera.name" type="text" maxlength="80" />
+          </label>
+          <div class="fld">
+            <span>位置（米）</span>
+            <div class="vec">
+              <input
+                v-for="i in 3"
+                :key="`cp${i}`"
+                type="number"
+                step="0.1"
+                :aria-label="`机位位置 ${['X', 'Y', 'Z'][i - 1]}`"
+                :value="selectedCamera.position[i - 1]"
+                @change="onNum(selectedCamera.position, i - 1, $event)"
+              />
+            </div>
+          </div>
+          <div class="fld">
+            <span>朝向目标</span>
+            <div class="vec">
+              <input
+                v-for="i in 3"
+                :key="`cl${i}`"
+                type="number"
+                step="0.1"
+                :aria-label="`朝向目标 ${['X', 'Y', 'Z'][i - 1]}`"
+                :value="selectedCamera.lookAt[i - 1]"
+                @change="onNum(selectedCamera.lookAt, i - 1, $event)"
+              />
+            </div>
+          </div>
+          <label class="fld">
+            <span>视野 fov（10–120°）</span>
+            <input
+              v-model.number="selectedCamera.fov"
+              type="number"
+              min="10"
+              max="120"
+              step="1"
+            />
+          </label>
+          <div class="btn-row">
+            <button
+              type="button"
+              class="btn sm"
+              :disabled="selectedCamera.id === doc.activeCameraId"
+              @click="setActiveCamera(selectedCamera.id)"
+            >
+              <Icon name="flag" :size="13" /> 设为当前机位
+            </button>
+            <button
+              type="button"
+              class="btn sm"
+              title="把当前编辑视角的相机位置与目标写入此机位"
+              @click="onUsePreview"
+            >
+              <Icon name="eye" :size="13" /> 用当前视角更新
+            </button>
+          </div>
+          <button
+            type="button"
+            class="btn sm danger"
+            @click="removeCamera(selectedCamera.id)"
+          >
+            <Icon name="trash" :size="13" /> 删除机位
+          </button>
+        </section>
+
+        <!-- 环境属性（未选中对象时） -->
+        <section v-else class="sec props">
+          <div class="sec-head">
+            <span><Icon name="sliders" :size="13" /> 环境</span>
+          </div>
+          <label class="fld">
+            <span>背景色</span>
+            <input v-model="doc.environment.background" type="color" />
+          </label>
+          <label class="fld inline">
+            <span>显示地面</span>
+            <input v-model="doc.environment.ground.visible" type="checkbox" />
+          </label>
+          <label class="fld">
+            <span>地面颜色</span>
+            <input v-model="doc.environment.ground.color" type="color" />
+          </label>
+          <label class="fld inline">
+            <span>显示网格</span>
+            <input v-model="doc.environment.ground.grid" type="checkbox" />
+          </label>
+          <div class="sec-head lights-head">
+            <span><Icon name="sparkles" :size="13" /> 灯光</span>
+          </div>
+          <div
+            v-for="(l, idx) in doc.environment.lighting"
+            :key="`l-${idx}`"
+            class="light-row"
+          >
+            <div class="light-top">
+              <select
+                :value="l.type"
+                aria-label="灯光类型"
+                @change="onLightType(l, $event)"
+              >
+                <option value="ambient">环境光</option>
+                <option value="directional">方向光</option>
+                <option value="point">点光</option>
+              </select>
+              <input v-model="l.color" type="color" aria-label="灯光颜色" />
+              <input
+                v-model.number="l.intensity"
+                type="number"
+                min="0"
+                max="20"
+                step="0.1"
+                aria-label="灯光强度"
+                class="intensity"
+              />
+              <button
+                type="button"
+                class="btn sm"
+                title="删除灯光"
+                @click="removeLight(idx)"
+              >
+                <Icon name="x" :size="12" />
+              </button>
+            </div>
+            <div v-if="l.type !== 'ambient'" class="vec">
+              <input
+                v-for="i in 3"
+                :key="`lp${i}`"
+                type="number"
+                step="0.5"
+                :aria-label="`灯光位置 ${['X', 'Y', 'Z'][i - 1]}`"
+                :value="l.position?.[i - 1] ?? 0"
+                @change="onLightPos(l, i - 1, $event)"
+              />
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn sm" @click="addLight('ambient')">
+              + 环境光
+            </button>
+            <button
+              type="button"
+              class="btn sm"
+              @click="addLight('directional')"
+            >
+              + 方向光
+            </button>
+            <button type="button" class="btn sm" @click="addLight('point')">
+              + 点光
+            </button>
+          </div>
+          <div class="muted tip">
+            选中左侧角色或机位可编辑其属性；未选中时显示环境设置。
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <div
+      v-if="notice"
+      class="s3d-notice"
+      :class="{ bad: noticeBad }"
+      role="status"
+    >
+      <Icon :name="noticeBad ? 'alert' : 'check'" :size="14" />
+      <span class="notice-text">{{ notice }}</span>
+      <button type="button" class="btn sm" @click="notice = ''">
+        <Icon name="x" :size="12" /> 关闭
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped src="./editor.css" />

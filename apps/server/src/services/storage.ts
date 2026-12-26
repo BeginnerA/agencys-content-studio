@@ -14,6 +14,7 @@ export function kindByExt(ext: string): Asset['kind'] {
   if (['.mp4', '.mov', '.webm', '.mkv', '.avi'].includes(e)) return 'video'
   if (['.mp3', '.wav', '.aac', '.m4a', '.flac'].includes(e)) return 'audio'
   if (['.md', '.txt', '.json', '.yaml', '.yml', '.csv', '.srt', '.vtt', '.log', '.ini', '.toml'].includes(e)) return 'text'
+  if (e === '.glb') return 'model'
   return 'archive'
 }
 
@@ -101,6 +102,7 @@ export function purposeSubDir(purpose?: string | null): string {
     case 'reference_scene':
     case 'reference_prop':
     case 'thumbnail':
+    case 'stage3d_render': // 3D 导演台机位渲染图，与分镜图片同属图片组
       return 'images'
     case 'final_video':
     case 'final_video_derived':

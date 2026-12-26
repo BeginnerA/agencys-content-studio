@@ -78,6 +78,13 @@ const {
         >默认模板：{{ tplName(project.templateKey) }}</span
       >
       <div style="margin-left: auto; display: flex; gap: 8px">
+        <RouterLink
+          :to="`/projects/${projectId}/stage3d`"
+          class="btn"
+          title="3D 导演台：摆位、布光、定机位，从任意机位渲染预演图"
+        >
+          <Icon name="cube" :size="14" /> 3D 导演台
+        </RouterLink>
         <button class="btn" :disabled="!project" @click="showEdit = true">
           <Icon name="pencil" :size="14" /> 编辑
         </button>

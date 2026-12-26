@@ -15,10 +15,12 @@
     "markdown-it": "^15.0.1",
     "pinia": "^4.0.3",
     "socket.io-client": "^4.8.3",
+    "three": "^0.188.0",
     "vue": "^3.5.42",
     "vue-router": "^5.3.1"
   },
   "devDependencies": {
+    "@types/three": "^0.188.0",
     "@vitejs/plugin-vue": "^6.0.8",
     "prettier": "^3.6.2",
     "typescript": "^5.9.3",

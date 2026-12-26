@@ -134,7 +134,7 @@ export const assets = sqliteTable(
     stepId: integer('step_id'),
     taskId: integer('task_id'),
     runId: integer('run_id'), // 所属 run（NULL = 非 run 产物；导出包归属查询用）
-    kind: text('kind').notNull(), // image|video|audio|text|archive|link（link 无本地文件）
+    kind: text('kind').notNull(), // image|video|audio|text|archive|link|model（model = GLB 模型文件）
     purpose: text('purpose'), // source|reference_*|sets|script|storyboard|shot_image|final_video|subtitle|thumbnail|export|chapters|events|graph|plan|regex|sfx|link
     name: text('name').notNull(),
     mime: text('mime'),
@@ -308,6 +308,21 @@ export const episodes = sqliteTable(
     uniqueIndex('idx_episodes_project_number').on(t.projectId, t.number),
     index('idx_episodes_series').on(t.seriesId),
   ],
+)
+
+/** 3D 导演台舞台文档：一个项目内可保存、复用的 3D 场景（doc 为版本化 JSON） */
+export const stage3dScenes = sqliteTable(
+  'stage3d_scenes',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    projectId: integer('project_id').notNull(),
+    name: text('name').notNull(),
+    doc: text('doc').notNull(), // JSON：environment / actors / cameras / activeCameraId
+    coverAssetId: integer('cover_asset_id'), // 最近一次渲染图资产
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [index('idx_stage3d_scenes_project').on(t.projectId)],
 )
 
 /** 批次表（通用；同模板多 run 调度与进度） */
@@ -521,6 +536,7 @@ export type CharacterRow = typeof characters.$inferSelect
 export type StylePreset = typeof stylePresets.$inferSelect
 export type Series = typeof series.$inferSelect
 export type Episode = typeof episodes.$inferSelect
+export type Stage3dScene = typeof stage3dScenes.$inferSelect
 export type Batch = typeof batches.$inferSelect
 export type UsageRecord = typeof usageRecords.$inferSelect
 export type Publication = typeof publications.$inferSelect

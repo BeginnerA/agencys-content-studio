@@ -94,3 +94,6 @@ export { qcApi } from './qc'
 // 连续性
 export { continuityApi, freezeBody } from './continuity'
 export type { FreezeRequestBody } from './continuity'
+
+// 3D 导演台
+export { stage3dApi } from './stage3d'
