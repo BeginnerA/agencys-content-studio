@@ -24,6 +24,7 @@ import { notifyCreationSettled, reconcileCreationSessions } from './services/cre
 import { recoverWorkspaceTurns } from './services/creation-workspace/turn-engine'
 import { backfillLegacyRunChains } from './services/creation-chat/chain-backfill'
 import { refreshTemplateVectors } from './services/template-recommend'
+import { recoverInterruptedEditRenders } from './services/edit-timeline/render'
 
 const log = createLogger('main')
 
@@ -47,6 +48,10 @@ async function main(): Promise<void> {
   bootstrapActions()
   await initDb()
   await backfillLegacyRunChains()
+  try {
+    const interrupted = await recoverInterruptedEditRenders()
+    if (interrupted > 0) log.info(`edit render recover: ${interrupted} 个中断渲染置 failed`)
+  } catch (err) { log.error('多轨剪辑渲染恢复失败（不阻塞启动）', err) }
 
   // 剧情连续性恢复：遗留 extracting/dispatching → unknown（零模型调用；失败仅告警，不阻塞启动）
   try {

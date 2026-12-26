@@ -32,6 +32,7 @@ import { reviewRoutes } from './routes/review'
 import { seriesRoutes } from './routes/series'
 import { episodeLinksRoutes } from './routes/episode-links'
 import { stage3dRoutes } from './routes/stage3d'
+import { editDocumentsRoutes } from './routes/edit-documents'
 import { shotsRoutes } from './routes/shots'
 import { statsRoutes } from './routes/stats'
 import { stylePresetsRoutes } from './routes/style-presets'
@@ -72,6 +73,7 @@ api.route('/', reviewRoutes)
 api.route('/', seriesRoutes)
 api.route('/', episodeLinksRoutes)
 api.route('/', stage3dRoutes)
+api.route('/', editDocumentsRoutes)
 api.route('/', shotsRoutes)
 api.route('/', composeRoutes)
 api.route('/', batchesRoutes)

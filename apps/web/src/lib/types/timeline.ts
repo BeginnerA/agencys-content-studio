@@ -1,0 +1,100 @@
+// 多轨剪辑器领域类型（与后端 services/edit-timeline/doc.ts 的 Zod 契约对齐）
+
+export type EditTrackKind = 'video' | 'overlay' | 'audio' | 'text'
+
+export interface EditTransition {
+  type: string
+  durSec: number
+}
+
+export interface EditTransform {
+  x: number
+  y: number
+  w: number
+  h: number
+  opacity: number
+}
+
+export interface EditTextStyle {
+  fontSize?: number
+  color?: string
+  outlineColor?: string
+  outlineWidth?: number
+  align?: 'top' | 'center' | 'bottom'
+}
+
+export interface EditClip {
+  id: string
+  assetId: number | null
+  startSec: number
+  inSec: number
+  outSec: number
+  volume?: number
+  fadeInSec?: number
+  fadeOutSec?: number
+  transition?: EditTransition
+  text?: string
+  style?: EditTextStyle
+  transform?: EditTransform
+}
+
+export interface EditTrack {
+  id: string
+  kind: EditTrackKind
+  name: string
+  muted: boolean
+  locked: boolean
+  clips: EditClip[]
+}
+
+export interface EditDoc {
+  version: 1
+  tracks: EditTrack[]
+}
+
+export type EditRenderStatus = 'idle' | 'rendering' | 'ready' | 'failed'
+
+export interface EditDocumentSummary {
+  id: number
+  projectId: number
+  episodeId: number | null
+  runId: number | null
+  name: string
+  fps: number
+  width: number
+  height: number
+  docRev: number
+  renderStatus: EditRenderStatus
+  renderAssetId: number | null
+  renderError: string | null
+  trackCount: number
+  clipCount: number
+  totalSec: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface EditDocumentView extends EditDocumentSummary {
+  doc: EditDoc
+}
+
+export interface EditRenderStatusView {
+  id: number
+  renderStatus: EditRenderStatus
+  renderAssetId: number | null
+  renderError: string | null
+  docRev: number
+}
+
+export interface EditExchangeResult {
+  asset: {
+    id: number
+    name: string
+    urls: { file: string; thumb: string | null }
+    [key: string]: unknown
+  }
+  format: 'fcpxml' | 'edl' | 'otio'
+  documentId: number
+  docRev: number
+  totalSec: number
+}

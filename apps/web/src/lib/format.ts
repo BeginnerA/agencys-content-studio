@@ -190,6 +190,7 @@ export const PURPOSE_TEXT: Record<string, string> = {
   dialogue_audio: '对白原声',
   dialogue_transcript: '对白转写',
   edit_exchange: '剪辑工程包',
+  edit_render: '剪辑成片',
   eval: '评测',
   eval_report: '评测报告',
   final: '成片',

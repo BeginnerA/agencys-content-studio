@@ -99,6 +99,13 @@ const {
         >
           <Icon name="cube" :size="14" /> 3D 导演台
         </RouterLink>
+        <RouterLink
+          :to="`/projects/${projectId}/timeline`"
+          class="btn"
+          title="多轨剪辑器：自由时间轴、多轨渲染与剪辑工程导出"
+        >
+          <Icon name="layers" :size="14" /> 多轨剪辑
+        </RouterLink>
         <button class="btn" :disabled="!project" @click="showEdit = true">
           <Icon name="pencil" :size="14" /> 编辑
         </button>

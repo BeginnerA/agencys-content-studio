@@ -274,7 +274,7 @@ function buildReadme(format: EditExchangeFormat, source: string, tl: EditTimelin
 }
 
 /** fflate 流式 zip（store 不压缩；文本 entry 直写 + 文件 entry 流式拷贝；失败清理临时文件） */
-function writeZip(absPath: string, textEntries: Array<{ path: string; data: Uint8Array }>, fileEntries: Array<{ path: string; abs: string }>): Promise<void> {
+export function writeZip(absPath: string, textEntries: Array<{ path: string; data: Uint8Array }>, fileEntries: Array<{ path: string; abs: string }>): Promise<void> {
   return new Promise((resolve, reject) => {
     const out = createWriteStream(absPath)
     out.on('error', reject)

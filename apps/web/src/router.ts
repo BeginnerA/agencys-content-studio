@@ -39,6 +39,16 @@ export const router = createRouter({
       component: () => import('./views/stage3d/editor.vue'),
     },
     {
+      path: '/projects/:id(\\d+)/timeline',
+      name: 'project-timeline',
+      component: () => import('./views/timeline/index.vue'),
+    },
+    {
+      path: '/projects/:id(\\d+)/timeline/:docId(\\d+)',
+      name: 'project-timeline-editor',
+      component: () => import('./views/timeline/editor.vue'),
+    },
+    {
       path: '/projects/:id(\\d+)/script',
       name: 'project-script',
       component: () => import('./views/project-stages/ScriptStage.vue'),

@@ -108,6 +108,7 @@ export function purposeSubDir(purpose?: string | null): string {
     case 'final_video_derived':
     case 'shot_video':
     case 'creation_compose':
+    case 'edit_render': // 多轨剪辑器渲染成片，归入视频目录
       return 'video'
     case 'voice':
     case 'dialogue_audio':

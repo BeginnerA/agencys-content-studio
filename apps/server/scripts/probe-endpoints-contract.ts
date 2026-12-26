@@ -104,10 +104,9 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 旧版创作会话入口整批退场后 GET /creation-sessions/reverse-packs 这条端点本身被删：它原先记在覆盖侧，
  * 删除后覆盖与余量同时少计同一枚，余量仍 83（上面 100 = 101 − 该端点那条台账就此失效，只作改动痕迹保留）。
  * 77 = 83 + 1 − 7：已提交的 3D 导演台八枚端点（舞台文档 CRUD / 机位渲染图登记 / 模型上传）随提交落盘时未带台账，
- * 其中七枚由 probe-m82 以真实请求覆盖、剩一枚 POST /projects/:id/stage3d-models 仍在余量，故余量先回到 84；
- * 项目阶段域探针以真实请求补上七枚存量余量端点的覆盖（运行合成 BGM 与音效配置读两枚、剪辑工程交换格式与导出
- * 两枚、运行资产与分镜板读面两枚、画布节点复制一枚），余量回到 77。本轮项目阶段域新增五枚端点（资产库列表与
- * 导出两枚、集链接增删两枚、项目集列表一枚）全部被探针覆盖，余量零新增。
+ * 其中七枚由 probe-m82 以真实请求覆盖、剩一枚 POST /projects/:id/stage3d-models 仍在余量；同期另有七枚存量
+ * 余量端点被探针补上覆盖，故余量净降 6。本轮项目阶段域新增 14 枚端点（资产库导出两枚、集链接两枚、剪辑文档
+ * 九枚、项目集列表一枚）全部被探针覆盖，余量零新增。
  */
 const GAP_BASELINE = 77
 /**
@@ -129,11 +128,14 @@ const GAP_BASELINE = 77
  * 347 = 346 + POST /creation-workspaces/:id/turns/:turnId/resume（对话工作区断点恢复入口，由 probe-workspace
  * 的 routes 分节以真实 HTTP 请求覆盖：不存在的轮次 404；恢复语义由同探针 resume 分节经服务入口覆盖；余量不变）。
  * 与上方历史行的 347 同号纯属数值巧合，台账按改动顺序追加，不复用旧号。
- * 360 = 347 + 5（项目阶段域新增：GET /projects/:id/assets-library、POST /projects/:id/assets-library/export、
- * POST /episode-links、DELETE /episode-links、GET /projects/:id/episodes，全部由阶段域探针覆盖）
+ * 369 = 347 + 14（项目阶段域新增：GET /projects/:id/assets-library、POST /projects/:id/assets-library/export、
+ * POST /episode-links、DELETE /episode-links、GET/POST /projects/:id/edit-documents、
+ * POST /projects/:id/edit-documents/from-run、GET/PATCH/DELETE /edit-documents/:id、
+ * POST /edit-documents/:id/render、GET /edit-documents/:id/render-status、
+ * POST /edit-documents/:id/edit-exchange、GET /projects/:id/episodes，全部由阶段域探针覆盖）
  * + 8（已提交的 3D 导演台端点随提交落盘时未带台账，其一枚仍在余量）；余量 77 = 83 + 1 − 7。
  */
-const DECLARED_BASELINE = 360
+const DECLARED_BASELINE = 369
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const
 
