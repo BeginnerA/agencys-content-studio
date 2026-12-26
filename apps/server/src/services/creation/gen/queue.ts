@@ -1,14 +1,20 @@
-import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { db } from '../../../db'
 import { canvasEdges, canvasNodes, genTasks } from '../../../db/schema'
 import type { Canvas, CanvasNode, GenTask } from '../../../db/schema'
 import { createLogger } from '../../../logger'
+import { registerRunActionResolver } from '../../../pipeline/chain-dispatch'
+import { engine } from '../../../pipeline/engine'
+import { StepError, type StepResult } from '../../../pipeline/types'
+import type { StepContext } from '../../../pipeline/context'
 import { extractAcceptedTaskId, isRetryableProviderError } from '../../provider-error'
 import { resumeClaimWrite } from '../../run-resume'
 import { resolveProjectStyleSnippets } from '../../style-preset'
+import { loadProjectPinned } from '../pinned'
 import { loadInputPlan } from '../inputs'
 import { canvasOfNode, findNode } from '../nodes'
 import { safeParseSpec, type InputPlan, type NodeSpec } from '../spec'
+import { CANVAS_EXEC_TEMPLATE_KEY, createCanvasRun, type CanvasRunEntry } from './canvas-run'
 import { executeOnce } from './execute'
 import { buildNodeTaskParams, extendTaskParams } from './params'
 import { preflightNode } from './preflight'
@@ -48,15 +54,10 @@ function releaseSlot(): void {
 }
 
 /**
- * 入队执行（variants 1-4）：预检（含预算硬闸）→ 任务行 + 执行快照落库 → 异步排队执行。
- *
- * 快照冻结：`exec_snapshot = {spec, edges, plan}` 与任务行同一事务语义落库，执行期（含进程内
- * 自动重试）一律以它为准——排队期间改节点配置 / 改连线 / 改上游文本不再改变本次真实计费输入。
+ * 节点执行准备：预检（含预算硬闸）→ 节点忙碌检查 → 变体参数与执行快照组装。
+ * startCanvasNodeRun 与批量执行共用，完成写入前的一切计算。
  */
-export async function startCanvasNodeRun(
-  nodeId: number,
-  variants = 1,
-): Promise<{ taskId: number; taskIds: number[] }> {
+export async function prepareCanvasNodeRun(nodeId: number, variants = 1): Promise<CanvasRunEntry> {
   if (!Number.isInteger(variants) || variants < 1 || variants > 4) throw new Error('variants 需为 1-4 的整数')
   const { node, canvas, spec, plan, edges, problems } = await preflightNode(nodeId, variants)
 
@@ -72,37 +73,59 @@ export async function startCanvasNodeRun(
     spec.genKind === 'image' && spec.useStylePreset !== false
       ? await resolveProjectStyleSnippets(canvas.projectId)
       : []
-  const params = extendTaskParams(buildNodeTaskParams(spec, { stylePresetIds: styleResolved.map((s) => s.id), plan }), spec)
+  const pinned = await loadProjectPinned(canvas.projectId)
+  const params = extendTaskParams(
+    buildNodeTaskParams(spec, {
+      stylePresetIds: styleResolved.map((s) => s.id),
+      plan,
+      pinnedAspectRatio: pinned.aspectRatio,
+    }),
+    spec,
+  )
   const execSnapshot = encodeExecSnapshot({ spec, edges, plan })
-  const now = nowMs()
-  const taskIds: number[] = []
-  for (let i = 0; i < variants; i += 1) {
-    const [task] = await db
-      .insert(genTasks)
-      .values({
-        projectId: canvas.projectId,
-        runId: null,
-        stepId: null,
-        canvasNodeId: node.id,
-        kind: spec.genKind,
-        provider: spec.provider ?? null,
-        model: spec.model ?? null,
-        prompt: spec.prompt,
-        params: JSON.stringify(params),
-        execSnapshot,
-        status: 'pending',
-        createdAt: now,
-        updatedAt: now,
-      })
-      .returning({ id: genTasks.id })
-    taskIds.push(task!.id)
-  }
-  emitCanvasChanged(canvas, node.id)
-  for (const id of taskIds) {
-    void runCanvasTask(id).catch((err) => log.error(`canvas task ${id} crashed: ${(err as Error).message}`))
-  }
-  return { taskId: taskIds[0]!, taskIds }
+  return { node, canvas, spec, plan, edges, params: JSON.stringify(params), execSnapshot, variants }
 }
+
+/**
+ * 单节点执行：预检通过后创建一次画布执行 run（模板 canvas-exec，节点 = step，变体 = 多条任务），
+ * 同步返回 { taskId, taskIds, runId }；实际调度由引擎执行步骤动作完成。
+ */
+export async function startCanvasNodeRun(
+  nodeId: number,
+  variants = 1,
+): Promise<{ taskId: number; taskIds: number[]; runId: number }> {
+  const entry = await prepareCanvasNodeRun(nodeId, variants)
+  const { runId, started } = await createCanvasRun([entry])
+  const first = started[0]!
+  return { taskId: first.taskId, taskIds: first.taskIds, runId }
+}
+
+/**
+ * 画布执行步骤动作：取本步骤预建的 gen_tasks 全部跑完（变体 1-4 并行，内部受进程信号量约束）。
+ * 判定：任一任务成功 → 步骤 succeeded（产物为全部成功任务的结果资产）；全失败/全取消 → 步骤 failed。
+ */
+async function executeCanvasStepAction(ctx: StepContext): Promise<StepResult> {
+  const tasks = await db
+    .select({ id: genTasks.id })
+    .from(genTasks)
+    .where(eq(genTasks.stepId, ctx.step.id))
+    .orderBy(asc(genTasks.id))
+  if (tasks.length === 0) throw new StepError('画布执行未找到任务行')
+  const settled = await Promise.allSettled(tasks.map((t) => runCanvasTask(t.id)))
+  const rows = await db.select().from(genTasks).where(eq(genTasks.stepId, ctx.step.id))
+  const succeeded = rows.filter((t) => t.status === 'succeeded' && t.resultAssetId != null)
+  if (succeeded.length > 0) {
+    const assetIds = [...new Set(succeeded.map((t) => t.resultAssetId!))]
+    ctx.log(`步骤完成：${succeeded.length}/${rows.length} 个任务成功`)
+    return { assetIds }
+  }
+  const messages = [...new Set(rows.map((t) => t.errorMsg).filter((m): m is string => !!m))]
+  if (messages.length > 0) throw new StepError(messages.join('；'))
+  if (settled.some((r) => r.status === 'rejected')) throw new StepError('任务执行异常')
+  throw new StepError('任务已取消')
+}
+
+registerRunActionResolver((_key, run) => (run.templateKey === CANVAS_EXEC_TEMPLATE_KEY ? executeCanvasStepAction : null))
 
 // ---------- 任务执行（镜像 runOneTask 生命周期） ----------
 
@@ -243,17 +266,18 @@ async function canvasRecoveryEndpointError(task: GenTask): Promise<string | null
 }
 
 /**
- * 启动恢复：仅处理画布任务（canvasNodeId 非空）：
+ * 启动恢复：仅处理历史画布任务（canvasNodeId 非空且无 run 归属，runId 为空）：
  * - pending → 保持 pending 重新入队；
  * - processing 且持受理号且 kind∈image/video → 置回 pending 续跑（保留 taskId / attempts）；
  * - 其余 processing → failed「提交在途无受理号，结果未知，待人工核对」。
+ * 新执行产生的任务属于 pipeline_run，由引擎的中断恢复负责，不在此重复调度。
  */
 export async function recoverCanvasTasks(): Promise<{ failed: number; resumed: number; requeued: number }> {
   const now = nowMs()
   const rows = await db
     .select()
     .from(genTasks)
-    .where(and(isNotNull(genTasks.canvasNodeId), inArray(genTasks.status, ['pending', 'processing'])))
+    .where(and(isNotNull(genTasks.canvasNodeId), isNull(genTasks.runId), inArray(genTasks.status, ['pending', 'processing'])))
   let failed = 0
   let resumed = 0
   let requeued = 0
@@ -303,23 +327,35 @@ export async function recoverCanvasTasks(): Promise<{ failed: number; resumed: n
 }
 
 /**
- * 一键停止全部：该画布全部 pending/processing 任务 → cancelled
- * （复刻 tasks.ts 单任务取消语义：errorMsg='user cancelled' + completedAt）；返回停止数。
+ * 一键停止全部：该画布全部 pending/processing 任务 → cancelled。
+ * 关联 pipeline_run 的任务经引擎取消整个 run（步骤/任务/广播由 run 基座统一处理）；
+ * 无 run 归属的历史任务行仍按单任务取消语义置 cancelled（errorMsg='user cancelled' + completedAt）。
+ * 返回取消涉及的任务数。
  */
 export async function cancelCanvasTasks(canvas: Canvas): Promise<{ cancelled: number }> {
   const now = nowMs()
   const targets = await db
-    .select({ id: genTasks.id })
+    .select({ id: genTasks.id, runId: genTasks.runId })
     .from(genTasks)
     .innerJoin(canvasNodes, eq(genTasks.canvasNodeId, canvasNodes.id))
     .where(and(eq(canvasNodes.canvasId, canvas.id), inArray(genTasks.status, ['pending', 'processing'])))
-  if (targets.length > 0) {
+  if (targets.length === 0) return { cancelled: 0 }
+  const runIds = [...new Set(targets.map((t) => t.runId).filter((id): id is number => id != null))]
+  for (const runId of runIds) {
+    try {
+      await engine.cancelRun(runId)
+    } catch (err) {
+      log.warn(`cancel canvas run ${runId} failed: ${(err as Error).message}`)
+    }
+  }
+  const legacyIds = targets.filter((t) => t.runId == null).map((t) => t.id)
+  if (legacyIds.length > 0) {
     await db
       .update(genTasks)
       .set({ status: 'cancelled', errorMsg: 'user cancelled', completedAt: now, updatedAt: now })
-      .where(inArray(genTasks.id, targets.map((t) => t.id)))
-    emitCanvasChanged(canvas)
+      .where(inArray(genTasks.id, legacyIds))
   }
+  emitCanvasChanged(canvas)
   return { cancelled: targets.length }
 }
 

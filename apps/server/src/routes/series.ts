@@ -14,6 +14,7 @@ import {
   updateEpisode,
   updateSeriesEpisodes,
 } from '../services/series'
+import { countProjectEpisodeNodes } from '../services/creation/episode-scope'
 import { HttpError, h, idParam, notFound, wb } from './helpers'
 
 /**
@@ -32,6 +33,20 @@ seriesRoutes.get(
     const s = await findSeriesOfProject(projectId)
     if (!s) return c.json({ series: null, episodes: [] })
     return c.json({ series: toSeriesView(s), episodes: await listEpisodes(s.id) })
+  }),
+)
+
+// GET /projects/:id/episodes —— 集列表（含各集在 live 画布节点中的出现节点数；无剧 → { episodes: [] }）
+seriesRoutes.get(
+  '/projects/:id/episodes',
+  h(async (c) => {
+    const projectId = idParam(c)
+    if (!(await findLiveProject(projectId))) return notFound(c, `项目 ${projectId}`)
+    const s = await findSeriesOfProject(projectId)
+    if (!s) return c.json({ episodes: [] })
+    const eps = await listEpisodes(s.id)
+    const counts = await countProjectEpisodeNodes(projectId)
+    return c.json({ episodes: eps.map((e) => ({ ...e, nodeCount: counts.get(e.id) ?? 0 })) })
   }),
 )
 

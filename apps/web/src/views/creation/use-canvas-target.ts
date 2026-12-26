@@ -15,6 +15,7 @@ type Dependencies = Pick<
   CanvasState,
   | 'projectId'
   | 'canvasId'
+  | 'episode'
   | 'toast'
   | 'selectedIds'
   | 'selectedEdgeId'
@@ -26,6 +27,7 @@ export function useCanvasTarget(deps: Dependencies) {
   const {
     projectId,
     canvasId,
+    episode,
     toast,
     selectedIds,
     selectedEdgeId,
@@ -115,10 +117,19 @@ export function useCanvasTarget(deps: Dependencies) {
   function goProject(pid: number): void {
     void router.replace({ path: '/creation', query: { project: String(pid) } })
   }
-  function goCanvas(cid: number | null): void {
+  function goCanvas(cid: number | null, preserveEpisode = true): void {
     const q: Record<string, string> = {}
     if (projectId.value != null) q.project = String(projectId.value)
     if (cid != null) q.canvas = String(cid)
+    if (preserveEpisode && episode.value != null)
+      q.episode = String(episode.value)
+    void router.replace({ path: '/creation', query: q })
+  }
+  function setEpisode(ep: number | null): void {
+    const q: Record<string, string> = {}
+    if (projectId.value != null) q.project = String(projectId.value)
+    if (canvasId.value != null) q.canvas = String(canvasId.value)
+    if (ep != null) q.episode = String(ep)
     void router.replace({ path: '/creation', query: q })
   }
 
@@ -148,10 +159,18 @@ export function useCanvasTarget(deps: Dependencies) {
       typeof q.canvas === 'string' && /^\d+$/.test(q.canvas)
         ? Number(q.canvas)
         : null
+    const ep =
+      typeof q.episode === 'string' &&
+      /^\d+$/.test(q.episode) &&
+      Number(q.episode) > 0
+        ? Number(q.episode)
+        : null
     const projChanged = p !== projectId.value
     const canvasChanged = c !== canvasId.value
+    const episodeChanged = ep !== episode.value
     projectId.value = p
     canvasId.value = c
+    episode.value = ep
     if (projChanged) {
       void loadCanvases()
       void loadPalette()
@@ -162,6 +181,8 @@ export function useCanvasTarget(deps: Dependencies) {
       doc.value = null
       history.clear() // 换画布：命令栈失效
       if (c != null) void loadDoc()
+    } else if (episodeChanged && c != null) {
+      void loadDoc()
     }
   }
   // ===== 画布管理（改名 / 新建 / 复制 / 删除）=====
@@ -198,7 +219,7 @@ export function useCanvasTarget(deps: Dependencies) {
     try {
       const r = await creationApi.create(pid)
       await loadCanvases()
-      goCanvas(r.canvas.id)
+      goCanvas(r.canvas.id, false)
       toast('已新建画布')
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e))
@@ -211,7 +232,7 @@ export function useCanvasTarget(deps: Dependencies) {
     try {
       const r = await creationApi.duplicate(cid)
       await loadCanvases()
-      goCanvas(r.canvas.id)
+      goCanvas(r.canvas.id, false)
       toast('画布已复制')
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e))
@@ -233,7 +254,7 @@ export function useCanvasTarget(deps: Dependencies) {
       doc.value = null
       await loadCanvases()
       const next = canvases.value[0]
-      goCanvas(next ? next.id : null)
+      goCanvas(next ? next.id : null, false)
       toast('画布已移入回收站')
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e))
@@ -257,6 +278,7 @@ export function useCanvasTarget(deps: Dependencies) {
     loadPalette,
     goProject,
     goCanvas,
+    setEpisode,
     projSel,
     canvasSel,
     syncFromQuery,

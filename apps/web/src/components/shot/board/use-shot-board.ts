@@ -1,8 +1,9 @@
 /**
- * 镜头工作台状态与操作（由 board/index.vue 注入 props/emit 后调用）
+ * 分镜工作台状态与操作（由 board/index.vue 注入 props/emit 后调用）
  * —— 装配约定：props/emit 经参数注入，本文件只持工作台过程态，镜头数据真源仍是 run 步骤视图
  * —— sb 状态总线（reactive 代理）：供模板与各面板子组件安全读写全部状态
- * —— 操作域（时长/重排/上传/编辑器/重合成/合成设置/音效/收藏清理）拆至 use-shot-board-ops.ts（行为零变更）
+ * —— 操作域（时长/重排/上传/收藏清理）拆至 use-shot-board-ops.ts（行为零变更）
+ * —— 合成设置 / 重新合成 / 字幕返修 / 音效由剪辑阶段页承载，本工作台只管分镜与选片
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { assetApi, shotApi } from '../../../lib/api'
@@ -15,8 +16,6 @@ import type {
 } from '../../../lib/types/rework'
 import type {
   Asset,
-  ComposeConfig,
-  ComposeTransition,
   ShotBoardData,
   ShotBoardShot,
   ShotEditItem,
@@ -26,6 +25,7 @@ import type {
 import { studioOff, studioOn } from '../../../lib/socket'
 import type { StudioEventMap } from '../../../lib/socket'
 import { useShotBoardOps } from './use-shot-board-ops'
+import { useShotBoardContext } from './use-shot-board-context'
 import type { ShotBoardEmitFn, ShotBoardProps } from './internals'
 
 export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
@@ -57,8 +57,9 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
   const previewIndex = ref(0)
   const previewBusy = ref(false)
 
-  // 大编辑器 / 拖拽重排 / 上传替换
-  const editorOpen = ref(false)
+  // 台词正文与角色/场景缩略（展示增强，失败静默降级）
+  const { shotLinesOf, shotRefsOf } = useShotBoardContext({ props })
+  // 拖拽重排 / 上传替换
   const dragShotId = ref<string | null>(null)
   const dropTarget = ref<{ shotId: string; side: 'left' | 'right' } | null>(
     null,
@@ -67,18 +68,8 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
   const uploadBusy = ref(false)
   const uploadInput = ref<HTMLInputElement | null>(null)
 
-  const composeCfg = ref<ComposeConfig | null>(null)
-  const easyChain = ref(false) // 轻松创作 run：音效绑定冻结，看板隐藏逐镜音效入口（服务端同口径拒绝）
-  const cfgTransition = ref<ComposeTransition>('none')
-  const cfgDur = ref(0.5)
-  const cfgBusy = ref(false)
-  const bgm = ref<Asset | null>(null)
-  const composeSettingsOpen = ref(false)
   // 合成返修可用性（成片已产出→候选改选走本地返修闸；仅换版本可表达，结构性启用/剔除仍走原草稿+重合成）
   const composeRework = ref({ supported: false, message: '' })
-  // per-shot 音效（shotId → 绑定资产；镜头卡片「音效」按钮用）
-  const sfxMap = ref<Record<string, Asset>>({})
-  const sfxShotId = ref<string | null>(null)
 
   const shots = computed(() => board.value?.shots ?? [])
   const compose = computed(() => board.value?.compose ?? null)
@@ -132,14 +123,6 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     onCardDrop,
     pickUpload,
     onUploadPicked,
-    openEditor,
-    onEditorSaved,
-    doRecompose,
-    cfgDirty,
-    loadComposeCfg,
-    saveTransition,
-    openSfx,
-    onSfxChanged,
     lineIdsOf,
     verQualityWarn,
     selectedQualityWarn,
@@ -147,14 +130,12 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     doCleanupVersions,
   } = useShotBoardOps({
     props,
-    emit,
     run,
     load,
     err,
     notice,
     opBusy,
     shots,
-    compose,
     canOperate,
     selectedVersion,
     durationDrafts,
@@ -165,15 +146,6 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     uploadShotId,
     uploadBusy,
     uploadInput,
-    editorOpen,
-    composeCfg,
-    easyChain,
-    cfgTransition,
-    cfgDur,
-    cfgBusy,
-    bgm,
-    sfxMap,
-    sfxShotId,
   })
 
   // ---------- 数据加载 ----------
@@ -184,7 +156,6 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     try {
       const data = await shotApi.board(props.runId, props.step.stepKey)
       board.value = data
-      emit('compose', data.compose)
       // draft 清理：已不存在的镜头 / 已失效的版本
       const shotIds = new Set(data.shots.map((s) => s.shotId))
       draftExcluded.value = draftExcluded.value.filter((id) => shotIds.has(id))
@@ -642,20 +613,6 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
   })
 
   watch(
-    () => props.active,
-    (v) => {
-      if (!v) void loadComposeCfg()
-    },
-  )
-
-  watch(
-    () => compose.value !== null,
-    (v) => {
-      if (v && !props.active) void loadComposeCfg()
-    },
-  )
-
-  watch(
     () => props.step.status,
     () => {
       void load()
@@ -685,24 +642,13 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     previewAssets,
     previewIndex,
     previewBusy,
-    editorOpen,
     dragShotId,
     dropTarget,
     uploadShotId,
     uploadBusy,
     uploadInput,
-    composeCfg,
-    easyChain,
-    cfgTransition,
-    cfgDur,
-    cfgBusy,
-    bgm,
-    composeSettingsOpen,
-    sfxMap,
-    sfxShotId,
     // 派生视图
     shots,
-    compose,
     repairable,
     locked,
     canOperate,
@@ -717,17 +663,15 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     promptFieldLabel,
     draftCount,
     allPicked,
-    cfgDirty,
   })
 
   return {
     sb,
-    // —— 视图层（index 解构直用；函数下传卡片/画廊/合成行子组件）——
+    // —— 视图层（index 解构直用；函数下传卡片/画廊子组件）——
     loading,
     err,
     notice,
     shots,
-    compose,
     repairable,
     canOperate,
     canRegenerate,
@@ -739,17 +683,12 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     previewOpen,
     previewAssets,
     previewIndex,
-    editorOpen,
-    composeSettingsOpen,
-    easyChain,
-    sfxShotId,
-    sfxMap,
     uploadInput,
     isVideoStep,
     bulkDuration,
     bulkPicked,
-    openEditor,
-    doRecompose,
+    shotLinesOf,
+    shotRefsOf,
     applySelection,
     toggleAll,
     applyBulkDuration,
@@ -757,10 +696,6 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     resetSelection,
     onUploadPicked,
     onPreviewAssetChanged,
-    loadComposeCfg,
-    onSfxChanged,
-    onEditorSaved,
-    saveTransition,
     isEnabled,
     openPreview,
     thumbUrl,
@@ -781,7 +716,6 @@ export function useShotBoard(props: ShotBoardProps, emit: ShotBoardEmitFn) {
     doRegenerate,
     pickUpload,
     toggleGallery,
-    openSfx,
     savePrompt,
     effSelected,
     verQualityWarn,

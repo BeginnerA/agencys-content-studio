@@ -18,7 +18,7 @@ import { addEdge } from './edges'
 import { canvasOfNode, findNode, validateNodePatch } from './nodes'
 import { sourceKindOf, type FromNodeInfo } from './ports'
 import { assertBudgetAllows } from '../budget'
-import { startCanvasNodeRun } from './gen'
+import { createCanvasRun, prepareCanvasNodeRun, type CanvasRunEntry } from './gen'
 import { chatCompleteDetailed } from '../llm'
 import { recordLlmUsage } from '../usage'
 
@@ -542,13 +542,15 @@ export async function arrangeNodes(
 const NOT_READY_PREFIX = '节点未就绪：'
 
 /**
- * 批量执行：只入队就绪节点（逐节点串行 startCanvasNodeRun；未就绪/忙碌 → skipped 附 problems）。
- * variants（1-4）透传（每节点 ×N 建任务）；不做级联等待（下游等上游任务完成由用户手动再跑——防爆量计费）。
+ * 批量执行：先逐个预检就绪节点（未就绪/忙碌 → skipped 附 problems），全部就绪目标合并为一个
+ * pipeline_run（模板 canvas-exec，每就绪节点一个步骤、节点间连线成为步骤依赖，一次执行 = 一个 run）。
+ * variants（1-4）透传（每节点 ×N 变体任务）；没有任何就绪目标时不建 run（runId 为 null）。
  */
 export async function runCanvasNodes(
   canvas: Canvas,
   opts: { nodeIds?: unknown; variants?: unknown },
 ): Promise<{
+  runId: number | null
   started: Array<{ nodeId: number; taskId: number; taskIds: number[] }>
   skipped: Array<{ nodeId: number; problems: string[] }>
 }> {
@@ -571,12 +573,11 @@ export async function runCanvasNodes(
     targets = parseNodeIds(nodeIds, 'nodeIds')
     await loadCanvasNodes(canvas, targets)
   }
-  const started: Array<{ nodeId: number; taskId: number; taskIds: number[] }> = []
+  const entries: CanvasRunEntry[] = []
   const skipped: Array<{ nodeId: number; problems: string[] }> = []
   for (const id of targets) {
     try {
-      const { taskId, taskIds } = await startCanvasNodeRun(id, variantCount)
-      started.push({ nodeId: id, taskId, taskIds })
+      entries.push(await prepareCanvasNodeRun(id, variantCount))
     } catch (err) {
       const msg = (err as Error).message
       const problems = msg.startsWith(NOT_READY_PREFIX)
@@ -585,7 +586,9 @@ export async function runCanvasNodes(
       skipped.push({ nodeId: id, problems })
     }
   }
-  return { started, skipped }
+  if (entries.length === 0) return { runId: null, started: [], skipped }
+  const { runId, started } = await createCanvasRun(entries)
+  return { runId, started, skipped }
 }
 
 // ---------- AI 辅助（prompt-expand） ----------

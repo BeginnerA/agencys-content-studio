@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 审片问题单面板（运行详情右栏，RunQcPanel 同级之后）。
- * - 只读播放器 + 镜头条定位；问题创建/关联返修/复检/人工终判。
+ * - 只读播放器 + 镜头条定位；问题创建/标记已返修/复检/人工终判（返修编辑入口统一在剪辑阶段页）。
  * - 一切状态、能力、证据文案来自服务端投影；复检 changed/unchanged 都不自动判过。
  * - 无成片且无历史问题单时整体隐藏；cancelled 只读（仍可改描述）。
  */
@@ -9,8 +9,6 @@ import { computed, onMounted, reactive, ref, toRef, watch } from 'vue'
 import Icon from '../../common/Icon.vue'
 import { findingsApi } from '../../../lib/api/findings'
 import type { FindingView } from '../../../lib/types/findings'
-import SubtitleReworkModal from '../subtitle-rework/SubtitleReworkModal.vue'
-import ComposeInputReworkModal from '../compose-input-rework/ComposeInputReworkModal.vue'
 import FindingForm from './FindingForm.vue'
 import {
   CATEGORY_TEXT,
@@ -26,7 +24,6 @@ import { useRunFindings } from './use-run-findings'
 
 const props = defineProps<{
   runId: number
-  projectId: number
   stepKey?: string
   /** 父级 run-detail 每次重载递增（run.updatedAt）：重新合成完成时同步刷新问题单 */
   refreshToken?: number
@@ -127,10 +124,6 @@ function pickSegment(s: SegmentView): void {
   if (canCreate.value) showForm.value = true
 }
 
-const modal = ref<{ kind: 'subtitle' | 'compose'; findingId: number } | null>(
-  null,
-)
-
 function openForm(): void {
   showForm.value = true
   form.shotId = currentShot.value?.shotId ?? ''
@@ -177,7 +170,7 @@ function locate(f: FindingView): void {
       return
     }
     // 锚点不存在（该镜不在当前页/已删）：明确告知，不静默失败，同时仍在播放器定位
-    notice.value = '未找到镜头卡锚点，请在镜头工作台手动定位'
+    notice.value = '未找到镜头卡锚点，请在分镜阶段手动定位'
   }
   seekTo(f.currentLocation.startMs, videoEl.value)
 }
@@ -185,12 +178,6 @@ function locate(f: FindingView): void {
 function onTimeUpdate(e: Event): void {
   const el = e.target as HTMLVideoElement | null
   if (el) setMs(el.currentTime * 1000)
-}
-
-function onAppliedModal(requestId: string): void {
-  const id = modal.value?.findingId
-  const f = id ? sortedFindings.value.find((x) => x.id === id) : undefined
-  if (f) void linkRequest(f, requestId)
 }
 
 function jumpToMark(): void {
@@ -224,11 +211,6 @@ function dismiss(f: FindingView): void {
     () => findingsApi.dismiss(props.runId, f.id, note.trim() || undefined),
     '已忽略',
   )
-}
-
-async function linkRequest(f: FindingView, requestId: string): Promise<void> {
-  await act(() => findingsApi.link(props.runId, f.id, requestId), '已关联返修')
-  modal.value = null
 }
 
 onMounted(load)
@@ -487,23 +469,6 @@ watch(
             >
               忽略
             </button>
-            <button
-              v-if="f.can.markRework && f.category === 'subtitle'"
-              class="btn sm"
-              @click="modal = { kind: 'subtitle', findingId: f.id }"
-            >
-              字幕返修
-            </button>
-            <button
-              v-if="
-                f.can.markRework &&
-                (f.category === 'audio' || f.category === 'pacing')
-              "
-              class="btn sm"
-              @click="modal = { kind: 'compose', findingId: f.id }"
-            >
-              合成输入返修
-            </button>
           </div>
         </div>
         <div v-if="!sortedFindings.length" class="empty" style="padding: 6px 0">
@@ -515,22 +480,6 @@ watch(
         复检只说明证据是否变化，不等于修好；视觉/口型/听感仍需人看片确认。
       </p>
     </template>
-
-    <SubtitleReworkModal
-      v-if="modal?.kind === 'subtitle'"
-      :run-id="runId"
-      :step-key="props.stepKey ?? 'compose'"
-      @close="modal = null"
-      @applied="onAppliedModal"
-    />
-    <ComposeInputReworkModal
-      v-if="modal?.kind === 'compose' && projectId"
-      :run-id="runId"
-      :project-id="projectId"
-      :step-key="props.stepKey ?? 'compose'"
-      @close="modal = null"
-      @applied="onAppliedModal"
-    />
   </div>
 </template>
 

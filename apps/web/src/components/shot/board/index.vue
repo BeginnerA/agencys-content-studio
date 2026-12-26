@@ -1,22 +1,17 @@
 <script setup lang="ts">
 /**
- * 镜头级轻工作台
- * 挂载：RunDetailView 步骤卡内（actionKey ∈ {ai_image, ai_video}）
+ * 分镜工作台（分镜阶段页的单镜轻工作台）
+ * 挂载：分镜阶段页（StoryboardStage 内嵌，actionKey ∈ {ai_image, ai_video}）
  * 交互约定（写死）：
  * - 时长编辑：change 即提交（单条 edit），刷新后输入框保留新值
  * - 版本选用 / 启用开关：本地 draft，头条「应用选择」统一提交 select
  * - 重生成：即时提交（可选改词），执行进度由 TaskPanel / socket 呈现
- * - 重新合成：确认弹窗 → recompose；active（run 运行中）时全部操作禁用
- * ---- 已拆分：internals / use-shot-board / ShotCard / VersionStrip / ComposeBar（行为零变更；状态经 useShotBoard 装配）----
+ * - active（run 运行中）时全部操作禁用；合成设置 / 重新合成 / 字幕 / 音效在剪辑阶段页
+ * ---- 已拆分：internals / use-shot-board / ShotCard / VersionStrip（状态经 useShotBoard 装配）----
  */
 import Icon from '../../common/Icon.vue'
 import AssetPreviewer from '../../asset/previewer/index.vue'
-import ComposeSettingsModal from '../../run/ComposeSettingsModal.vue'
-import StoryboardEditor from '../storyboard-editor/index.vue'
-import ShotSfxModal from '../ShotSfxModal.vue'
 import ShotCard from './ShotCard.vue'
-import ComposeBar from './ComposeBar.vue'
-import SubtitleReworkEntry from '../../run/subtitle-rework/SubtitleReworkEntry.vue'
 import { useShotBoard } from './use-shot-board'
 import type { ShotBoardEmits, ShotBoardProps } from './internals'
 
@@ -30,7 +25,6 @@ const {
   err,
   notice,
   shots,
-  compose,
   repairable,
   canOperate,
   canSelect,
@@ -40,17 +34,12 @@ const {
   previewOpen,
   previewAssets,
   previewIndex,
-  editorOpen,
-  composeSettingsOpen,
-  easyChain,
-  sfxShotId,
-  sfxMap,
   uploadInput,
   isVideoStep,
   bulkDuration,
   bulkPicked,
-  openEditor,
-  doRecompose,
+  shotLinesOf,
+  shotRefsOf,
   applySelection,
   toggleAll,
   applyBulkDuration,
@@ -58,10 +47,6 @@ const {
   resetSelection,
   onUploadPicked,
   onPreviewAssetChanged,
-  loadComposeCfg,
-  onSfxChanged,
-  onEditorSaved,
-  saveTransition,
   isEnabled,
   openPreview,
   thumbUrl,
@@ -82,7 +67,6 @@ const {
   doRegenerate,
   pickUpload,
   toggleGallery,
-  openSfx,
   savePrompt,
   effSelected,
   verQualityWarn,
@@ -94,38 +78,14 @@ const {
 
 <template>
   <div class="wb">
-    <!-- 头条：身份区（标题/汇总/stale 徽标）+ 主操作区（应用选择为唯一主按钮，有草稿时点亮） -->
+    <!-- 头条：身份区（标题/汇总）+ 主操作区（应用选择为唯一主按钮，有草稿时点亮） -->
     <div class="wb-head">
       <span class="wb-title"
-        ><Icon name="sliders" :size="13" /> 镜头工作台</span
+        ><Icon name="sliders" :size="13" /> 分镜工作台</span
       >
       <span class="muted wb-sum">{{ summary }}</span>
-      <span
-        v-if="compose?.stale === true"
-        class="wb-tag warn"
-        title="镜头选择 / 分镜 / 时长有更新，重新合成后生效"
-      >
-        <Icon name="alert" :size="11" /> 待重新合成
-      </span>
-      <span
-        v-else-if="compose?.stale === false"
-        class="wb-tag ok"
-        title="成片与当前选择一致"
-        >合成已最新</span
-      >
       <span class="grow" />
       <div class="wb-acts">
-        <button class="wb-ab" :disabled="!canOperate" @click="openEditor">
-          <Icon name="pencil" :size="12" /> 编辑分镜
-        </button>
-        <button
-          v-if="compose"
-          class="wb-ab"
-          :disabled="!canOperate"
-          @click="doRecompose"
-        >
-          <Icon name="refresh" :size="12" /> 重新合成
-        </button>
         <button
           class="wb-ab pri"
           :class="{ on: draftCount > 0 }"
@@ -139,19 +99,9 @@ const {
       </div>
     </div>
 
-    <!-- 控制条：转场设置 | 批量工具 | 合成工具，三段合并为一条深色 strip（纯呈现层重组，绑定不变） -->
+    <!-- 控制条：批量工具与版本工具合并为一条深色 strip -->
     <div class="wb-strip">
-      <ComposeBar :sb="sb" :save-transition="saveTransition" />
-      <!-- 字幕精确返修：与轻创作/运行详情/抽屉同一编辑器与确认流（面向 compose 步，能力由后端判定） -->
-      <div v-if="compose" class="wb-grp">
-        <SubtitleReworkEntry
-          :run-id="props.runId"
-          :disabled="active"
-          @applied="emit('changed')"
-        />
-      </div>
       <template v-if="shots.length">
-        <span v-if="compose" class="wb-sep" />
         <label class="wb-ck" title="全选：批量时长应用目标">
           <input
             type="checkbox"
@@ -185,18 +135,6 @@ const {
       </template>
       <span class="grow" />
       <div class="wb-acts">
-        <button
-          v-if="compose"
-          class="wb-ab"
-          :title="
-            sb.bgm
-              ? `合成设置（当前配乐：${sb.bgm.name}）`
-              : '合成设置：配乐 / 音效 / 字幕样式 / 水印与片头尾 / 多画幅'
-          "
-          @click="sb.composeSettingsOpen = true"
-        >
-          <Icon name="cog" :size="12" /> 合成设置
-        </button>
         <button
           class="wb-ab"
           title="每组保留最新 / 收藏 / 在用版本，其余移入回收站（资产页可还原）"
@@ -244,6 +182,8 @@ const {
         :open-preview="openPreview"
         :mark-thumb-failed="markThumbFailed"
         :line-ids-of="lineIdsOf"
+        :shot-lines-of="shotLinesOf"
+        :shot-refs-of="shotRefsOf"
         :selected-quality-warn="selectedQualityWarn"
         :on-card-drag-over="onCardDragOver"
         :on-card-drag-leave="onCardDragLeave"
@@ -259,7 +199,6 @@ const {
         :do-regenerate="doRegenerate"
         :pick-upload="pickUpload"
         :toggle-gallery="toggleGallery"
-        :open-sfx="openSfx"
         :save-prompt="savePrompt"
         :eff-selected="effSelected"
         :ver-quality-warn="verQualityWarn"
@@ -288,34 +227,6 @@ const {
       :index="previewIndex"
       @close="previewOpen = false"
       @changed="onPreviewAssetChanged"
-    />
-
-    <ComposeSettingsModal
-      v-if="composeSettingsOpen"
-      :run-id="props.runId"
-      :project-id="props.projectId"
-      @close="composeSettingsOpen = false"
-      @changed="loadComposeCfg"
-    />
-
-    <ShotSfxModal
-      v-if="sfxShotId && !easyChain"
-      :run-id="props.runId"
-      :project-id="props.projectId"
-      :shot-id="sfxShotId"
-      :bound="sfxMap[sfxShotId] ?? null"
-      @close="sfxShotId = null"
-      @changed="onSfxChanged"
-    />
-
-    <StoryboardEditor
-      v-if="editorOpen"
-      :run-id="props.runId"
-      :step="props.step"
-      :shots="shots"
-      :can-operate="canOperate"
-      @close="editorOpen = false"
-      @saved="onEditorSaved"
     />
   </div>
 </template>
@@ -436,30 +347,7 @@ const {
   margin: 6px 0;
 }
 
-/* stale 徽标三态（true=warn / false=ok；null 不显示） */
-.wb-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
-  border-radius: 999px;
-  padding: 1px 9px;
-  border: 1px solid transparent;
-}
-
-.wb-tag.warn {
-  color: var(--warn);
-  background: var(--warn-weak);
-  border-color: rgb(245 158 11 / 24%);
-}
-
-.wb-tag.ok {
-  color: var(--ok);
-  background: var(--ok-weak);
-  border-color: rgb(34 197 94 / 22%);
-}
-
-/* ---------- 控制条：转场 | 批量 | 工具 三段合并 ---------- */
+/* ---------- 控制条：批量 | 版本工具 ---------- */
 .wb-strip {
   display: flex;
   align-items: center;
@@ -471,13 +359,6 @@ const {
   background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 10px;
-}
-
-.wb-sep {
-  width: 1px;
-  height: 18px;
-  background: var(--border-strong);
-  flex: none;
 }
 
 .wb-lb {

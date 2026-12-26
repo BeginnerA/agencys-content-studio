@@ -197,7 +197,7 @@ async function generate() {
             >
           </div>
           <div v-else class="muted ax-none">
-            该 run 尚无成片——请先在镜头工作台「重新合成」，再回来派生其他画幅
+            该 run 尚无成片——请先在剪辑阶段页「重新合成」，再回来派生其他画幅
           </div>
         </div>
 

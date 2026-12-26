@@ -4,6 +4,7 @@
  */
 import type {
   AnyNodeSpec,
+  CanvasAssetLite,
   CanvasDocEdge,
   CanvasDocNode,
   CanvasGroup,
@@ -32,6 +33,10 @@ export interface BoardEmits {
   'drop-files': [p: { files: File[]; x: number; y: number }]
   'drop-asset': [p: { assetId: number; x: number; y: number }]
   'drop-entity': [p: { entityId: number; x: number; y: number }]
+  /** 角色卡 / 形象列表的「放到画布」：世界坐标由 board 居中后补齐 */
+  'add-variant': [
+    p: { entityId: number; referenceId: number; x: number; y: number },
+  ]
   'viewport-settled': [v: CanvasViewport]
   'delete-selected': []
   'copy-selected': []
@@ -61,6 +66,10 @@ export type BoardEmitFn = {
 export const NODE_W = 220
 export const DEFAULT_H = 140
 export const PAD = 70
+/** 指针工具：选择（框选/拖节点/连线）或平移（左键拖动画布） */
+export type BoardTool = 'select' | 'pan'
+/** 边显示方式：曲线 / 直线 / 隐藏（仅显示层，不改边数据） */
+export type EdgeStyle = 'curve' | 'straight' | 'hidden'
 const clamp = (v: number, lo: number, hi: number): number =>
   Math.min(hi, Math.max(lo, v))
 
@@ -172,11 +181,11 @@ export function inputPortsOf(n: CanvasDocNode): string[] {
   return ports
 }
 export function hasOutPort(n: CanvasDocNode): boolean {
-  return n.kind !== 'run'
+  return n.kind !== 'run' && n.kind !== 'entity' && n.kind !== 'variant'
 }
 export function genIcon(n: CanvasDocNode): string {
   if (n.kind === 'text') return 'doc'
-  if (n.kind === 'entity') return 'users'
+  if (n.kind === 'entity' || n.kind === 'variant') return 'users'
   if (n.kind !== 'gen') return 'alert'
   const spec = asGenSpec(n.spec)
   if (!spec) return 'alert'
@@ -237,4 +246,26 @@ export function metaText(n: CanvasDocNode): string {
     return fmtMs(t.completedAt - t.createdAt)
   if (t.status === 'failed' && t.attempts > 1) return `尝试 ${t.attempts}`
   return ''
+}
+/** 资产缩略地址（优先 thumb；图片无 thumb 时回退原文件） */
+export function assetThumb(
+  a: CanvasAssetLite | null | undefined,
+): string | null {
+  if (!a) return null
+  return a.urls.thumb ?? (a.kind === 'image' ? a.urls.file : null)
+}
+/** 形象卡缩略图（来自 variant 摘要资产） */
+export function variantThumb(n: CanvasDocNode): string | null {
+  return assetThumb(n.variant?.asset)
+}
+/** 生成卡画廊缩略（排除当前显示产物，最多 3 张） */
+export function galleryThumbs(n: CanvasDocNode): string[] {
+  const out: string[] = []
+  for (const r of n.results ?? []) {
+    if (r.taskId === n.displayTaskId) continue
+    const u = assetThumb(r.asset)
+    if (u) out.push(u)
+    if (out.length >= 3) break
+  }
+  return out
 }

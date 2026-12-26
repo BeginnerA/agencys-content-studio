@@ -6,6 +6,7 @@ import type { CanvasTarget } from './use-canvas-target'
 type Dependencies = Pick<
   CanvasState,
   | 'canvasId'
+  | 'episode'
   | 'loading'
   | 'err'
   | 'doc'
@@ -18,6 +19,7 @@ type Dependencies = Pick<
 export function useCanvasDoc(deps: Dependencies) {
   const {
     canvasId,
+    episode,
     loading,
     err,
     doc,
@@ -35,14 +37,16 @@ export function useCanvasDoc(deps: Dependencies) {
   async function loadDoc(silent = false): Promise<void> {
     const id = canvasId.value
     if (id == null) return
+    const ep = episode.value
     const seq = ++docSeq
     if (!silent) {
       loading.value = true
       err.value = ''
     }
     try {
-      const d = await creationApi.doc(id)
-      if (seq !== docSeq || canvasId.value !== id) return
+      const d = await creationApi.doc(id, ep)
+      if (seq !== docSeq || canvasId.value !== id || episode.value !== ep)
+        return
       doc.value = d
       err.value = ''
       if (projectId.value == null) {

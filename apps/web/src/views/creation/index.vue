@@ -8,7 +8,9 @@
  */
 import CreationInspector from '../../components/creation/inspector/index.vue'
 import Icon from '../../components/common/Icon.vue'
+import ProjectStageNav from '../../components/project/ProjectStageNav.vue'
 import CanvasToolbar from './CanvasToolbar.vue'
+import CanvasAiPanel from './CanvasAiPanel.vue'
 import CanvasPalette from './CanvasPalette.vue'
 import CanvasBoardArea from './CanvasBoardArea.vue'
 import CanvasOverview from './CanvasOverview.vue'
@@ -20,10 +22,21 @@ import CanvasSnapshotsModal from './CanvasSnapshotsModal.vue'
 import CanvasCopyToModal from './CanvasCopyToModal.vue'
 import CanvasAdviceModal from './CanvasAdviceModal.vue'
 import { useCanvasView } from './use-canvas-view'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 
 const cv = useCanvasView()
 const showPalette = ref(window.innerWidth >= 1100)
+const showAi = ref(false)
+
+watch(showAi, (open) => {
+  if (open) cv.showOverview = false
+})
+watch(
+  () => cv.showOverview,
+  (open) => {
+    if (open) showAi.value = false
+  },
+)
 
 /** 检查器 refresh（抽帧等改节点数操作）：静默重拉文档 + 刷画布目录（下拉计数） */
 function onInspectorRefresh(): void {
@@ -34,10 +47,19 @@ function onInspectorRefresh(): void {
 
 <template>
   <div class="crt-page">
+    <ProjectStageNav
+      v-if="cv.projectId != null"
+      class="creation-stage-nav"
+      :project-id="cv.projectId"
+      stage="library"
+      :episode="cv.episode"
+    />
     <CanvasToolbar
       :cv="cv"
       :show-palette="showPalette"
+      :show-ai="showAi"
       @toggle-palette="showPalette = !showPalette"
+      @toggle-ai="showAi = !showAi"
     />
     <div v-if="cv.err" class="errbar">
       <Icon name="alert" :size="13" />
@@ -67,6 +89,7 @@ function onInspectorRefresh(): void {
           :apply-extract="cv.applyNodeExtract"
           :apply-delete="cv.applyDeleteFromInspector"
           :apply-remove-edge="cv.applyRemoveEdge"
+          :apply-add-variant="cv.onAddVariant"
           @refresh="onInspectorRefresh"
           @clear="cv.onClearSelection"
           @notice="cv.toast"
@@ -74,6 +97,11 @@ function onInspectorRefresh(): void {
 
         <CanvasOverview :cv="cv" />
       </CanvasBoardArea>
+      <CanvasAiPanel
+        v-if="showAi && cv.projectId != null"
+        :project-id="cv.projectId"
+        @close="showAi = false"
+      />
     </div>
 
     <!-- toast -->
@@ -101,6 +129,10 @@ function onInspectorRefresh(): void {
   height: calc(100dvh - 44px);
   min-height: 540px;
   container: creation / inline-size;
+}
+
+.creation-stage-nav {
+  flex: none;
 }
 
 .errbar {

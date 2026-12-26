@@ -327,7 +327,7 @@ load()
         </div>
         <div class="crw-hint">
           仅列出当前已绑定音效的镜头——可换成项目内其它音频或移除；新增音效请走「合成设置
-          / 镜头工作台」的原绑定路径。
+          / 剪辑阶段页」的原绑定路径。
         </div>
         <div class="crw-sfx">
           <div v-for="s in baseSfx" :key="s.shotId" class="crw-sfxrow">

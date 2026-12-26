@@ -5,7 +5,8 @@
  * - 同项目路径：资产/实体引用原样（同一项目域内直接引用，零拷贝）；
  * - 跨项目路径（混合策略）：asset 节点资产读源 relPath → 写目标项目目录 → registerAsset（params.copiedFrom 留痕）；
  *   gen spec.bgmAssetId / subtitleAssetId / edit.maskAssetId 引用重写（经同一资产映射缓存，去重）；entity 节点级联
- *   （characters 行新插 + refAssetIds 逐张拷贝 + spec.entityId 重写）；adoptedTaskId → null（任务归属不迁移）；
+ *   （characters 行新插 + refAssetIds 逐张拷贝 + spec.entityId 重写）；variant 节点随实体级联（按旧形象登记 id 映射新 id，
+ *   映射缺失则跳过）；adoptedTaskId → null（任务归属不迁移）；
  *   run 节点跳过（cross_project_run_node——runId 无法跨项目重建）；
  * - 宽容降级：资产行缺失 → asset 节点跳过（missing_asset）；被引用资产缺失/拷贝失败 → 字段置空 + warnings；坏 spec 原样保真。
  * 依赖方向：copy-to → storage / spec / ops（单向）；零网络、零适配器调用。
@@ -17,7 +18,7 @@ import { assets, canvasEdges, canvasNodes, characters, entityReferences } from '
 import type { Canvas, CanvasEdge, CanvasNode } from '../../db/schema'
 import { deriveSync } from '../entity-references'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sanitizeName } from '../storage'
-import { parseRefIds, safeParseEntitySpec, safeParseSpec } from './spec'
+import { parseRefIds, safeParseEntitySpec, safeParseSpec, safeParseVariantSpec } from './spec'
 import { loadCanvasNodes, parseNodeIds, parseOffset } from './ops'
 
 // ---------- 类型 ----------
@@ -87,6 +88,8 @@ export async function copyNodesToCanvas(
   const assetMap = new Map<number, number | null>()
   /** 跨项目实体映射缓存：源实体 id → 目标实体 id（null = 缺失） */
   const entityMap = new Map<number, number | null>()
+  /** 跨项目形象映射缓存：源实体 id → （源形象登记 id → 目标形象登记 id） */
+  const refMap = new Map<number, Map<number, number>>()
 
   /** 深拷单个资产到目标项目（文件 + 资产行；params.copiedFrom 留痕） */
   const copyAsset = async (srcAssetId: number): Promise<number | null> => {
@@ -189,9 +192,15 @@ export async function copyNodesToCanvas(
           warnings.push(`实体 #${srcEntityId} 的分层参考资产 #${r.assetId} 未能拷贝，该登记行在副本上跳过`)
           continue
         }
-        await db
+        const [newRefRow] = await db
           .insert(entityReferences)
           .values({ entityId: row!.id, assetId: copiedAssetId, role: r.role, stateKey: r.stateKey, viewKey: r.viewKey, enabled: r.enabled, note: r.note, createdAt: now })
+          .returning({ id: entityReferences.id })
+        if (newRefRow) {
+          const m = refMap.get(srcEntityId) ?? new Map<number, number>()
+          m.set(r.id, newRefRow.id)
+          refMap.set(srcEntityId, m)
+        }
       }
       // 副本的扁平列按它自己的分层真源重算（派生列必须等于 enabled 行重算结果，否则一登记就整体覆盖时会出现两份口径）
       await deriveSync(row!.id)
@@ -247,6 +256,21 @@ export async function copyNodesToCanvas(
             continue
           }
           newSpec = JSON.stringify({ entityId: newEntityId })
+        }
+      } else if (n.kind === 'variant') {
+        const parsed = safeParseVariantSpec(n.spec)
+        if (parsed.spec) {
+          const newEntityId = await copyEntity(parsed.spec.entityId)
+          if (newEntityId == null) {
+            skipped.push({ nodeId: n.id, reason: 'missing_entity' })
+            continue
+          }
+          const newRefId = refMap.get(parsed.spec.entityId)?.get(parsed.spec.referenceId)
+          if (newRefId == null) {
+            skipped.push({ nodeId: n.id, reason: 'missing_variant' })
+            continue
+          }
+          newSpec = JSON.stringify({ entityId: newEntityId, referenceId: newRefId })
         }
       }
     }

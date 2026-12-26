@@ -51,18 +51,18 @@ export function liveAudioHint(mode: LiveAudioMode): string {
 }
 
 /** 档位名（文案表唯一读取口；未知档位退回到原值，不另造中文） */
-function labelOf(mode: LiveAudioMode): string {
+export function liveAudioLabel(mode: LiveAudioMode): string {
   return LIVE_AUDIO_OPTIONS.find((o) => o.value === mode)?.label ?? String(mode)
 }
 
 /** 保存成功文案：档位名取自文案表，避免界面出现第二套 off/mix 叫法 */
 export function liveAudioNotice(mode: LiveAudioMode): string {
-  return `镜头原声已设为「${labelOf(mode)}」（重新合成后生效）`
+  return `镜头原声已设为「${liveAudioLabel(mode)}」（重新合成后生效）`
 }
 
 /** 清除声明后的文案：说明回落到哪一档，档位名同样取自文案表 */
 export function liveAudioClearNotice(): string {
-  return `镜头原声声明已清除，回落「${labelOf(LIVE_AUDIO_DEFAULT_MODE)}」`
+  return `镜头原声声明已清除，回落「${liveAudioLabel(LIVE_AUDIO_DEFAULT_MODE)}」`
 }
 
 /** 清除整键声明的 payload（回落服务端缺省，与未设置同效） */

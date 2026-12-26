@@ -58,7 +58,9 @@ export async function run(ctx: M22Ctx): Promise<void> {
 
   // ---- 主函数：视口并集 + 渲染结构 ----
   const docS: CanvasDoc = {
-    canvas: { id: 1, projectId: 1, name: '导出', viewport: { x: 0, y: 0, zoom: 1 } },
+    canvas: { id: 1, projectId: 1, name: '导出', viewport: { x: 0, y: 0, zoom: 1 }, pinned: { stylePresetIds: [], aspectRatio: null } },
+    episodes: [],
+    stats: { total: 0, byKind: { asset: 0, gen: 0, text: 0, entity: 0, variant: 0, run: 0 } },
     nodes: [dN1, dN2, dN3],
     edges: [
       { id: 1, from: dN1.id, to: dN2.id, port: 'reference' },
@@ -74,10 +76,12 @@ export async function run(ctx: M22Ctx): Promise<void> {
   check(svg.includes('&lt;A&amp;B &quot;q&quot;&gt;') && !svg.includes('<A&B'), '节点标题 XML 转义')
   check(svg.includes(`${'x'.repeat(16)}…`), '长标题截断入图')
   check(svg.includes('M 320 270 C 368 270, 352 270, 400 270'), '边几何：源右中 → 目标左中（dx=48 下限）')
-  const svgEmpty = buildCanvasSvg({ canvas: { id: 2, projectId: 1, name: '空', viewport: { x: 0, y: 0, zoom: 1 } }, nodes: [], edges: [], groups: [] })
+  const svgEmpty = buildCanvasSvg({ canvas: { id: 2, projectId: 1, name: '空', viewport: { x: 0, y: 0, zoom: 1 }, pinned: { stylePresetIds: [], aspectRatio: null } }, episodes: [], stats: { total: 0, byKind: { asset: 0, gen: 0, text: 0, entity: 0, variant: 0, run: 0 } }, nodes: [], edges: [], groups: [] })
   check(svgEmpty.includes('width="980" height="720" viewBox="-40 -40 980 720"'), '空画布：兜底视口 900×640 + 40 padding')
   const svgFar = buildCanvasSvg({
-    canvas: { id: 3, projectId: 1, name: '远', viewport: { x: 0, y: 0, zoom: 1 } },
+    canvas: { id: 3, projectId: 1, name: '远', viewport: { x: 0, y: 0, zoom: 1 }, pinned: { stylePresetIds: [], aspectRatio: null } },
+    episodes: [],
+    stats: { total: 0, byKind: { asset: 0, gen: 0, text: 0, entity: 0, variant: 0, run: 0 } },
     nodes: [mkDocNode(9, 'text', 1000, 100, { spec: { text: 't' } })],
     edges: [],
     groups: [],

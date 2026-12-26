@@ -77,6 +77,8 @@ export function buildTemplateDraftYaml(doc: CanvasDoc, key: string): TemplateDra
       inputsYaml.push(`  - { key: a${n.id}, kind: files, label: ${yamlScalar(n.title)}, required: false }`)
     } else if (n.kind === 'entity') {
       lossy.push(`实体节点 #${n.id}（${n.title}）：模板引擎暂无参考图直通（写入注释）`)
+    } else if (n.kind === 'variant') {
+      lossy.push(`形象节点 #${n.id}（${n.title}）：模板引擎暂无参考图直通（写入注释）`)
     } else if (n.kind === 'run') {
       lossy.push(`运行节点 #${n.id}（${n.title}）：模板引擎不支持嵌套运行（写入注释）`)
     }
@@ -88,7 +90,7 @@ export function buildTemplateDraftYaml(doc: CanvasDoc, key: string): TemplateDra
 
   const lines: string[] = []
   lines.push(`# 由创作画布「${doc.canvas.name}」（canvas #${doc.canvas.id}）导出——模板 v2 草案`)
-  lines.push('# 说明：literal 包装提示词为 shots/lines JSON；主步骤 ai_image/ai_video/tts/ai_text(prompt_inline)/ffmpeg_merge；参考/首帧边（图片源）映射 literal inputs；entity/run/末帧/编辑源/编辑/转场/BGM 写入 lossy。')
+  lines.push('# 说明：literal 包装提示词为 shots/lines JSON；主步骤 ai_image/ai_video/tts/ai_text(prompt_inline)/ffmpeg_merge；参考/首帧边（图片源）映射 literal inputs；entity/variant/run/末帧/编辑源/编辑/转场/BGM 写入 lossy。')
   lines.push(`key: ${key}`)
   lines.push('version: 1')
   lines.push(`name: ${yamlScalar(`${doc.canvas.name} 草案`)}`)

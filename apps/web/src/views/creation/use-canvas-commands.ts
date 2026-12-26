@@ -13,6 +13,7 @@ import type {
   GenKind,
   RunNodeSpec,
   TextNodeSpec,
+  VariantNodeSpec,
 } from '../../lib/types'
 import type { CanvasState } from './use-canvas-state'
 import type { CanvasDocument } from './use-canvas-doc'
@@ -29,6 +30,7 @@ type Dependencies = Pick<
   | 'selectedEdgeId'
   | 'projectId'
   | 'edges'
+  | 'boardRef'
 > &
   Pick<CanvasDocument, 'loadDoc'> &
   Pick<CanvasTarget, 'loadPalette'>
@@ -57,6 +59,7 @@ export function useCanvasCommands(deps: Dependencies) {
     projectId,
     loadPalette,
     edges,
+    boardRef,
   } = deps
 
   /** 异步写作用域：画布 id + 命令栈世代（换画布/恢复快照后旧响应一律丢弃） */
@@ -193,6 +196,17 @@ export function useCanvasCommands(deps: Dependencies) {
         ...pos,
       }
     }
+    if (n.kind === 'variant') {
+      if (!spec || !('entityId' in spec) || !('referenceId' in spec))
+        throw new Error(`节点 #${n.id} spec 缺失，无法重建`)
+      const v = spec as VariantNodeSpec
+      return {
+        kind: 'variant',
+        entityId: v.entityId,
+        referenceId: v.referenceId,
+        ...pos,
+      }
+    }
     if (n.kind === 'run') {
       if (!spec || !('runId' in spec))
         throw new Error(`节点 #${n.id} spec 缺失，无法重建`)
@@ -300,6 +314,52 @@ export function useCanvasCommands(deps: Dependencies) {
     } catch (e) {
       if (!isCurrentScope(scope)) return
       toast(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  /** 新建形象节点（角色卡形象列表 / 检查器形象列表的「放到画布」；缺坐标取视口中心） */
+  let variantAdding = false
+  async function onAddVariant(p: {
+    entityId: number
+    referenceId: number
+    x?: number
+    y?: number
+  }): Promise<void> {
+    const scope = captureScope()
+    if (!scope) return
+    if (variantAdding) {
+      toast('正在添加形象节点…')
+      return
+    }
+    variantAdding = true
+    const cid = scope.cid
+    const at =
+      p.x != null && p.y != null
+        ? { x: p.x, y: p.y }
+        : (boardRef.value?.centerWorld() ?? { x: 200, y: 160 })
+    try {
+      const ids = await addNodesCommand(
+        cid,
+        [
+          {
+            kind: 'variant',
+            entityId: p.entityId,
+            referenceId: p.referenceId,
+            ...at,
+          },
+        ],
+        '新建形象节点',
+      )
+      if (!isCurrentScope(scope)) return
+      await loadDoc(true)
+      selectedIds.value = ids
+      selectedEdgeId.value = null
+      toast('已添加形象节点')
+    } catch (e) {
+      if (!isCurrentScope(scope)) return
+      toast(e instanceof Error ? e.message : String(e))
+    } finally {
+      variantAdding = false
     }
   }
 
@@ -650,6 +710,7 @@ export function useCanvasCommands(deps: Dependencies) {
     nodeCreateBody,
     onConnect,
     onCreateNode,
+    onAddVariant,
     onDropFiles,
     onDropAsset,
     onDeleteSelected,

@@ -20,6 +20,7 @@ export {
   type CreationTurnEvent,
   type CreationVersion,
 } from './workspace-schema'
+export { episodeLinks, type EpisodeLink } from './project-stage-schema'
 
 /** agencys-content-studio schema —— 通用领域模型；时间戳统一 integer unix ms；JSON 字段统一 text + 应用层校验 */
 
@@ -102,7 +103,7 @@ export const genTasks = sqliteTable(
     projectId: integer('project_id').notNull(),
     runId: integer('run_id'),
     stepId: integer('step_id'),
-    canvasNodeId: integer('canvas_node_id'), // 创作画布节点归属（run/step 均 null）
+    canvasNodeId: integer('canvas_node_id'), // 创作画布节点归属（新执行同时带 run/step；历史行 run/step 为空）
     kind: text('kind').notNull(), // image|video|text（text = 逐项文本任务）
     provider: text('provider'),
     model: text('model'),
@@ -405,7 +406,7 @@ export const canvasNodes = sqliteTable(
   {
     id: integer('id').primaryKey({ autoIncrement: true }),
     canvasId: integer('canvas_id').notNull(),
-    kind: text('kind').notNull(), // asset|gen|text|entity|run
+    kind: text('kind').notNull(), // asset|gen|text|entity|variant|run
     assetId: integer('asset_id'), // kind=asset：引用项目资产
     title: text('title'),
     spec: text('spec'), // JSON：按 kind 存储配置（gen/text/entity/run 各异）

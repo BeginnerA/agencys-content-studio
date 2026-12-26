@@ -3,7 +3,7 @@ import type { M17Ctx } from './ctx'
 
 export async function run(ctx: M17Ctx): Promise<void> {
   const {
-    check, jreq, db, genTasks, eq, inArray, PID, docNode, mkAsset, mkTask, settleTasks,
+    check, jreq, db, genTasks, pipelineRuns, pipelineSteps, eq, inArray, PID, docNode, mkAsset, mkTask, settleTasks,
     parseResolution, buildComposeArgs, extendTaskParams,
   } = ctx
   {
@@ -25,32 +25,81 @@ export async function run(ctx: M17Ctx): Promise<void> {
     }
     check(rzMsg.includes('正偶数'), 'parseResolution：奇数宽 → 抛「正偶数」')
 
-    // ---- 纯函数快照：buildComposeArgs ----
+    // ---- 纯函数快照：buildComposeArgs（合成参数单点，画布与模板共用） ----
     const fcOf = (args: string[]): string => {
       const i = args.indexOf('-filter_complex')
       return i >= 0 ? args[i + 1]! : ''
     }
-    const argsN2 = buildComposeArgs({
-      videoPaths: ['v1.mp4', 'v2.mp4'],
-      audioPaths: ['a1.mp3'],
-      outPath: 'o.mp4',
-      fps: 30,
-      size: { width: 1080, height: 1920 },
+    const style = 'FontName=Noto Sans CJK SC,FontSize=20'
+    const noXfade = (durs: number[]) => ({
+      enabled: false,
+      type: 'none',
+      durSec: 0,
+      videoLens: durs,
+      offsets: [],
+      totalDur: durs.reduce((s, d) => s + d, 0),
     })
-    check(argsN2[0] === '-y' && argsN2.filter((a) => a === '-i').length === 3, 'buildComposeArgs：-y + 3 路 -i（视频 2 先行 / 音频 1 后）')
+    const argsN2 = buildComposeArgs({
+      segments: [
+        { id: 1, path: 'v1.mp4', kind: 'video', durSec: 2 },
+        { id: 2, path: 'v2.mp4', kind: 'video', durSec: 3 },
+      ],
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      xfadePlan: noXfade([2, 3]),
+      voicePaths: ['a1.mp3'],
+      lineIds: [],
+      alignPlan: null,
+      total: 5,
+      srtAbs: null,
+      style,
+      bgmPath: null,
+      bgmVolume: 0.5,
+      bgmFade: 0,
+      watermark: null,
+      intro: null,
+      outro: null,
+      outAbs: 'o.mp4',
+    })
+    check(argsN2.args[0] === '-y' && argsN2.args.filter((a) => a === '-i').length === 3, 'buildComposeArgs：-y + 3 路 -i（视频 2 先行 / 音频 1 后）')
     check(
-      fcOf(argsN2).includes('scale=1080:1920') && fcOf(argsN2).includes('concat=n=2:v=1:a=0[vout]') && fcOf(argsN2).includes('amix=inputs=1:duration=longest[aout]'),
-      'buildComposeArgs：N=2 逐段归一 + concat + M=1 amix',
+      fcOf(argsN2.args).includes('scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920') &&
+        fcOf(argsN2.args).includes('concat=n=2:v=1:a=0[basev]') &&
+        fcOf(argsN2.args).includes('concat=n=1:v=0:a=1,apad=whole_dur=5[outa]'),
+      'buildComposeArgs：N=2 逐段归一 + concat + 单配音轨 pad 到总长',
     )
     check(
-      argsN2.includes('[vout]') && argsN2.includes('[aout]') && argsN2.includes('libx264') && argsN2.includes('aac') && argsN2.includes('+faststart'),
+      argsN2.args.includes('[basev]') && argsN2.args.includes('[outa]') && argsN2.args.includes('libx264') && argsN2.args.includes('aac') && argsN2.args.includes('+faststart'),
       'buildComposeArgs：maps / 编码 libx264+aac / faststart',
     )
-    const argsN1 = buildComposeArgs({ videoPaths: ['v1.mp4'], audioPaths: [], outPath: 'o.mp4', fps: 24 })
+    const argsN1 = buildComposeArgs({
+      segments: [{ id: 1, path: 'v1.mp4', kind: 'video', durSec: 2 }],
+      width: 1920,
+      height: 1080,
+      fps: 24,
+      xfadePlan: noXfade([2]),
+      voicePaths: [],
+      lineIds: [],
+      alignPlan: null,
+      total: 2,
+      srtAbs: null,
+      style,
+      bgmPath: null,
+      bgmVolume: 0.5,
+      bgmFade: 0,
+      watermark: null,
+      intro: null,
+      outro: null,
+      outAbs: 'o.mp4',
+    })
     check(
-      !argsN1.includes('-filter_complex') &&
-        argsN1.join(' ') === '-y -i v1.mp4 -map 0:v -c:v libx264 -preset medium -crf 20 -pix_fmt yuv420p -r 24 -an -movflags +faststart o.mp4',
-      'buildComposeArgs：N=1 无音频 → 无 filter + -map 0:v + -r 24 + -an（精确快照）',
+      argsN1.args.includes('-filter_complex') &&
+        fcOf(argsN1.args).includes('fps=24,format=yuv420p') &&
+        argsN1.args.join(' ').includes('-map [basev]') &&
+        argsN1.args.join(' ').includes('-r 24') &&
+        !argsN1.args.includes('-an'),
+      'buildComposeArgs：N=1 无音频 → 归一滤镜 + concat=1 + -map [basev] + -r 24',
     )
 
     // ---- 纯函数快照：extendTaskParams ----
@@ -71,8 +120,45 @@ export async function run(ctx: M17Ctx): Promise<void> {
       'nodes/run：variants=2 → 200 {ok, taskId=首条, taskIds×2}',
     )
     const rv2Ids: number[] = rv2.body.taskIds
-    const rows0 = await db.select({ id: genTasks.id }).from(genTasks).where(eq(genTasks.canvasNodeId, GV))
-    check(rows0.length === 2 && rv2Ids.every((tid) => rows0.some((t) => t.id === tid)), 'nodes/run：库中恰好 2 条任务行（canvasNodeId 归属）')
+    const runId: number = rv2.body.runId
+    check(typeof runId === 'number' && runId > 0, 'nodes/run：返回 runId（一次执行 = 一个 pipeline_run）')
+    const runRows = await db
+      .select({ id: pipelineRuns.id, templateKey: pipelineRuns.templateKey, templateSnapshot: pipelineRuns.templateSnapshot })
+      .from(pipelineRuns)
+      .where(eq(pipelineRuns.id, runId))
+    let frozen: { canvas?: { nodes?: Array<{ id: number }>; edges?: unknown[]; spec?: unknown } } = {}
+    try {
+      frozen = JSON.parse(String(runRows[0]?.templateSnapshot ?? '{}'))
+    } catch {
+      /* 快照非 JSON → 下方断言判红 */
+    }
+    check(
+      runRows.length === 1 &&
+        runRows[0]?.templateKey === 'canvas-exec' &&
+        Array.isArray(frozen.canvas?.nodes) &&
+        frozen.canvas.nodes.some((n) => n.id === GV) &&
+        Array.isArray(frozen.canvas.edges) &&
+        frozen.canvas.spec != null,
+      'nodes/run：run 模板 canvas-exec 且 template_snapshot 冻结节点/边/spec',
+    )
+    const stepRows = await db
+      .select({ id: pipelineSteps.id, stepKey: pipelineSteps.stepKey, actionKey: pipelineSteps.actionKey })
+      .from(pipelineSteps)
+      .where(eq(pipelineSteps.runId, runId))
+    check(
+      stepRows.length === 1 && stepRows[0]?.stepKey === `canvas_node_${GV}` && stepRows[0]?.actionKey === 'ai_image',
+      'nodes/run：节点=step（stepKey=canvas_node_<id>，actionKey 按 genKind 映射）',
+    )
+    const rows0 = await db
+      .select({ id: genTasks.id, runId: genTasks.runId, stepId: genTasks.stepId })
+      .from(genTasks)
+      .where(eq(genTasks.canvasNodeId, GV))
+    check(
+      rows0.length === 2 &&
+        rv2Ids.every((tid) => rows0.some((t) => t.id === tid)) &&
+        rows0.every((t) => t.runId === runId && t.stepId === stepRows[0]?.id),
+      'nodes/run：库中恰好 2 条任务行（canvasNodeId + runId/stepId 归属）',
+    )
     const busyBlocker = (
       await db
         .insert(genTasks)
@@ -105,7 +191,7 @@ export async function run(ctx: M17Ctx): Promise<void> {
 
     // ---- 终态后重跑（busy 解除）→ 新批次；取消清理 ----
     const rv2b = await jreq('POST', `/api/v1/nodes/${GV}/run`, { variants: 2 })
-    check(rv2b.status === 200 && rv2b.body?.taskIds?.length === 2, 'nodes/run：终态后重跑 → 200 新批次 ×2')
+    check(rv2b.status === 200 && rv2b.body?.taskIds?.length === 2 && rv2b.body.runId !== runId, 'nodes/run：终态后重跑 → 200 新批次 ×2（派生新 run）')
     const batch2: number[] = rv2b.body.taskIds
     check((await jreq('POST', `/api/v1/tasks/${batch2[0]}/cancel`)).status === 200, 'tasks/:id/cancel：进行中任务 → 200')
     await jreq('POST', `/api/v1/tasks/${batch2[1]}/cancel`)

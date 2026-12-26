@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import Icon from '../../common/Icon.vue'
-import Modal from '../../common/Modal.vue'
 import ShotRow from './ShotRow.vue'
 import LinesEditor from './LinesEditor.vue'
 import { useStoryboardEditor } from './use-storyboard-editor'
@@ -49,11 +48,22 @@ const {
 </script>
 
 <template>
-  <Modal
-    :title="`分镜编辑器 · ${step.title}`"
-    :width="1000"
-    @close="requestClose"
-  >
+  <section class="se-panel" aria-label="分镜编辑器">
+    <div class="se-head">
+      <div class="se-title">
+        <Icon name="sliders" :size="14" />
+        <span>分镜编辑 · {{ step.title }}</span>
+      </div>
+      <button
+        type="button"
+        class="se-close"
+        title="关闭分镜编辑器"
+        :disabled="busy"
+        @click="requestClose"
+      >
+        <Icon name="x" :size="14" />
+      </button>
+    </div>
     <div class="se">
       <div class="se-hint">
         <Icon name="sliders" :size="12" />
@@ -270,28 +280,75 @@ const {
       </div>
     </div>
 
-    <template #footer>
-      <div class="se-foot">
-        <span class="muted se-count">
-          {{ aliveCount }} 镜{{
-            changeCount > 0 ? ` · ${changeCount} 项改动` : ''
-          }}
-        </span>
-        <span class="grow" />
-        <button class="btn" :disabled="busy" @click="requestClose">取消</button>
-        <button
-          class="btn primary"
-          :disabled="!canOperate || busy || !dirty"
-          @click="save"
-        >
-          <Icon name="check" :size="12" /> {{ busy ? '保存中…' : '保存' }}
-        </button>
-      </div>
-    </template>
-  </Modal>
+    <div class="se-foot">
+      <span class="muted se-count">
+        {{ aliveCount }} 镜{{
+          changeCount > 0 ? ` · ${changeCount} 项改动` : ''
+        }}
+      </span>
+      <span class="grow" />
+      <button class="btn" :disabled="busy" @click="requestClose">取消</button>
+      <button
+        class="btn primary"
+        :disabled="!canOperate || busy || !dirty"
+        @click="save"
+      >
+        <Icon name="check" :size="12" /> {{ busy ? '保存中…' : '保存' }}
+      </button>
+    </div>
+  </section>
 </template>
 
 <style scoped>
+.se-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.se-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.se-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.se-close {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.se-close:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.se-close:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .se-hint {
   display: flex;
   align-items: center;
@@ -552,6 +609,8 @@ const {
   align-items: center;
   gap: 8px;
   width: 100%;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 
 .se-count {

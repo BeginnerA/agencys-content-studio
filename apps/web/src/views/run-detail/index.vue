@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import AspectDeriveModal from '../../components/run/AspectDeriveModal.vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import GateDialog from '../../components/run/GateDialog.vue'
 import AssetPreviewer from '../../components/asset/previewer/index.vue'
 import Icon from '../../components/common/Icon.vue'
@@ -92,8 +91,6 @@ const {
   runAssets,
   costUsage,
   publishCandidate,
-  deriveOpen,
-  onDerived,
   onExportDone,
   onPubSaved,
 } = e
@@ -142,39 +139,6 @@ watch(tab, (t) => {
 /** 同一步骤再点一次 → 回到概览 */
 function pickStep(id: number) {
   selectedStepId.value = selectedStepId.value === id ? null : id
-  if (selectedStepId.value !== null) revealBoard()
-}
-
-/**
- * 闸门折叠：进镜头工作台时把闸门压成一条，把视口整个让给工作台。
- * 闸门换步后自动恢复展开（避免用户没看到新闸门内容就点了批准）。
- */
-const gateMin = ref(false)
-const gateHasBoard = computed(
-  () => !!gateStep.value && u.WB_ACTIONS.has(gateStep.value.actionKey),
-)
-watch(
-  () => gateStep.value?.stepKey,
-  () => {
-    gateMin.value = false
-  },
-)
-
-/** 闸门 → 直接打开该步的镜头工作台（省掉「右栏找行 → 点击」两步） */
-function openGateBoard() {
-  if (!gateStep.value) return
-  selectedStepId.value = gateStep.value.id
-  gateMin.value = true
-  revealBoard()
-}
-
-/** 切到工作台后把左栏顶到视口（内容在闸门/时间轴下方时不用自己再找） */
-function revealBoard() {
-  void nextTick(() => {
-    document
-      .querySelector('.rd-left')
-      ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-  })
 }
 
 /** 合规拦截详情 → 打开完整报告 / 跳到参数页调开关 */
@@ -363,42 +327,20 @@ const waitingCount = computed(
     <div v-if="!run" class="empty">{{ err || '加载中…' }}</div>
 
     <!-- 闸门审阅（弹窗保留，触发条件不变）；包一层限高容器，矮屏不吞掉正文 -->
-    <template v-if="gateStep">
-      <div v-if="!gateMin" class="gatewrap">
-        <GateDialog
-          :step-title="gateStep.title"
-          :message="gateMessage"
-          :artifact-text="gateText || undefined"
-          :artifact-name="gateTextName"
-          :skip-label="gateSkipLabel"
-          :busy="busy"
-          :run-id="runId"
-          :step-key="gateStep.stepKey"
-          :shots="gateShots"
-          @decided="decide"
-        >
-          <!-- 闸门直接开工作台：不必先去右栏 13 行里找出这一步 -->
-          <template #head-actions>
-            <button
-              v-if="gateHasBoard"
-              class="btn sm gateboard"
-              title="打开该步镜头工作台（单张重出 / 改时长 / 换版本）"
-              @click="openGateBoard"
-            >
-              <Icon name="sliders" :size="12" /> 镜头工作台
-            </button>
-          </template>
-        </GateDialog>
-      </div>
-
-      <!-- 折叠态：闸门压成一条，视口整个让给工作台 -->
-      <div v-else class="gatemini">
-        <Icon name="alert" :size="13" class="gi" />
-        <b>人工闸门 · {{ gateStep.title }}</b>
-        <span class="gmdim">已收起，先在下方工作台改镜头，改完再回来审批</span>
-        <button class="btn sm" @click="gateMin = false">展开审阅</button>
-      </div>
-    </template>
+    <div v-if="gateStep" class="gatewrap">
+      <GateDialog
+        :step-title="gateStep.title"
+        :message="gateMessage"
+        :artifact-text="gateText || undefined"
+        :artifact-name="gateTextName"
+        :skip-label="gateSkipLabel"
+        :busy="busy"
+        :run-id="runId"
+        :step-key="gateStep.stepKey"
+        :shots="gateShots"
+        @decided="decide"
+      />
+    </div>
 
     <div v-if="run" class="rd-body">
       <!-- 左栏：概览（舞台 / 时间轴 / 产物墙）或选中步骤的完整工作台 -->
@@ -446,15 +388,6 @@ const waitingCount = computed(
       :run-id="runId"
       @done="onExportDone"
       @close="showExport = false"
-    />
-    <!-- 成片多画幅派生（A 路径） -->
-    <AspectDeriveModal
-      v-if="deriveOpen"
-      :run-id="runId"
-      :project-id="run?.projectId ?? 0"
-      :run-assets="runAssets"
-      @changed="onDerived"
-      @close="deriveOpen = false"
     />
     <PublishModal
       v-if="showPublish"
@@ -543,44 +476,6 @@ const waitingCount = computed(
 .gatewrap {
   max-height: 72vh;
   overflow-y: auto;
-  flex: none;
-}
-
-/* 闸门里的旁路入口：与审批动作用高亮色区分，不被当成第五个审批按钮 */
-.gateboard {
-  color: var(--accent-h);
-  border-color: rgb(139 92 246 / 42%);
-}
-
-/* 折叠态闸门：一行高，工作台直接落在首屏 */
-.gatemini {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  flex: none;
-  padding: 8px 12px;
-  font-size: 12.5px;
-  border: 1px solid rgb(245 158 11 / 26%);
-  border-radius: var(--radius);
-  background: rgb(245 158 11 / 8%);
-}
-
-.gatemini .gi {
-  flex: none;
-  color: var(--warn);
-}
-
-.gmdim {
-  min-width: 0;
-  overflow: hidden;
-  font-size: 12px;
-  color: var(--text-3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.gatemini .btn {
-  margin-left: auto;
   flex: none;
 }
 

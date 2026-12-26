@@ -11,7 +11,7 @@ import type {
   RunStep,
   TemplateCanvasNode,
 } from '../../../lib/types'
-import { assetApi, runApi, shotApi, stepApi, taskApi } from '../../../lib/api'
+import { assetApi, runApi, stepApi, taskApi } from '../../../lib/api'
 import { confirmDialog } from '../../../lib/confirm'
 import {
   cascadeRepairGate,
@@ -132,9 +132,8 @@ export function useCanvasDrawer(props: DrawerProps, emit: DrawerEmitFn) {
     }
   }
 
-  // ===== ② 单步重跑 / 级联返修 / 重新合成 =====
+  // ===== ② 单步重跑 / 级联返修 =====
   const showRerun = ref(false)
-  const recomposeBusy = ref(false)
   const cascadeBusy = ref(false)
   const cascadeGate = computed(() => {
     const n = rn.value
@@ -197,28 +196,6 @@ export function useCanvasDrawer(props: DrawerProps, emit: DrawerEmitFn) {
     showRerun.value = false
     notice.value = res.note || '已提交单步重跑'
     emit('refresh')
-  }
-
-  async function doRecompose(): Promise<void> {
-    const n = rn.value
-    if (!n || props.runId == null) return
-    const ok = await confirmDialog({
-      title: '重新合成',
-      message: `将重置「${n.title}」的合成结果并重新执行（本地 ffmpeg 合成，零计费；镜头选择保留）。`,
-      confirmText: '重新合成',
-    })
-    if (!ok) return
-    recomposeBusy.value = true
-    opErr.value = ''
-    try {
-      const res = await shotApi.recompose(props.runId, n.key)
-      notice.value = res.note || '已提交重新合成'
-      emit('refresh')
-    } catch (e) {
-      opErr.value = e instanceof Error ? e.message : String(e)
-    } finally {
-      recomposeBusy.value = false
-    }
   }
 
   // ===== ③ 子任务列表（run_id 拉取 → 按 stepId 前端过滤）=====
@@ -447,13 +424,11 @@ export function useCanvasDrawer(props: DrawerProps, emit: DrawerEmitFn) {
     gateSkipLabel,
     onGateDecided,
     showRerun,
-    recomposeBusy,
     cascadeBusy,
     cascadeGate,
     doCascadeRerun,
     rerunStep,
     onRerunDone,
-    doRecompose,
     tasks,
     tasksLoading,
     taskBusy,

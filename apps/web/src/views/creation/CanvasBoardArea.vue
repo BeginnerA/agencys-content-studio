@@ -12,6 +12,8 @@ const props = defineProps<{
     CanvasViewState,
     | 'boardRef'
     | 'canvasId'
+    | 'episode'
+    | 'setEpisode'
     | 'doc'
     | 'nodes'
     | 'edges'
@@ -27,6 +29,7 @@ const props = defineProps<{
     | 'onDropFiles'
     | 'onDropAsset'
     | 'onDropEntity'
+    | 'onAddVariant'
     | 'onViewportSettled'
     | 'onDeleteSelected'
     | 'onCopySelected'
@@ -230,6 +233,7 @@ const editItems = computed<ActionMenuItem[]>(() => [
         @drop-files="cv.onDropFiles"
         @drop-asset="cv.onDropAsset"
         @drop-entity="cv.onDropEntity"
+        @add-variant="cv.onAddVariant"
         @viewport-settled="cv.onViewportSettled"
         @delete-selected="cv.onDeleteSelected"
         @copy-selected="cv.onCopySelected"
@@ -240,6 +244,31 @@ const editItems = computed<ActionMenuItem[]>(() => [
         @undo="cv.onUndo"
         @redo="cv.onRedo"
       />
+      <div
+        v-if="
+          cv.canvasId != null &&
+          cv.doc &&
+          cv.episode != null &&
+          !cv.nodes.length
+        "
+        class="ep-empty"
+        role="status"
+      >
+        <div class="ep-empty-card panel">
+          <Icon name="flag" :size="22" />
+          <div class="ep-empty-t">当前集在该画布没有关联节点</div>
+          <p class="muted ep-empty-desc">
+            节点按引用目标的集关联归属；无集关联的节点只在全集视图出现。
+          </p>
+          <button
+            type="button"
+            class="btn sm primary"
+            @click="cv.setEpisode(null)"
+          >
+            查看全集
+          </button>
+        </div>
+      </div>
 
       <!-- 空态引导 -->
       <div v-else class="crt-guide">
@@ -309,6 +338,35 @@ const editItems = computed<ActionMenuItem[]>(() => [
   flex: 1;
   min-height: 0;
   position: relative;
+}
+.ep-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 6;
+}
+.ep-empty-card {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  max-width: 360px;
+  padding: 20px 22px;
+  text-align: center;
+}
+.ep-empty-t {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.ep-empty-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
 }
 .selection-bar {
   display: flex;

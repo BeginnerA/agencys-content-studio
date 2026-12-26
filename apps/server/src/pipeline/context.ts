@@ -28,7 +28,16 @@ export interface StepContext {
    * tx 传入时加入调用方事务（不改事务语义）；run 已列入物理删除且链未收口 → 抛错响亮拒绝，
    * 已删 run 的 pending 孤儿行会被照常执行并计入用量，登记成功等于伪造可消费任务。
    */
-  createTask(spec: { kind: string; provider?: string | null; model?: string | null; prompt?: string; params: string; tx?: Pick<typeof db, 'insert'> }): Promise<GenTask>
+  createTask(spec: {
+    kind: string
+    provider?: string | null
+    model?: string | null
+    prompt?: string
+    params: string
+    canvasNodeId?: number | null
+    execSnapshot?: string | null
+    tx?: Pick<typeof db, 'insert'>
+  }): Promise<GenTask>
   /** ctx.input[key] 规整为资产 id 数组（引用解析后应为 number[]） */
   assetIdsOf(key: string): number[]
   /** 文本类资产全文（无本地文件或非文本 → 抛错） */
@@ -71,11 +80,13 @@ export function makeCreateTask(
         projectId: run.projectId,
         runId: run.id,
         stepId: step.id,
+        canvasNodeId: spec.canvasNodeId ?? null,
         kind: spec.kind,
         provider: spec.provider ?? null,
         model: spec.model ?? null,
         prompt: spec.prompt,
         params: spec.params,
+        execSnapshot: spec.execSnapshot ?? null,
         status: 'pending',
         attempts: 0,
         createdAt: t,

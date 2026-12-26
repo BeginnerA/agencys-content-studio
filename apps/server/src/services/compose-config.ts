@@ -19,6 +19,7 @@ import { WorkbenchError } from './shot'
 import { mergeBrand, normalizeBrandPatch, type BrandConfig } from './brand-config'
 import { isEasyChainRun } from '../pipeline/chain'
 import { EASY_CHAIN_REWORK_DENIED_MESSAGE } from './easy-chain-retire'
+import { ASPECT_RATIOS } from './aspect-ratios'
 import {
   absPathOf,
   ensureProjectDirs,
@@ -36,8 +37,8 @@ export const TRANSITIONS = ['none', 'fade', 'fadeblack', 'slideleft', 'sliderigh
 /** 镜头时长返修单镜上限（秒，防御性上界；normalizeComposeConfigPatch 与 shot-duration 契约共用真源） */
 export const SHOT_DURATION_MAX_SEC = 600
 
-/** 派生画幅枚举（主画幅之外的常用发布比例） */
-export const ASPECTS = ['9:16', '1:1', '4:5', '16:9'] as const
+/** 派生画幅枚举：与创作方案契约、项目 settings 共用单一画幅真源（见 aspect-ratios） */
+export const ASPECTS = ASPECT_RATIOS
 /** 画幅适配策略：crop 居中裁切（不留边）| pad 等比缩放补黑边 */
 export const ASPECT_STRATEGIES = ['crop', 'pad'] as const
 

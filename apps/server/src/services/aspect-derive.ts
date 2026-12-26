@@ -12,7 +12,8 @@ import { and, desc, eq, isNull } from 'drizzle-orm'
 import { db } from '../db'
 import { assets, pipelineRuns, type Asset } from '../db/schema'
 import { aspectGeometryFilter, resolveAspectSize } from '../pipeline/actions/ffmpeg-merge'
-import { ASPECTS, ASPECT_STRATEGIES } from './compose-config'
+import { ASPECT_RATIOS, isAspectRatio } from './aspect-ratios'
+import { ASPECT_STRATEGIES } from './compose-config'
 import { probeMediaDuration, probeMediaSize, resolveFfmpeg } from './ffmpeg'
 import { WorkbenchError } from './shot'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf } from './storage'
@@ -94,11 +95,11 @@ function runFfmpegRaw(ffmpeg: string, args: string[]): Promise<void> {
 
 /**
  * 派生一路画幅（A 路径）。
- * aspect ∈ ASPECTS；strategy ∈ crop（默认）|pad；入参非法 → bad_aspect/bad_strategy。
+ * aspect ∈ 画幅真源枚举；strategy ∈ crop（默认）|pad；入参非法 → bad_aspect/bad_strategy。
  */
 export async function deriveAspect(runId: number, aspect: string, strategy?: string): Promise<DeriveResult> {
-  if (typeof aspect !== 'string' || !(ASPECTS as readonly string[]).includes(aspect)) {
-    throw new WorkbenchError('bad_aspect', `aspect 需为 ${ASPECTS.join('|')}`)
+  if (!isAspectRatio(aspect)) {
+    throw new WorkbenchError('bad_aspect', `aspect 需为 ${ASPECT_RATIOS.join('|')}`)
   }
   const st = strategy === undefined || strategy === null ? 'crop' : strategy
   if (typeof st !== 'string' || !(ASPECT_STRATEGIES as readonly string[]).includes(st)) {

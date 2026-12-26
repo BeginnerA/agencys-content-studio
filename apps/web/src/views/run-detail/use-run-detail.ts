@@ -1,7 +1,13 @@
 /** 运行详情核心：数据流 / 闸门 / 日志 / 防抖刷新 / socket 实时；loadBadges 等附加数据经 deps 延迟注入。 */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { assetApi, runApi, shotApi, templateApi } from '../../lib/api'
+import {
+  assetApi,
+  runApi,
+  seriesApi,
+  shotApi,
+  templateApi,
+} from '../../lib/api'
 import { confirmDialog, confirmRunResume } from '../../lib/confirm'
 import {
   RUN_FOREIGN_MESSAGE,
@@ -15,13 +21,7 @@ import {
   type CascadeGateDecision,
   type RepairGateFacts,
 } from '../../lib/step-repair-gates'
-import type {
-  Asset,
-  RunDetail,
-  RunStep,
-  ShotBoardCompose,
-  TemplateDetail,
-} from '../../lib/types'
+import type { Asset, RunDetail, RunStep, TemplateDetail } from '../../lib/types'
 
 export function useRunDetail(deps: {
   loadBadges: () => Promise<void>
@@ -47,6 +47,35 @@ export function useRunDetail(deps: {
   const tpl = ref<TemplateDetail | null>(null)
   const err = ref('')
   const busy = ref(false)
+  // 该 run 对应的剧集 id（分镜快捷入口带 ?episode= 定位到分镜阶段页）
+  const episodeId = ref<number | null>(null)
+  let episodeKey = ''
+  let episodeSeq = 0
+
+  async function resolveEpisodeId(
+    projectId: number,
+    rawNumber: unknown,
+  ): Promise<void> {
+    const num = Number(rawNumber)
+    const key = `${projectId}:${Number.isInteger(num) && num > 0 ? num : 0}`
+    if (key === episodeKey) return
+    episodeKey = key
+    const my = ++episodeSeq
+    if (!Number.isInteger(num) || num <= 0) {
+      episodeId.value = null
+      return
+    }
+    try {
+      const res = await seriesApi.get(projectId)
+      if (my !== episodeSeq) return
+      const ep = res.episodes.find((e) => e.number === num)
+      episodeId.value = ep ? ep.id : null
+    } catch {
+      if (my !== episodeSeq) return
+      episodeKey = ''
+      episodeId.value = null
+    }
+  }
 
   // 闸门状态
   const gateStep = ref<RunStep | null>(null)
@@ -212,6 +241,7 @@ export function useRunDetail(deps: {
     try {
       const d = await runApi.detail(runId)
       detail.value = d
+      void resolveEpisodeId(d.run.projectId, d.run.input?.['episode_number'])
       // 模板详情仅按需拉取（含 gate 消息定义）
       if (!tpl.value || tpl.value.key !== d.run.templateKey) {
         try {
@@ -466,35 +496,8 @@ export function useRunDetail(deps: {
   }
   let extrasLoaded = false
 
-  // ===== 镜头工作台集成（步骤卡内嵌 + compose 卡重新合成 / stale 徽标） =====
+  // ===== 分镜/剪辑步骤判定（步骤卡上的阶段页快捷入口按动作归类） =====
   const WB_ACTIONS = new Set(['ai_image', 'ai_video'])
-  const composeInfo = ref<ShotBoardCompose | null>(null)
-
-  /** 工作台上抛的合成新鲜度（多工作台步骤同源同值，非 null 覆盖即可） */
-  function onComposeInfo(info: ShotBoardCompose | null) {
-    if (info) composeInfo.value = info
-  }
-
-  /** compose 卡「重新合成」（与工作台头条同源端点；succeeded 镜头步骤全跳过） */
-  async function recomposeStep(s: RunStep) {
-    const ok = await confirmDialog({
-      title: '重新合成',
-      message:
-        '将重新执行合成（镜头选择 / 分镜 / 时长的最新值生效）；已成功的镜头步骤全部跳过。',
-      confirmText: '重新合成',
-    })
-    if (!ok) return
-    busy.value = true
-    err.value = ''
-    try {
-      await shotApi.recompose(runId, s.stepKey)
-      await loadDetail()
-    } catch (e) {
-      err.value = e instanceof Error ? e.message : String(e)
-    } finally {
-      busy.value = false
-    }
-  }
 
   // ===== 引擎级单步重跑 / 级联返修（显隐判据在 lib/step-repair-gates.ts，逐门对齐服务端拒绝条件） =====
   const rerunStep = ref<RunStep | null>(null)
@@ -581,6 +584,7 @@ export function useRunDetail(deps: {
     resumeNeedsVerification,
     hasTasks,
     active,
+    episodeId,
     gateSkipLabel,
     parallelHint,
     snapshot,
@@ -608,9 +612,6 @@ export function useRunDetail(deps: {
     previewBusy,
     openAssetPreview,
     WB_ACTIONS,
-    composeInfo,
-    onComposeInfo,
-    recomposeStep,
     rerunStep,
     rerunAllowSingle,
     rerunAllowCascade,

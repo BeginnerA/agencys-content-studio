@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { CAPS_RESOLUTIONS, parseTierSpelling, type CapsResolution } from '../../adapters/video-capabilities'
+import { ASPECT_RATIOS } from '../aspect-ratios'
 
 /** 方案内一切标识符的唯一形状（镜头 id / 台词 id / 角色 id / 说话人 / 逐镜绑定）。
  *  工具面的形状说明由派生出的 JSON Schema 原样带出这条正则，呈现层不再抄第二份。 */
@@ -92,8 +93,8 @@ export const PLAN_LINES_MAX = 48
  */
 export const PLAN_SHOT_DURATION_MAX = 45
 
-/** 创作画幅单一真源：方案契约、实例能力声明与合成输出尺寸共用这一份；视频实例实际可用的子集仍以该实例能力档为准 */
-export const CREATION_ASPECTS = ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9'] as const
+/** 创作画幅：引用项目级单一画幅真源；视频实例实际可用的子集仍以该实例能力档为准 */
+export const CREATION_ASPECTS = ASPECT_RATIOS
 
 const creationPlanObject = z.object({
   title: text(100),

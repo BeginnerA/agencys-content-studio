@@ -8,6 +8,7 @@ import { apiRoutes } from './routes/api-configs'
 import { canvasRoutes } from './routes/canvas'
 import { vendorRoutes } from './routes/vendor-credentials'
 import { assetsRoutes } from './routes/assets'
+import { assetsLibraryRoutes } from './routes/assets-library'
 import { batchesRoutes } from './routes/batches'
 import { charactersRoutes } from './routes/characters'
 import { complianceRoutes } from './routes/compliance'
@@ -29,6 +30,7 @@ import { reworkRoutes } from './routes/rework'
 import { qcRoutes } from './routes/qc'
 import { reviewRoutes } from './routes/review'
 import { seriesRoutes } from './routes/series'
+import { episodeLinksRoutes } from './routes/episode-links'
 import { stage3dRoutes } from './routes/stage3d'
 import { shotsRoutes } from './routes/shots'
 import { statsRoutes } from './routes/stats'
@@ -59,6 +61,7 @@ api.route('/', templatesRoutes)
 api.route('/', promptsRoutes)
 api.route('/', projectsRoutes)
 api.route('/', assetsRoutes)
+api.route('/', assetsLibraryRoutes)
 api.route('/', globalPoolRoutes)
 api.route('/', memoriesRoutes)
 api.route('/', charactersRoutes)
@@ -67,6 +70,7 @@ api.route('/', reworkRoutes)
 api.route('/', qcRoutes)
 api.route('/', reviewRoutes)
 api.route('/', seriesRoutes)
+api.route('/', episodeLinksRoutes)
 api.route('/', stage3dRoutes)
 api.route('/', shotsRoutes)
 api.route('/', composeRoutes)

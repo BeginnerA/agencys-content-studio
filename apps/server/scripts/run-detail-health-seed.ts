@@ -461,6 +461,7 @@ export const NON_RUN_ERROR_DOMAINS: Array<{ file: string; expr: string; code: st
   { file: 'apps/web/src/views/workspace/TimelineTurn.vue', expr: "{{ turn.error || '未知原因' }}", code: 'turn-session-state：轮次失败原因是 turn-engine 写的带中文前缀会话态文本（模型请求失败／预算阻断／步数上限），不来自运行记录' },
   { file: 'apps/web/src/views/workspace/detail.vue', expr: '{{ ws.state.error }}', code: 'agent-session-state：会话加载与发送的 API 错误文本，不来自运行记录' },
   { file: 'apps/web/src/views/workspace/detail.vue', expr: '{{ a.error }}', code: 'upload-attachment-state：附件上传失败原因，不来自运行记录' },
+  { file: 'apps/web/src/views/workspace/Workbench.vue', expr: '{{ s.error }}', code: 'process-step-state：过程步骤同时承载工具调用事件 payload.error、模板运行步骤 pipelineSteps.error 与轮次失败原因，均非运行记录同形文本' },
 ]
 
 /** 标签集合站点豁免表：唯一豁免带理由码（项目标签本身就是人话编辑对象，不承载 step/action 键） */

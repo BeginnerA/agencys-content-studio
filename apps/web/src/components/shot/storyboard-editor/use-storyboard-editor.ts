@@ -1,6 +1,6 @@
 /**
  * 分镜可视化大编辑器
- * 挂载：ShotBoard 头条「编辑分镜」（Modal）
+ * 挂载：分镜阶段页内联面板（由「编辑分镜」按钮展开）
  * 形态：两栏——左=镜头列表（拖拽排序 / 选中 / 删除标记 / 新增），右=字段表单
  * 保存：本地草稿 diff → ops（add* → patch* → remove* → reorder）→ shotApi.mutate（不触发执行）
  * 专用控件：id / image_prompt / motion_prompt / duration（duration ↔ duration_sec 双口径）/ characters（标签 + datalist）

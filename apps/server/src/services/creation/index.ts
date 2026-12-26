@@ -1,7 +1,7 @@
 /**
  * 创作画布文档层（写模型）：
  * - buildCanvasDoc：画布全量读模型——节点状态/结果零存量，由 gen_tasks（canvasNodeId）派生； 全型节点
- *   （asset|gen|text|entity|run）与端口矩阵 v3（ +text 端口 / +llm 目标 + entity 源）、采纳优先（pickDisplayTask）、
+ *   （asset|gen|text|entity|variant|run）与端口矩阵 v3（ +text 端口 / +llm 目标 + entity 源）、采纳优先（pickDisplayTask）、
  *   结果画廊（results）、run 节点运行摘要；
  * - CRUD + 端口规则矩阵校验（含环检测 + from 侧类型校验）；duplicate 深拷；buildTemplateDraft 低保真草案导出；
  * - extractTextNode：从 gen（spec.prompt）或文本资产提取文本节点；
@@ -25,11 +25,13 @@ export {
   parseNodeSpec,
   parseRunSpec,
   parseTextSpec,
+  parseVariantSpec,
   parseViewport,
   safeParseEntitySpec,
   safeParseRunSpec,
   safeParseSpec,
   safeParseTextSpec,
+  safeParseVariantSpec,
   specProblems,
 } from './spec'
 export type {
@@ -40,9 +42,14 @@ export type {
   CanvasDocGroup,
   CanvasDocNode,
   CanvasEntityInfo,
+  CanvasEntityVariant,
+  CanvasEpisodeStat,
   CanvasListItem,
+  CanvasPinned,
   CanvasResultItem,
   CanvasRunInfo,
+  CanvasStats,
+  CanvasVariantInfo,
   EdgePort,
   EditCapability,
   EditMode,
@@ -56,6 +63,7 @@ export type {
   RunSpec,
   TextSpec,
   UpstreamInfo,
+  VariantSpec,
   Viewport,
 } from './spec'
 
@@ -94,6 +102,7 @@ export {
   addGenNode,
   addRunNode,
   addTextNode,
+  addVariantNode,
   assertRestorableSource,
   canvasOfNode,
   claimNodeTasks,

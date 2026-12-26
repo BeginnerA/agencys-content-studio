@@ -13,7 +13,23 @@ import { actionChainOf, EASY_CHAIN_EXECUTE_DENIED_MESSAGE, isEasyChainRun } from
  * 本模块只依赖注册机制（action-registry），不 import 动作实现清单：装载通用实现并注册是引擎侧的既有副作用，
  * 这里多接一条实现清单的边会把本模块卷进 actions ↔ engine 的既有循环。
  */
+type RunActionResolver = (key: string, run: Pick<PipelineRun, 'templateKey' | 'chainKind'>) => ActionFn | null
+
+const runActionResolvers: RunActionResolver[] = []
+
+/**
+ * 注册运行链级动作解析器：仅对模板 key 匹配的动态模板返回步骤实现，不注册 action key，
+ * 因此不改变 action 注册表的可见键集。多个解析器按注册序首个非空结果生效。
+ */
+export function registerRunActionResolver(resolver: RunActionResolver): void {
+  if (!runActionResolvers.includes(resolver)) runActionResolvers.push(resolver)
+}
+
 export function resolveStepAction(key: string, run: Pick<PipelineRun, 'templateKey' | 'chainKind'>): ActionFn {
   if (isEasyChainRun(run)) throw new Error(EASY_CHAIN_EXECUTE_DENIED_MESSAGE)
+  for (const resolver of runActionResolvers) {
+    const action = resolver(key, run)
+    if (action) return action
+  }
   return getAction(key, actionChainOf(run))
 }

@@ -12,6 +12,7 @@ import {
   addGenNode,
   addRunNode,
   addTextNode,
+  addVariantNode,
   assertRestorableSource,
   branchSnapshot,
   buildCanvasDoc,
@@ -93,9 +94,16 @@ creationRoutes.post('/projects/:id/canvases', h(async (c) => {
   return c.json({ canvas }, 201)
 }))
 
-// GET /canvases/:id —— 画布文档（全量读模型：节点/边/状态派生/readiness 预检）
+// GET /canvases/:id —— 画布文档（全量读模型：节点/边/状态派生/readiness 预检；?episode= 按集过滤）
 creationRoutes.get('/canvases/:id', h(async (c) => {
-  const doc = await buildCanvasDoc(idParam(c))
+  const rawEpisode = c.req.query('episode')
+  let episode: number | null = null
+  if (rawEpisode !== undefined && rawEpisode !== '') {
+    const n = Number(rawEpisode)
+    if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, 'bad_episode', `episode 需为正整数: ${rawEpisode}`)
+    episode = n
+  }
+  const doc = await buildCanvasDoc(idParam(c), { episode })
   if (!doc) return notFound(c, `画布 ${c.req.param('id')}`)
   return c.json(doc)
 }))
@@ -187,7 +195,8 @@ creationRoutes.post('/canvases/:id/snapshots/:sid/branch', h(async (c) => {
 
 // POST /canvases/:id/nodes —— 建节点：
 //   { kind:'asset', assetId, x, y } / { kind:'gen', spec, x, y }
-// { kind:'text', spec:{text}, x, y } / { kind:'entity', entityId, x, y } / { kind:'run', runId, x, y }
+// { kind:'text', spec:{text}, x, y } / { kind:'entity', entityId, x, y } / { kind:'variant', entityId, referenceId, x, y }
+// { kind:'run', runId, x, y }
 // 可选 restoreFromNodeId：撤销删除重建时认领已删节点任务历史（仅 gen；源节点须已删）→ { node, claimed }
 creationRoutes.post('/canvases/:id/nodes', h(async (c) => {
   const canvas = await findCanvas(idParam(c))
@@ -210,10 +219,12 @@ creationRoutes.post('/canvases/:id/nodes', h(async (c) => {
     node = await addTextNode(canvas, body['spec'], body['x'], body['y'], body['title'])
   } else if (kind === 'entity') {
     node = await addEntityNode(canvas, body['entityId'], body['x'], body['y'], body['title'])
+  } else if (kind === 'variant') {
+    node = await addVariantNode(canvas, body['entityId'], body['referenceId'], body['x'], body['y'], body['title'])
   } else if (kind === 'run') {
     node = await addRunNode(canvas, body['runId'], body['x'], body['y'], body['title'])
   } else {
-    throw new HttpError(400, 'bad_kind', `kind 非法（asset|gen|text|entity|run）: ${String(kind)}`)
+    throw new HttpError(400, 'bad_kind', `kind 非法（asset|gen|text|entity|variant|run）: ${String(kind)}`)
   }
   if (!doClaim) return c.json({ node }, 201)
   const claimed = await claimNodeTasks(canvas, node, restoreFrom)
@@ -333,8 +344,8 @@ creationRoutes.delete('/edges/:id', h(async (c) => {
   return c.json({ ok: true })
 }))
 
-// POST /nodes/:id/run —— 执行 gen 节点 { variants?: 1-4 }（readiness/spec 不过 → 400 附问题；成功 → N 任务入队）
-// 宽容读体： 旧调用不带 body（默认 ×1）；响应保留 taskId（= 首条）+ taskIds 超集
+// POST /nodes/:id/run —— 执行 gen 节点 { variants?: 1-4 }（readiness/spec 不过 → 400 附问题；成功 → 建一个 pipeline_run 并返回 runId）
+// 宽容读体： 旧调用不带 body（默认 ×1）；响应保留 taskId（= 首条）+ taskIds 超集，新增 runId
 creationRoutes.post('/nodes/:id/run', h(async (c) => {
   const id = idParam(c)
   const node = await findNode(id)
@@ -347,8 +358,8 @@ creationRoutes.post('/nodes/:id/run', h(async (c) => {
     if (!Number.isInteger(v) || v < 1 || v > 4) throw new HttpError(400, 'bad_variants', 'variants 需为 1-4 的整数')
     variants = v
   }
-  const { taskId, taskIds } = await startCanvasNodeRun(id, variants)
-  return c.json({ ok: true, taskId, taskIds })
+  const { taskId, taskIds, runId } = await startCanvasNodeRun(id, variants)
+  return c.json({ ok: true, taskId, taskIds, runId })
 }))
 
 // POST /nodes/:id/prompt-expand —— AI 扩写 { instruction? } → { prompt, provider, model }（不落库；未配置 LLM → 400 引导 Settings）
@@ -385,15 +396,15 @@ creationRoutes.post('/canvases/:id/arrange', h(async (c) => {
   return c.json({ updated, positions })
 }))
 
-// POST /canvases/:id/run —— 批量执行 { nodeIds?, variants? } → { started, skipped:[{nodeId,problems}] }
-//（只入队就绪节点；不级联等待）
+// POST /canvases/:id/run —— 批量执行 { nodeIds?, variants? } → { runId, started, skipped:[{nodeId,problems}] }
+//（一次执行 = 一个 pipeline_run；无就绪目标时 runId 为 null）
 creationRoutes.post('/canvases/:id/run', h(async (c) => {
   const canvas = await findCanvas(idParam(c))
   if (!canvas) return notFound(c, `画布 ${c.req.param('id')}`)
   // 宽容读体：web 全量执行不带 body（缺省 = 全画布）；variants/nodeIds 非法 → runCanvasNodes 领域错误 400
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
-  const { started, skipped } = await runCanvasNodes(canvas, { nodeIds: body['nodeIds'], variants: body['variants'] })
-  return c.json({ started, skipped })
+  const { runId, started, skipped } = await runCanvasNodes(canvas, { nodeIds: body['nodeIds'], variants: body['variants'] })
+  return c.json({ runId, started, skipped })
 }))
 
 // POST /canvases/:id/run-preview —— 执行成本预估 { nodeIds? } → { nodes, total }（零副作用）

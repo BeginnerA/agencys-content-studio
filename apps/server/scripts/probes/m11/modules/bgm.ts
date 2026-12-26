@@ -46,12 +46,7 @@ export async function sectionBgm(ctx: M11Ctx): Promise<void> {
   check(eNo instanceof WorkbenchError && eNo.code === 'bad_asset', '不存在资产 → bad_asset')
   const eImg = await errOf(() => compose.bindBgmFromAsset(s.runId, s.imgA))
   check(eImg instanceof WorkbenchError && eImg.code === 'bad_asset', '非 audio 资产 → bad_asset')
-  const pid2 = (
-    await db
-      .insert(projects)
-      .values({ name: 'M11 探针项目2', genre: 'other', templateKey: 'mengbao-episode', settings: '{}', tags: '[]', createdAt: T0, updatedAt: T0 })
-      .returning()
-  )[0]!.id
+  const pid2 = (await db.insert(projects).values({ name: 'M11 探针项目2', genre: 'other', templateKey: 'mengbao-episode', settings: '{}', tags: '[]', createdAt: T0, updatedAt: T0 }).returning())[0]!.id
   ensureProjectDirs(pid2)
   const crossRel = relPathOf(pid2, 'voice', 'm11-cross.mp3')
   writeFileSync(absPathOf(crossRel), MP3)
@@ -89,13 +84,10 @@ export async function sectionBgm(ctx: M11Ctx): Promise<void> {
   const eNaN = await errOf(() => compose.updateComposeConfig(s.runId, { bgm_volume: Number.NaN }))
   check(eNaN instanceof WorkbenchError && eNaN.code === 'bad_field', 'NaN 拒绝（非有限数）')
 
-  // ---- subtitleBurn（成片字幕烧录开关）：通用 run 级写入（运行详情/工作台/节点抽屉经此白名单，与轻松创作确认卡同一 _compose 键）----
+  // ---- subtitleBurn（成片字幕烧录开关）：通用 run 级写入（剪辑阶段页合成面板 / 合成设置弹窗经此白名单，与轻松创作确认卡同一 _compose 键）----
   const sbOff = await compose.updateComposeConfig(s.runId, { subtitleBurn: false })
   check(sbOff.subtitleBurn === false, 'subtitleBurn=false 白名单接受')
-  check(
-    (JSON.parse((await getRun(s.runId)).input) as { _compose?: { subtitleBurn?: boolean } })._compose?.subtitleBurn === false,
-    'subtitleBurn=false 落 run.input._compose（ffmpeg-merge 合成期读取）',
-  )
+  check((JSON.parse((await getRun(s.runId)).input) as { _compose?: { subtitleBurn?: boolean } })._compose?.subtitleBurn === false, 'subtitleBurn=false 落 run.input._compose（ffmpeg-merge 合成期读取）')
   const sbOn = await compose.updateComposeConfig(s.runId, { subtitleBurn: true })
   check(sbOn.subtitleBurn === true, 'subtitleBurn=true 写入')
   const sbClr = await compose.updateComposeConfig(s.runId, { subtitleBurn: null })

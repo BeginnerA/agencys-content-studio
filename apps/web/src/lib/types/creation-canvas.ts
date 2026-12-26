@@ -3,7 +3,8 @@ import type { BudgetGuard } from './creation-diagnosis'
 
 // ===== 创作画布（写模型；GET /canvases/:id 全量读模型契约） =====
 
-export type CanvasNodeKind = 'asset' | 'gen' | 'text' | 'entity' | 'run'
+export type CanvasNodeKind =
+  'asset' | 'gen' | 'text' | 'entity' | 'variant' | 'run'
 export type CanvasEdgePort =
   | 'reference'
   | 'first_frame'
@@ -85,6 +86,12 @@ export interface EntityNodeSpec {
   entityId: number
 }
 
+/** kind=variant：实体单个形象（entity_references 行）直通画布 */
+export interface VariantNodeSpec {
+  entityId: number
+  referenceId: number
+}
+
 /** kind=run：内嵌运行（pipeline_runs 行，须属同项目） */
 export interface RunNodeSpec {
   runId: number
@@ -92,7 +99,11 @@ export interface RunNodeSpec {
 
 /** 读模型节点 spec 联合（按 kind 分派解析） */
 export type AnyNodeSpec =
-  CreationNodeSpec | TextNodeSpec | EntityNodeSpec | RunNodeSpec
+  | CreationNodeSpec
+  | TextNodeSpec
+  | EntityNodeSpec
+  | VariantNodeSpec
+  | RunNodeSpec
 
 /** 画布视口（pan/zoom 持久化） */
 export interface CanvasViewport {
@@ -166,6 +177,8 @@ export interface CanvasDocNode {
   results: CanvasResultItem[]
   /** 仅 entity：实体摘要 */
   entity: CanvasEntityInfo | null
+  /** 仅 variant：形象摘要 */
+  variant: CanvasVariantInfo | null
   /** 仅 run：运行摘要 */
   run: CanvasRunInfo | null
   readiness: { ready: boolean; problems: string[]; notes?: string[] } | null
@@ -182,12 +195,35 @@ export interface CanvasResultItem {
   createdAt: number
 }
 
-/** entity 节点实体摘要 */
+/** entity 节点下的单个形象（entity_references 行 + 对应资产） */
+export interface CanvasEntityVariant {
+  referenceId: number
+  assetId: number
+  role: string
+  stateKey: string | null
+  viewKey: string | null
+  enabled: boolean
+  asset: CanvasAssetLite | null
+}
+
+/** entity 节点实体摘要（variants 由 entity_references 派生） */
 export interface CanvasEntityInfo {
   id: number
   name: string
   kind: string
   refCount: number
+  asset: CanvasAssetLite | null
+  variants: CanvasEntityVariant[]
+}
+
+/** variant 节点形象摘要（entity_references 行 + 对应资产） */
+export interface CanvasVariantInfo {
+  entityId: number
+  referenceId: number
+  role: string
+  stateKey: string | null
+  viewKey: string | null
+  enabled: boolean
   asset: CanvasAssetLite | null
 }
 
@@ -244,8 +280,9 @@ export type CanvasArrangeMode =
   | 'distribute-h'
   | 'distribute-v'
 
-/** 批量执行结果（canvases/run） */
+/** 批量执行结果（canvases/run；一次执行 = 一个 pipeline_run，无就绪节点时 runId 为 null） */
 export interface CanvasRunBatchResult {
+  runId: number | null
   started: Array<{ nodeId: number; taskId: number; taskIds: number[] }>
   skipped: Array<{ nodeId: number; problems: string[] }>
 }
@@ -317,6 +354,26 @@ export interface CanvasGroup {
   parentId: number | null
 }
 
+/** 项目级钉住配置（风格预设与全局画幅） */
+export interface CanvasPinned {
+  stylePresetIds: number[]
+  aspectRatio: string | null
+}
+
+/** 画布集统计（按节点引用目标推导的归属集节点数） */
+export interface CanvasEpisodeStat {
+  episodeId: number
+  number: number
+  title: string | null
+  nodeCount: number
+}
+
+/** 画布统计（全集或按集过滤后的可见节点汇总） */
+export interface CanvasStats {
+  total: number
+  byKind: Record<string, number>
+}
+
 /** 画布文档全量读模型 */
 export interface CanvasDoc {
   canvas: {
@@ -324,11 +381,16 @@ export interface CanvasDoc {
     projectId: number
     name: string
     viewport: CanvasViewport
+    pinned: CanvasPinned
   }
   nodes: CanvasDocNode[]
   edges: CanvasDocEdge[]
   /** 节点分组（成组/折叠） */
   groups: CanvasGroup[]
+  /** 集节点统计（全画布，不受按集过滤影响） */
+  episodes: CanvasEpisodeStat[]
+  /** 节点统计（随可见节点重算） */
+  stats: CanvasStats
 }
 
 /** 画布列表项 */

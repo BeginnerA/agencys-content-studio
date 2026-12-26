@@ -1,11 +1,11 @@
 // 自 services/creation.ts 拆分：节点 CRUD/校验/快照重建认领 + 坐标解析。
 import { and, eq, or } from 'drizzle-orm'
 import { db } from '../../db'
-import { canvasEdges, canvasNodes, characters, genTasks, pipelineRuns } from '../../db/schema'
+import { canvasEdges, canvasNodes, characters, entityReferences, genTasks, pipelineRuns } from '../../db/schema'
 import type { Canvas, CanvasNode } from '../../db/schema'
 import { assertProjectAssets } from '../../pipeline/refs'
 import { findCanvas } from './canvas'
-import { parseEntitySpec, parseNodeSpec, parseRunSpec, parseTextSpec } from './spec'
+import { parseEntitySpec, parseNodeSpec, parseRunSpec, parseTextSpec, parseVariantSpec } from './spec'
 
 // ---------- 节点 CRUD ----------
 
@@ -118,6 +118,42 @@ export async function addEntityNode(
       kind: 'entity',
       spec: JSON.stringify(parsed),
       title: typeof title === 'string' && title.trim() ? title.trim() : ent.name,
+      x: pos.x,
+      y: pos.y,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning()
+  return row!
+}
+
+/** 形象节点：entityId 须存在且属同项目或全局；referenceId 须为该实体名下的形象登记行 */
+export async function addVariantNode(
+  canvas: Canvas,
+  entityId: unknown,
+  referenceId: unknown,
+  x: unknown,
+  y: unknown,
+  title?: unknown,
+): Promise<CanvasNode> {
+  const parsed = parseVariantSpec({ entityId, referenceId })
+  const entRows = await db.select().from(characters).where(eq(characters.id, parsed.entityId)).limit(1)
+  const ent = entRows[0]
+  if (!ent) throw new Error(`实体 ${parsed.entityId} 不存在`)
+  if (ent.projectId !== null && ent.projectId !== canvas.projectId) throw new Error('实体不属于该项目（全局实体库除外）')
+  const refRows = await db.select().from(entityReferences).where(eq(entityReferences.id, parsed.referenceId)).limit(1)
+  const ref = refRows[0]
+  if (!ref) throw new Error(`形象 ${parsed.referenceId} 不存在`)
+  if (ref.entityId !== parsed.entityId) throw new Error('形象不属于该实体')
+  const pos = parsePos(x, y)
+  const now = Date.now()
+  const [row] = await db
+    .insert(canvasNodes)
+    .values({
+      canvasId: canvas.id,
+      kind: 'variant',
+      spec: JSON.stringify(parsed),
+      title: typeof title === 'string' && title.trim() ? title.trim() : `${ent.name} 形象 #${parsed.referenceId}`,
       x: pos.x,
       y: pos.y,
       createdAt: now,

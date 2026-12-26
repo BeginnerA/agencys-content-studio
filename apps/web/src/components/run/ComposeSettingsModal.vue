@@ -6,7 +6,7 @@
  *   · 百分比字段显示 ×100（size_pct 0.018 → 1.8%），保存 ÷100
  *   · 开关关闭保存 → brand.subtitle = null（清除 run 级覆盖，回落项目/平台/默认）
  * - 水印/片头/片尾：复用 BrandSettings scope='run'（三态覆盖 + 继承值与来源摘要）
- * - 镜头音效（SFX）：汇总条数 + 全局音量（绑定入口在工作台镜头卡片）
+ * - 镜头音效（SFX）：汇总条数 + 全局音量（绑定入口在剪辑阶段页镜头序列）
  * - 字幕样式节拆至 SubtitleStyleSection.vue（提交经共享 wrap）
  * - 多画幅原生渲染（B 路径）：勾选启用 + 画幅多选（≤3）+ 策略；关闭 = 清除配置（合成链逐字节不变）
  * - 镜头原声档位节拆至 ComposeLiveAudioSection.vue（提交经共享 wrap）
@@ -58,7 +58,7 @@ const volume = ref(25)
 const previewId = ref<number | null>(null)
 const uploadInput = ref<HTMLInputElement | null>(null)
 
-// ---------- 镜头音效（SFX 汇总；绑定入口在工作台镜头卡片） ----------
+// ---------- 镜头音效（SFX 汇总；绑定入口在剪辑阶段页镜头序列） ----------
 
 const sfxCount = ref(0)
 const sfxVolume = ref(100)
@@ -401,7 +401,7 @@ function fmtDur(sec: number | null): string {
             已绑定 {{ sfxCount }} 镜{{
               sfxCount
                 ? '（各镜起点叠加配音/配乐之上）'
-                : '——在工作台镜头卡片点「音效」绑定（上传或选项目音频）'
+                : '——在剪辑阶段页镜头序列点「音效」绑定（上传或选项目音频）'
             }}
           </div>
           <div class="bg-lb bg-lb-sub">
@@ -429,7 +429,7 @@ function fmtDur(sec: number | null): string {
 
         <div class="bg-sep" />
 
-        <!-- ===== 成片字幕开关（有无硬字幕）：与轻创作确认卡/运行详情同一 _compose 真源，重新合成后生效 ===== -->
+        <!-- ===== 成片字幕开关（有无硬字幕）：与剪辑阶段页同一 _compose 真源，重新合成后生效 ===== -->
         <div class="bg-sec">
           <SubtitleBurnToggle :run-id="runId" :disabled="busy" />
           <div class="muted bg-none">
@@ -518,7 +518,7 @@ function fmtDur(sec: number | null): string {
                 maOn
                   ? ` · 编码 ×${maAspects.length + 1}（与主画幅同比例项自动跳过）`
                   : ''
-              }}； 只想补一份其他比例请用运行详情页「派生画幅」（A 路径）
+              }}； 只想补一份其他比例请用剪辑阶段页「派生画幅」（A 路径）
             </span>
           </div>
         </div>

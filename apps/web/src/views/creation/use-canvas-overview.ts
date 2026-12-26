@@ -1,6 +1,7 @@
 /** 创作画布：CanvasOverview；依赖显式注入，原函数体保持不变。 */
 import { computed, nextTick, ref } from 'vue'
 import type { CanvasDocNode } from '../../lib/types'
+import { variantCaption } from '../../lib/format'
 import type { CanvasState } from './use-canvas-state'
 import type { CanvasRuns } from './use-canvas-runs'
 
@@ -34,6 +35,7 @@ export function useCanvasOverview(deps: Dependencies) {
     asset: '素材',
     text: '文本',
     entity: '实体',
+    variant: '形象',
     run: '运行',
   }
 
@@ -109,6 +111,14 @@ export function useCanvasOverview(deps: Dependencies) {
           rank = 1
           dot = 'warn'
           summary = '实体缺失'
+        }
+      } else if (n.kind === 'variant') {
+        if (n.variant) {
+          summary = `${variantCaption(n.variant)}${n.variant.enabled ? '' : ' · 已停用'}`
+        } else {
+          rank = 1
+          dot = 'warn'
+          summary = '形象缺失'
         }
       } else if (n.asset) {
         summary = n.asset.name

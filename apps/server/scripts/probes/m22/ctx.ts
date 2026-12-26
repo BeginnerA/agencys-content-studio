@@ -29,7 +29,7 @@ export interface M22Ctx {
   parseTrashPolicy: typeof import('../../../src/services/trash-sweep').parseTrashPolicy
   resolveTrashPolicy: typeof import('../../../src/services/trash-sweep').resolveTrashPolicy
   selectExpiredCanvases: typeof import('../../../src/services/trash-sweep').selectExpiredCanvases
-  buildComposeArgs: typeof import('../../../src/services/creation/gen/compose-args').buildCanvasComposeArgs
+  buildComposeArgs: typeof import('../../../src/pipeline/actions/ffmpeg-merge/args').buildComposeArgs
   escapeSubtitlePath: typeof import('../../../src/services/creation/gen/compose-args').escapeSubtitlePath
   planAlignedSegments: typeof import('../../../src/services/creation/gen/compose-args').planAlignedSegments
   buildSegmentSrt: typeof import('../../../src/services/subtitle/srt').buildSegmentSrt

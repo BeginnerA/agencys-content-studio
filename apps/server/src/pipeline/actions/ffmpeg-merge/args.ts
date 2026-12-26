@@ -82,6 +82,10 @@ export interface ComposeArgsInput {
   metadataJson?: string | null
   /** 贴片时间轴计划（成片绝对秒；空/缺省 → 链逐字节不变）。主路与各派生画幅各按自身高度发射字号 */
   overlayPlan?: { overlays: OverlaySpec[]; fontAbs: string } | null
+  /** 画面归一链：'crop'（缺省，铺满裁切）| 'pad'（信箱缩放；画布 fit=pad 使用，未传时 args 逐字节不变） */
+  fit?: 'crop' | 'pad'
+  /** 配音轨排布：'concat'（缺省，按句序拼接）| 'amix'（多路并行混音；画布非对齐合成使用，未传时 args 逐字节不变） */
+  voiceMix?: 'concat' | 'amix'
   outAbs: string
 }
 
@@ -124,6 +128,7 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
   const sfxCount = sfxList.length
   const sfxVolume = input.sfxVolume ?? 1
   const montage = input.montage === true
+  const fitMode = input.fit ?? 'crop'
   // 旁白链要并入现场轨时逐镜实测 a 流（图片镜不探；混剪态归一段必带 a 流也不探；关闭态零额外探测）。
   // 探测结论只是入料，取不取材仍由下面的策略单点判定。
   const segHasAudio = input.liveAudio === 'mix' && !montage ? segments.map((s) => (s.kind === 'video' ? probeHasAudioStream(s.path) : null)) : undefined
@@ -180,8 +185,13 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
       ? // 现场轨槽长按声明镜长锚定 → 画面也裁到声明值，否则实长比声明长的素材会把后镜原声整体推前
         `trim=duration=${seg.durSec},setpts=PTS-STARTPTS,`
       : ''
+    const normChain =
+      fitMode === 'pad'
+        ? `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1`
+        : `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1`
+    const freezeSec = typeof seg.freezeSec === 'number' && Number.isFinite(seg.freezeSec) && seg.freezeSec > 0 ? round3(seg.freezeSec) : 0
     fcParts.push(
-      `[${i}:v]${strictTiming}scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,fps=${fps},format=yuv420p${xfadePlan.enabled ? ',settb=AVTB' : ''}[v${i}]`,
+      `[${i}:v]${strictTiming}${normChain},fps=${fps},format=yuv420p${freezeSec > 0 ? `,tpad=stop_mode=clone:stop_duration=${freezeSec}` : ''}${xfadePlan.enabled ? ',settb=AVTB' : ''}[v${i}]`,
     )
   })
   const segIn = segments.map((_, i) => `[v${i}]`).join('')
@@ -212,8 +222,12 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
       fcParts.push(`${items.join('')}concat=n=${items.length}:v=0:a=1${introDelay},apad=whole_dur=${totalAllStr}[outa]`)
     } else {
       const aIn = voicePaths.map((_, i) => `[a${i}]`).join('')
-      // 连续轨：adelay 片头位移 + apad 补静音到总长；音频超长不裁剪（口播超时保内容，输出时长自然取 max）
-      fcParts.push(`${aIn}concat=n=${voicePaths.length}:v=0:a=1${introDelay},apad=whole_dur=${totalAllStr}[outa]`)
+      if (input.voiceMix === 'amix') {
+        fcParts.push(`${aIn}amix=inputs=${voicePaths.length}:duration=longest[outa]`)
+      } else {
+        // 连续轨：adelay 片头位移 + apad 补静音到总长；音频超长不裁剪（口播超时保内容，输出时长自然取 max）
+        fcParts.push(`${aIn}concat=n=${voicePaths.length}:v=0:a=1${introDelay},apad=whole_dur=${totalAllStr}[outa]`)
+      }
     }
   }
   // 现场轨（分镜原生音）：链形状由策略给出的取材槽决定，与配音并存时 amix 叠加收口到 [outa2]

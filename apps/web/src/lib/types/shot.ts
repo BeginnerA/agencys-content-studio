@@ -1,6 +1,6 @@
 import type { StepStatus, TaskStatus } from './base'
 
-// ===== 镜头工作台（GET /runs/:id/shot-board 契约） =====
+// ===== 分镜工作台（GET /runs/:id/shot-board 契约） =====
 
 /** 同镜历史版本（缩略图懒加载；urls 为引用） */
 export interface ShotVersion {

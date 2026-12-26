@@ -115,7 +115,6 @@
     "apps/server/scripts/probes/arch/dependency.ts",
     "apps/server/scripts/probes/arch/gate-assembly.ts",
     "apps/server/scripts/probes/m10/modules/regression.ts",
-    "apps/server/scripts/probes/m11/modules/bgm.ts",
     "apps/server/scripts/probes/m11/modules/cascade.ts",
     "apps/server/scripts/probes/m11/modules/regression.ts",
     "apps/server/scripts/probes/m16/canvas-doc.ts",

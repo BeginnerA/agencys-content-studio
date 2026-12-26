@@ -8,7 +8,7 @@ import type { CanvasDocNode, CanvasGroup } from '../../../lib/types'
 import type { ContentBounds } from '../../../lib/board-viewport'
 import type { useBoardViewport } from '../../../lib/board-viewport'
 import { ARROW, NODE_W, bezier, isEditable } from './internals'
-import type { BoardEmitFn, BoardProps } from './internals'
+import type { BoardEmitFn, BoardProps, BoardTool } from './internals'
 
 type BoardViewport = ReturnType<typeof useBoardViewport>
 
@@ -44,6 +44,12 @@ export function useBoardInteractions(
   } = deps
   const { pan, zoom } = vp
 
+  /** 指针工具：选择（框选/拖节点/连线）/ 平移（左键拖拽平移） */
+  const tool = ref<BoardTool>('select')
+  function setTool(t: BoardTool): void {
+    tool.value = t
+  }
+
   /** 拖拽中的整组本地即时偏移（优先于渲染）；抬起 emit 后由父级乐观更新替换
    * gids：组条拖拽时的「自身+后代组」锚点平移集（空组包围盒跟随） */
   const dragGroup = ref<{
@@ -55,7 +61,7 @@ export function useBoardInteractions(
   } | null>(null)
 
   function onGroupBarPointerDown(ev: PointerEvent, g: CanvasGroup): void {
-    if (ev.button !== 0 || spaceDown.value) return
+    if (ev.button !== 0 || spaceDown.value || tool.value === 'pan') return
     if (editingGroupId.value === g.id) return
     ev.stopPropagation()
     // 递归：选中/拖拽全部后代节点；后代组（含自身）锚点同步平移
@@ -109,8 +115,11 @@ export function useBoardInteractions(
   } | null>(null)
 
   function onViewportPointerDown(ev: PointerEvent): void {
-    if (ev.button === 1 || (ev.button === 0 && spaceDown.value)) {
-      // 平移：中键 / 空格+左键
+    if (
+      ev.button === 1 ||
+      (ev.button === 0 && (spaceDown.value || tool.value === 'pan'))
+    ) {
+      // 平移：中键 / 空格+左键 / 平移工具
       ev.preventDefault()
       mode.value = 'pan'
       panMoved = false
@@ -129,7 +138,7 @@ export function useBoardInteractions(
   }
 
   function onNodePointerDown(ev: PointerEvent, n: CanvasDocNode): void {
-    if (ev.button !== 0 || spaceDown.value) return // 空格按住 = 平移（不拦截，冒泡到视口）
+    if (ev.button !== 0 || spaceDown.value || tool.value === 'pan') return // 空格按住 / 平移工具 = 不拦截，冒泡到视口
     ev.stopPropagation()
     mode.value = 'node'
     const cur = props.selectedIds
@@ -155,7 +164,7 @@ export function useBoardInteractions(
   }
 
   function onOutPortPointerDown(ev: PointerEvent, n: CanvasDocNode): void {
-    if (ev.button !== 0) return
+    if (ev.button !== 0 || tool.value === 'pan') return
     ev.stopPropagation()
     mode.value = 'link'
     linkFrom.value = n.id
@@ -364,6 +373,14 @@ export function useBoardInteractions(
       fitView()
       return
     }
+    if (!mod && key === 'v') {
+      setTool('select')
+      return
+    }
+    if (!mod && key === 'h') {
+      setTool('pan')
+      return
+    }
     const dir = ARROW[ev.key]
     if (dir && props.selectedIds.length) {
       ev.preventDefault()
@@ -393,7 +410,7 @@ export function useBoardInteractions(
 
   // ---- 双击空白建生成节点 / drop 文件 ----
   function onDblClick(ev: MouseEvent): void {
-    if (spaceDown.value) return
+    if (spaceDown.value || tool.value === 'pan') return
     const p = vp.screenToWorld(ev.clientX, ev.clientY)
     emit('create-node', {
       x: Math.round(p.x - NODE_W / 2),
@@ -470,6 +487,8 @@ export function useBoardInteractions(
 
   return {
     mode,
+    tool,
+    setTool,
     spaceDown,
     dragGroup,
     boxRect,

@@ -65,7 +65,8 @@ async function main(): Promise<void> {
   const { env } = await import('../src/env')
   const { loadInputPlan, pickDisplayTask, planNodeInputs, specProblems } = await import('../src/services/creation')
   const { chainPortCandidates, computeArrange } = await import('../src/services/creation/ops')
-  const { buildCanvasComposeArgs: buildComposeArgs, extendTaskParams, parseResolution } = await import('../src/services/creation/gen')
+  const { buildComposeArgs } = await import('../src/pipeline/actions/ffmpeg-merge/args')
+  const { extendTaskParams, parseResolution } = await import('../src/services/creation/gen')
   const { absPathOf, ensureProjectDirs } = await import('../src/services/storage')
 
   const log = createLogger('probe-m17')

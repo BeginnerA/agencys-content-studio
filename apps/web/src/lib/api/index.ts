@@ -95,5 +95,9 @@ export { qcApi } from './qc'
 export { continuityApi, freezeBody } from './continuity'
 export type { FreezeRequestBody } from './continuity'
 
+// 制作资产库与集关联
+export { assetsLibraryApi, episodeLinksApi } from './assets-library'
+export type { AssetLibraryQueryInput } from './assets-library'
+
 // 3D 导演台
 export { stage3dApi } from './stage3d'

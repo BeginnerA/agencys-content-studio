@@ -19,6 +19,8 @@ const props = defineProps<{
     | 'canvases'
     | 'canvasSel'
     | 'canvasId'
+    | 'episode'
+    | 'setEpisode'
     | 'startRenameCanvas'
     | 'projectId'
     | 'createCanvas'
@@ -57,12 +59,49 @@ const props = defineProps<{
     | 'openAdvice'
   >
   showPalette: boolean
+  showAi: boolean
 }>()
-const emit = defineEmits<{ togglePalette: [] }>()
+const emit = defineEmits<{ togglePalette: []; toggleAi: [] }>()
 const cv = props.cv
 const canvasNameInput = toRef(cv, 'canvasNameInput')
 
 const adding = ref(false)
+const episodeOptions = computed(() => {
+  const list = cv.doc?.episodes ?? []
+  const cur = cv.episode
+  if (cur != null && !list.some((e) => e.episodeId === cur)) {
+    return [
+      ...list,
+      {
+        episodeId: cur,
+        number: null as number | null,
+        title: null,
+        nodeCount: 0,
+      },
+    ]
+  }
+  return list
+})
+function onEpisodeChange(e: Event): void {
+  const raw = (e.target as HTMLSelectElement).value
+  const n = Number(raw)
+  cv.setEpisode(raw !== '' && Number.isInteger(n) && n > 0 ? n : null)
+}
+const NODE_KIND_ORDER: Array<[string, string]> = [
+  ['asset', '资产'],
+  ['gen', '生成'],
+  ['text', '文本'],
+  ['entity', '实体'],
+  ['variant', '形象'],
+  ['run', '运行'],
+]
+const statsTitle = computed(() => {
+  const by = cv.doc?.stats?.byKind ?? {}
+  const parts = NODE_KIND_ORDER.filter(([k]) => (by[k] ?? 0) > 0).map(
+    ([k, l]) => `${l} ${by[k]}`,
+  )
+  return parts.length ? `节点分布：${parts.join(' · ')}` : undefined
+})
 const documentItems = computed<ActionMenuItem[]>(() => [
   {
     id: 'new',
@@ -265,6 +304,17 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
         </label>
       </div>
       <div class="document-actions">
+        <RouterLink
+          v-if="cv.projectId != null"
+          class="btn lib-link"
+          :to="{
+            path: `/projects/${cv.projectId}/library`,
+            query: cv.episode != null ? { episode: String(cv.episode) } : {},
+          }"
+          title="返回该项目的制作资产库（列表视图）"
+        >
+          <Icon name="folder" :size="14" /> 资产库
+        </RouterLink>
         <ActionMenu
           :key="`document-${cv.projectId}-${cv.canvasId}`"
           label="画布管理"
@@ -332,7 +382,7 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
           class="document-state"
           :class="{ error: cv.listErr }"
           role="status"
-          :title="cv.listErr || undefined"
+          :title="cv.listErr || statsTitle"
         >
           {{
             cv.listErr
@@ -344,6 +394,31 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
                   : '选择或新建画布'
           }}
         </span>
+        <label
+          v-if="cv.doc"
+          class="episode-field"
+          title="按剧集过滤节点；无集关联的节点只在全集视图出现"
+        >
+          <span>剧集</span>
+          <select
+            :value="cv.episode == null ? '' : String(cv.episode)"
+            aria-label="按集过滤画布节点"
+            @change="onEpisodeChange"
+          >
+            <option value="">全集</option>
+            <option
+              v-for="ep in episodeOptions"
+              :key="ep.episodeId"
+              :value="String(ep.episodeId)"
+            >
+              {{
+                ep.number != null
+                  ? `第 ${ep.number} 集（${ep.nodeCount}）`
+                  : `剧集 #${ep.episodeId}`
+              }}
+            </option>
+          </select>
+        </label>
       </div>
       <div class="view-tools" role="group" aria-label="面板与辅助工具">
         <button
@@ -381,6 +456,17 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
         <button
           type="button"
           class="btn quiet"
+          :class="{ active: showAi }"
+          :aria-pressed="showAi"
+          :disabled="cv.projectId == null"
+          title="打开与 AI 对话侧面板（复用轻松创作工作区）"
+          @click="emit('toggleAi')"
+        >
+          <Icon name="chat" :size="15" /> 与 AI 对话
+        </button>
+        <button
+          type="button"
+          class="btn quiet"
           :disabled="!cv.doc"
           title="查看 AI 编排建议，不自动执行"
           @click="cv.openAdvice"
@@ -393,6 +479,9 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
 </template>
 
 <style scoped>
+.lib-link {
+  text-decoration: none;
+}
 .canvas-header {
   flex: none;
   background: var(--panel);
@@ -464,6 +553,22 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
 }
 .canvas-field select {
   font-weight: 600;
+}
+.episode-field {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+.episode-field > span {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.episode-field select {
+  min-height: 30px;
+  max-width: 168px;
+  padding: 3px 6px;
+  font-size: 12.5px;
 }
 .location-field select:hover,
 .location-field input {

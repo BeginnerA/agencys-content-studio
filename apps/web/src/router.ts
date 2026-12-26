@@ -24,6 +24,11 @@ export const router = createRouter({
       component: () => import('./views/project-detail/index.vue'),
     },
     {
+      path: '/projects/:id(\\d+)/library',
+      name: 'project-library',
+      component: () => import('./views/asset-library/index.vue'),
+    },
+    {
       path: '/projects/:id(\\d+)/stage3d',
       name: 'project-stage3d',
       component: () => import('./views/stage3d/index.vue'),
@@ -32,6 +37,21 @@ export const router = createRouter({
       path: '/projects/:id(\\d+)/stage3d/:sid(\\d+)',
       name: 'project-stage3d-editor',
       component: () => import('./views/stage3d/editor.vue'),
+    },
+    {
+      path: '/projects/:id(\\d+)/script',
+      name: 'project-script',
+      component: () => import('./views/project-stages/ScriptStage.vue'),
+    },
+    {
+      path: '/projects/:id(\\d+)/storyboard',
+      name: 'project-storyboard',
+      component: () => import('./views/project-stages/StoryboardStage.vue'),
+    },
+    {
+      path: '/projects/:id(\\d+)/edit',
+      name: 'project-edit',
+      component: () => import('./views/project-stages/EditStage.vue'),
     },
     {
       path: '/runs/:id(\\d+)',

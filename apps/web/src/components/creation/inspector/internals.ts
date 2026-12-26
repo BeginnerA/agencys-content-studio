@@ -37,6 +37,11 @@ export interface InspectorProps {
   applyExtract: (id: number) => Promise<void>
   applyDelete: () => Promise<void>
   applyRemoveEdge: (id: number) => Promise<void>
+  /** 形象列表「放到画布」：新建 variant 节点（不传则隐藏入口） */
+  applyAddVariant?: (p: {
+    entityId: number
+    referenceId: number
+  }) => void | Promise<void>
 }
 
 export interface InspectorEmits {
@@ -137,7 +142,7 @@ export function asTextSpec(
   return s && typeof s === 'object' && 'text' in s ? (s as TextNodeSpec) : null
 }
 
-/** 节点副标题文案（五型全覆盖） */
+/** 节点副标题文案（全部节点类型覆盖） */
 export function kindLabel(n: CanvasDocNode): string {
   switch (n.kind) {
     case 'asset':
@@ -146,6 +151,8 @@ export function kindLabel(n: CanvasDocNode): string {
       return '文本'
     case 'entity':
       return '实体'
+    case 'variant':
+      return '形象'
     case 'run':
       return '运行'
     default: {
@@ -161,7 +168,7 @@ export function kindLabel(n: CanvasDocNode): string {
 export function nodeIcon(n: CanvasDocNode): string {
   if (n.kind === 'asset') return 'photo'
   if (n.kind === 'text') return 'doc'
-  if (n.kind === 'entity') return 'users'
+  if (n.kind === 'entity' || n.kind === 'variant') return 'users'
   if (n.kind === 'run') return 'play'
   const s = asGenSpec(n.spec)
   if (!s) return 'alert'

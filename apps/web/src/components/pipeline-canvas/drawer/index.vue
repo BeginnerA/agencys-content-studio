@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * 节点抽屉
- * - run 态：操作（闸门三决策 / 单步重跑 RerunModal / 重新合成 / 任务行内 retry·cancel）+ 输入 + 产物 + 日志
+ * - run 态：操作（闸门三决策 / 单步重跑 RerunModal / 级联返修 / 任务行内 retry·cancel）+ 输入 + 产物 + 日志
+ *   （重新合成 / 字幕 / 剪辑工程导出在剪辑阶段页）
  * - template 态：设计态信息（gate / 依赖 / 条件 / 批量 / 产物用途 / 引用清单；无运行字段与操作）
  * - template 态 + 编辑模式：画布内编辑区（标题 / 输入字段；本地草稿，patch 经 emit('edit') 回流）
  * - node.key / status / assetIds 变化重载各分区；操作后 emit refresh 由父级全量重拉（REST 对账）
@@ -27,8 +28,6 @@ import CanvasTargetModal from '../../creation/CanvasTargetModal.vue'
 import GateDialog from '../../run/GateDialog.vue'
 import Icon from '../../common/Icon.vue'
 import RerunModal from '../../run/RerunModal.vue'
-import SubtitleBurnToggle from '../../run/SubtitleBurnToggle.vue'
-import SubtitleReworkEntry from '../../run/subtitle-rework/SubtitleReworkEntry.vue'
 
 const props = defineProps<{
   runId: number | null
@@ -60,13 +59,11 @@ const {
   gateSkipLabel,
   onGateDecided,
   showRerun,
-  recomposeBusy,
   cascadeBusy,
   cascadeGate,
   doCascadeRerun,
   rerunStep,
   onRerunDone,
-  doRecompose,
   tasks,
   tasksLoading,
   taskBusy,
@@ -184,43 +181,7 @@ const {
           <Icon name="refresh" :size="12" />
           {{ cascadeBusy ? '提交中…' : '级联返修…' }}
         </button>
-        <button
-          v-if="rn.actions.recompose"
-          type="button"
-          class="btn sm"
-          :disabled="!rn.actions.recompose.allowed || recomposeBusy"
-          :title="
-            rn.actions.recompose.allowed
-              ? '重置合成并重新执行（本地 ffmpeg）'
-              : [
-                  rn.actions.recompose.reason ?? '',
-                  ...(rn.actions.recompose.keys ?? []),
-                ]
-                  .filter(Boolean)
-                  .join(' · ')
-          "
-          @click="doRecompose"
-        >
-          <Icon name="film" :size="12" />
-          {{ recomposeBusy ? '提交中…' : '重新合成' }}
-        </button>
-        <!-- 成片字幕开关：与轻创作确认卡同一 _compose 真源；本抽屉 recompose 读同一键，改后重合成生效 -->
-        <SubtitleBurnToggle
-          v-if="runId != null && rn.actions.recompose"
-          :run-id="runId"
-          :disabled="!rn.actions.recompose.allowed"
-        />
-        <!-- 字幕精确返修：与其他三入口同一编辑器与确认流；独立 creation/gen 链由后端 capability 返回真实原因 -->
-        <SubtitleReworkEntry
-          v-if="runId != null"
-          :run-id="runId"
-          @applied="emit('refresh')"
-        />
-        <span
-          v-if="
-            !rn.actions.rerun && !rn.actions.recompose && !cascadeGate?.allowed
-          "
-          class="muted"
+        <span v-if="!rn.actions.rerun && !cascadeGate?.allowed" class="muted"
           >当前状态无可用操作</span
         >
       </div>
@@ -235,18 +196,6 @@ const {
         :title="rn.actions.rerun.keys?.join('、')"
       >
         {{ rn.actions.rerun.reason }}
-      </div>
-      <div
-        v-if="
-          !gateVisible &&
-          rn.actions.recompose &&
-          !rn.actions.recompose.allowed &&
-          rn.actions.recompose.reason
-        "
-        class="muted reason"
-        :title="rn.actions.recompose.keys?.join('、')"
-      >
-        {{ rn.actions.recompose.reason }}
       </div>
       <div
         v-if="

@@ -30,6 +30,7 @@ import {
   creationTurnEvents,
   creationTurns,
   creationVersions,
+  episodeLinks,
   episodes,
   execInputs,
   execSnapshots,
@@ -96,6 +97,7 @@ export const PURGE_OWNERSHIP: Record<string, { mode: PurgeOwnership; note: strin
   rework_requests: { mode: 'project-helper', note: '精确返修请求；随其宿主运行同批消失' },
   review_findings: { mode: 'project', note: '审片问题单' },
   stage3d_scenes: { mode: 'project', note: '3D 导演台舞台文档；渲染图本身走 assets 清理' },
+  episode_links: { mode: 'project', note: '实体 / 资产所属集；按 project_id 删，不留无主集链接行' },
 
   pipeline_steps: { mode: 'child', note: '按本项目全部 run 的 id 集合删' },
   canvas_nodes: { mode: 'child', note: '按本项目画布 id 集合删' },
@@ -153,6 +155,7 @@ export async function purgeProjectOwnedRows(executor: Executor, projectId: numbe
     steps: await byIds(executor.delete(pipelineSteps).where(inArray(pipelineSteps.runId, runIds)).returning({ id: pipelineSteps.id }), runIds),
     findings: await cnt(executor.delete(reviewFindings).where(eq(reviewFindings.projectId, projectId)).returning({ id: reviewFindings.id })),
     stage3dScenes: await cnt(executor.delete(stage3dScenes).where(eq(stage3dScenes.projectId, projectId)).returning({ id: stage3dScenes.id })),
+    episodeLinks: await cnt(executor.delete(episodeLinks).where(eq(episodeLinks.projectId, projectId)).returning({ id: episodeLinks.id })),
     runs: await cnt(executor.delete(pipelineRuns).where(eq(pipelineRuns.projectId, projectId)).returning({ id: pipelineRuns.id })),
     qualityIssues: quality.issues,
     qualityScores: quality.scores,

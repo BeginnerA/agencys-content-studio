@@ -7,13 +7,13 @@ import type { InputPlan, NodeSpec } from '../spec'
 /** 任务 params 快照（gen_tasks.params JSON） */
 export function buildNodeTaskParams(
   spec: NodeSpec,
-  opts: { stylePresetIds: number[]; plan: InputPlan },
+  opts: { stylePresetIds: number[]; plan: InputPlan; pinnedAspectRatio?: string | null },
 ): Record<string, unknown> {
   return {
     size: spec.size ?? null,
     duration: spec.duration ?? null,
     resolution: spec.resolution ?? null,
-    aspectRatio: spec.aspectRatio ?? null,
+    aspectRatio: spec.aspectRatio ?? opts.pinnedAspectRatio ?? null,
     useStylePreset: spec.useStylePreset !== false,
     stylePresetIds: opts.stylePresetIds,
     edit: spec.edit

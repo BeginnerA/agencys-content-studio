@@ -15,7 +15,7 @@ export type { ComposeFit, EditMode, GenKind, NodeSpec, NodeSpecEdit, SubtitleMod
 
 // ---------- 常量与类型 ----------
 
-export const NODE_KINDS = ['asset', 'gen', 'text', 'entity', 'run'] as const
+export const NODE_KINDS = ['asset', 'gen', 'text', 'entity', 'variant', 'run'] as const
 export type NodeKind = (typeof NODE_KINDS)[number]
 
 export const EDGE_PORTS = ['reference', 'first_frame', 'last_frame', 'source', 'prompt', 'video', 'audio', 'text'] as const
@@ -40,13 +40,19 @@ export interface EntitySpec {
   entityId: number
 }
 
+/** kind=variant：实体下的单个形象（entity_references 行） */
+export interface VariantSpec {
+  entityId: number
+  referenceId: number
+}
+
 /** kind=run：内嵌运行（pipeline_runs 行，须属同项目） */
 export interface RunSpec {
   runId: number
 }
 
 /** 读模型节点 spec 联合（按 kind 分派解析） */
-export type AnyNodeSpec = NodeSpec | TextSpec | EntitySpec | RunSpec
+export type AnyNodeSpec = NodeSpec | TextSpec | EntitySpec | VariantSpec | RunSpec
 
 /** spec 类型守卫：是否 gen 规范（含 genKind 字段） */
 export function isGenSpec(s: unknown): s is NodeSpec {
@@ -132,12 +138,41 @@ export interface CanvasResultItem {
   createdAt: number
 }
 
-/** entity 节点实体摘要 */
+/** 项目钉住：风格预设多选与全局画幅（生成节点缺省继承；节点显式值优先） */
+export interface CanvasPinned {
+  stylePresetIds: number[]
+  aspectRatio: string | null
+}
+
+/** entity 节点下的单个形象（entity_references 行 + 对应资产） */
+export interface CanvasEntityVariant {
+  referenceId: number
+  assetId: number
+  role: string
+  stateKey: string | null
+  viewKey: string | null
+  enabled: boolean
+  asset: AssetLite | null
+}
+
+/** entity 节点实体摘要（variants 由 entity_references 派生；refCount 保持 refAssetIds 旧语义） */
 export interface CanvasEntityInfo {
   id: number
   name: string
   kind: string
   refCount: number
+  asset: AssetLite | null
+  variants: CanvasEntityVariant[]
+}
+
+/** variant 节点形象摘要（entity_references 行 + 对应资产） */
+export interface CanvasVariantInfo {
+  entityId: number
+  referenceId: number
+  role: string
+  stateKey: string | null
+  viewKey: string | null
+  enabled: boolean
   asset: AssetLite | null
 }
 
@@ -164,7 +199,7 @@ export interface CanvasDocNode {
   /** asset 节点：引用资产；gen 节点：显示产物（采纳优先）资产（冗余方便前端） */
   assetId: number | null
   asset: AssetLite | null
-  /** gen → NodeSpec；text → TextSpec；entity → EntitySpec；run → RunSpec；损坏 → null + specError */
+  /** gen → NodeSpec；text → TextSpec；entity → EntitySpec；variant → VariantSpec；run → RunSpec；损坏 → null + specError */
   spec: AnyNodeSpec | null
   specError: string | null
   /** 仅 gen：latestTask?.status ?? 'idle' */
@@ -185,6 +220,8 @@ export interface CanvasDocNode {
   canCancel: boolean | null
   /** 仅 entity */
   entity?: CanvasEntityInfo | null
+  /** 仅 variant */
+  variant?: CanvasVariantInfo | null
   /** 仅 run */
   run?: CanvasRunInfo | null
 }
@@ -208,12 +245,30 @@ export interface CanvasDocGroup {
   parentId: number | null
 }
 
+/** 出现在本画布的集（按出现节点数降序） */
+export interface CanvasEpisodeStat {
+  episodeId: number
+  number: number
+  title: string | null
+  nodeCount: number
+}
+
+/** 画布节点统计（按当前返回的节点集；byKind 覆盖全部节点类型） */
+export interface CanvasStats {
+  total: number
+  byKind: Record<NodeKind, number>
+}
+
 export interface CanvasDoc {
-  canvas: { id: number; projectId: number; name: string; viewport: Viewport }
+  canvas: { id: number; projectId: number; name: string; viewport: Viewport; pinned: CanvasPinned }
   nodes: CanvasDocNode[]
   edges: CanvasDocEdgeView[]
   /** 节点分组（成组/折叠） */
   groups: CanvasDocGroup[]
+  /** 出现在本画布的集（不受 episode 过滤影响，计数为全画布口径） */
+  episodes: CanvasEpisodeStat[]
+  /** 当前返回节点集的类型计数 */
+  stats: CanvasStats
 }
 
 export interface CanvasListItem {
@@ -258,7 +313,18 @@ export function parseRunSpec(raw: unknown): RunSpec {
   return { runId: id }
 }
 
-/** spec 宽容解析（text / entity / run） */
+/** variant spec 结构校验：{ entityId: 正整数, referenceId: 正整数 } */
+export function parseVariantSpec(raw: unknown): VariantSpec {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('variant spec 需为对象（{ entityId, referenceId }）')
+  const o = raw as Record<string, unknown>
+  const entityId = Number(o['entityId'])
+  const referenceId = Number(o['referenceId'])
+  if (!Number.isInteger(entityId) || entityId <= 0) throw new Error('spec.entityId 需为正整数')
+  if (!Number.isInteger(referenceId) || referenceId <= 0) throw new Error('spec.referenceId 需为正整数')
+  return { entityId, referenceId }
+}
+
+/** spec 宽容解析（text / entity / run / variant） */
 export function safeParseTextSpec(raw: string | null): { spec: TextSpec | null; error: string | null } {
   return safeParseRaw(raw, parseTextSpec)
 }
@@ -269,6 +335,10 @@ export function safeParseEntitySpec(raw: string | null): { spec: EntitySpec | nu
 
 export function safeParseRunSpec(raw: string | null): { spec: RunSpec | null; error: string | null } {
   return safeParseRaw(raw, parseRunSpec)
+}
+
+export function safeParseVariantSpec(raw: string | null): { spec: VariantSpec | null; error: string | null } {
+  return safeParseRaw(raw, parseVariantSpec)
 }
 
 /** spec 业务完备性（readiness 用）：结构合法但有缺失 → 问题清单（ hasPromptInput：prompt 端口已供文本 → 空 prompt 不再报） */

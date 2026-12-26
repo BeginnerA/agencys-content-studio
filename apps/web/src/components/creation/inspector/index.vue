@@ -31,6 +31,7 @@ import GenForm from './GenForm.vue'
 import TextForm from './TextForm.vue'
 import AssetPanel from './AssetPanel.vue'
 import EntityPanel from './EntityPanel.vue'
+import VariantPanel from './VariantPanel.vue'
 import EntityLinkPanel from './EntityLinkPanel.vue'
 import RunPanel from './RunPanel.vue'
 import TasksPanel from './TasksPanel.vue'
@@ -57,6 +58,10 @@ const props = defineProps<{
   applyExtract: (id: number) => Promise<void>
   applyDelete: () => Promise<void>
   applyRemoveEdge: (id: number) => Promise<void>
+  applyAddVariant?: (p: {
+    entityId: number
+    referenceId: number
+  }) => void | Promise<void>
 }>()
 const emit = defineEmits<{ refresh: []; clear: []; notice: [msg: string] }>()
 
@@ -358,6 +363,13 @@ function onPreviewChanged(updated: Asset): void {
 
       <EntityPanel
         v-else-if="node.kind === 'entity'"
+        :node="node"
+        :open-preview="openPreview"
+        :add-variant="applyAddVariant"
+      />
+
+      <VariantPanel
+        v-else-if="node.kind === 'variant'"
         :node="node"
         :open-preview="openPreview"
       />

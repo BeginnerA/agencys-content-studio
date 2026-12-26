@@ -1,7 +1,7 @@
 /**
  * 创作画布打包导出（zip 流式化：内存 O(64KB)；零新依赖，fflate，⑫）：
  * - 打包对象：asset 节点（其资产）/ gen 节点（displayTask 产物——采纳优先）/ text 节点（.txt）；
- * - entity / run 不参与打包（manifest.skipped 记账）；软删/缺文件/无产物 → skipped 不炸；
+ * - entity / variant / run 不参与打包（manifest.skipped 记账）；软删/缺文件/无产物 → skipped 不炸；
  * - 条目命名 <seq?>-<title|node-<id>>[-<assetId>].<ext>（重名 -1/-2 递增）；manifest.json 为首条目；
  * - nodeIds 缺省 = 全画布；显式数组 = 子集（空数组 → 抛错引导省略）；排序按 seq 优先（无 seq 按 x→y→id）；
  * - 流式：manifest/文本 → ZipDeflate（压缩）；媒体 → ZipPassThrough（store，createReadStream 64KB 分块），
@@ -58,8 +58,8 @@ export async function exportCanvas(canvasId: number, rawNodeIds?: unknown): Prom
   }
 
   for (const n of sorted) {
-    if (n.kind === 'entity' || n.kind === 'run') {
-      skip(n, n.kind === 'entity' ? '实体节点不参与打包' : '运行节点不参与打包')
+    if (n.kind === 'entity' || n.kind === 'variant' || n.kind === 'run') {
+      skip(n, n.kind === 'entity' ? '实体节点不参与打包' : n.kind === 'variant' ? '形象节点不参与打包' : '运行节点不参与打包')
       continue
     }
     if (n.kind === 'text') {
@@ -172,7 +172,7 @@ export async function exportCanvas(canvasId: number, rawNodeIds?: unknown): Prom
  * fflate 流式 zip 直写文件：manifest/文本条目 → ZipDeflate（压缩）；媒体条目 → ZipPassThrough（store，不压缩）。
  * 逐条目 add + push（媒体 createReadStream 分块），末尾 zip.end()；resolve = 写出总字节数；任一错误 reject（调用方清理临时文件）。
  */
-function writeZipStream(absPath: string, manifestData: Uint8Array, items: Array<{ name: string; data?: Uint8Array; absPath?: string }>): Promise<number> {
+export function writeZipStream(absPath: string, manifestData: Uint8Array, items: Array<{ name: string; data?: Uint8Array; absPath?: string }>): Promise<number> {
   return new Promise((resolve, reject) => {
     let settled = false
     const failOnce = (err: unknown): void => {

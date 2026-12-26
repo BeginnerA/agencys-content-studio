@@ -41,7 +41,7 @@ export const canvasApi = {
 
 // ===== 创作画布（写模型：自由摆放 / 引用连线 / 就地生成与编辑 / 批量运维 / 导出） =====
 
-/** 建节点请求（ 5 型；restoreFromNodeId：快照重建时认领已删节点的任务历史——仅 gen 节点由撤销流程传入） */
+/** 建节点请求（ 6 型；restoreFromNodeId：快照重建时认领已删节点的任务历史——仅 gen 节点由撤销流程传入） */
 type RestoreClaim = { restoreFromNodeId?: number }
 export type AddNodeBody = RestoreClaim &
   (
@@ -61,6 +61,14 @@ export type AddNodeBody = RestoreClaim &
         title?: string
       }
     | { kind: 'entity'; entityId: number; x: number; y: number; title?: string }
+    | {
+        kind: 'variant'
+        entityId: number
+        referenceId: number
+        x: number
+        y: number
+        title?: string
+      }
     | { kind: 'run'; runId: number; x: number; y: number; title?: string }
   )
 
@@ -85,8 +93,11 @@ export const creationApi = {
     api.post<{
       canvas: { id: number; name: string; viewport: CanvasViewport }
     }>(`/api/v1/projects/${projectId}/canvases`, { name }),
-  /** 画布全量读模型（节点状态/readiness/editCapability 派生） */
-  doc: (id: number) => api.get<CanvasDoc>(`/api/v1/canvases/${id}`),
+  /** 画布全量读模型（节点状态/readiness/editCapability 派生；episode 为正整数时按集过滤可见节点） */
+  doc: (id: number, episode?: number | null) =>
+    api.get<CanvasDoc>(
+      `/api/v1/canvases/${id}${episode != null ? `?episode=${episode}` : ''}`,
+    ),
   /** 改名 / 存视口 */
   update: (id: number, body: { name?: string; viewport?: CanvasViewport }) =>
     api.patch<{ canvas: { id: number; name: string } }>(
@@ -214,9 +225,9 @@ export const creationApi = {
       body,
     ),
   removeEdge: (id: number) => api.del<{ ok: boolean }>(`/api/v1/edges/${id}`),
-  /** 执行 gen 节点（readiness 不过 → 400 附 problems； variants 1-4，缺省 ×1） */
+  /** 执行 gen 节点（readiness 不过 → 400 附 problems； variants 1-4，缺省 ×1；执行经 run 基座返回 runId） */
   run: (nodeId: number, variants?: number) =>
-    api.post<{ ok: boolean; taskId: number; taskIds: number[] }>(
+    api.post<{ ok: boolean; taskId: number; taskIds: number[]; runId: number }>(
       `/api/v1/nodes/${nodeId}/run`,
       variants === undefined ? undefined : { variants },
     ),

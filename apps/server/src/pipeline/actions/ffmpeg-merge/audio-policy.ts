@@ -5,8 +5,8 @@ import type { Segment } from './segments'
 /**
  * 合成音频策略（唯一判断点）：把「有没有主轨、有没有现场轨（分镜原生音）、谁定时长、BGM 叠在哪」
  * 收敛成一个结论对象，供 args.ts / index.ts 只消费不再各自推导。
- * 适用面只覆盖 run 侧合成（ffmpeg-merge）：画布侧 services/creation/gen/compose-args.ts 另有一套
- * 只混外部 audioPaths 的音频链，不读这里的结论。
+ * 合成 args 组装（args.ts
+ *  与画布执行共用 buildComposeArgs 单点，音频链形态只读这里的结论，不再另设一套。
  *
  * mode 与时长归属（决定链上哪一路是定长轨）：
  * - narration：配音 concat 占 [outa]，画面 concat 纯视频，成片长度由视频侧决定（配音 apad 补静）；

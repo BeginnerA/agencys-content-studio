@@ -1,24 +1,33 @@
 // 自 services/creation.ts 拆分：buildCanvasDoc 读模型组装（全型节点/端口/采纳优先/结果画廊）。
 import { asc, count, desc, eq, inArray } from 'drizzle-orm'
 import { db } from '../../db'
-import { assets, canvasEdges, canvasGroups, canvasNodes, characters, genTasks, pipelineRuns, pipelineSteps } from '../../db/schema'
+import { assets, canvasEdges, canvasGroups, canvasNodes, characters, entityReferences, episodes as episodesTable, genTasks, pipelineRuns, pipelineSteps } from '../../db/schema'
 import { findCanvas, toAssetLite } from './canvas'
+import { episodeIdsOfNode, loadEpisodeLinkIndex, type NodeEpisodeContext } from './episode-scope'
 import { pickDisplayTask, planNodeInputs } from './inputs'
 import { editCapabilityOf } from './ports'
+import { loadProjectPinned } from './pinned'
 import { parseJsonColumn } from '../json-column'
 import {
+  NODE_KINDS,
   parseRefIds,
   parseViewport,
   safeParseEntitySpec,
   safeParseRunSpec,
   safeParseSpec,
   safeParseTextSpec,
+  safeParseVariantSpec,
   specProblems,
   type CanvasDoc,
+  type CanvasDocGroup,
   type CanvasDocNode,
   type CanvasEntityInfo,
+  type CanvasEntityVariant,
+  type CanvasEpisodeStat,
   type CanvasRunInfo,
   type CanvasResultItem,
+  type CanvasStats,
+  type CanvasVariantInfo,
   type EditCapability,
   type GenTaskLite,
   type NodeKind,
@@ -41,9 +50,15 @@ function toTaskLite(t: typeof genTasks.$inferSelect): GenTaskLite {
 
 // ---------- 读模型组装 ----------
 
-export async function buildCanvasDoc(canvasId: number): Promise<CanvasDoc | null> {
+export interface CanvasDocOptions {
+  /** 按集过滤节点/边/组（episode_links 派生）；省略或 null = 全集视图 */
+  episode?: number | null
+}
+
+export async function buildCanvasDoc(canvasId: number, opts: CanvasDocOptions = {}): Promise<CanvasDoc | null> {
   const canvas = await findCanvas(canvasId)
   if (!canvas) return null
+  const pinned = await loadProjectPinned(canvas.projectId)
   const nodeRows = await db.select().from(canvasNodes).where(eq(canvasNodes.canvasId, canvasId)).orderBy(asc(canvasNodes.id))
   const edgeRows = await db.select().from(canvasEdges).where(eq(canvasEdges.canvasId, canvasId)).orderBy(asc(canvasEdges.id))
   const groupRows = await db.select().from(canvasGroups).where(eq(canvasGroups.canvasId, canvasId)).orderBy(asc(canvasGroups.id))
@@ -61,22 +76,56 @@ export async function buildCanvasDoc(canvasId: number): Promise<CanvasDoc | null
     tasksByNode.set(t.canvasNodeId, list)
   }
 
-  // entity 节点：批查实体（参考图集 + 首图缩略）
+  // entity 节点：批查实体（参考图集 + 首图缩略）与形象登记（entity_references，升序）
   const entityRefsByNodeId = new Map<number, number[]>()
   const entityByNodeId = new Map<number, CanvasEntityInfo>()
+  const entityRefRowsByEntityId = new Map<number, Array<typeof entityReferences.$inferSelect>>()
   const entityNodeRows = nodeRows.filter((n) => n.kind === 'entity')
   if (entityNodeRows.length) {
     const eids = entityNodeRows.map((n) => safeParseEntitySpec(n.spec).spec?.entityId).filter((x): x is number => x != null)
+    const uniqueEids = [...new Set(eids)]
     const entRows = eids.length ? await db.select().from(characters).where(inArray(characters.id, eids)) : []
     const entById = new Map(entRows.map((c) => [c.id, c]))
+    const entRefRows = uniqueEids.length
+      ? await db.select().from(entityReferences).where(inArray(entityReferences.entityId, uniqueEids)).orderBy(asc(entityReferences.id))
+      : []
+    for (const r of entRefRows) {
+      const list = entityRefRowsByEntityId.get(r.entityId) ?? []
+      list.push(r)
+      entityRefRowsByEntityId.set(r.entityId, list)
+    }
     for (const n of entityNodeRows) {
       const eid = safeParseEntitySpec(n.spec).spec?.entityId
       const ent = eid != null ? entById.get(eid) : undefined
       if (!ent) continue
       const refIds = parseRefIds(ent.refAssetIds)
       entityRefsByNodeId.set(n.id, refIds)
-      entityByNodeId.set(n.id, { id: ent.id, name: ent.name, kind: ent.kind, refCount: refIds.length, asset: null })
+      entityByNodeId.set(n.id, { id: ent.id, name: ent.name, kind: ent.kind, refCount: refIds.length, asset: null, variants: [] })
     }
+  }
+
+  // variant 节点：批查形象登记行与实体存在性（资产在下方资产批查后回填）
+  const variantNodeRows = nodeRows.filter((n) => n.kind === 'variant')
+  const variantRefById = new Map<number, typeof entityReferences.$inferSelect>()
+  const variantEntityIds = new Set<number>()
+  if (variantNodeRows.length) {
+    const refIds: number[] = []
+    for (const n of variantNodeRows) {
+      const vs = safeParseVariantSpec(n.spec).spec
+      if (!vs) continue
+      refIds.push(vs.referenceId)
+      variantEntityIds.add(vs.entityId)
+    }
+    const refRows = refIds.length ? await db.select().from(entityReferences).where(inArray(entityReferences.id, refIds)) : []
+    for (const r of refRows) variantRefById.set(r.id, r)
+  }
+  const variantEntityExists = new Set<number>()
+  if (variantEntityIds.size) {
+    const entRows = await db
+      .select({ id: characters.id })
+      .from(characters)
+      .where(inArray(characters.id, [...variantEntityIds]))
+    for (const r of entRows) variantEntityExists.add(r.id)
   }
 
   // run 节点：批查 pipeline_runs + steps 状态计数
@@ -115,11 +164,13 @@ export async function buildCanvasDoc(canvasId: number): Promise<CanvasDoc | null
     }
   }
 
-  // 资产：素材节点 assetId + 全部任务 resultAssetId（含历史）+ 实体首张参考图 + 锁版 pin 指向资产
+  // 资产：素材节点 assetId + 全部任务 resultAssetId（含历史）+ 实体首张参考图 + 实体形象资产 + 锁版 pin 指向资产
   const assetIdSet = new Set<number>()
   for (const n of nodeRows) if (n.assetId != null) assetIdSet.add(n.assetId)
   for (const t of taskRows) if (t.resultAssetId != null) assetIdSet.add(t.resultAssetId)
   for (const [, refIds] of entityRefsByNodeId) if (refIds[0] != null) assetIdSet.add(refIds[0])
+  for (const [, refs] of entityRefRowsByEntityId) for (const r of refs) assetIdSet.add(r.assetId)
+  for (const [, ref] of variantRefById) assetIdSet.add(ref.assetId)
   // 锁版 pin 指向的资产可能既非画布素材也非任务产物，需一并预载（与执行路径 loadInputPlan 对齐）
   for (const n of nodeRows) {
     if (n.kind !== 'gen') continue
@@ -135,6 +186,53 @@ export async function buildCanvasDoc(canvasId: number): Promise<CanvasDoc | null
     if (!info) continue
     const first = refIds[0] != null ? assetById.get(refIds[0]) : undefined
     info.asset = first ? toAssetLite(first) : null
+    const variants: CanvasEntityVariant[] = (entityRefRowsByEntityId.get(info.id) ?? []).map((r) => {
+      const a = assetById.get(r.assetId)
+      return {
+        referenceId: r.id,
+        assetId: r.assetId,
+        role: r.role,
+        stateKey: r.stateKey ?? null,
+        viewKey: r.viewKey ?? null,
+        enabled: r.enabled === 1,
+        asset: a && a.deletedAt == null ? toAssetLite(a) : null,
+      }
+    })
+    info.variants = variants
+  }
+
+  // 集归属：节点 → 目标（asset/entity/variant 资产/gen 显示产物资产）→ episode_links 并集
+  const episodeIndex = await loadEpisodeLinkIndex(canvas.projectId)
+  const genDisplayAssetIdByNodeId = new Map<number, number>()
+  for (const n of nodeRows) {
+    if (n.kind !== 'gen') continue
+    const display = pickDisplayTask(n.adoptedTaskId ?? null, tasksByNode.get(n.id) ?? [])
+    if (display?.resultAssetId != null) genDisplayAssetIdByNodeId.set(n.id, display.resultAssetId)
+  }
+  const episodeCtx: NodeEpisodeContext = {
+    variantRefById: new Map([...variantRefById.entries()].map(([id, r]) => [id, { entityId: r.entityId, assetId: r.assetId }])),
+    genDisplayAssetIdByNodeId,
+  }
+  const nodeEpisodeIds = new Map<number, number[]>()
+  for (const n of nodeRows) nodeEpisodeIds.set(n.id, episodeIdsOfNode(episodeIndex, n, episodeCtx))
+  const episodeNodeCounts = new Map<number, number>()
+  for (const ids of nodeEpisodeIds.values()) {
+    for (const episodeId of ids) episodeNodeCounts.set(episodeId, (episodeNodeCounts.get(episodeId) ?? 0) + 1)
+  }
+  let episodes: CanvasEpisodeStat[] = []
+  if (episodeNodeCounts.size > 0) {
+    const epRows = await db
+      .select({ id: episodesTable.id, number: episodesTable.number, title: episodesTable.title })
+      .from(episodesTable)
+      .where(inArray(episodesTable.id, [...episodeNodeCounts.keys()]))
+    const epById = new Map(epRows.map((e) => [e.id, e]))
+    episodes = [...episodeNodeCounts.entries()]
+      .filter(([episodeId]) => epById.has(episodeId))
+      .map(([episodeId, nodeCount]) => {
+        const e = epById.get(episodeId)!
+        return { episodeId, number: e.number, title: e.title ?? null, nodeCount }
+      })
+      .sort((a, b) => b.nodeCount - a.nodeCount || a.number - b.number || a.episodeId - b.episodeId)
   }
 
   // 上游产物索引 v2：asset→引用资产；gen→采纳优先产物；text→内容；entity→参考图集；run→空
@@ -152,6 +250,11 @@ export async function buildCanvasDoc(canvasId: number): Promise<CanvasDoc | null
       upstream.set(n.id, { assetId: null, mediaKind: null, text: ts.spec?.text ?? null })
     } else if (n.kind === 'entity') {
       upstream.set(n.id, { assetId: null, mediaKind: null, refAssetIds: entityRefsByNodeId.get(n.id) ?? [] })
+    } else if (n.kind === 'variant') {
+      const vs = safeParseVariantSpec(n.spec).spec
+      const ref = vs ? variantRefById.get(vs.referenceId) : undefined
+      const a = ref && vs && ref.entityId === vs.entityId ? assetById.get(ref.assetId) : undefined
+      upstream.set(n.id, { assetId: a?.id ?? null, mediaKind: a?.kind ?? null })
     } else {
       upstream.set(n.id, { assetId: null, mediaKind: null })
     }
@@ -262,6 +365,52 @@ export async function buildCanvasDoc(canvasId: number): Promise<CanvasDoc | null
       })
       continue
     }
+    if (n.kind === 'variant') {
+      const vs = safeParseVariantSpec(n.spec)
+      const refRaw = vs.spec ? variantRefById.get(vs.spec.referenceId) : undefined
+      const ref = refRaw && vs.spec && refRaw.entityId === vs.spec.entityId ? refRaw : null
+      const a = ref ? assetById.get(ref.assetId) : undefined
+      const problems: string[] = []
+      if (vs.error) problems.push(vs.error)
+      if (vs.spec && !variantEntityExists.has(vs.spec.entityId)) problems.push('实体不存在或已删除')
+      else if (vs.spec && !ref) problems.push('形象不存在或不属于该实体')
+      if (ref && (!a || a.deletedAt != null)) problems.push('形象资产不存在或已删除')
+      const info: CanvasVariantInfo | null =
+        vs.spec && ref
+          ? {
+              entityId: vs.spec.entityId,
+              referenceId: vs.spec.referenceId,
+              role: ref.role,
+              stateKey: ref.stateKey ?? null,
+              viewKey: ref.viewKey ?? null,
+              enabled: ref.enabled === 1,
+              asset: a && a.deletedAt == null ? toAssetLite(a) : null,
+            }
+          : null
+      nodes.push({
+        ...base,
+        title: n.title ?? (ref ? `形象 #${ref.id}` : `形象 #${n.id}`),
+        assetId: info?.asset?.id ?? null,
+        asset: info?.asset ?? null,
+        spec: vs.spec,
+        specError: vs.error,
+        status: null,
+        latestTask: null,
+        tasks: [],
+        adoptedTaskId: null,
+        displayTaskId: null,
+        displayTask: null,
+        results: [],
+        readiness: { ready: problems.length === 0, problems, notes: [] },
+        editCapability: null,
+        canRun: null,
+        canCancel: null,
+        entity: null,
+        variant: info,
+        run: null,
+      })
+      continue
+    }
     if (n.kind === 'run') {
       const rs = safeParseRunSpec(n.spec)
       const run = runByNodeId.get(n.id) ?? null
@@ -357,12 +506,53 @@ export async function buildCanvasDoc(canvasId: number): Promise<CanvasDoc | null
   }
 
   const viewport = parseViewport(parseJsonColumn<unknown>(canvas.viewport, null)) ?? { x: 0, y: 0, zoom: 1 }
+  const episodeFilter = opts.episode ?? null
+  const visibleIdSet =
+    episodeFilter != null ? new Set([...nodeEpisodeIds.entries()].filter(([, ids]) => ids.includes(episodeFilter)).map(([id]) => id)) : null
+  const outNodes = visibleIdSet ? nodes.filter((n) => visibleIdSet.has(n.id)) : nodes
+  const outEdges = (visibleIdSet ? edgeRows.filter((e) => visibleIdSet.has(e.from) && visibleIdSet.has(e.to)) : edgeRows).map((e) => ({
+    id: e.id,
+    from: e.from,
+    to: e.to,
+    port: e.port,
+  }))
+  const outGroupRows = visibleIdSet ? filterGroupsForNodes(groupRows, outNodes) : groupRows
+  const outGroups: CanvasDocGroup[] = outGroupRows.map((g) => ({
+    id: g.id,
+    title: g.title,
+    color: g.color,
+    collapsed: g.collapsed === 1,
+    x: g.x,
+    y: g.y,
+    parentId: g.parentId ?? null,
+  }))
+  const byKind = Object.fromEntries(NODE_KINDS.map((k) => [k, 0])) as Record<NodeKind, number>
+  for (const n of outNodes) byKind[n.kind] += 1
+  const stats: CanvasStats = { total: outNodes.length, byKind }
   return {
-    canvas: { id: canvas.id, projectId: canvas.projectId, name: canvas.name, viewport },
-    nodes,
-    edges: edgeRows.map((e) => ({ id: e.id, from: e.from, to: e.to, port: e.port })),
-    groups: groupRows.map((g) => ({ id: g.id, title: g.title, color: g.color, collapsed: g.collapsed === 1, x: g.x, y: g.y, parentId: g.parentId ?? null })),
+    canvas: { id: canvas.id, projectId: canvas.projectId, name: canvas.name, viewport, pinned },
+    nodes: outNodes,
+    edges: outEdges,
+    groups: outGroups,
+    episodes,
+    stats,
   }
+}
+
+/** 集过滤下的分组裁剪：保留可见节点所属分组及其祖先链（原序） */
+function filterGroupsForNodes(groups: Array<typeof canvasGroups.$inferSelect>, nodes: CanvasDocNode[]): Array<typeof canvasGroups.$inferSelect> {
+  const byId = new Map(groups.map((g) => [g.id, g]))
+  const keep = new Set<number>()
+  for (const n of nodes) {
+    let gid = n.groupId ?? null
+    while (gid != null && !keep.has(gid)) {
+      const g = byId.get(gid)
+      if (!g) break
+      keep.add(gid)
+      gid = g.parentId ?? null
+    }
+  }
+  return groups.filter((g) => keep.has(g.id))
 }
 
 /** gen 节点默认标题（按 genKind / edit 分派） */

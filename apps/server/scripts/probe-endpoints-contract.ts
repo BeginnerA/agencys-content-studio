@@ -79,7 +79,7 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 以真实请求打齐了这三条写端点：单步重跑、重新合成、级联重跑各钉「放行态 / 按链身份拒写态」两例，端点顺带走通。
  * 台账由基线属主同步：补覆盖那轮没带这条改账，HEAD 上该节持续判红。差集只此三条——
  * 三条的声明面自始存在，故总数基线不动；HEAD 快照同节复跑读到 96，逐条比对无掉回项）。
- * 90 = 96 − 镜头工作台六条写端点（编辑 / 结构编辑 / 选片 / 上传 / 版本清理 / 单镜重生成）：
+ * 90 = 96 − 六条旧创作写端点（旧称「镜头工作台」：编辑 / 结构编辑 / 选片 / 上传 / 版本清理 / 单镜重生成）：
  * 历史 easy 写面退场分节以真实 HTTP 请求逐一打齐这些入口的 410 拒绝与七表零写，端点顺带走通；
  * 声明面总数不变，覆盖 249 + 余量 90 = 339。
  * 89 = 90 − POST /api-configs/fetch-models（probe-extra-headers 以真实请求覆盖在线列模型路径：实例
@@ -103,8 +103,13 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 差集只这一条，故基线按实跑取值下调一枚。其余三条（preflight / rework/plan / rework）仍无真实请求，留在余量里。
  * 旧版创作会话入口整批退场后 GET /creation-sessions/reverse-packs 这条端点本身被删：它原先记在覆盖侧，
  * 删除后覆盖与余量同时少计同一枚，余量仍 83（上面 100 = 101 − 该端点那条台账就此失效，只作改动痕迹保留）。
+ * 77 = 83 + 1 − 7：已提交的 3D 导演台八枚端点（舞台文档 CRUD / 机位渲染图登记 / 模型上传）随提交落盘时未带台账，
+ * 其中七枚由 probe-m82 以真实请求覆盖、剩一枚 POST /projects/:id/stage3d-models 仍在余量，故余量先回到 84；
+ * 项目阶段域探针以真实请求补上七枚存量余量端点的覆盖（运行合成 BGM 与音效配置读两枚、剪辑工程交换格式与导出
+ * 两枚、运行资产与分镜板读面两枚、画布节点复制一枚），余量回到 77。本轮项目阶段域新增五枚端点（资产库列表与
+ * 导出两枚、集链接增删两枚、项目集列表一枚）全部被探针覆盖，余量零新增。
  */
-const GAP_BASELINE = 83
+const GAP_BASELINE = 77
 /**
  * 声明面总数基线：covered + gap === total 在扫描面漏项时仍能自洽（两侧同时少计），
  * 故总数另钉一条，路由文件读不到或声明形态变化都会判红。
@@ -124,8 +129,11 @@ const GAP_BASELINE = 83
  * 347 = 346 + POST /creation-workspaces/:id/turns/:turnId/resume（对话工作区断点恢复入口，由 probe-workspace
  * 的 routes 分节以真实 HTTP 请求覆盖：不存在的轮次 404；恢复语义由同探针 resume 分节经服务入口覆盖；余量不变）。
  * 与上方历史行的 347 同号纯属数值巧合，台账按改动顺序追加，不复用旧号。
+ * 360 = 347 + 5（项目阶段域新增：GET /projects/:id/assets-library、POST /projects/:id/assets-library/export、
+ * POST /episode-links、DELETE /episode-links、GET /projects/:id/episodes，全部由阶段域探针覆盖）
+ * + 8（已提交的 3D 导演台端点随提交落盘时未带台账，其一枚仍在余量）；余量 77 = 83 + 1 − 7。
  */
-const DECLARED_BASELINE = 347
+const DECLARED_BASELINE = 360
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const
 

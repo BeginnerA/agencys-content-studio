@@ -21,6 +21,8 @@ export interface Segment {
   card?: boolean
   /** 循环补齐：该镜配音总长超过 clip 实测 → 输入无限循环后 trim 到目标时长（缺省 false，args 逐字节不变） */
   loopFill?: boolean
+  /** 段尾冻帧补足秒数（画布对齐短视段 / 转场补偿；缺省/0 = 不追加 tpad，args 逐字节不变） */
+  freezeSec?: number
 }
 
 /**

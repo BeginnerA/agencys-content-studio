@@ -16,8 +16,9 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useBoardViewport } from '../../../lib/board-viewport'
 import type { CanvasDocNode, CanvasGroup } from '../../../lib/types'
 import { DEFAULT_H, NODE_W, PAD, bezier } from './internals'
-import type { BoardEmits, BoardProps, EdgePath } from './internals'
+import type { BoardEmits, BoardProps, EdgePath, EdgeStyle } from './internals'
 import BoardHud from './BoardHud.vue'
+import BoardMinimap from './BoardMinimap.vue'
 import EdgeLayer from './EdgeLayer.vue'
 import NodeLayer from './NodeLayer.vue'
 import { useBoardInteractions } from './use-board-interactions'
@@ -60,12 +61,28 @@ function nodeStyle(n: CanvasDocNode): Record<string, string> {
   }
 }
 
-/** 节点实测高度（边锚点 / 包围盒；ResizeObserver 式 ref 回调，值同则不动避免循环） */
+/** 节点实测高度（边锚点 / 包围盒；ResizeObserver 跟踪内容变化，值同则不动避免循环） */
 const nodeHeights = ref<Record<number, number>>({})
-function setNodeEl(id: number, el: unknown): void {
-  const h = (el as HTMLElement | null)?.offsetHeight
+let nodeRo: ResizeObserver | null = null
+const observedEls = new Map<number, HTMLElement>()
+const elById = new WeakMap<Element, number>()
+function recordHeight(id: number, el: HTMLElement | null): void {
+  const h = el?.offsetHeight
   if (h && nodeHeights.value[id] !== h)
     nodeHeights.value = { ...nodeHeights.value, [id]: h }
+}
+function setNodeEl(id: number, el: unknown): void {
+  const prev = observedEls.get(id)
+  if (prev && prev !== el) {
+    nodeRo?.unobserve(prev)
+    observedEls.delete(id)
+  }
+  const html = el as HTMLElement | null
+  if (!html) return
+  observedEls.set(id, html)
+  elById.set(html, id)
+  nodeRo?.observe(html)
+  recordHeight(id, html)
 }
 function nodeH(n: CanvasDocNode): number {
   return nodeHeights.value[n.id] ?? DEFAULT_H
@@ -312,8 +329,14 @@ const selLinks = computed(() => {
 })
 
 // ---- 边路径（锚点：源右中 → 目标左中）----
+/** 边显示方式（本地 UI 态：仅影响渲染，不写文档不入撤销栈） */
+const edgeStyle = ref<EdgeStyle>('curve')
+function setEdgeStyle(s: EdgeStyle): void {
+  edgeStyle.value = s
+}
 const edgePaths = computed<EdgePath[]>(() => {
   const out: EdgePath[] = []
+  if (edgeStyle.value === 'hidden') return out
   // 虚拟化：任一端可见才渲染（两端均不可见 → 裁掉）
   const visIds = new Set(renderNodes.value.map((n) => n.id))
   for (const e of props.edges) {
@@ -325,9 +348,16 @@ const edgePaths = computed<EdgePath[]>(() => {
     if (!visIds.has(e.from) && !visIds.has(e.to)) continue
     const pa = nodeXY(a)
     const pb = nodeXY(b)
+    const ax = pa.x + NODE_W
+    const ay = pa.y + nodeH(a) / 2
+    const bx = pb.x
+    const by = pb.y + nodeH(b) / 2
     out.push({
       id: e.id,
-      d: bezier(pa.x + NODE_W, pa.y + nodeH(a) / 2, pb.x, pb.y + nodeH(b) / 2),
+      d:
+        edgeStyle.value === 'straight'
+          ? `M ${ax} ${ay} L ${bx} ${by}`
+          : bezier(ax, ay, bx, by),
       port: e.port,
       sel: e.id === props.selectedEdgeId,
       rel: selLinks.value.outEdges.has(e.id)
@@ -364,6 +394,8 @@ const svgBox = computed(() => {
 // ---- 交互（拆至：模式机/键盘/连线逻辑见 use-board-interactions.ts）----
 const {
   mode,
+  tool,
+  setTool,
   spaceDown,
   dragGroup,
   boxRect,
@@ -397,6 +429,11 @@ const {
 
 defineExpose({ fit: fitView, centerWorld, centerOn })
 
+/** 角色卡 / 形象列表的「放到画布」：世界坐标由视口中心补齐后上报 */
+function onNodeVariantAdd(p: { entityId: number; referenceId: number }): void {
+  emit('add-variant', { ...p, ...centerWorld() })
+}
+
 // ---- 焦点环输入模态追踪 ----
 // 视口 tabindex=0 + :focus-visible 会在「点击节点后按 Delete」时被浏览器点亮
 // （点击令视口获焦但不显环，随后的键盘操作切换到键盘模态 → 整块画布突然描蓝环且滞留）。
@@ -420,10 +457,20 @@ function onViewportBlur(): void {
 onMounted(() => {
   window.addEventListener('keydown', markKeyboardNav, true)
   window.addEventListener('pointerdown', markPointerNav, true)
+  nodeRo = new ResizeObserver((entries) => {
+    for (const en of entries) {
+      const id = elById.get(en.target)
+      if (id != null) recordHeight(id, en.target as HTMLElement)
+    }
+  })
+  for (const el of observedEls.values()) nodeRo.observe(el)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', markKeyboardNav, true)
   window.removeEventListener('pointerdown', markPointerNav, true)
+  nodeRo?.disconnect()
+  nodeRo = null
+  observedEls.clear()
 })
 </script>
 
@@ -434,7 +481,7 @@ onBeforeUnmount(() => {
     :style="gridStyle"
     :class="{
       linking: linkFrom != null,
-      grabbing: spaceDown || mode === 'pan',
+      grabbing: spaceDown || mode === 'pan' || tool === 'pan',
       'kb-focus': showFocusRing,
     }"
     tabindex="0"
@@ -560,14 +607,35 @@ onBeforeUnmount(() => {
         :set-node-el="setNodeEl"
         @node-pointerdown="onNodePointerDown"
         @out-pointerdown="onOutPortPointerDown"
+        @variant-add="onNodeVariantAdd"
       />
     </div>
 
     <!-- 框选矩形（视口坐标；左拖 = 框选，全包含判定） -->
     <div v-if="boxRect" class="cb-box" :style="boxStyle" />
 
-    <!-- 缩放栏 + 操作指南：拆至 BoardHud.vue（zoomBy/fitView 函数 props 直传） -->
-    <BoardHud :zoom="zoom" :zoom-by="vp.zoomBy" :fit-view="fitView" />
+    <!-- 小地图：节点缩略 + 视口矩形（点击/拖拽定位） -->
+    <BoardMinimap
+      :nodes="props.nodes"
+      :selected-ids="props.selectedIds"
+      :node-heights="nodeHeights"
+      :pan="pan"
+      :zoom="zoom"
+      :view-w="viewW"
+      :view-h="viewH"
+      :center-on="centerOn"
+    />
+
+    <!-- 指针工具/连线显示 + 缩放栏 + 操作指南：拆至 BoardHud.vue（函数 props 直传） -->
+    <BoardHud
+      :zoom="zoom"
+      :zoom-by="vp.zoomBy"
+      :fit-view="fitView"
+      :tool="tool"
+      :set-tool="setTool"
+      :edge-style="edgeStyle"
+      :set-edge-style="setEdgeStyle"
+    />
   </div>
 </template>
 

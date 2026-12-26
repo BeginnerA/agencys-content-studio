@@ -6,7 +6,7 @@ import { engine } from '../pipeline/engine'
 import { isEasyChainRun } from '../pipeline/chain'
 import { isAmbiguousSubmitted, isCreationTemplate } from '../services/creation-chat/recipe'
 import { formatChainIssues, preflightExistingRun } from '../services/chain-preflight'
-import { resumeCanvasTask } from '../services/creation/gen'
+import { CANVAS_EXEC_TEMPLATE_KEY, resumeCanvasTask } from '../services/creation/gen'
 import { HttpError, h, idParam, notFound, wb } from './helpers'
 
 export const tasksRoutes = new Hono()
@@ -91,7 +91,8 @@ tasksRoutes.post('/tasks/:id/retry', h(async (c) => {
 
   const stepRows = await db.select().from(pipelineSteps).where(eq(pipelineSteps.id, t.stepId)).limit(1)
   const step = stepRows[0]
-  if (step) {
+  // 画布执行 run 的步骤输入已冻结在模板快照里，不经模板链预检（链预检只认注册表里的已知 action 键）
+  if (step && run.templateKey !== CANVAS_EXEC_TEMPLATE_KEY) {
     const issues = await preflightExistingRun(run, { onlyStepKeys: [step.stepKey] })
     if (issues.length) throw new HttpError(409, 'chain_preflight_failed', formatChainIssues(issues))
   }

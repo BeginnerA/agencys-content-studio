@@ -13,6 +13,8 @@ export function useCanvasState() {
   // ===== 目标（route.query 单一真源）=====
   const projectId = ref<number | null>(null)
   const canvasId = ref<number | null>(null)
+  /** 按集过滤（null = 全集；正整数 = 剧集 id） */
+  const episode = ref<number | null>(null)
 
   const doc = ref<CanvasDoc | null>(null)
   const loading = ref(false)
@@ -74,6 +76,7 @@ export function useCanvasState() {
   return {
     projectId,
     canvasId,
+    episode,
     doc,
     loading,
     err,

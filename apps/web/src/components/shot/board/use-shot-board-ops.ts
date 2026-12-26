@@ -1,36 +1,28 @@
 /**
- * 镜头工作台操作域（自 use-shot-board.ts 逐字搬出，行为零变更）：
- * 时长编辑 / 拖拽重排 / 上传替换 / 大编辑器 / 重新合成 / 合成设置 / 音效 / 版本收藏与清理。
+ * 分镜工作台操作域（自 use-shot-board.ts 逐字搬出，行为零变更）：
+ * 时长编辑 / 拖拽重排 / 上传替换 / 版本收藏与清理。
  * —— 装配约定：状态真源（refs/computed/run/load/selectedVersion）经 ctx 注入，函数体逐字保留；
  * 主文件同名解构，return 键面与 sb 总线冻结。
  */
-import { computed } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
-import { assetApi, composeApi, shotApi } from '../../../lib/api'
+import { assetApi, shotApi } from '../../../lib/api'
 import { confirmDialog } from '../../../lib/confirm'
 import { qualityText } from '../../../lib/format'
 import type {
-  Asset,
-  ComposeConfig,
-  ComposeTransition,
-  ShotBoardData,
   ShotBoardShot,
   ShotEditItem,
   ShotVersion,
 } from '../../../lib/types'
-import { asTransition } from './internals'
-import type { ShotBoardEmitFn, ShotBoardProps } from './internals'
+import type { ShotBoardProps } from './internals'
 
 export function useShotBoardOps(ctx: {
   props: ShotBoardProps
-  emit: ShotBoardEmitFn
   run: <T>(fn: () => Promise<T>) => Promise<T | null>
   load: () => Promise<void>
   err: Ref<string>
   notice: Ref<string>
   opBusy: Ref<boolean>
   shots: ComputedRef<ShotBoardShot[]>
-  compose: ComputedRef<ShotBoardData['compose']>
   canOperate: ComputedRef<boolean>
   selectedVersion: (shot: ShotBoardShot) => ShotVersion | null
   durationDrafts: Ref<Record<string, string>>
@@ -41,26 +33,15 @@ export function useShotBoardOps(ctx: {
   uploadShotId: Ref<string | null>
   uploadBusy: Ref<boolean>
   uploadInput: Ref<HTMLInputElement | null>
-  editorOpen: Ref<boolean>
-  composeCfg: Ref<ComposeConfig | null>
-  easyChain: Ref<boolean>
-  cfgTransition: Ref<ComposeTransition>
-  cfgDur: Ref<number>
-  cfgBusy: Ref<boolean>
-  bgm: Ref<Asset | null>
-  sfxMap: Ref<Record<string, Asset>>
-  sfxShotId: Ref<string | null>
 }) {
   const {
     props,
-    emit,
     run,
     load,
     err,
     notice,
     opBusy,
     shots,
-    compose,
     canOperate,
     selectedVersion,
     durationDrafts,
@@ -71,15 +52,6 @@ export function useShotBoardOps(ctx: {
     uploadShotId,
     uploadBusy,
     uploadInput,
-    editorOpen,
-    composeCfg,
-    easyChain,
-    cfgTransition,
-    cfgDur,
-    cfgBusy,
-    bgm,
-    sfxMap,
-    sfxShotId,
   } = ctx
 
   // ---------- 时长编辑（change 即提交） ----------
@@ -243,119 +215,6 @@ export function useShotBoardOps(ctx: {
     }
   }
 
-  // ---------- 大编辑器 ----------
-
-  function openEditor() {
-    if (!canOperate.value) return
-    editorOpen.value = true
-  }
-
-  function onEditorSaved() {
-    editorOpen.value = false
-    notice.value = '分镜已保存（重新合成后生效）'
-    void load()
-  }
-
-  // ---------- 重新合成 ----------
-
-  async function doRecompose() {
-    const c = compose.value
-    if (!c) return
-    const ok = await confirmDialog({
-      title: '重新合成',
-      message:
-        '将重新执行合成（镜头选择 / 分镜 / 时长的最新值生效）；已成功的镜头步骤全部跳过。',
-      confirmText: '重新合成',
-    })
-    if (!ok) return
-    const res = await run(() => shotApi.recompose(props.runId, c.stepKey))
-    if (res) {
-      notice.value = '已重新入队合成（进度见步骤时间线与日志）'
-      emit('changed')
-    }
-  }
-
-  // ---------- 合成设置 ----------
-
-  const cfgDirty = computed(() => {
-    const c = composeCfg.value
-    if (!c) return false
-    const curT = asTransition(c.transition)
-    const curD =
-      typeof c.transition_duration === 'number' ? c.transition_duration : 0.5
-    return cfgTransition.value !== curT || cfgDur.value !== curD
-  })
-
-  /** 配置回显（活跃期服务端拒绝 → 静默降级 null；run 收敛后 watch 补拉）；
-   * easyChain 与配置同源透出，失败/清空回落 false（按非轻松链渲染，写面仍由服务端守卫） */
-  async function loadComposeCfg() {
-    if (!compose.value) {
-      composeCfg.value = null
-      easyChain.value = false
-      sfxMap.value = {}
-      return
-    }
-    try {
-      const r = await composeApi.getConfig(props.runId)
-      composeCfg.value = r.config
-      easyChain.value = r.easyChain === true
-      cfgTransition.value = asTransition(r.config.transition)
-      cfgDur.value =
-        typeof r.config.transition_duration === 'number'
-          ? r.config.transition_duration
-          : 0.5
-      const b = await composeApi.getBgm(props.runId)
-      bgm.value = b.bgm
-      const s = await composeApi.listSfx(props.runId)
-      const m: Record<string, Asset> = {}
-      for (const it of s.items) m[it.shotId] = it.asset
-      sfxMap.value = m
-    } catch {
-      composeCfg.value = null
-      easyChain.value = false
-    }
-  }
-
-  async function saveTransition() {
-    if (!canOperate.value || !composeCfg.value) return
-    cfgBusy.value = true
-    err.value = ''
-    notice.value = ''
-    try {
-      const dur = Math.min(2, Math.max(0.1, Number(cfgDur.value) || 0.5))
-      const r = await composeApi.updateConfig(props.runId, {
-        transition: cfgTransition.value,
-        transition_duration: dur,
-      })
-      composeCfg.value = r.config
-      cfgDur.value = dur
-      notice.value = '合成设置已保存（重新合成后生效）'
-    } catch (e) {
-      err.value = e instanceof Error ? e.message : String(e)
-    } finally {
-      cfgBusy.value = false
-    }
-  }
-
-  // ---------- 镜头音效（SFX） ----------
-
-  function openSfx(shot: ShotBoardShot) {
-    if (!canOperate.value) return
-    sfxShotId.value = shot.shotId
-  }
-
-  /** 弹窗内操作成功后重拉列表（弹窗内已提示，不重复 notice） */
-  async function onSfxChanged() {
-    try {
-      const s = await composeApi.listSfx(props.runId)
-      const m: Record<string, Asset> = {}
-      for (const it of s.items) m[it.shotId] = it.asset
-      sfxMap.value = m
-    } catch (e) {
-      err.value = e instanceof Error ? e.message : String(e)
-    }
-  }
-
   /** 台词角标：分镜 raw.lines（字符串数组） */
   function lineIdsOf(shot: ShotBoardShot): string[] {
     const l = shot.raw['lines']
@@ -424,14 +283,6 @@ export function useShotBoardOps(ctx: {
     onCardDrop,
     pickUpload,
     onUploadPicked,
-    openEditor,
-    onEditorSaved,
-    doRecompose,
-    cfgDirty,
-    loadComposeCfg,
-    saveTransition,
-    openSfx,
-    onSfxChanged,
     lineIdsOf,
     verQualityWarn,
     selectedQualityWarn,

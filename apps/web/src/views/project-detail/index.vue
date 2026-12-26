@@ -8,6 +8,7 @@ import ProjectFormModal from '../../components/project/ProjectFormModal.vue'
 import ProjectDangerModal from '../../components/project/ProjectDangerModal.vue'
 import NextStepsBar from '../../components/project/NextStepsBar.vue'
 import OneLinerPanel from '../../components/project/OneLinerPanel.vue'
+import ProjectStageNav from '../../components/project/ProjectStageNav.vue'
 import { fmtQty } from '../../lib/format'
 import { useProjectDetailPage } from './use-project-detail'
 import RunsPanel from './RunsPanel.vue'
@@ -62,6 +63,12 @@ const {
 
 <template>
   <div>
+    <ProjectStageNav
+      class="project-stage-nav"
+      :project-id="projectId"
+      :stage="null"
+      :show-home="false"
+    />
     <div class="page-h">
       <RouterLink to="/" class="back"
         ><Icon name="arrow-left" :size="14" /> 项目</RouterLink
@@ -78,6 +85,13 @@ const {
         >默认模板：{{ tplName(project.templateKey) }}</span
       >
       <div style="margin-left: auto; display: flex; gap: 8px">
+        <RouterLink
+          :to="`/projects/${projectId}/library`"
+          class="btn lib-link"
+          title="制作资产库：分类浏览、按集筛选与批量导出"
+        >
+          <Icon name="folder" :size="14" /> 制作资产库
+        </RouterLink>
         <RouterLink
           :to="`/projects/${projectId}/stage3d`"
           class="btn"
@@ -282,6 +296,12 @@ const {
 </template>
 
 <style scoped>
+.lib-link {
+  text-decoration: none;
+}
+.project-stage-nav {
+  margin-bottom: 14px;
+}
 .brief {
   margin: -6px 0 16px;
 }

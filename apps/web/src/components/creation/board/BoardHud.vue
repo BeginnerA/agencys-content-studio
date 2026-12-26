@@ -5,15 +5,85 @@
  * 状态真源仍在父级 useBoardViewport / useBoardInteractions。
  */
 import Icon from '../../common/Icon.vue'
+import type { BoardTool, EdgeStyle } from './internals'
 
 defineProps<{
   zoom: number
   zoomBy: (f: number) => void
   fitView: () => void
+  tool: BoardTool
+  setTool: (t: BoardTool) => void
+  edgeStyle: EdgeStyle
+  setEdgeStyle: (s: EdgeStyle) => void
 }>()
 </script>
 
 <template>
+  <!-- 指针工具 + 边显示方式（左上角；不拦截视口手势） -->
+  <div
+    class="cb-tools"
+    role="toolbar"
+    aria-label="画布指针工具与连线显示"
+    @pointerdown.stop
+    @dblclick.stop
+    @keydown.stop
+  >
+    <div class="cb-seg" role="group" aria-label="指针工具">
+      <button
+        type="button"
+        class="tb"
+        :class="{ on: tool === 'select' }"
+        :aria-pressed="tool === 'select'"
+        title="选择工具：框选与拖动节点（V）"
+        @click="setTool('select')"
+      >
+        选择
+      </button>
+      <button
+        type="button"
+        class="tb"
+        :class="{ on: tool === 'pan' }"
+        :aria-pressed="tool === 'pan'"
+        title="平移工具：左键拖动画布（H）"
+        @click="setTool('pan')"
+      >
+        平移
+      </button>
+    </div>
+    <div class="cb-seg" role="group" aria-label="连线显示">
+      <button
+        type="button"
+        class="tb"
+        :class="{ on: edgeStyle === 'curve' }"
+        :aria-pressed="edgeStyle === 'curve'"
+        title="曲线显示连线"
+        @click="setEdgeStyle('curve')"
+      >
+        曲线
+      </button>
+      <button
+        type="button"
+        class="tb"
+        :class="{ on: edgeStyle === 'straight' }"
+        :aria-pressed="edgeStyle === 'straight'"
+        title="直线显示连线"
+        @click="setEdgeStyle('straight')"
+      >
+        直线
+      </button>
+      <button
+        type="button"
+        class="tb"
+        :class="{ on: edgeStyle === 'hidden' }"
+        :aria-pressed="edgeStyle === 'hidden'"
+        title="隐藏连线（仅隐藏显示，不删除边）"
+        @click="setEdgeStyle('hidden')"
+      >
+        隐藏
+      </button>
+    </div>
+  </div>
+
   <!-- 缩放控制（右下角；不拦截视口手势） -->
   <div
     class="cb-zoombar"
@@ -89,8 +159,23 @@ defineProps<{
           <div class="help-row">
             <dt>平移画布</dt>
             <dd>
-              <kbd>空格</kbd><span>+</span><kbd>拖动</kbd><span>/ 中键</span>
+              <kbd>空格</kbd><span>+</span><kbd>拖动</kbd><span>/ 中键 /</span
+              ><kbd>H</kbd>
             </dd>
+          </div>
+          <div class="help-row">
+            <dt>指针工具</dt>
+            <dd>
+              <kbd>V</kbd><span>选择 /</span><kbd>H</kbd><span>平移</span>
+            </dd>
+          </div>
+          <div class="help-row">
+            <dt>连线显示</dt>
+            <dd><span>左上工具条切换 曲线 / 直线 / 隐藏</span></dd>
+          </div>
+          <div class="help-row">
+            <dt>小地图</dt>
+            <dd><span>右上缩略图，点击或拖拽定位</span></dd>
           </div>
           <div class="help-row">
             <dt>缩放 / 适应</dt>
@@ -145,6 +230,51 @@ defineProps<{
 </template>
 
 <style scoped>
+/* ---- 指针工具 / 边显示（左上角）---- */
+.cb-tools {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cb-seg {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 30%);
+}
+
+.tb {
+  min-height: 28px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.tb:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.tb.on {
+  background: var(--accent-weak);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
 /* ---- 缩放栏 / 提示 ---- */
 .cb-zoombar {
   position: absolute;
@@ -353,6 +483,7 @@ defineProps<{
 @media (pointer: coarse) {
   .zb,
   .pct,
+  .tb,
   .cb-help summary {
     min-height: 44px;
   }

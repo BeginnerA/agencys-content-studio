@@ -21,7 +21,9 @@ export async function run(ctx: M18Ctx): Promise<void> {
   }
   const PID = await mkProject('M18 模板v2')
   const doc: CanvasDocT = {
-    canvas: { id: 88, projectId: PID, name: '全型画布', viewport: { x: 0, y: 0, zoom: 1 } },
+    canvas: { id: 88, projectId: PID, name: '全型画布', viewport: { x: 0, y: 0, zoom: 1 }, pinned: { stylePresetIds: [], aspectRatio: null } },
+    episodes: [],
+    stats: { total: 0, byKind: { asset: 0, gen: 0, text: 0, entity: 0, variant: 0, run: 0 } },
     nodes: [
       { ...emptyNode, kind: 'text', id: 1, title: '主题', spec: { text: '猫和咖啡' } },
       {

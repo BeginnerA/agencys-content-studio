@@ -12,6 +12,8 @@ const props = defineProps<{
   openPreview: ShotBoardApi['openPreview']
   markThumbFailed: ShotBoardApi['markThumbFailed']
   lineIdsOf: ShotBoardApi['lineIdsOf']
+  shotLinesOf: ShotBoardApi['shotLinesOf']
+  shotRefsOf: ShotBoardApi['shotRefsOf']
   selectedQualityWarn: ShotBoardApi['selectedQualityWarn']
   onCardDragOver: ShotBoardApi['onCardDragOver']
   onCardDragLeave: ShotBoardApi['onCardDragLeave']
@@ -27,7 +29,6 @@ const props = defineProps<{
   doRegenerate: ShotBoardApi['doRegenerate']
   pickUpload: ShotBoardApi['pickUpload']
   toggleGallery: ShotBoardApi['toggleGallery']
-  openSfx: ShotBoardApi['openSfx']
   savePrompt: ShotBoardApi['savePrompt']
   effSelected: ShotBoardApi['effSelected']
   verQualityWarn: ShotBoardApi['verQualityWarn']
@@ -181,7 +182,40 @@ function reuseSelected(shot: ShotBoardShot): boolean {
       <span class="muted">s</span>
     </div>
 
-    <!-- 图标动作行：改词 / 重生成 / 上传替换 / 版本 / 音效（逻辑不变，仅呈现层） -->
+    <!-- 角色 / 场景引用（缩略取自资产库实体引用） -->
+    <div v-if="shotRefsOf(shot).length" class="wb-refs">
+      <span
+        v-for="(r, i) in shotRefsOf(shot)"
+        :key="`${r.kind}:${r.name}:${i}`"
+        class="wb-ref"
+        :class="r.kind"
+        :title="`${r.kind === 'character' ? '角色' : '场景'}：${r.name}`"
+      >
+        <img v-if="r.thumb" :src="r.thumb" :alt="r.name" loading="lazy" />
+        <span v-else class="wb-ref-ph">{{ r.name.slice(0, 1) }}</span>
+        <span class="wb-ref-n">{{ r.name }}</span>
+      </span>
+    </div>
+
+    <!-- 台词正文（cast_lines 产物；缺失时回退台词 id） -->
+    <div v-if="shotLinesOf(shot).length" class="wb-lines">
+      <div
+        v-for="ln in shotLinesOf(shot).slice(0, 3)"
+        :key="ln.id"
+        class="wb-line"
+        :title="
+          ln.text ? `${ln.speaker ? ln.speaker + '：' : ''}${ln.text}` : ln.id
+        "
+      >
+        <span v-if="ln.speaker" class="wb-line-sp">{{ ln.speaker }}</span>
+        <span class="wb-line-tx">{{ ln.text || ln.id }}</span>
+      </div>
+      <div v-if="shotLinesOf(shot).length > 3" class="wb-line-more muted">
+        共 {{ shotLinesOf(shot).length }} 句台词
+      </div>
+    </div>
+
+    <!-- 图标动作行：改词 / 重生成 / 上传替换 / 版本（逻辑不变，仅呈现层） -->
     <div class="wb-icons">
       <button
         class="wb-ib"
@@ -229,21 +263,6 @@ function reuseSelected(shot: ShotBoardShot): boolean {
         <span v-if="shot.versions.length" class="wb-ibn">{{
           shot.versions.length
         }}</span>
-      </button>
-      <button
-        v-if="!sb.easyChain"
-        class="wb-ib wb-ib-sfx"
-        :class="{ on: !!sb.sfxMap[shot.shotId] }"
-        :disabled="!sb.canOperate"
-        aria-label="绑定音效"
-        :title="
-          sb.sfxMap[shot.shotId]
-            ? `音效：${sb.sfxMap[shot.shotId]!.name}（重新合成后生效）`
-            : '为该镜绑定音效（上传 / 项目音频；重新合成后生效）'
-        "
-        @click="openSfx(shot)"
-      >
-        <Icon name="speaker-wave" :size="14" />
       </button>
     </div>
 
@@ -548,6 +567,94 @@ function reuseSelected(shot: ShotBoardShot): boolean {
   opacity: 0.5;
 }
 
+/* ---------- 角色 / 场景引用 ---------- */
+
+.wb-refs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 7px 0;
+}
+
+.wb-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 6px 1px 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+
+.wb-ref.scene {
+  border-style: dashed;
+}
+
+.wb-ref img,
+.wb-ref-ph {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--raised);
+}
+
+.wb-ref-ph {
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  font-size: 9.5px;
+}
+
+.wb-ref-n {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 台词正文 ---------- */
+
+.wb-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px 0;
+}
+
+.wb-line {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+.wb-line-sp {
+  flex: none;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+
+.wb-line-tx {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-line-more {
+  font-size: 10.5px;
+}
+
 /* ---------- 图标动作行 ---------- */
 .wb-icons {
   display: flex;
@@ -584,12 +691,6 @@ function reuseSelected(shot: ShotBoardShot): boolean {
 .wb-ib.on {
   color: var(--accent-h);
   border-color: rgb(99 102 241 / 45%);
-}
-
-/* 音效已绑定：成功绿（与改词 / 版本展开的靛色 on 态区分） */
-.wb-ib-sfx.on {
-  color: var(--ok);
-  border-color: rgb(34 197 94 / 40%);
 }
 
 .wb-ib:disabled {

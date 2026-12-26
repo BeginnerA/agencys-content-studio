@@ -332,9 +332,9 @@ await runSections({
       const literalSrc = serverSource('apps/server/src/pipeline/actions/literal.ts')
       const literalAsList = literalSrc.match(/if \(!\[([^\]]+)\]\.includes\(as\)\)/)?.[1] ?? ''
       for (const m of literalAsList.matchAll(/'([^']+)'/g)) addCandidate(tagCandidates, m[1]!, 'apps/server/src/pipeline/actions/literal.ts:as')
-      const composeCfgSrc = serverSource('apps/server/src/services/compose-config.ts')
-      const aspectsList = composeCfgSrc.match(/export const ASPECTS = \[([^\]]+)\]/)?.[1] ?? ''
-      for (const m of aspectsList.matchAll(/'([^']+)'/g)) addCandidate(tagCandidates, m[1]!.replace(':', 'x'), 'apps/server/src/services/compose-config.ts:ASPECTS')
+      const aspectSrc = serverSource('apps/server/src/services/aspect-ratios.ts')
+      const aspectsList = aspectSrc.match(/export const ASPECT_RATIOS = \[([^\]]+)\]/)?.[1] ?? ''
+      for (const m of aspectsList.matchAll(/'([^']+)'/g)) addCandidate(tagCandidates, m[1]!.replace(':', 'x'), 'apps/server/src/services/aspect-ratios.ts:ASPECT_RATIOS')
       const storageSrc = serverSource('apps/server/src/services/storage.ts')
       const purposeSubDirBody = storageSrc.match(/export function purposeSubDir[\s\S]*?\n\}/)?.[0] ?? ''
       for (const m of purposeSubDirBody.matchAll(/case '([^']+)'/g)) addCandidate(purposeCandidates, m[1]!, 'apps/server/src/services/storage.ts:purposeSubDir')

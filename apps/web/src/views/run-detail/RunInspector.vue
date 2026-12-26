@@ -256,7 +256,7 @@ const cascadeNote = computed(() => {
       <div v-if="steps.length" class="hint">
         竖线自上而下＝执行顺序（绿已走过 / 靛执行中 / 黄待人审 /
         红失败断点）。<br />
-        点任一步骤 → 左栏展开该步工作台（产物 / 重跑 / 返修 / 快照）；<br />
+        点任一步骤 → 左栏展开该步详情（产物 / 重跑 / 阶段快捷入口）；<br />
         黄色行是待审阅的，点行尾「审阅」直达。
       </div>
     </div>
@@ -275,7 +275,6 @@ const cascadeNote = computed(() => {
           <RunFindingsPanel
             v-else-if="card.key === 'findings'"
             :run-id="run?.id ?? 0"
-            :project-id="run?.projectId ?? 0"
             :refresh-token="run?.updatedAt ?? 0"
           />
           <RepairPanel

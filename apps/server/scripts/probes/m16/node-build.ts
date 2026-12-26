@@ -182,8 +182,8 @@ export async function run(ctx: M16Ctx): Promise<void> {
   const tid: number = run1.body.taskId
   const trow = (await db.select().from(genTasks).where(eq(genTasks.id, tid)))[0]!
   check(
-    trow.canvasNodeId === NX && trow.runId === null && trow.stepId === null && ['pending', 'processing'].includes(trow.status),
-    '任务行：canvasNodeId 归属 + run/step 恒 null',
+    trow.canvasNodeId === NX && trow.runId != null && trow.stepId != null && ['pending', 'processing'].includes(trow.status),
+    '任务行：canvasNodeId 归属 + runId/stepId 归属（新执行经 run 基座）',
   )
   check(String(trow.params).includes('referenceAssetIds'), '任务行 params 含输入快照')
   const busyBlocker = (
@@ -221,9 +221,18 @@ export async function run(ctx: M16Ctx): Promise<void> {
   const docAfter = await jreq('GET', `/api/v1/canvases/${CX}`)
   const dn = docNode(docAfter.body, NX)
   check(dn?.status === 'failed' && dn?.canRun === true && dn?.canCancel === false, '失败后复位：failed → 可重跑')
-  // 复用端点自然不误伤：画布任务无受理号 → 明确 400 no_task_id（不误判 no_step、不启动新任务）
+  // run 归属的画布任务经运行续跑重试；无外部受理号也允许重跑（重跑后等待再次失败）
   const retry = await jreq('POST', `/api/v1/tasks/${tid}/retry`)
-  check(retry.status === 400 && retry.body?.error?.code === 'no_task_id', 'POST /tasks/:id/retry 对无受理号画布任务 → 400 no_task_id')
+  check(retry.status === 200 && retry.body?.ok === true, 'POST /tasks/:id/retry 对画布 run 任务 → 200 重新入队')
+  let retrySt = ''
+  const retryDeadline = Date.now() + 25_000
+  while (Date.now() < retryDeadline) {
+    const rows = await db.select().from(genTasks).where(eq(genTasks.id, tid))
+    retrySt = rows[0]?.status ?? ''
+    if (retrySt === 'failed' || retrySt === 'cancelled' || retrySt === 'succeeded') break
+    await sleep(300)
+  }
+  check(retrySt === 'failed', `重试后任务再次失败收敛（实际 ${retrySt}）`)
   const cancel = await jreq('POST', `/api/v1/tasks/${tid}/cancel`)
   check(cancel.status === 400, 'POST /tasks/:id/cancel 对终态画布任务 → 400（复用既有端点）')
 

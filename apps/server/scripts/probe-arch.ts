@@ -32,8 +32,10 @@
  *          loader.KNOWN_ACTIONS 必须集合相等（一侧声明、一侧实现，防漂移闸不得退化为自证），
  *          重复 bootstrap 不得替换已注册实现。
  *
- *   规则八 canvas-chain-boundary 画布节点执行不创建 pipelineRun，不得静默接入 run 链的续跑/门禁/阶段 QC 能力；
- *          合成参数入口按链分开命名，画布侧不得再导出同名 buildComposeArgs。
+ *   规则八 canvas-chain-boundary 画布节点执行必须经 run 创建与引擎调度：能力矩阵声明引擎为 pipeline_run；
+ *          单节点与批量执行入口都只经 createCanvasRun（写入 pipeline_run / 步骤 / 变体任务行并 engine.startRun）
+ *          进入调度，步骤动作经 run 级解析器注册；入口不得自行直连执行器或独立落任务行。
+ *          合成参数由基座 buildComposeArgs 单点产出，画布侧不再另设 buildCanvasComposeArgs。
  *
  *   规则九 gate-derivation-single-source 阶段门禁状态只允许一处推导（services/gate-eval.ts 的 reevaluateGate），
  *          阶段重跑收尾必须调它，不得另算一份「有阻断即失败」；重跑清理必须按主键集合圈定本轮被替换的
@@ -484,25 +486,62 @@ async function main(): Promise<void> {
       }
     },
 
-    // 规则八 画布链冻结子集：画布节点执行不创建 pipelineRun，不能静默冒充 run 链的续跑/门禁/阶段 QC 能力。
-    // 合成参数入口唯一命名：基座 buildComposeArgs 只服务 pipeline，画布只用 buildCanvasComposeArgs。
+    // 规则八 画布节点执行必须经 run 创建与引擎调度：画布执行 = pipeline_run（动态模板 canvas-exec），
+    // 入口不得绕开 createCanvasRun 直写任务行或直连执行器；合成参数由基座 buildComposeArgs 单点产出。
     'canvas-chain-boundary': async () => {
       const { CANVAS_CHAIN_CAPABILITIES } = await import('../src/services/creation/capabilities')
-      check(CANVAS_CHAIN_CAPABILITIES.frozenSubset, '画布链必须显式声明为冻结子集')
-      for (const omitted of ['pipeline_run_aggregation', 'run_resume_in_place', 'pipeline_gate', 'quality_gate_stage', 'workflow_chain']) {
-        check((CANVAS_CHAIN_CAPABILITIES.omitted as readonly string[]).includes(omitted), `能力矩阵必须登记画布未支持能力：${omitted}`)
+      const caps = CANVAS_CHAIN_CAPABILITIES as Record<string, unknown>
+      check(caps.engine === 'pipeline_run', `画布执行能力矩阵声明引擎为 pipeline_run（当前 ${String(caps.engine)}）`)
+      check(!('frozenSubset' in caps) && !('omitted' in caps), '冻结子集标记与 omitted 能力清单已退场')
+      const supported = Array.isArray(caps.supported) ? (caps.supported as readonly string[]) : []
+      for (const cap of ['pipeline_run_aggregation', 'run_resume_in_place', 'pipeline_gate', 'quality_gate_stage', 'workflow_chain']) {
+        check(supported.includes(cap), `能力矩阵必须登记画布已接回 run 基座的能力：${cap}`)
       }
-      const executeSrc = readFileSync(join(SERVER_SRC, 'services/creation/gen/execute.ts'), 'utf8')
-      const executeCode = lexSource(executeSrc).code
-      const forbidden = ['pipelineRuns', 'run-create', 'run-resume', 'pipeline/engine']
-      const hits = forbidden.filter((token) => executeCode.includes(token))
-      check(hits.length === 0, `画布执行器不得静默接入 run 基座能力（当前 ${hits.join('、') || '无'}）`)
+      // run 创建点：一次画布执行 = 一个 run + 步骤行 + 变体任务行，然后交给引擎调度
+      const runCreateCode = lexSource(readFileSync(join(SERVER_SRC, 'services/creation/gen/canvas-run.ts'), 'utf8')).code
+      check(/\.insert\s*\(\s*pipelineRuns\s*\)/.test(runCreateCode), '画布 run 创建点必须写入 pipeline_runs')
+      check(/\.insert\s*\(\s*pipelineSteps\s*\)/.test(runCreateCode), '画布 run 创建点必须写入步骤行（节点 = step）')
+      check(/\bmakeCreateTask\s*\(/.test(runCreateCode) && /\bcreateTask\s*\(/.test(runCreateCode), '画布 run 创建点经任务登记单点预建变体任务行')
+      check(/templateKey\s*:\s*CANVAS_EXEC_TEMPLATE_KEY/.test(runCreateCode), '画布 run 使用内置动态模板 canvas-exec')
+      check(/\bengine\.startRun\s*\(/.test(runCreateCode), '画布 run 创建后必须交引擎调度')
+      const queueSrc = readFileSync(join(SERVER_SRC, 'services/creation/gen/queue.ts'), 'utf8')
+      const queueCode = lexSource(queueSrc).code
+      const queueEntryEnd = queueCode.indexOf('async function executeCanvasStepAction')
+      check(queueEntryEnd > 0, '画布执行入口段可定位（executeCanvasStepAction 起点）')
+      const queueEntryCode = queueEntryEnd > 0 ? queueCode.slice(0, queueEntryEnd) : ''
+      const runStartViolations = (code: string): string[] => {
+        const out: string[] = []
+        if (!/createCanvasRun\s*\(/.test(code)) out.push('未调用 createCanvasRun')
+        if (/\.insert\s*\(/.test(code)) out.push('直接写库（insert）')
+        if (/\b(?:executeOnce|runCanvasTask|runOneTask)\s*\(/.test(code)) out.push('直接调用执行器')
+        return out
+      }
+      const entryViolations = runStartViolations(queueEntryCode)
+      check(entryViolations.length === 0, `单节点/批量执行准备段必须只经 createCanvasRun 进入调度（当前：${entryViolations.join('、') || '合规'}）`)
+      const opsCode = lexSource(readFileSync(join(SERVER_SRC, 'services/creation/ops.ts'), 'utf8')).code
+      check(/createCanvasRun\s*\(/.test(opsCode), '批量执行入口必须经 createCanvasRun 创建 run')
+      check(!/\.insert\s*\(\s*genTasks\s*\)/.test(opsCode), '批量执行入口不得独立落任务行')
+      const routeCode = lexSource(readFileSync(join(SERVER_SRC, 'routes/creation.ts'), 'utf8')).code
+      check(/startCanvasNodeRun\s*\(/.test(routeCode) && /runCanvasNodes\s*\(/.test(routeCode), '画布执行路由必须委派给 run 基座入口')
+      check(!/\.insert\s*\(/.test(routeCode) && !/\bexecuteOnce\s*\(/.test(routeCode), '画布执行路由不得直接写任务行或调执行器')
+      check(/registerRunActionResolver\s*\(/.test(queueCode) && /CANVAS_EXEC_TEMPLATE_KEY/.test(queueCode), '画布步骤动作必须经 run 级动作解析器注册（仅 canvas-exec run 命中）')
+      // 变异自证：入口绕开 run 直写任务行 / 直调执行器时判定式必须命中
+      const mutatedEntry = queueEntryCode.replace('await createCanvasRun([entry])', 'await db.insert(genTasks); await runCanvasTask(1)')
+      check(mutatedEntry !== queueEntryCode && runStartViolations(mutatedEntry).length >= 2, '变异样本：入口绕开 createCanvasRun 直写/直调时判定式判红')
+      // 合成参数单点：画布侧不得再定义/导出 buildCanvasComposeArgs，执行器直接消费基座 buildComposeArgs
       const canvasArgsSrc = readFileSync(join(SERVER_SRC, 'services/creation/gen/compose-args.ts'), 'utf8')
-      check(/export function buildCanvasComposeArgs\s*\(/.test(canvasArgsSrc) && !/export function buildComposeArgs\s*\(/.test(canvasArgsSrc), '画布合成参数入口必须唯一命名为 buildCanvasComposeArgs')
+      check(!/buildCanvasComposeArgs/.test(canvasArgsSrc), '画布合成参数模块不再定义 buildCanvasComposeArgs')
       const pipelineArgsSrc = readFileSync(join(SERVER_SRC, 'pipeline/actions/ffmpeg-merge/args.ts'), 'utf8')
       check(/export function buildComposeArgs\s*\(/.test(pipelineArgsSrc), '基座合成参数入口 buildComposeArgs 必须保留')
       const genIndexSrc = readFileSync(join(SERVER_SRC, 'services/creation/gen/index.ts'), 'utf8')
-      check(genIndexSrc.includes('buildCanvasComposeArgs') && !genIndexSrc.includes('export { buildComposeArgs }'), '画布公共面不得再导出同名 buildComposeArgs')
+      check(!genIndexSrc.includes('buildCanvasComposeArgs') && !genIndexSrc.includes('export { buildComposeArgs }'), '画布公共面不得再导出合成参数入口')
+      const executeSrc = readFileSync(join(SERVER_SRC, 'services/creation/gen/execute.ts'), 'utf8')
+      const executeCode = lexSource(executeSrc).code
+      check(executeCode.includes('executeComposeOnce('), '画布执行分派到合成执行器')
+      const composeSrc = readFileSync(join(SERVER_SRC, 'services/creation/gen/compose-execute.ts'), 'utf8')
+      const composeCode = lexSource(composeSrc).code
+      const composeStrings = lexSource(composeSrc).strings.map((s) => s.content)
+      check(composeCode.includes('buildComposeArgs(') && composeStrings.some((s) => s.includes('pipeline/actions/ffmpeg-merge/args')), '画布合成执行器直接消费基座 buildComposeArgs 单点')
     },
 
     // 规则九 门禁状态推导只有一处实现，重跑清理只按本轮替换的行圈定：

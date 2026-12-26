@@ -399,7 +399,7 @@ await runSections({ log, title: 'M79', checker, cleanup, sections: SECTIONS, reg
     walk(srcRoot)
     const sites = findGenTaskInsertSites(tsFiles)
     const ENTRY_FILE = 'pipeline/context.ts' // 单一登记入口所在文件（makeCreateTask 本体）
-    const NULL_RUNID_FILES = ['services/creation/gen/queue.ts', 'services/entity-refgen.ts'] // 非 run 作用域登记白名单
+    const NULL_RUNID_FILES = ['services/entity-refgen.ts'] // 非 run 作用域登记白名单（画布任务已改走 run 登记入口）
     const runScoped = sites.filter((s) => s.runIdExpr !== 'null')
     const foreign = runScoped.filter((s) => s.path !== ENTRY_FILE)
     const entryCount = runScoped.filter((s) => s.path === ENTRY_FILE).length

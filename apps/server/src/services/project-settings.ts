@@ -8,8 +8,9 @@
  *
  * 边界（保守治理，遵「不猜测」）：
  * - 仅治理 **明确会引发运行时错** 的字段（对齐 run-params 已登记的 4 组白名单，另含 settings 顶层内部开关：失败自愈、规划记忆注入）。
- * - **未登记字段一律放行**（如 `video.fps` / `video.duration_per_shot` / `video.subtitle_style` /
- *   `video.aspect_ratio`，`image.size` 走适配器兜底）——避免破坏既有项目。
+ * - 项目钉住字段纳入闸门：`video.aspect_ratio` 按单一画幅真源枚举校验，`style_preset_ids` / 旧单值 `style_preset_id` 须为正整数。
+ * - **未登记字段一律放行**（如 `video.fps` / `video.duration_per_shot` / `video.subtitle_style`，
+ *   `image.size` 走适配器兜底）——避免破坏既有项目。
  * - 一套键只放一个值域：`video.resolution` 是发给供应商的画质档位（`480p`/`720p`/…），
  *   合成落盘尺寸另写 `video.output_size`（`1080x1920` 这类 WxH）。两键同名时代码曾把档位
  *   当尺寸、把尺寸当档位各用一次，写侧按形态互相指路，让填错的人在写入处就看到另一键的名字。
@@ -18,6 +19,7 @@
  */
 
 import { parseComposePixelSize, parsePixelSize, parseTierSpelling, RESOLUTION_DOMAIN_HINT } from '../adapters/video-capabilities'
+import { ASPECT_RATIOS, isAspectRatio } from './aspect-ratios'
 
 /** 校验失败：路由层转 400 bad_settings（services 不依赖路由层） */
 export class ProjectSettingsError extends Error {
@@ -104,6 +106,37 @@ const imageSizeField = (label: string): FieldValidator => (v) => {
   return parsePixelSize(s) ? null : `${label} 需为 宽x高（如 832x1248，收到 ${JSON.stringify(v)}）`
 }
 
+/** 画幅比例：空白视为未设置；其余须命中单一画幅真源枚举 */
+const aspectRatioField = (label: string): FieldValidator => (v) => {
+  if (v === undefined || v === null) return null
+  if (typeof v !== 'string') return `${label} 需为字符串`
+  const s = v.trim()
+  if (!s) return null
+  if (isAspectRatio(s)) return null
+  return `${label} 需为 ${ASPECT_RATIOS.join('|')}（收到 ${JSON.stringify(v)}）`
+}
+
+/** 风格预设多选 id 数组：未设置放行；其余须为数组且每项为正整数 */
+const positiveIntListField = (label: string): FieldValidator => (v) => {
+  if (v === undefined || v === null) return null
+  if (!Array.isArray(v)) return `${label} 需为正整数数组`
+  for (const item of v) {
+    if (typeof item !== 'number' || !Number.isInteger(item) || item <= 0) {
+      return `${label} 需为正整数数组（收到 ${JSON.stringify(item)}）`
+    }
+  }
+  return null
+}
+
+/** 正向整数 id 单值（旧单值键兼容）：未设置或 null 放行 */
+const positiveIntField = (label: string): FieldValidator => (v) => {
+  if (v === undefined || v === null) return null
+  if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0) {
+    return `${label} 需为正整数（收到 ${JSON.stringify(v)}）`
+  }
+  return null
+}
+
 /**
  * 已登记字段白名单（与 run-params.ts RULES 对齐 + 兼容现网 settings 消费点）。
  * 未知字段一律放行；不做「设置 schema 收紧」。
@@ -120,6 +153,7 @@ const buildValidators = (root: string): Record<SettingGroups, Record<string, Fie
     resolution: tierField(`${root}.video.resolution`, `${root}.video.output_size`),
     output_size: outputSizeField(`${root}.video.output_size`, `${root}.video.resolution`),
     duration: numField(`${root}.video.duration`, 1, 30),
+    aspect_ratio: aspectRatioField(`${root}.video.aspect_ratio`),
   },
   image: {
     provider: strField(`${root}.image.provider`),
@@ -159,6 +193,8 @@ export const SETTINGS_UI_KEYS: readonly string[] = [AUTO_HEAL_SETTING_KEY, MEMOR
 const TOP_LEVEL_VALIDATORS: Record<string, FieldValidator> = {
   [AUTO_HEAL_SETTING_KEY]: boolField('settings._auto_heal'),
   [MEMORY_CONTEXT_SETTING_KEY]: boolField('settings._memory_context'),
+  style_preset_ids: positiveIntListField('settings.style_preset_ids'),
+  style_preset_id: positiveIntField('settings.style_preset_id'),
 }
 
 /**

@@ -160,6 +160,7 @@ export const PURPOSE_TEXT: Record<string, string> = {
   agent_plan_draft: '自主循环方案草稿',
   agent_plan_shots: '自主循环规划分镜',
   agent_shots: '自主循环镜头清单',
+  asset_library_export: '资产库导出包',
   audit: '改编回查',
   audit_report: '改编回查报告',
   auto: '自动',
@@ -212,6 +213,8 @@ export const PURPOSE_TEXT: Record<string, string> = {
   reviewed: '已审阅',
   rework_plan: '返修方案',
   shot_video: '镜头视频',
+  stage3d_model: '3D 模型',
+  stage3d_render: '3D 渲染图',
   'storyboard-single': '单镜分镜',
   storyboard_draft: '分镜草稿',
   subtitle_display: '字幕展示',
@@ -223,6 +226,9 @@ export const PURPOSE_TEXT: Record<string, string> = {
   '16x9': '16:9 横屏',
   '1x1': '1:1 方形',
   '4x5': '4:5 竖幅',
+  '4x3': '4:3 横屏',
+  '3x4': '3:4 竖屏',
+  '21x9': '21:9 宽银幕',
   url_fetch: '网址抓取',
   video: '视频',
   video_analysis: '视频解析',
@@ -473,6 +479,29 @@ export function parseAssetLink(a: Asset): AssetLinkInfo | null {
     title: typeof rec['title'] === 'string' ? rec['title'] : null,
     at: typeof rec['at'] === 'number' ? rec['at'] : 0,
   }
+}
+
+/** 实体参考图角色文案（基准/状态/视角） */
+export const ENTITY_REF_ROLE_TEXT: Record<string, string> = {
+  base: '基准',
+  state: '状态',
+  view: '视角',
+}
+
+export function entityRefRoleText(role: string): string {
+  return ENTITY_REF_ROLE_TEXT[role] ?? role
+}
+
+/** 形象摘要文案：角色 · 状态 · 视角（空键略过） */
+export function variantCaption(v: {
+  role: string
+  stateKey: string | null
+  viewKey: string | null
+}): string {
+  const parts = [entityRefRoleText(v.role)]
+  if (v.stateKey) parts.push(v.stateKey)
+  if (v.viewKey) parts.push(v.viewKey)
+  return parts.join(' · ')
 }
 
 /** params.host 缺失时的兜底解析；非法 URL 返回空串（调用方按无域名展示） */

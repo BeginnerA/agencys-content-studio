@@ -71,7 +71,7 @@ export async function run(ctx: M19Ctx): Promise<void> {
     for (const [raw, tip] of [
       [{ enabled: true, aspects: [] }, '启用但 aspects 空 → 拒绝'],
       [{ enabled: true, aspects: ['1:1', '4:5', '9:16', '16:9'] }, 'aspects > 3 → 拒绝'],
-      [{ enabled: true, aspects: ['21:9'] }, '非法画幅 → 拒绝'],
+      [{ enabled: true, aspects: ['2:1'] }, '非法画幅 → 拒绝'],
       [{ enabled: 'yes', aspects: ['1:1'] }, 'enabled 非布尔 → 拒绝'],
       [{ enabled: true, aspects: ['1:1'], strategy: 'blur' }, '非法 strategy → 拒绝'],
       [[], '非对象（数组）→ 拒绝'],
@@ -89,11 +89,11 @@ export async function run(ctx: M19Ctx): Promise<void> {
     check(readMultiAspect({}) === null, 'readMultiAspect：缺省 → null（不启用）')
     check(readMultiAspect({ multi_aspect: { enabled: false, aspects: ['1:1'], strategy: 'crop' } }) === null, 'readMultiAspect：enabled=false → null')
     check(
-      JSON.stringify(readMultiAspect({ multi_aspect: { enabled: true, aspects: ['1:1', '21:9', '4:5', '16:9', '9:16'], strategy: 'x' as 'crop' } }))
+      JSON.stringify(readMultiAspect({ multi_aspect: { enabled: true, aspects: ['1:1', '2:1', '4:5', '16:9', '9:16'], strategy: 'x' as 'crop' } }))
         === JSON.stringify({ enabled: true, aspects: ['1:1', '4:5', '16:9'], strategy: 'crop' }),
       'readMultiAspect 脏数据兜底：非法项剔除 / >3 截断 / 非法策略回 crop',
     )
-    check(readMultiAspect({ multi_aspect: { enabled: true, aspects: ['21:9'], strategy: 'crop' } }) === null, 'readMultiAspect：全非法 aspects → null')
+    check(readMultiAspect({ multi_aspect: { enabled: true, aspects: ['2:1'], strategy: 'crop' } }) === null, 'readMultiAspect：全非法 aspects → null')
 
     // ---- buildComposeArgs 多路渲染 ----
     const baseArgs = JSON.stringify(buildComposeArgs(mkArgsInput({})).args)
@@ -204,7 +204,7 @@ export async function run(ctx: M19Ctx): Promise<void> {
     // ---- A 路径服务（零 ffmpeg：只测校验族与幂等命中）----
     const noRun = await errOf(async () => deriveAspect(999_999, '1:1'))
     check(noRun instanceof Error && /不存在/.test(String(noRun)), 'run 不存在 → not_found')
-    const badA = await errOf(async () => deriveAspect(runA.id, '21:9'))
+    const badA = await errOf(async () => deriveAspect(runA.id, '2:1'))
     check(badA instanceof Error && /aspect/.test(String(badA)), 'aspect 非枚举 → bad_aspect')
     const badS = await errOf(async () => deriveAspect(runA.id, '1:1', 'blur'))
     check(badS instanceof Error && /strategy/.test(String(badS)), 'strategy 非枚举 → bad_strategy')

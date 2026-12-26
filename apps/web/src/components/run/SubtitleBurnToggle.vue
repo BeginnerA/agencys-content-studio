@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 成片字幕烧录开关（run 级 _compose.subtitleBurn 的可复用勾选）。
- * 一处组件收口三处通用「重新合成」入口：运行详情合成卡 / 节点抽屉 / 合成设置弹窗。
+ * 一处组件收口两处通用「重新合成」入口：剪辑阶段页合成面板 / 合成设置弹窗。
  * - 单一真源：读回显 + 写落库都走 composeApi（getConfig/updateConfig），与轻松创作确认卡、
  *   ffmpeg-merge 烧录门同一 _compose 键——切换后点「重新合成」即进入成片（零计费、本地合成）。
  * - 自治回显：挂载拉一次 config；非终态 run（getConfig 会 409）或加载失败 → 自动隐藏，不打扰、不报错。

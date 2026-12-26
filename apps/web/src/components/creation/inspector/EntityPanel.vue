@@ -1,13 +1,35 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import type { CanvasDocNode } from '../../../lib/types'
-import { KIND_TEXT } from '../../../lib/format'
+import { KIND_TEXT, variantCaption } from '../../../lib/format'
 import VersionHistoryPanel from '../../version/VersionHistoryPanel.vue'
 import { assetThumb, entKindText } from './internals'
 
 const props = defineProps<{
   node: CanvasDocNode
   openPreview: (assetId: number | null) => Promise<void>
+  addVariant?: (p: {
+    entityId: number
+    referenceId: number
+  }) => void | Promise<void>
 }>()
+
+const adding = ref<number | null>(null)
+const addErr = ref('')
+
+async function onAddVariant(referenceId: number): Promise<void> {
+  const ent = props.node.entity
+  if (!ent || !props.addVariant || adding.value != null) return
+  addErr.value = ''
+  adding.value = referenceId
+  try {
+    await props.addVariant({ entityId: ent.id, referenceId })
+  } catch (e) {
+    addErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    adding.value = null
+  }
+}
 </script>
 
 <template>
@@ -56,6 +78,60 @@ const props = defineProps<{
         </details>
       </template>
       <div v-else class="err-text">实体数据缺失（可能已被删除）</div>
+    </section>
+
+    <!-- 形象列表：每个实体参考图可单独放到画布成形象卡 -->
+    <section v-if="node.entity" class="sec">
+      <div class="sec-h">形象（{{ node.entity.variants.length }}）</div>
+      <div v-if="node.entity.variants.length" class="vlist">
+        <div
+          v-for="v in node.entity.variants"
+          :key="v.referenceId"
+          class="vrow"
+          :class="{ off: !v.enabled }"
+        >
+          <button
+            v-if="v.asset"
+            type="button"
+            class="vthumb"
+            title="点击预览形象图"
+            @click="openPreview(v.asset.id)"
+          >
+            <img
+              v-if="assetThumb(v.asset)"
+              :src="assetThumb(v.asset)!"
+              alt=""
+            />
+            <span v-else class="muted">{{
+              KIND_TEXT[v.asset.kind] ?? v.asset.kind
+            }}</span>
+          </button>
+          <div v-else class="vthumb muted">无图</div>
+          <div class="vmeta">
+            <div class="vcap">{{ variantCaption(v) }}</div>
+            <div class="vsub mono">
+              引用 #{{ v.referenceId }}
+              <template v-if="!v.enabled"> · 已停用</template>
+            </div>
+          </div>
+          <button
+            v-if="addVariant"
+            type="button"
+            class="btn sm"
+            :disabled="adding != null"
+            :title="
+              v.enabled
+                ? '新建形象节点放到画布'
+                : '已停用的形象仍可放到画布，下游执行不会选用'
+            "
+            @click="onAddVariant(v.referenceId)"
+          >
+            {{ adding === v.referenceId ? '添加中…' : '放到画布' }}
+          </button>
+        </div>
+      </div>
+      <div v-else class="muted mini">暂无形象</div>
+      <div v-if="addErr" class="err-text">{{ addErr }}</div>
     </section>
   </template>
 </template>
@@ -157,5 +233,73 @@ const props = defineProps<{
 
 .verbox[open] > summary {
   margin-bottom: 8px;
+}
+
+.vlist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--code-bg);
+}
+
+.vrow.off {
+  opacity: 0.68;
+}
+
+.vthumb {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.vthumb:hover {
+  border-color: var(--accent);
+}
+
+.vthumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.vmeta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vcap {
+  font-size: 12px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vsub {
+  font-size: 10.5px;
+  color: var(--text-3);
 }
 </style>

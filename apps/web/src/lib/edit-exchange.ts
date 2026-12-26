@@ -1,6 +1,6 @@
 /**
  * 剪辑工程交换导出：Web 端共享逻辑单一真源。
- * 运行详情成片卡（RunStepCard 经 use-run-extras 探测）在此取格式能力表 + 纯函数判定 + 探测/生成下载序列。
+ * 剪辑阶段页（EditExportPanel 经 use-edit-stage 探测）在此取格式能力表 + 纯函数判定 + 探测/生成下载序列。
  */
 import { editExchangeApi } from './api'
 import { triggerDownload } from './download'
@@ -36,7 +36,23 @@ export function editExEnabled(
   return r.formats.find((f) => f.format === key)?.enabled ?? true
 }
 
-/** 按钮 title 提示：不可用时回服务端 reason，可用时标注目标软件 + 时间轴来源 */
+const UNAVAILABLE_REASON_TEXT: Record<string, string> = {
+  no_final_video: '该运行尚无成片，无法导出剪辑工程',
+  no_timeline: '成片缺少时间轴记录，且无法从分镜重算时间轴',
+}
+
+/** 不可导出时的中文说明（服务端 reason 是契约码，不直接展示给用户） */
+export function editExUnavailableText(
+  r: EditExchangeFormatsResult | null,
+): string {
+  if (!r || r.available) return ''
+  return (
+    (r.reason ? UNAVAILABLE_REASON_TEXT[r.reason] : undefined) ??
+    '当前无法导出剪辑工程'
+  )
+}
+
+/** 按钮 title 提示：不可用时给原因说明，可用时标注目标软件 + 时间轴来源 */
 export function editExTitle(
   r: EditExchangeFormatsResult | null,
   key: EditExchangeFormat,
@@ -44,7 +60,7 @@ export function editExTitle(
 ): string {
   if (!r) return ''
   if (busy) return '正在生成剪辑工程包…'
-  if (!r.available) return r.reason ?? '当前无法导出剪辑工程'
+  if (!r.available) return editExUnavailableText(r)
   const meta = EDIT_EX_FORMATS.find((x) => x.key === key)
   return `导出多轨工程 → ${meta?.hint ?? ''}${
     r.timeline_source === 'recomputed' ? '（时间轴按分镜重算）' : ''

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import {
   nodeClass,
   skipInfo,
@@ -7,18 +8,10 @@ import {
   outputPretty,
   iconOf,
 } from './internals'
-import ShotBoard from '../../components/shot/board/index.vue'
 import NovelBoard from '../../components/NovelBoard.vue'
 import Icon from '../../components/common/Icon.vue'
-import SubtitleBurnToggle from '../../components/run/SubtitleBurnToggle.vue'
-import SubtitleReworkEntry from '../../components/run/subtitle-rework/SubtitleReworkEntry.vue'
 import StepArtifacts from './StepArtifacts.vue'
 import { fmtTime, stepStatus } from '../../lib/format'
-import {
-  EDIT_EX_FORMATS,
-  editExEnabled,
-  editExTitle,
-} from '../../lib/edit-exchange'
 import type { RunDetailApi } from './use-run-detail'
 import type { ExtrasApi } from './use-run-extras'
 import type { RunStep } from '../../lib/types'
@@ -27,24 +20,26 @@ const {
   runId,
   busy,
   run,
-  active,
-  loadDetail,
+  episodeId,
   WB_ACTIONS,
-  composeInfo,
-  onComposeInfo,
-  recomposeStep,
   canRerunStep,
   canCascadeStep,
   openRerun,
 } = props.u
-const {
-  badges,
-  deriveOpen,
-  hasFinalVideo,
-  editExFormats,
-  editExBusy,
-  exportEditExchange,
-} = props.e
+const { badges } = props.e
+
+const projectId = computed(() => run.value?.projectId ?? 0)
+const stageQuery = computed(() =>
+  episodeId.value != null ? { episode: String(episodeId.value) } : {},
+)
+const storyboardLink = computed(() => ({
+  path: `/projects/${projectId.value}/storyboard`,
+  query: stageQuery.value,
+}))
+const editLink = computed(() => ({
+  path: `/projects/${projectId.value}/edit`,
+  query: stageQuery.value,
+}))
 </script>
 
 <template>
@@ -83,16 +78,16 @@ const {
         >
       </div>
 
-      <!-- 镜头级轻工作台（ai_image / ai_video 步骤卡内嵌） -->
-      <ShotBoard
-        v-if="WB_ACTIONS.has(s.actionKey)"
-        :run-id="runId"
-        :project-id="run?.projectId ?? 0"
-        :step="s"
-        :active="active"
-        @changed="loadDetail()"
-        @compose="onComposeInfo"
-      />
+      <!-- 分镜阶段快捷入口：编辑在分镜阶段页，运行详情不维护第二套分镜实现 -->
+      <div
+        v-if="WB_ACTIONS.has(s.actionKey) && projectId > 0"
+        class="stage-entry"
+      >
+        <span class="muted">镜头时长 / 版本 / 分镜编辑在分镜阶段页</span>
+        <RouterLink class="btn sm" :to="storyboardLink">
+          <Icon name="pencil" :size="12" /> 前往分镜阶段
+        </RouterLink>
+      </div>
 
       <!-- 小说改编看板（text_split 步骤卡内嵌，只读） -->
       <NovelBoard
@@ -101,72 +96,15 @@ const {
         :step="s"
       />
 
-      <!-- 合成步骤：重新合成 + stale 徽标（数据来自工作台上抛） -->
-      <div v-if="s.actionKey === 'ffmpeg_merge'" class="compose-ops">
-        <span
-          v-if="composeInfo?.stale === true"
-          class="badge warn-c"
-          title="镜头选择 / 分镜 / 时长有更新，重新合成后生效"
-        >
-          待重新合成
-        </span>
-        <span
-          v-else-if="composeInfo?.stale === false"
-          class="badge ok-c"
-          title="成片与当前选择一致"
-        >
-          合成已最新
-        </span>
-        <button
-          class="btn sm"
-          :disabled="busy || active"
-          @click="recomposeStep(s)"
-        >
-          <Icon name="film" :size="12" /> 重新合成
-        </button>
-        <!-- 成片字幕开关（与轻松创作同一 _compose 真源）：改后点「重新合成」方落入成片 -->
-        <SubtitleBurnToggle :run-id="runId" :disabled="busy || active" />
-        <!-- 字幕精确返修：与轻创作/工作台/抽屉同一编辑器与确认流，能力由后端判定 -->
-        <SubtitleReworkEntry
-          v-if="s.status === 'succeeded'"
-          :run-id="runId"
-          :disabled="busy || active"
-          @applied="loadDetail()"
-        />
-        <!-- A 路径：对已有成片二次派生其他发布画幅 -->
-        <button
-          class="btn sm"
-          :disabled="busy || active || !hasFinalVideo"
-          :title="
-            hasFinalVideo
-              ? '从成片再编码一份 9:16 / 1:1 / 4:5 / 16:9 产物（不动原片）'
-              : '尚未合成成片，无法派生'
-          "
-          @click="deriveOpen = true"
-        >
-          <Icon name="crop" :size="12" /> 派生画幅
-        </button>
-      </div>
-
-      <!-- 剪辑工程交换导出：成片导出为多轨工程（FCPXML/EDL/OTIO）继续专业精剪 -->
+      <!-- 合成步骤快捷入口：合成设置 / 重新合成 / 字幕 / 导出在剪辑阶段页 -->
       <div
-        v-if="s.actionKey === 'ffmpeg_merge' && editExFormats?.final_video"
-        class="editex-ops"
+        v-if="s.actionKey === 'ffmpeg_merge' && projectId > 0"
+        class="stage-entry"
       >
-        <span class="editex-lab muted">导出剪辑工程</span>
-        <button
-          v-for="f in EDIT_EX_FORMATS"
-          :key="f.key"
-          class="btn sm"
-          :aria-busy="editExBusy"
-          :disabled="
-            busy || active || editExBusy || !editExEnabled(editExFormats, f.key)
-          "
-          :title="editExTitle(editExFormats, f.key, editExBusy)"
-          @click="exportEditExchange(f.key)"
-        >
-          <Icon name="cube" :size="12" /> {{ f.label }}
-        </button>
+        <span class="muted">合成、字幕与剪辑工程导出在剪辑阶段页</span>
+        <RouterLink class="btn sm" :to="editLink">
+          <Icon name="film" :size="12" /> 前往剪辑阶段
+        </RouterLink>
       </div>
 
       <!-- 重跑（单步或级联任一可用即展示；弹窗内再细分范围，真实门禁以服务端为准） -->
@@ -379,25 +317,18 @@ const {
   border-color: rgb(99 102 241 / 26%);
 }
 
-/* 合成步骤操作行：重新合成 + stale 徽标 */
-.compose-ops {
+/* 阶段页快捷入口：说明 + 跳转按钮 */
+.stage-entry {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-/* 剪辑工程交换导出行：标签 + 三格式按钮（窄屏自动换行） */
-.editex-ops {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 8px;
   margin-top: 8px;
+  font-size: 12px;
 }
 
-.editex-lab {
-  font-size: 12px;
+.stage-entry a {
+  text-decoration: none;
 }
 
 /* 单步重跑按钮行 + 成功 notice */
@@ -406,17 +337,5 @@ const {
   align-items: center;
   gap: 8px;
   margin-top: 8px;
-}
-
-.badge.warn-c {
-  background: var(--warn-weak);
-  color: var(--warn);
-  border-color: rgb(245 158 11 / 24%);
-}
-
-.badge.ok-c {
-  background: var(--ok-weak);
-  color: var(--ok);
-  border-color: rgb(34 197 94 / 22%);
 }
 </style>

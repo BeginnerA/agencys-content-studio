@@ -1,6 +1,6 @@
 /**
  * 多画幅共用常量与前端镜像工具（⑤）
- * - 选项与服务端 compose-config.ASPECTS / ASPECT_STRATEGIES 同值（新增比例两处同步）
+ * - 选项与服务端 aspect-ratios.ASPECT_RATIOS / compose-config.ASPECT_STRATEGIES 同值（新增比例两处同步）
  * - resolveAspectSize / isSameAspect 为 ffmpeg-merge 同名纯函数的镜像，**仅用于 UI 目标尺寸预览与置灰判定**，
  *   真实派生尺寸由服务端计算（本文件不参与编码链路）
  */
@@ -17,6 +17,28 @@ export const ASPECT_OPTIONS: Array<{
   { value: '4:5', label: '竖版图文 4:5（小红书 / Instagram）', short: '4:5' },
   { value: '16:9', label: '横屏 16:9（B 站 / 西瓜 / 视频号）', short: '16:9' },
 ]
+
+/** 项目级全局画幅候选（与服务端 aspect-ratios 的 7 值枚举同值；发布画幅仍是上面的 4 个子集） */
+export const PROJECT_ASPECT_OPTIONS: Array<{
+  value: string
+  label: string
+}> = [
+  { value: '9:16', label: '竖屏 9:16' },
+  { value: '16:9', label: '横屏 16:9' },
+  { value: '1:1', label: '方形 1:1' },
+  { value: '4:5', label: '竖版图文 4:5' },
+  { value: '4:3', label: '横版 4:3' },
+  { value: '3:4', label: '竖版 3:4' },
+  { value: '21:9', label: '宽银幕 21:9' },
+]
+
+const PROJECT_ASPECT_SET = new Set<string>(
+  PROJECT_ASPECT_OPTIONS.map((o) => o.value),
+)
+
+export function isProjectAspect(v: unknown): v is string {
+  return typeof v === 'string' && PROJECT_ASPECT_SET.has(v)
+}
 
 /** 画幅适配策略说明（crop 默认） */
 export const ASPECT_STRATEGY_OPTIONS: Array<{

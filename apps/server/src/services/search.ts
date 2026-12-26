@@ -67,7 +67,7 @@ export async function searchKeywordGroups(q: string, limit: number): Promise<Sea
       .orderBy(desc(assets.id))
       .limit(limit),
     db
-      .select({ id: characters.id, name: characters.name, kind: characters.kind, summary: characters.summary })
+      .select({ id: characters.id, name: characters.name, kind: characters.kind, summary: characters.summary, projectId: characters.projectId })
       .from(characters)
       .where(or(likeCond(characters.name, pat), likeCond(characters.aliases, pat), likeCond(characters.summary, pat)))
       .limit(limit),
@@ -112,7 +112,7 @@ export async function searchKeywordGroups(q: string, limit: number): Promise<Sea
   push('projects', '项目', projRows.map((r) => ({ id: r.id, title: r.name, subtitle: r.brief ? clip(r.brief, 60) : null, url: `/projects/${r.id}` })))
   push('runs', '运行', runRows.map((r) => ({ id: r.id, title: `运行 #${r.id}`, subtitle: `项目 #${r.projectId} · ${r.status}`, url: `/runs/${r.id}` })))
   push('assets', '资产', assetRows.map((r) => ({ id: r.id, title: r.name, subtitle: `${r.kind} · 项目 #${r.projectId}`, url: `/projects/${r.projectId}?tab=assets` })))
-  push('entities', '实体', charRows.map((r) => ({ id: r.id, title: r.name, subtitle: r.summary ? clip(r.summary, 60) : r.kind, url: '/entities' })))
+  push('entities', '实体', charRows.map((r) => ({ id: r.id, title: r.name, subtitle: r.summary ? clip(r.summary, 60) : r.kind, url: r.projectId != null ? `/projects/${r.projectId}/library` : '/entities' })))
   push('canvases', '画布', canvasRows.map((r) => ({ id: r.id, title: r.name, subtitle: `项目 #${r.projectId}`, url: `/creation?project=${r.projectId}&canvas=${r.id}` })))
   push('publications', '发布', pubRows.map((r) => ({ id: r.id, title: r.title ?? `发布 #${r.id}`, subtitle: r.url ?? `项目 #${r.projectId}`, url: `/projects/${r.projectId}?tab=pubs` })))
   push('episodes', '剧集', epRows.map((r) => ({ id: r.id, title: r.title ?? `第 ${r.number} 集`, subtitle: `项目 #${r.projectId} · 第 ${r.number} 集`, url: `/projects/${r.projectId}` })))
