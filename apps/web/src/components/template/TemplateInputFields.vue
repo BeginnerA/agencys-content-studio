@@ -8,6 +8,7 @@ import type {
   TemplateInputDef,
 } from '../../lib/types'
 import { inputVisible } from '../../lib/template-visible'
+import { isContentInput, splitInputLabel } from '../../lib/scene'
 import { fmtTime, PLATFORM_TEXT, tagText } from '../../lib/format'
 import { uploadFiles } from '../../lib/api'
 import AssetPreviewer from '../asset/previewer/index.vue'
@@ -15,21 +16,29 @@ import DatePicker from '../common/DatePicker.vue'
 import Icon from '../common/Icon.vue'
 import ProvenanceBadge from '../common/ProvenanceBadge.vue'
 
-const props = defineProps<{
-  tpl: TemplateDetail | null
-  /** 项目资产（files 类字段的选择源） */
-  assets: Asset[]
-  /** 项目发布记录（publications 类字段的选择源，复盘回灌专用） */
-  publications?: Publication[]
-  /** 受控值（单组输入） */
-  values: Record<string, unknown>
-  /** 自动预填来源映射（命中 last_run / brief 的字段标 chip；用户编辑后父层剔除） */
-  sources?: Record<string, PrefillSource>
-  /** 紧凑模式（批量表单行内：text 单行、files 折叠为计数按钮） */
-  dense?: boolean
-  /** 项目 id：传入则 files 字段支持表单内直接上传素材（无需先回项目页） */
-  projectId?: number
-}>()
+const props = withDefaults(
+  defineProps<{
+    tpl: TemplateDetail | null
+    /** 项目资产（files 类字段的选择源） */
+    assets: Asset[]
+    /** 项目发布记录（publications 类字段的选择源，复盘回灌专用） */
+    publications?: Publication[]
+    /** 受控值（单组输入） */
+    values: Record<string, unknown>
+    /** 自动预填来源映射（命中 last_run / brief 的字段标 chip；用户编辑后父层剔除） */
+    sources?: Record<string, PrefillSource>
+    /** 紧凑模式（批量表单行内：text 单行、files 折叠为计数按钮） */
+    dense?: boolean
+    /** 项目 id：传入则 files 字段支持表单内直接上传素材（无需先回项目页） */
+    projectId?: number
+    /**
+     * 呈现面：`all` 全铺（单条运行表单）；`shown` 只铺内容类字段（必填 + 文本/素材）；
+     * `folded` 只铺收折的那部分（开关、档位、数值），由父层挂「更多参数」Disclosure。
+     */
+    section?: 'all' | 'shown' | 'folded'
+  }>(),
+  { section: 'all' },
+)
 
 const emit = defineEmits<{
   change: [key: string, value: unknown]
@@ -43,6 +52,25 @@ const emit = defineEmits<{
 const visibleInputs = computed(() =>
   (props.tpl?.inputs ?? []).filter((d) => inputVisible(d, props.values)),
 )
+
+/** 本组件这次渲染哪一面：`all` 保持模板原序全铺，其余按内容/参数分档（各自保持模板原序） */
+const shownInputs = computed(() => {
+  if (props.section === 'all') return visibleInputs.value
+  const want = props.section === 'shown'
+  return visibleInputs.value.filter((d) => isContentInput(d) === want)
+})
+
+/** 字段名与括号说明拆开：屏上显示短名，说明走次级灰字（紧凑模式走悬停提示） */
+function lname(inp: TemplateInputDef): string {
+  return splitInputLabel(inp.label).name
+}
+function lnote(inp: TemplateInputDef): string {
+  return splitInputLabel(inp.label).note
+}
+/** 说明文本：紧凑模式挂 title，展开模式直接成行 */
+function noteTitle(inp: TemplateInputDef): string | undefined {
+  return props.dense ? lnote(inp) || undefined : undefined
+}
 
 /** dense 模式下展开的 files 字段 key */
 const openKey = ref('')
@@ -244,15 +272,17 @@ function srcChip(k: string): string {
       class="tif-file-input"
       @change="onFilesChosen"
     />
-    <template v-for="inp in visibleInputs" :key="inp.key">
-      <label v-if="inp.kind === 'text'" class="fld">
-        {{ inp.label }} <span v-if="inp.required" class="req">*</span>
+    <template v-for="inp in shownInputs" :key="inp.key">
+      <label v-if="inp.kind === 'text'" class="fld span">
+        <span class="fname" :title="noteTitle(inp)">{{ lname(inp) }}</span>
+        <span v-if="inp.required" class="req">*</span>
         <ProvenanceBadge
           v-if="srcChip(inp.key)"
           kind="auto"
           :text="srcChip(inp.key)"
           title="系统自动预填，可直接修改"
         />
+        <span v-if="!dense && lnote(inp)" class="fnote">{{ lnote(inp) }}</span>
         <textarea
           v-if="!dense"
           :value="textOf(inp.key)"
@@ -268,13 +298,15 @@ function srcChip(k: string): string {
       </label>
 
       <label v-else-if="inp.kind === 'int'" class="fld">
-        {{ inp.label }} <span v-if="inp.required" class="req">*</span>
+        <span class="fname" :title="noteTitle(inp)">{{ lname(inp) }}</span>
+        <span v-if="inp.required" class="req">*</span>
         <ProvenanceBadge
           v-if="srcChip(inp.key)"
           kind="auto"
           :text="srcChip(inp.key)"
           title="系统自动预填，可直接修改"
         />
+        <span v-if="!dense && lnote(inp)" class="fnote">{{ lnote(inp) }}</span>
         <input
           type="number"
           :value="numOf(inp.key)"
@@ -284,13 +316,15 @@ function srcChip(k: string): string {
       </label>
 
       <label v-else-if="inp.kind === 'float'" class="fld">
-        {{ inp.label }} <span v-if="inp.required" class="req">*</span>
+        <span class="fname" :title="noteTitle(inp)">{{ lname(inp) }}</span>
+        <span v-if="inp.required" class="req">*</span>
         <ProvenanceBadge
           v-if="srcChip(inp.key)"
           kind="auto"
           :text="srcChip(inp.key)"
           title="系统自动预填，可直接修改"
         />
+        <span v-if="!dense && lnote(inp)" class="fnote">{{ lnote(inp) }}</span>
         <input
           type="number"
           step="any"
@@ -300,13 +334,15 @@ function srcChip(k: string): string {
       </label>
 
       <label v-else-if="inp.kind === 'select'" class="fld">
-        {{ inp.label }} <span v-if="inp.required" class="req">*</span>
+        <span class="fname" :title="noteTitle(inp)">{{ lname(inp) }}</span>
+        <span v-if="inp.required" class="req">*</span>
         <ProvenanceBadge
           v-if="srcChip(inp.key)"
           kind="auto"
           :text="srcChip(inp.key)"
           title="系统自动预填，可直接修改"
         />
+        <span v-if="!dense && lnote(inp)" class="fnote">{{ lnote(inp) }}</span>
         <select
           :value="selOf(inp.key)"
           @change="
@@ -322,7 +358,7 @@ function srcChip(k: string): string {
 
       <div v-else-if="inp.kind === 'multi_select'" class="fld">
         <div class="tlabel">
-          {{ inp.label }}
+          <span class="fname" :title="noteTitle(inp)">{{ lname(inp) }}</span>
           <span class="req-badge" :class="inp.required ? 'must' : 'opt'">{{
             inp.required ? '必填' : '选填'
           }}</span>
@@ -334,6 +370,7 @@ function srcChip(k: string): string {
             title="系统自动预填，可直接修改"
           />
         </div>
+        <p v-if="!dense && lnote(inp)" class="fnote">{{ lnote(inp) }}</p>
         <div class="picklist">
           <label v-for="(o, oi) in inp.options ?? []" :key="o" class="opt">
             <input
@@ -347,16 +384,18 @@ function srcChip(k: string): string {
       </div>
 
       <label v-else-if="inp.kind === 'date'" class="fld">
-        {{ inp.label }} <span v-if="inp.required" class="req">*</span>
+        <span class="fname" :title="noteTitle(inp)">{{ lname(inp) }}</span>
+        <span v-if="inp.required" class="req">*</span>
         <ProvenanceBadge
           v-if="srcChip(inp.key)"
           kind="auto"
           :text="srcChip(inp.key)"
           title="系统自动预填，可直接修改"
         />
+        <span v-if="!dense && lnote(inp)" class="fnote">{{ lnote(inp) }}</span>
         <DatePicker
           :model-value="selOf(inp.key)"
-          :aria-label="inp.label ?? '选择日期'"
+          :aria-label="lname(inp) || '选择日期'"
           placeholder="选择日期"
           @update:model-value="(v: string) => emit('change', inp.key, v)"
         />
@@ -370,32 +409,33 @@ function srcChip(k: string): string {
             emit('change', inp.key, ($event.target as HTMLInputElement).checked)
           "
         />
-        <span>{{ inp.label }}</span>
-        <em v-if="inp.default === true" class="muted" style="font-size: 11px"
-          >默认开启</em
-        >
+        <span class="fname" :title="noteTitle(inp)">{{ lname(inp) }}</span>
+        <em v-if="inp.default === true" class="dflt">默认开启</em>
       </label>
 
       <div v-else-if="inp.kind === 'files'" class="fld">
         <template v-if="dense">
-          <button
-            type="button"
-            class="btn sm"
-            @click="openKey = openKey === inp.key ? '' : inp.key"
-          >
-            {{ inp.label }}（{{ picked(inp.key).length }}）
-            <span class="caret">{{ openKey === inp.key ? '▴' : '▾' }}</span>
-          </button>
-          <button
-            v-if="projectId"
-            type="button"
-            class="btn sm upl"
-            :disabled="uploading"
-            @click="triggerUpload(inp.key)"
-          >
-            <Icon name="upload" :size="12" />
-            {{ uploading ? '上传中…' : '上传' }}
-          </button>
+          <div class="frow">
+            <button
+              type="button"
+              class="btn sm fbtn"
+              :title="noteTitle(inp)"
+              @click="openKey = openKey === inp.key ? '' : inp.key"
+            >
+              {{ lname(inp) }}（{{ picked(inp.key).length }}）
+              <span class="caret">{{ openKey === inp.key ? '▴' : '▾' }}</span>
+            </button>
+            <button
+              v-if="projectId"
+              type="button"
+              class="btn sm upl"
+              :disabled="uploading"
+              @click="triggerUpload(inp.key)"
+            >
+              <Icon name="upload" :size="12" />
+              {{ uploading ? '上传中…' : '上传' }}
+            </button>
+          </div>
           <div v-if="openKey === inp.key" class="picklist">
             <label v-for="a in visibleAssets(inp)" :key="a.id" class="opt">
               <input
@@ -420,7 +460,7 @@ function srcChip(k: string): string {
             <div v-if="!visibleAssets(inp).length" class="muted">
               {{
                 assets.length
-                  ? `项目内无符合「${inp.accept?.join(' / ') || inp.label}」的资产——点上方上传`
+                  ? `项目内无符合「${inp.accept?.join(' / ') || lname(inp)}」的资产——点上方上传`
                   : '项目暂无资产'
               }}
             </div>
@@ -428,7 +468,7 @@ function srcChip(k: string): string {
         </template>
         <template v-else>
           <div class="tlabel">
-            {{ inp.label }}
+            <span class="fname">{{ lname(inp) }}</span>
             <span class="req-badge" :class="inp.required ? 'must' : 'opt'">{{
               inp.required ? '必填' : '选填'
             }}</span>
@@ -447,6 +487,7 @@ function srcChip(k: string): string {
               {{ uploading ? '上传中…' : '上传素材' }}
             </button>
           </div>
+          <p v-if="lnote(inp)" class="fnote">{{ lnote(inp) }}</p>
           <p v-if="!inp.required" class="tif-hint muted">
             可留空；不必全选，只勾选与本次创作相关的文件即可（多选会一并作为参考叠加，选多无关项会稀释重点）。
           </p>
@@ -475,7 +516,7 @@ function srcChip(k: string): string {
           <div v-else class="muted">
             {{
               assets.length
-                ? `项目里有 ${assets.length} 个资产，但没有符合「${inp.accept?.join(' / ') || inp.label}」类型的——点上方「上传素材」添加`
+                ? `项目里有 ${assets.length} 个资产，但没有符合「${inp.accept?.join(' / ') || lname(inp)}」类型的——点上方「上传素材」添加`
                 : '项目暂无资产——点上方「上传素材」直接添加，或先到项目页上传。'
             }}
           </div>
@@ -484,12 +525,13 @@ function srcChip(k: string): string {
 
       <div v-else-if="inp.kind === 'publications'" class="fld">
         <div class="tlabel">
-          {{ inp.label }}
+          <span class="fname" :title="noteTitle(inp)">{{ lname(inp) }}</span>
           <span class="req-badge" :class="inp.required ? 'must' : 'opt'">{{
             inp.required ? '必填' : '选填'
           }}</span>
           <span class="muted">（选 {{ picked(inp.key).length }} 项）</span>
         </div>
+        <p v-if="!dense && lnote(inp)" class="fnote">{{ lnote(inp) }}</p>
         <p class="tif-hint muted">
           直接勾选要复盘的发布记录即可，无需再导出/上传
           CSV；勾选后系统自动汇总各项指标，并带出每条发布对应的创作来源链路。
@@ -530,15 +572,34 @@ function srcChip(k: string): string {
   display: none;
 }
 
+/*
+ * 全局字段原语写作 `label.fld`，本组件的 files / multi_select / publications 用的是
+ * `<div class="fld">`，选择器对不上就既没有块级排版也没有行间距，字段会贴成一坨；
+ * 这里按同一档补齐（值与原语一致，label 版命中同一条不产生差异）。
+ */
+.fld {
+  display: block;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.frow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .upl {
-  margin-left: 8px;
-  vertical-align: middle;
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 3px;
 }
 
 .caret {
+  flex: none;
   font-size: 10px;
   color: var(--text-3);
 }
@@ -546,6 +607,52 @@ function srcChip(k: string): string {
 .tlabel {
   font-size: 12px;
   color: var(--text-2);
+}
+
+.tlabel .upl {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+/* 括号说明从字段名里拆出来单独成行：整段塞在输入框上方会把标签顶出卡片边缘 */
+.fnote {
+  display: block;
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+.dflt {
+  margin-left: 4px;
+  font-size: 11px;
+  font-style: normal;
+  color: var(--text-3);
+}
+
+/* 紧凑模式（一行一组的批量表单）：两列铺开，内容类字段独占整行 */
+.dense {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 18px;
+  align-items: start;
+}
+
+.dense .fld {
+  min-width: 0;
+  margin-bottom: 10px;
+}
+
+.dense .span {
+  grid-column: 1 / -1;
+}
+
+/* 全局 .btn 是 nowrap（防 CJK 竖排塌陷），长字段名靠省略号收，不换行也不溢出卡片 */
+.dense .fbtn {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .req-badge {
