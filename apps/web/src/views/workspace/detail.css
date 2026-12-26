@@ -174,9 +174,10 @@
   flex: 1;
   min-height: 0;
   display: grid;
+  /* 舞台是主角：对话与工作台按内容封顶，余下宽度全部让给中间预览 */
   grid-template-columns:
-    minmax(260px, 0.95fr) minmax(0, 1.65fr)
-    minmax(240px, 0.72fr);
+    clamp(300px, 23%, 420px) minmax(0, 1fr)
+    clamp(300px, 24%, 440px);
   gap: 14px;
 }
 
@@ -564,8 +565,8 @@
 @container wsw (min-width: 900px) and (max-width: 1180px) {
   .cols {
     grid-template-columns:
-      minmax(min(260px, 26%), 0.8fr) minmax(0, 1.95fr)
-      minmax(240px, 0.6fr);
+      minmax(min(280px, 27%), 0.78fr) minmax(0, 1.85fr)
+      minmax(min(260px, 27%), 0.72fr);
   }
 }
 

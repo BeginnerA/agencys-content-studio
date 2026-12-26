@@ -13,6 +13,9 @@ import {
 } from './selected-version'
 import { useVersionAssets } from './use-version-assets'
 import { useWorkspace } from './use-workspace'
+import { useWorkspaceLive } from './use-workspace-live'
+import { pickLiveFocusAssetId } from './live-turn'
+import type { Asset } from '../../lib/types'
 
 const ws = useWorkspace()
 const route = useRoute()
@@ -52,6 +55,7 @@ const inputDisabled = computed(
     waitingInput.value,
 )
 const lastTurn = computed(() => turns.value[turns.value.length - 1] ?? null)
+const processTurn = computed(() => activeTurn.value ?? lastTurn.value)
 const resumableLast = computed(
   () =>
     !!lastTurn.value &&
@@ -78,11 +82,74 @@ const selectedVersion = computed(() =>
 )
 const projectId = computed(() => detail.value?.project?.id ?? 0)
 const { assets: versionAssets } = useVersionAssets(selectedVersion, projectId)
-const previewIdx = ref<number | null>(null)
-function openAsset(assetId: number): void {
-  const index = versionAssets.value.findIndex((a) => a.id === assetId)
-  if (index >= 0) previewIdx.value = index
+
+// 实时过程取数：当前轮次（或最近一轮）的步骤与已产出产物，模板制作期间轮询模板运行步骤
+const live = useWorkspaceLive({ activeTurn, processTurn, projectId })
+const { liveAssets, processSteps, templateRunId } = live
+const livePick = ref<number | null>(null)
+const stageView = ref<'live' | 'version' | null>(null)
+const autoLiveAssetId = computed(() =>
+  pickLiveFocusAssetId(processSteps.value, liveAssets.value),
+)
+const focusedLiveAsset = computed(
+  () =>
+    liveAssets.value.find((a) => a.id === livePick.value) ??
+    liveAssets.value.find((a) => a.id === autoLiveAssetId.value) ??
+    null,
+)
+const showLive = computed(() => {
+  const hasVersion = !!selectedVersion.value
+  if (stageView.value === 'version' && hasVersion) return false
+  if (stageView.value === 'live' && processTurn.value) return true
+  if (activeTurn.value) return true
+  return !hasVersion && !!processTurn.value
+})
+
+const preview = ref<{ assets: Asset[]; index: number } | null>(null)
+function openPreviewer(assets: Asset[], assetId: number): void {
+  const index = assets.findIndex((a) => a.id === assetId)
+  if (index >= 0) preview.value = { assets, index }
 }
+function openVersionAsset(assetId: number): void {
+  openPreviewer(versionAssets.value, assetId)
+}
+function onExpandLive(assetId: number): void {
+  openPreviewer(liveAssets.value, assetId)
+}
+function onExpandVersion(assetId: number): void {
+  openPreviewer(versionAssets.value, assetId)
+}
+function onSelectLiveAsset(assetId: number): void {
+  livePick.value = assetId
+  stageView.value = 'live'
+}
+function onShowLive(): void {
+  stageView.value = 'live'
+}
+function onShowVersion(): void {
+  stageView.value = 'version'
+}
+
+// 执行中每秒推进一次时钟，用于耗时与当前步骤计时；轮次结束即停表
+const now = ref(Date.now())
+let nowTimer: number | undefined
+watch(
+  () => activeTurn.value?.id ?? null,
+  (id) => {
+    now.value = Date.now()
+    stageView.value = null
+    livePick.value = null
+    if (id !== null && nowTimer === undefined) {
+      nowTimer = window.setInterval(() => {
+        now.value = Date.now()
+      }, 1000)
+    } else if (id === null && nowTimer !== undefined) {
+      window.clearInterval(nowTimer)
+      nowTimer = undefined
+    }
+  },
+  { immediate: true },
+)
 const exportAssetId = computed(() => pickPrimaryAssetId(selectedVersion.value))
 const exportUrl = computed(() =>
   exportAssetId.value
@@ -125,17 +192,23 @@ watch(
   () => {
     draft.value = ''
     focusShotId.value = null
-    previewIdx.value = null
+    preview.value = null
+    stageView.value = null
+    livePick.value = null
     load()
   },
 )
 watch(
   () => ws.state.selectedVersionId,
   () => {
-    previewIdx.value = null
+    preview.value = null
   },
 )
-onUnmounted(() => ws.leave())
+onUnmounted(() => {
+  ws.leave()
+  live.leave()
+  if (nowTimer !== undefined) window.clearInterval(nowTimer)
+})
 
 async function submit(): Promise<void> {
   const text = draft.value.trim()
@@ -170,6 +243,7 @@ function onResume(turnId: number): void {
 function onSelectVersion(versionId: number): void {
   focusShotId.value = null
   ws.selectVersion(versionId)
+  stageView.value = 'version'
 }
 function onFocusShot(shotId: string): void {
   if (focusShotId.value === shotId) {
@@ -204,7 +278,7 @@ const composerHintKey = computed(() => {
 })
 
 const composerPlaceholder = computed(() => {
-  if (waitingInput.value) return '请先回答或确认上方的卡片，再继续对话'
+  if (waitingInput.value) return '请先在左侧对话中回答或确认，再继续对话'
   if (busyRunning.value) return '正在制作中，完成后可继续提出修改…'
   if (resumableLast.value)
     return '输入「继续」从断点恢复上次中断的制作，或直接描述新的修改'
@@ -324,10 +398,22 @@ const composerPlaceholder = computed(() => {
         <section class="col stage panel" aria-label="结果预览">
           <StagePanel
             :detail="detail"
-            :assets="versionAssets"
+            :version-assets="versionAssets"
             :selected-version-id="ws.state.selectedVersionId"
             :focus-shot-id="focusShotId"
+            :show-live="showLive"
+            :live-assets="liveAssets"
+            :focused-live-asset="focusedLiveAsset"
+            :process-turn="processTurn"
+            :process-steps="processSteps"
+            :active-turn="activeTurn"
+            :now="now"
             @focus-shot="onFocusShot"
+            @select-live-asset="onSelectLiveAsset"
+            @show-live="onShowLive"
+            @show-version="onShowVersion"
+            @expand-live="onExpandLive"
+            @expand-version="onExpandVersion"
           />
 
           <p v-if="ws.state.error" class="err-text" role="alert">
@@ -399,7 +485,7 @@ const composerPlaceholder = computed(() => {
                     <Icon name="upload" :size="14" /> 添加参考
                   </button>
                   <span v-if="waitingInput" class="tool-hint"
-                    >先处理上方卡片</span
+                    >请先在左侧对话处理</span
                   >
                   <span v-else-if="busyRunning" class="tool-hint">制作中…</span>
                   <span v-else class="tool-hint">可随消息附带参考素材</span>
@@ -427,21 +513,29 @@ const composerPlaceholder = computed(() => {
           v-if="detail"
           class="col ws-side"
           :detail="detail"
-          :assets="versionAssets"
+          :version-assets="versionAssets"
           :selected-version-id="ws.state.selectedVersionId"
           :focus-shot-id="focusShotId"
+          :process-turn="processTurn"
+          :process-steps="processSteps"
+          :active-turn="activeTurn"
+          :live-assets="liveAssets"
+          :live-asset-id="focusedLiveAsset?.id ?? null"
+          :now="now"
+          :template-run-id="templateRunId"
           @select-version="onSelectVersion"
-          @open-asset="openAsset"
+          @open-asset="openVersionAsset"
+          @select-live-asset="onSelectLiveAsset"
         />
       </div>
     </div>
 
     <AssetPreviewer
-      v-if="previewIdx !== null"
-      :assets="versionAssets"
-      :index="previewIdx"
+      v-if="preview"
+      :assets="preview.assets"
+      :index="preview.index"
       readonly
-      @close="previewIdx = null"
+      @close="preview = null"
     />
   </div>
 </template>
