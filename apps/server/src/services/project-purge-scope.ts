@@ -13,42 +13,7 @@
  * 标成非项目归属，都会判红。
  */
 import { and, eq, inArray } from 'drizzle-orm'
-import {
-  assets,
-  batches,
-  budgetAlerts,
-  canvasEdges,
-  canvasGroups,
-  canvasNodes,
-  canvasSnapshots,
-  canvases,
-  characters,
-  contentContinuityRecords,
-  contentVersions,
-  creationMessages,
-  creationSessions,
-  creationTurnEvents,
-  creationTurns,
-  creationVersions,
-  editDocuments,
-  episodeLinks,
-  episodes,
-  execInputs,
-  execSnapshots,
-  genTasks,
-  memories,
-  pipelineRuns,
-  pipelineSteps,
-  projects,
-  publications,
-  reworkRequests,
-  reviewFindings,
-  schedules,
-  series,
-  stage3dScenes,
-  usageRecords,
-  workflows,
-} from '../db/schema'
+import { assets, batches, budgetAlerts, canvasEdges, canvasGroups, canvasNodes, canvasSnapshots, canvases, characters, contentContinuityRecords, contentVersions, creationMessages, creationSessions, creationTurnEvents, creationTurns, creationVersions, editDocuments, episodeLinks, episodes, execInputs, execSnapshots, genTasks, memories, pipelineRuns, pipelineSteps, projects, publications, reworkRequests, reviewFindings, schedules, series, stage3dScenes, usageRecords, workflows } from '../db/schema'
 import { clearLayeringRowsForProject, clearQualityRowsForRuns } from './entity-references'
 import { GLOBAL_ONLY_PROJECT_ID } from './budget'
 import type { Executor } from './continuity/contract'
@@ -192,10 +157,7 @@ export async function purgeProjectOwnedRows(executor: Executor, projectId: numbe
  * 草稿期就能建排产计划与编排链，所以删除未立项会话连带清影子项目时同样要走到这些表；
  * 漏一处，排产到期扫描就会反复认领无主行并刷日志。
  */
-async function purgeProjectOwnedExtras(
-  executor: Executor,
-  projectId: number,
-): Promise<Record<string, number>> {
+async function purgeProjectOwnedExtras(executor: Executor, projectId: number): Promise<Record<string, number>> {
   return {
     // 集先于剧：两表同事务消失，先删子行让任何中途读取都看不到「有剧无集」的半套状态。
     episodes: await cnt(executor.delete(episodes).where(eq(episodes.projectId, projectId)).returning({ id: episodes.id })),
