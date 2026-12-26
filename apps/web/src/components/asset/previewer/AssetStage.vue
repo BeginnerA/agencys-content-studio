@@ -213,7 +213,7 @@ const imgErr = defineModel<boolean>('imgErr', { required: true })
         <MarkdownPreview :source="draft" />
       </div>
     </div>
-    <div v-else class="doc">
+    <div v-else class="doc" :class="{ prose: vkind === 'markdown' }">
       <MarkdownPreview v-if="vkind === 'markdown'" :source="text" />
       <template v-else-if="vkind === 'json'">
         <div v-if="jsonBad" class="jsonhint">JSON 解析失败，按原文展示</div>
@@ -381,17 +381,19 @@ const imgErr = defineModel<boolean>('imgErr', { required: true })
   }
 }
 
-/* ---------- 文本容器 ---------- */
+/* ---------- 文本容器 ----------
+   舞台自身已有边框与底色，文本面直接铺满舞台，不再嵌套固定宽度的描边卡片；
+   markdown 是长文阅读，保留窄栏居中 */
 .doc {
+  width: 100%;
+}
+
+.doc.prose {
   width: min(880px, 100%);
   margin: 0 auto;
 }
 
 .prebox {
-  background: var(--code-bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 12px 14px;
   font-size: 12px;
   line-height: 1.65;
   color: #c7d3e6;

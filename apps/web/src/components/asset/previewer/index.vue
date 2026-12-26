@@ -408,6 +408,10 @@ const {
   .viewer {
     animation: none;
   }
+
+  .nav {
+    transition: none;
+  }
 }
 
 /* ---------- 顶栏 ---------- */
@@ -559,6 +563,15 @@ const {
   cursor: pointer;
   transition: all 0.15s;
   z-index: 2;
+  /* 常驻会压住贴边的正文（长文本首行最宽）：默认隐形，指针进入舞台或键盘聚焦时才浮现 */
+  opacity: 0;
+  pointer-events: none;
+}
+
+.stagewrap:hover .nav,
+.nav:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .nav:hover {
@@ -573,6 +586,14 @@ const {
 
 .nav.next {
   right: 12px;
+}
+
+/* 触屏没有 hover，隐藏即等于失去切换入口，保持常驻 */
+@media (hover: none) {
+  .nav {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 /* ---------- 底栏 ---------- */
