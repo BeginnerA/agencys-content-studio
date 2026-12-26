@@ -42,10 +42,11 @@ projectsRoutes.get('/projects', h(async (c) => {
     .from(pipelineRuns)
     .where(inArray(pipelineRuns.projectId, ids))
     .orderBy(desc(pipelineRuns.updatedAt))
+  // 卡片只显示最新一条，载荷按项目裁到 1 条；逐项目 limit 无法下推 SQL（需窗口函数），仍按 updatedAt 倒序全量读
   const runsByProject = new Map<number, typeof runs[number][]>()
   for (const r of runs) {
     const list = runsByProject.get(r.projectId) ?? []
-    if (list.length < 5) list.push(r)
+    if (list.length < 1) list.push(r)
     runsByProject.set(r.projectId, list)
   }
   const counts = await db

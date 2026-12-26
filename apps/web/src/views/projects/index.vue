@@ -186,51 +186,53 @@ function cardTo(p: Project) {
         class="card panel"
         :to="cardTo(p)"
       >
-        <div class="top">
-          <span class="nm">{{ p.name }}</span>
-          <span class="tops">
-            <span
-              v-if="pendingOf(p.id)"
-              class="badge waiting_input"
-              :title="`${pendingOf(p.id)} 项待审阅（点击直达）`"
-              >待审阅 {{ pendingOf(p.id) }}</span
-            >
-            <span
-              v-if="statusTab === 'active' && p.status !== 'active'"
-              class="badge cancelled"
-              >{{ p.status }}</span
-            >
-            <button
-              v-if="statusTab === 'archived'"
-              class="op always"
-              title="恢复为进行中"
-              :disabled="restoringId === p.id"
-              @click.stop.prevent="restore(p)"
-            >
-              <Icon name="refresh" :size="13" />
-            </button>
-            <button
-              class="op danger"
-              title="归档 / 彻底删除"
-              @click.stop.prevent="dangerProject = p"
-            >
-              <Icon name="trash" :size="13" />
-            </button>
-          </span>
-        </div>
-        <div class="brief">{{ p.brief || '—' }}</div>
-        <div class="meta">
-          <span class="chip">{{ projectGenreText(p.genre) }}</span>
-          <span class="chip">{{
-            p.templateKey ? tplName(p.templateKey) : '未绑定模板'
-          }}</span>
-          <span class="chip">{{ p.assetCount }} 资产</span>
-        </div>
-        <div v-if="p.tags?.length" class="meta tags">
-          <span v-for="t in p.tags" :key="t" class="chip tag">{{ t }}</span>
+        <div class="body">
+          <div class="top">
+            <span class="nm">{{ p.name }}</span>
+            <span class="tops">
+              <span
+                v-if="pendingOf(p.id)"
+                class="badge waiting_input"
+                :title="`${pendingOf(p.id)} 项待审阅（点击直达）`"
+                >待审阅 {{ pendingOf(p.id) }}</span
+              >
+              <span
+                v-if="statusTab === 'active' && p.status !== 'active'"
+                class="badge cancelled"
+                >{{ p.status }}</span
+              >
+              <button
+                v-if="statusTab === 'archived'"
+                class="op always"
+                title="恢复为进行中"
+                :disabled="restoringId === p.id"
+                @click.stop.prevent="restore(p)"
+              >
+                <Icon name="refresh" :size="13" />
+              </button>
+              <button
+                class="op danger"
+                title="归档 / 彻底删除"
+                @click.stop.prevent="dangerProject = p"
+              >
+                <Icon name="trash" :size="13" />
+              </button>
+            </span>
+          </div>
+          <div class="brief">{{ p.brief || '—' }}</div>
+          <div class="meta">
+            <span class="chip">{{ projectGenreText(p.genre) }}</span>
+            <span class="chip">{{
+              p.templateKey ? tplName(p.templateKey) : '未绑定模板'
+            }}</span>
+            <span class="chip">{{ p.assetCount }} 资产</span>
+          </div>
+          <div v-if="p.tags?.length" class="meta tags">
+            <span v-for="t in p.tags" :key="t" class="chip tag">{{ t }}</span>
+          </div>
         </div>
         <div v-if="p.recentRuns.length" class="runs">
-          <div v-for="r in p.recentRuns.slice(0, 3)" :key="r.id" class="run">
+          <div v-for="r in p.recentRuns.slice(0, 1)" :key="r.id" class="run">
             <span class="badge" :class="r.status">{{
               runStatus(r.status).text
             }}</span>
@@ -267,7 +269,8 @@ function cardTo(p: Project) {
 }
 
 .card {
-  display: block;
+  display: flex;
+  flex-direction: column;
   padding: 16px;
   color: inherit;
   text-decoration: none;
@@ -281,6 +284,11 @@ function cardTo(p: Project) {
   box-shadow: var(--shadow-lg);
   text-decoration: none;
   border-color: rgb(99 102 241 / 45%);
+}
+
+/* 说明区吃掉卡片剩余高度，运行行（含「尚未运行」占位）才能贴到卡片底边对齐 */
+.body {
+  flex: 1;
 }
 
 .top {
