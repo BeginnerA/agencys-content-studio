@@ -7,15 +7,18 @@
 import { onMounted, reactive, ref } from 'vue'
 import Modal from '../../components/common/Modal.vue'
 import Icon from '../../components/common/Icon.vue'
+import ViewModeToggle from '../../components/common/ViewModeToggle.vue'
 import { projectApi, stylePresetApi } from '../../lib/api'
 import { ApiError } from '../../lib/api'
 import { confirmDialog } from '../../lib/confirm'
 import type { Asset, Project, StylePresetItem } from '../../lib/types'
+import { useViewMode } from '../../lib/view-mode'
 
 const items = ref<StylePresetItem[]>([])
 const loading = ref(true)
 const busy = ref(false)
 const err = ref('')
+const viewMode = useViewMode('agencys.view.style-presets', 'list')
 
 const showForm = ref(false)
 const form = reactive({
@@ -213,9 +216,12 @@ async function doExtract() {
         >{{ items.length }} 条 · 启用
         {{ items.filter((p) => p.isActive).length }} 条</span
       >
-      <button class="btn primary" style="margin-left: auto" @click="openNew">
-        <Icon name="plus" :size="14" :stroke-width="2.2" /> 新建预设
-      </button>
+      <div class="page-h-actions">
+        <ViewModeToggle v-model="viewMode" />
+        <button class="btn primary" @click="openNew">
+          <Icon name="plus" :size="14" :stroke-width="2.2" /> 新建预设
+        </button>
+      </div>
     </div>
 
     <div v-if="err" class="err-text">{{ err }}</div>
@@ -225,50 +231,106 @@ async function doExtract() {
       → 分镜图/首帧图/参考图出图时统一注入，保证全片视觉基调一致。
     </div>
 
-    <div v-else class="list">
-      <div
-        v-for="p in items"
-        :key="p.id"
-        class="row panel"
-        :class="{ off: !p.isActive }"
-      >
-        <div class="ord" :title="`排序 ${p.sortOrder}`">{{ p.sortOrder }}</div>
-        <div class="main">
-          <div class="nm">
-            {{ p.name }}
-            <span v-if="!p.isActive" class="badge skip">已停用</span>
-          </div>
+    <template v-else>
+      <div v-if="viewMode === 'card'" class="card-grid">
+        <article
+          v-for="p in items"
+          :key="p.id"
+          class="pcard panel"
+          :class="{ off: !p.isActive }"
+        >
+          <header class="pcard-top">
+            <span class="ord" :title="`排序 ${p.sortOrder}`">{{
+              p.sortOrder
+            }}</span>
+            <span class="nm">
+              {{ p.name }}
+              <span v-if="!p.isActive" class="badge skip">已停用</span>
+            </span>
+          </header>
           <div class="snip">{{ p.snippet }}</div>
           <div v-if="p.negative" class="snip neg-line">
             必须剔除：{{ p.negative }}
           </div>
-          <div v-if="p.description" class="desc muted">{{ p.description }}</div>
-        </div>
-        <div class="ops">
-          <button
-            class="sw"
-            :class="{ on: !!p.isActive }"
-            role="switch"
-            :aria-checked="!!p.isActive"
-            :title="p.isActive ? '点击停用' : '点击启用'"
-            :disabled="busy"
-            @click="toggle(p)"
-          >
-            <span class="knob" />
-          </button>
-          <button class="btn tiny" @click="openEdit(p)">
-            <Icon name="pencil" :size="12" /> 编辑
-          </button>
-          <button
-            class="btn tiny danger"
-            :disabled="busy"
-            @click="removeItem(p)"
-          >
-            <Icon name="trash" :size="12" /> 删除
-          </button>
+          <div v-if="p.description" class="desc muted">
+            {{ p.description }}
+          </div>
+          <footer class="pcard-ops">
+            <button
+              class="sw"
+              :class="{ on: !!p.isActive }"
+              role="switch"
+              :aria-checked="!!p.isActive"
+              :title="p.isActive ? '点击停用' : '点击启用'"
+              :disabled="busy"
+              @click="toggle(p)"
+            >
+              <span class="knob" />
+            </button>
+            <span class="spacer" />
+            <button class="btn tiny" @click="openEdit(p)">
+              <Icon name="pencil" :size="12" /> 编辑
+            </button>
+            <button
+              class="btn tiny danger"
+              :disabled="busy"
+              @click="removeItem(p)"
+            >
+              <Icon name="trash" :size="12" /> 删除
+            </button>
+          </footer>
+        </article>
+      </div>
+
+      <div v-else class="list">
+        <div
+          v-for="p in items"
+          :key="p.id"
+          class="row panel"
+          :class="{ off: !p.isActive }"
+        >
+          <div class="ord" :title="`排序 ${p.sortOrder}`">
+            {{ p.sortOrder }}
+          </div>
+          <div class="main">
+            <div class="nm">
+              {{ p.name }}
+              <span v-if="!p.isActive" class="badge skip">已停用</span>
+            </div>
+            <div class="snip">{{ p.snippet }}</div>
+            <div v-if="p.negative" class="snip neg-line">
+              必须剔除：{{ p.negative }}
+            </div>
+            <div v-if="p.description" class="desc muted">
+              {{ p.description }}
+            </div>
+          </div>
+          <div class="ops">
+            <button
+              class="sw"
+              :class="{ on: !!p.isActive }"
+              role="switch"
+              :aria-checked="!!p.isActive"
+              :title="p.isActive ? '点击停用' : '点击启用'"
+              :disabled="busy"
+              @click="toggle(p)"
+            >
+              <span class="knob" />
+            </button>
+            <button class="btn tiny" @click="openEdit(p)">
+              <Icon name="pencil" :size="12" /> 编辑
+            </button>
+            <button
+              class="btn tiny danger"
+              :disabled="busy"
+              @click="removeItem(p)"
+            >
+              <Icon name="trash" :size="12" /> 删除
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </template>
 
     <Modal
       v-if="showForm"
@@ -409,6 +471,42 @@ async function doExtract() {
 </template>
 
 <style scoped>
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 14px;
+}
+
+.pcard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 15px 13px;
+}
+
+.pcard.off {
+  opacity: 0.62;
+}
+
+.pcard-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pcard-ops {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.pcard-ops .spacer {
+  flex: 1;
+}
+
 .list {
   display: flex;
   flex-direction: column;

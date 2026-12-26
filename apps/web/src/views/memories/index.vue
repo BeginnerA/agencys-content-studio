@@ -2,11 +2,13 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import Modal from '../../components/common/Modal.vue'
 import Icon from '../../components/common/Icon.vue'
+import ViewModeToggle from '../../components/common/ViewModeToggle.vue'
 import { memoryApi, projectApi } from '../../lib/api'
 import { ApiError } from '../../lib/api'
 import { confirmDialog } from '../../lib/confirm'
 import type { MemoryItem, MemoryStatus, Project } from '../../lib/types'
 import { fmtTime } from '../../lib/format'
+import { useViewMode } from '../../lib/view-mode'
 
 const items = ref<MemoryItem[]>([])
 const status = ref<MemoryStatus | null>(null)
@@ -15,6 +17,7 @@ const loading = ref(true)
 const busy = ref(false)
 const err = ref('')
 const hint = ref('')
+const viewMode = useViewMode('agencys.view.memories', 'list')
 
 // 筛选：'' = 全部 | 'global' = 仅全局 | `${id}` = 项目域
 const q = ref('')
@@ -196,7 +199,8 @@ function scopeText(it: MemoryItem): string {
     <div class="page-h">
       <h1>记忆</h1>
       <span class="sub">{{ items.length }} 条</span>
-      <div style="margin-left: auto; display: flex; gap: 8px">
+      <div class="page-h-actions">
+        <ViewModeToggle v-model="viewMode" />
         <button class="btn" :disabled="busy" @click="reindex">
           <Icon name="refresh" :size="14" /> {{ busy ? '处理中…' : '重建索引' }}
         </button>
@@ -278,44 +282,87 @@ function scopeText(it: MemoryItem): string {
       }}
     </div>
 
-    <div v-else class="list">
-      <div v-for="it in items" :key="it.id" class="row panel">
-        <div class="rhead">
-          <span class="muted mono">#{{ it.id }}</span>
-          <span class="badge" :class="{ skip: it.scope === 'global' }">{{
-            scopeText(it)
-          }}</span>
-          <span class="chip">{{ it.type }}</span>
-          <span v-if="it.name" class="mono nm">{{ it.name }}</span>
-          <span
-            v-if="!it.hasEmbedding"
-            class="badge waiting_input"
-            title="embedding 缺失，语义检索不会命中"
-            >无索引</span
-          >
-          <span
-            v-if="it.score !== undefined"
-            class="badge running"
-            title="余弦相似度"
-            >{{ it.score.toFixed(3) }}</span
-          >
-          <span class="muted time">{{ fmtTime(it.updatedAt) }}</span>
-          <div class="ops">
-            <button class="btn tiny" @click="openEdit(it)">
-              <Icon name="pencil" :size="12" /> 编辑
-            </button>
-            <button
-              class="btn tiny danger"
-              :disabled="busy"
-              @click="removeItem(it)"
+    <template v-else>
+      <div v-if="viewMode === 'card'" class="mcard-grid">
+        <article v-for="it in items" :key="it.id" class="mcard panel">
+          <header class="rhead">
+            <span class="muted mono">#{{ it.id }}</span>
+            <span class="badge" :class="{ skip: it.scope === 'global' }">{{
+              scopeText(it)
+            }}</span>
+            <span class="chip">{{ it.type }}</span>
+            <span
+              v-if="!it.hasEmbedding"
+              class="badge waiting_input"
+              title="embedding 缺失，语义检索不会命中"
+              >无索引</span
             >
-              <Icon name="trash" :size="12" /> 删除
-            </button>
-          </div>
-        </div>
-        <div class="content">{{ it.content }}</div>
+            <span
+              v-if="it.score !== undefined"
+              class="badge running"
+              title="余弦相似度"
+              >{{ it.score.toFixed(3) }}</span
+            >
+          </header>
+          <div v-if="it.name" class="mono mcard-name">{{ it.name }}</div>
+          <div class="mcard-content">{{ it.content }}</div>
+          <footer class="mcard-foot">
+            <span class="muted time">{{ fmtTime(it.updatedAt) }}</span>
+            <div class="ops">
+              <button class="btn tiny" @click="openEdit(it)">
+                <Icon name="pencil" :size="12" /> 编辑
+              </button>
+              <button
+                class="btn tiny danger"
+                :disabled="busy"
+                @click="removeItem(it)"
+              >
+                <Icon name="trash" :size="12" /> 删除
+              </button>
+            </div>
+          </footer>
+        </article>
       </div>
-    </div>
+
+      <div v-else class="list">
+        <div v-for="it in items" :key="it.id" class="row panel">
+          <div class="rhead">
+            <span class="muted mono">#{{ it.id }}</span>
+            <span class="badge" :class="{ skip: it.scope === 'global' }">{{
+              scopeText(it)
+            }}</span>
+            <span class="chip">{{ it.type }}</span>
+            <span v-if="it.name" class="mono nm">{{ it.name }}</span>
+            <span
+              v-if="!it.hasEmbedding"
+              class="badge waiting_input"
+              title="embedding 缺失，语义检索不会命中"
+              >无索引</span
+            >
+            <span
+              v-if="it.score !== undefined"
+              class="badge running"
+              title="余弦相似度"
+              >{{ it.score.toFixed(3) }}</span
+            >
+            <span class="muted time">{{ fmtTime(it.updatedAt) }}</span>
+            <div class="ops">
+              <button class="btn tiny" @click="openEdit(it)">
+                <Icon name="pencil" :size="12" /> 编辑
+              </button>
+              <button
+                class="btn tiny danger"
+                :disabled="busy"
+                @click="removeItem(it)"
+              >
+                <Icon name="trash" :size="12" /> 删除
+              </button>
+            </div>
+          </div>
+          <div class="content">{{ it.content }}</div>
+        </div>
+      </div>
+    </template>
 
     <Modal
       v-if="showForm"
@@ -478,6 +525,50 @@ function scopeText(it: MemoryItem): string {
   color: var(--ok);
   font-size: 12.5px;
   margin: 6px 0;
+}
+
+.mcard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 14px;
+}
+
+.mcard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 14px;
+}
+
+.mcard-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.mcard-content {
+  flex: 1;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mcard-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.mcard-foot .time {
+  font-size: 11.5px;
 }
 
 .list {

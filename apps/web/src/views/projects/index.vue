@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
+import ViewModeToggle from '../../components/common/ViewModeToggle.vue'
 import ProjectDangerModal from '../../components/project/ProjectDangerModal.vue'
 import ProjectFormModal from '../../components/project/ProjectFormModal.vue'
 import { projectApi, templateApi } from '../../lib/api'
@@ -10,6 +11,7 @@ import type { Project, TemplateMeta } from '../../lib/types'
 import { runStatus, fmtTime } from '../../lib/format'
 import { projectGenreText } from '../../lib/scene'
 import { templateDisplayName } from '../../lib/run-kind-labels'
+import { useViewMode } from '../../lib/view-mode'
 
 const projects = ref<Project[]>([])
 const templates = ref<TemplateMeta[]>([])
@@ -36,6 +38,9 @@ watch(
 
 // 列表状态筛选（进行中 / 已归档）
 const statusTab = ref<'active' | 'archived'>('active')
+
+// 显示方式（卡片 / 列表），偏好按页面持久化
+const viewMode = useViewMode('agencys.view.projects', 'card')
 
 // 危险操作弹窗（归档 / 彻底删除）
 const dangerProject = ref<Project | null>(null)
@@ -154,13 +159,12 @@ function cardTo(p: Project) {
         <option v-for="t in allTags" :key="t" :value="t">{{ t }}</option>
       </select>
       <span class="sub">{{ filteredProjects.length }} 个</span>
-      <button
-        class="btn primary"
-        style="margin-left: auto"
-        @click="showNew = true"
-      >
-        <Icon name="plus" :size="14" :stroke-width="2.2" /> 新建项目
-      </button>
+      <div class="page-h-actions">
+        <ViewModeToggle v-model="viewMode" />
+        <button class="btn primary" @click="showNew = true">
+          <Icon name="plus" :size="14" :stroke-width="2.2" /> 新建项目
+        </button>
+      </div>
     </div>
 
     <div v-if="err" class="err-text">{{ err }}</div>
@@ -177,6 +181,73 @@ function cardTo(p: Project) {
 
     <div v-else-if="!filteredProjects.length" class="empty">
       无标签「{{ tagFilter }}」的项目
+    </div>
+
+    <div v-else-if="viewMode === 'list'" class="plist">
+      <RouterLink
+        v-for="p in filteredProjects"
+        :key="p.id"
+        class="prow panel"
+        :to="cardTo(p)"
+      >
+        <div class="pmain">
+          <div class="ptop">
+            <span class="nm">{{ p.name }}</span>
+            <span
+              v-if="pendingOf(p.id)"
+              class="badge waiting_input"
+              :title="`${pendingOf(p.id)} 项待审阅（点击直达）`"
+              >待审阅 {{ pendingOf(p.id) }}</span
+            >
+            <span
+              v-if="statusTab === 'active' && p.status !== 'active'"
+              class="badge cancelled"
+              >{{ p.status }}</span
+            >
+          </div>
+          <div class="pbrief">{{ p.brief || '—' }}</div>
+          <div class="meta">
+            <span class="chip">{{ projectGenreText(p.genre) }}</span>
+            <span class="chip">{{
+              p.templateKey ? tplName(p.templateKey) : '未绑定模板'
+            }}</span>
+            <span class="chip">{{ p.assetCount }} 资产</span>
+            <span v-for="t in p.tags ?? []" :key="t" class="chip tag">{{
+              t
+            }}</span>
+          </div>
+        </div>
+        <div class="prun">
+          <template v-if="p.recentRuns.length">
+            <template v-for="r in p.recentRuns.slice(0, 1)" :key="r.id">
+              <span class="badge" :class="r.status">{{
+                runStatus(r.status).text
+              }}</span>
+              <span class="muted mono">#{{ r.id }}</span>
+              <span class="muted">{{ fmtTime(r.updatedAt) }}</span>
+            </template>
+          </template>
+          <span v-else class="muted">尚未运行</span>
+        </div>
+        <div class="pops">
+          <button
+            v-if="statusTab === 'archived'"
+            class="op always"
+            title="恢复为进行中"
+            :disabled="restoringId === p.id"
+            @click.stop.prevent="restore(p)"
+          >
+            <Icon name="refresh" :size="13" />
+          </button>
+          <button
+            class="op danger"
+            title="归档 / 彻底删除"
+            @click.stop.prevent="dangerProject = p"
+          >
+            <Icon name="trash" :size="13" />
+          </button>
+        </div>
+      </RouterLink>
     </div>
 
     <div v-else class="grid">
@@ -266,6 +337,90 @@ function cardTo(p: Project) {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
   gap: 16px;
+}
+
+.plist {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prow {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 11px 14px;
+  color: inherit;
+  text-decoration: none;
+  transition:
+    border-color 0.12s,
+    background 0.12s;
+}
+
+.prow:hover {
+  border-color: rgb(99 102 241 / 45%);
+  background: var(--hover);
+  text-decoration: none;
+}
+
+.pmain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ptop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pbrief {
+  color: var(--text-2);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prun {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pops {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prow .op {
+  opacity: 0.72;
+}
+
+.prow:hover .op,
+.prow .op:focus-visible {
+  opacity: 1;
+}
+
+@media (max-width: 720px) {
+  .prow {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .prun {
+    order: 3;
+    width: 100%;
+  }
 }
 
 .card {

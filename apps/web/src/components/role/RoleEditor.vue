@@ -7,7 +7,9 @@
 import { ref, onMounted } from 'vue'
 import Icon from '../common/Icon.vue'
 import SearchSelect from '../common/SearchSelect.vue'
+import ViewModeToggle from '../common/ViewModeToggle.vue'
 import { rolesApi, type RoleConfigItem } from '../../lib/api'
+import { useViewMode } from '../../lib/view-mode'
 
 /** 卡片脚注：保存回执（ok）与失败原因（bad）都必须可见，失败不自动消失 */
 type Hint = { tone: 'ok' | 'bad'; text: string }
@@ -19,6 +21,7 @@ const loading = ref(true)
 const loadError = ref('')
 const saving = ref<Record<string, boolean>>({})
 const hints = ref<Record<string, Hint | undefined>>({})
+const viewMode = useViewMode('agencys.view.roles', 'card')
 
 async function load() {
   loading.value = true
@@ -85,10 +88,13 @@ onMounted(load)
 <template>
   <div class="role-editor">
     <div class="re-head">
-      <h3>角色人设文件</h3>
-      <span class="muted">
-        每个角色的人设提示词文件引用可在此覆盖默认值（代码注册表中的初始配置）
-      </span>
+      <div class="re-head-text">
+        <h3>角色人设文件</h3>
+        <span class="muted">
+          每个角色的人设提示词文件引用可在此覆盖默认值（代码注册表中的初始配置）
+        </span>
+      </div>
+      <ViewModeToggle v-model="viewMode" />
     </div>
 
     <div v-if="loading" class="re-loading">加载中…</div>
@@ -102,7 +108,7 @@ onMounted(load)
       </button>
     </div>
 
-    <div v-else class="re-grid">
+    <div v-else class="re-grid" :class="{ 're-list': viewMode === 'list' }">
       <article v-for="role in roles" :key="role.roleKey" class="re-card">
         <header class="re-top">
           <span class="re-tile" aria-hidden="true">{{ initials(role) }}</span>
@@ -171,11 +177,23 @@ onMounted(load)
 
 <style scoped>
 .re-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 14px;
 }
 
+.re-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
 .re-head h3 {
-  margin: 0 0 4px;
+  margin: 0;
   font-size: 14px;
 }
 
@@ -209,6 +227,59 @@ onMounted(load)
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(272px, 1fr));
   gap: 14px;
+}
+
+/* 列表态：单列铺满，卡内改为「信息左 / 编辑区右」两栏；窄屏回落为上下堆叠 */
+.re-list {
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.re-list .re-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-rows: auto 1fr;
+  column-gap: 18px;
+  row-gap: 4px;
+  align-items: start;
+}
+
+.re-list .re-top {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.re-list .re-blurb {
+  grid-column: 1;
+  grid-row: 2;
+  min-height: 0;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.re-list .re-edit {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  margin-top: 0;
+  padding-top: 0;
+  padding-left: 16px;
+  border-top: none;
+  border-left: 1px solid var(--border);
+}
+
+@media (max-width: 760px) {
+  .re-list .re-card {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .re-list .re-edit {
+    margin-top: 4px;
+    padding-top: 10px;
+    padding-left: 0;
+    border-top: 1px solid var(--border);
+    border-left: none;
+  }
 }
 
 .re-card {
