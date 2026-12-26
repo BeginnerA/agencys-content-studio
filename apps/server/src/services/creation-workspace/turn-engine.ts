@@ -18,6 +18,7 @@ import {
   aborts,
   activeDone,
   cancelled,
+  failTurn,
   launchTurnLoop,
   runWorkspaceTurn,
   settleCancelled,
@@ -27,7 +28,7 @@ import {
 } from './runner'
 import { isContinueCommand } from './continue-command'
 import { resumeLatestInterruptedTurn } from './resume'
-import { cancelActiveTemplateRuns } from './template-runs'
+import { cancelActiveTemplateRuns, applyTemplateGateDecision } from './template-runs'
 
 export type { WorkspaceTurnDeps } from './runner'
 export { recoverWorkspaceTurns } from './runner'
@@ -182,10 +183,26 @@ export interface AnswerTurnInput {
   callId: string
   answer?: string
   approved?: boolean
+  /** 审阅闸驳回意见（仅 pendingKind=gate 时可带） */
+  note?: string
 }
 
-/** 回答挂起项（提问或改动批准）：追加 tool result 后原轮续跑 */
+/** 回答挂起项（提问 / 改动批准 / 模板审阅闸）：追加 tool result 或落实审阅决定后原轮续跑 */
 export async function answerTurn(input: AnswerTurnInput, deps: WorkspaceTurnDeps = {}): Promise<{ done: Promise<void> }> {
+  const preRow = await turnRow(input.turnId)
+  if (!preRow || preRow.sessionId !== input.sessionId) throw new CreationError('bad_turn', '这一轮不存在或不属于该会话', 404)
+  if (preRow.status !== 'waiting_user' || !preRow.pendingKind) throw new CreationError('not_waiting', '这一轮当前不在等待回答', 409)
+  const prePending = parseJson<Record<string, unknown> | null>(preRow.pendingPayload, null)
+  if (!prePending || String(prePending.callId ?? '') !== input.callId) throw new CreationError('pending_mismatch', '要回答的问题已变化，请刷新后重试', 409)
+  const gateNote = typeof input.note === 'string' ? input.note.trim().slice(0, 2000) : ''
+  let gateTarget: { runId: number; stepKey: string; approved: boolean } | null = null
+  if (preRow.pendingKind === 'gate') {
+    if (typeof input.approved !== 'boolean') throw new CreationError('bad_answer', '请明确批准或驳回这次审阅', 422)
+    const runId = Number(prePending.runId)
+    const stepKey = typeof prePending.stepKey === 'string' ? prePending.stepKey : ''
+    if (!Number.isInteger(runId) || runId <= 0 || !stepKey) throw new CreationError('bad_state', '审阅闸状态已丢失，请取消这一轮后重新发送', 409)
+    gateTarget = { runId, stepKey, approved: input.approved }
+  }
   const outcome = await creationWrite(() =>
     db.transaction(async (tx) => {
       const [turn] = await tx
@@ -201,28 +218,34 @@ export async function answerTurn(input: AnswerTurnInput, deps: WorkspaceTurnDeps
       if (!pending || String(pending.callId ?? '') !== input.callId) {
         throw new CreationError('pending_mismatch', '要回答的问题已变化，请刷新后重试', 409)
       }
-      let result: Record<string, unknown>
+      let result: Record<string, unknown> | null = null
       let eventPayload: Record<string, unknown>
       if (turn.pendingKind === 'ask') {
         const answer = (input.answer ?? '').trim()
         if (!answer) throw new CreationError('bad_answer', '请填写回答后再提交', 422)
         result = { ok: true, answer }
         eventPayload = { callId: input.callId, await: 'ask', answer }
-      } else {
+      } else if (turn.pendingKind === 'approval') {
         if (typeof input.approved !== 'boolean') throw new CreationError('bad_answer', '请明确批准或拒绝这次改动', 422)
         result = { ok: true, approved: input.approved }
         eventPayload = { callId: input.callId, await: 'approval', approved: input.approved }
+      } else {
+        if (typeof input.approved !== 'boolean') throw new CreationError('bad_answer', '请明确批准或驳回这次审阅', 422)
+        eventPayload = { callId: input.callId, await: 'gate', approved: input.approved, ...(gateNote ? { note: gateNote } : {}) }
       }
       const state = parseJson<LoopState | null>(turn.loopState, null)
       if (!state || !Array.isArray(state.messages)) {
         throw new CreationError('bad_state', '挂起状态已丢失，请取消这一轮后重新发送', 409)
       }
-      const toolContent = JSON.stringify(result)
-      const pendingIndex = state.messages.findIndex((m) => m.role === 'tool' && String(m.tool_call_id ?? '') === input.callId)
-      if (pendingIndex >= 0) {
-        state.messages[pendingIndex] = { ...state.messages[pendingIndex], role: 'tool', tool_call_id: input.callId, content: toolContent }
-      } else {
-        state.messages.push({ role: 'tool', tool_call_id: input.callId, content: toolContent })
+      // gate 不在这里回填回执：占位保留到闸门续跑到稳定点后由 runner 写入最终结果
+      if (result) {
+        const toolContent = JSON.stringify(result)
+        const pendingIndex = state.messages.findIndex((m) => m.role === 'tool' && String(m.tool_call_id ?? '') === input.callId)
+        if (pendingIndex >= 0) {
+          state.messages[pendingIndex] = { ...state.messages[pendingIndex], role: 'tool', tool_call_id: input.callId, content: toolContent }
+        } else {
+          state.messages.push({ role: 'tool', tool_call_id: input.callId, content: toolContent })
+        }
       }
       if (turn.pendingKind === 'approval' && input.approved === true) {
         const approved = approvedTargetsOf(pending)
@@ -251,14 +274,27 @@ export async function answerTurn(input: AnswerTurnInput, deps: WorkspaceTurnDeps
       return { kind: turn.pendingKind, eventPayload }
     }),
   )
+  // 审阅闸决定要在本域事务提交之后再交给模板引擎：引擎放行后会立刻续跑写库，
+  // 与未提交的写事务并发会在本地同步 sqlite 上互等冻住事件循环（busy 超时后整条链才报错）
+  if (outcome.kind === 'gate' && gateTarget) {
+    try {
+      await applyTemplateGateDecision(gateTarget.runId, gateTarget.stepKey, gateTarget.approved ? 'approve' : 'reject', gateNote)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      await failTurn(input.turnId, input.sessionId, `审阅决定未生效：${msg}`)
+      throw new CreationError('gate_failed', `审阅决定未生效：${msg}`, 409)
+    }
+  }
   await appendWorkspaceEvent(input.turnId, input.sessionId, 'user_answer', outcome.eventPayload)
-  await appendWorkspaceEvent(input.turnId, input.sessionId, 'tool_finished', {
-    callId: input.callId,
-    name: outcome.kind === 'ask' ? 'ask_user' : 'propose_changes',
-    title: workspaceToolTitle(outcome.kind === 'ask' ? 'ask_user' : 'propose_changes'),
-    ok: true,
-    brief: outcome.kind === 'ask' ? '已收到你的回答' : input.approved ? '已批准，开始重做' : '已拒绝这次改动',
-  })
+  if (outcome.kind !== 'gate') {
+    await appendWorkspaceEvent(input.turnId, input.sessionId, 'tool_finished', {
+      callId: input.callId,
+      name: outcome.kind === 'ask' ? 'ask_user' : 'propose_changes',
+      title: workspaceToolTitle(outcome.kind === 'ask' ? 'ask_user' : 'propose_changes'),
+      ok: true,
+      brief: outcome.kind === 'ask' ? '已收到你的回答' : input.approved ? '已批准，开始重做' : '已拒绝这次改动',
+    })
+  }
   const done = launchTurnLoop(input.turnId, deps)
   return { done }
 }

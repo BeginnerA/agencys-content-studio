@@ -43,7 +43,12 @@ export const workspaceApi = {
   answer: (
     id: number,
     turnId: number,
-    body: { callId: string; answer?: string; approved?: boolean },
+    body: {
+      callId: string
+      answer?: string
+      approved?: boolean
+      note?: string
+    },
   ) => api.post<{ ok: boolean }>(`${BASE}/${id}/turns/${turnId}/answer`, body),
   cancel: (id: number, turnId: number) =>
     api.post<{ ok: boolean }>(`${BASE}/${id}/turns/${turnId}/cancel`),

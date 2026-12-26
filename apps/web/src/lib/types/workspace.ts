@@ -34,7 +34,7 @@ export interface WorkspaceManifest {
 }
 
 export interface WorkspacePending {
-  kind: 'ask' | 'approval'
+  kind: 'ask' | 'approval' | 'gate'
   callId: string
   question?: string
   options?: string[]
@@ -47,6 +47,13 @@ export interface WorkspacePending {
     to: string
   }>
   notes?: string[]
+  /** 模板审阅闸：待审阅的运行、步骤标题/提示语、可预览的产物资产编号与已写入的驳回意见 */
+  runId?: number
+  stepKey?: string
+  title?: string
+  message?: string
+  previewAssetIds?: number[]
+  note?: string
 }
 
 export interface WorkspaceTurn {

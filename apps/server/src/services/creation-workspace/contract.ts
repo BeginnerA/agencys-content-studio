@@ -27,6 +27,7 @@ export const workspaceAnswerSchema = z.object({
   callId: z.string().min(1).max(120),
   answer: z.string().trim().max(4000).optional(),
   approved: z.boolean().optional(),
+  note: z.string().trim().max(2000).optional(),
 }).strict()
 
 export const TURN_STATUSES = ['queued', 'running', 'waiting_user', 'completed', 'failed', 'cancelled'] as const

@@ -157,7 +157,7 @@ async function onFiles(e: Event): Promise<void> {
 function onAnswer(
   turnId: number,
   callId: string,
-  payload: { answer?: string; approved?: boolean },
+  payload: { answer?: string; approved?: boolean; note?: string },
 ): void {
   void ws.answer(turnId, callId, payload)
 }

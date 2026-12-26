@@ -158,6 +158,7 @@ export function useWorkspace() {
       type === 'narration' ||
       type === 'ask_user' ||
       type === 'changes_proposed' ||
+      type === 'gate_waiting' ||
       type === 'user_answer' ||
       type === 'version_created' ||
       type === 'error' ||
@@ -273,7 +274,7 @@ export function useWorkspace() {
   async function answer(
     turnId: number,
     callId: string,
-    payload: { answer?: string; approved?: boolean },
+    payload: { answer?: string; approved?: boolean; note?: string },
   ): Promise<boolean> {
     if (!sessionId) return false
     state.error = ''

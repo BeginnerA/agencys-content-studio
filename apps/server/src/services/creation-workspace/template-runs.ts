@@ -4,14 +4,15 @@
  * 与生成式工具（preflight / generate_* / compose）并列，但执行体是真正的模板运行：
  * 经建 run 咽喉固化模板快照（声线闸、链路预检同一口径）→ pipeline 引擎执行 →
  * 产物与步骤归属都落在这条 run 上，审阅闸、重跑、审计沿用专业端同一套记录。
- * 本模块只做三件事：校验并启动（run_template）、等待结果或审阅闸（wait_run）、
- * 把用户在审阅闸上的决定交给引擎（review_run）。
+ * 本模块只做两件事：校验并启动（run_template，按调用编号幂等，崩溃重放不重复建 run）、
+ * 等待结果或审阅闸（wait_run）。审阅闸的决定不由模型作出：运行停在 waiting_input 时由
+ * 对话循环挂出审阅卡等用户批准/驳回（answerTurn → applyTemplateGateDecision）。
  *
- * 等待语义：三枚工具都只在运行到达「稳定点」（completed/failed/cancelled/waiting_input）
+ * 等待语义：两枚工具都只在运行到达「稳定点」（completed/failed/cancelled/waiting_input）
  * 或等待超时后才返回。引擎执行期间对话循环停在这里只做只读轮询，不与引擎的异步写事务交错——
  * 本地 sqlite 驱动的忙等是同步阻塞的，两边同时持有/争用写事务会把事件循环冻住直到 busy 超时。
  */
-import { and, asc, eq, inArray, ne } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, ne } from 'drizzle-orm'
 import { db } from '../../db'
 import { creationSessions, pipelineRuns, pipelineSteps, projects, type CreationSession, type PipelineRun } from '../../db/schema'
 import { engine } from '../../pipeline/engine'
@@ -27,6 +28,7 @@ import { InvalidRunInputError, createRunRow } from '../run-create'
 import type { AgentToolResult } from '../creation-chat/agent-tools'
 import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 import { fail } from './workspace-actions'
+import { workspaceToolTitle } from './workspace-tools'
 
 const log = createLogger('creation-workspace:template-runs')
 
@@ -41,6 +43,9 @@ export interface TemplateRunContext {
   session: Pick<CreationSession, 'id' | 'projectId'>
   /** 本轮已取消（用户点了取消）：等待途中据此提前返回；在途模板运行由取消入口统一中止 */
   isCancelled: () => boolean
+  /** 本轮内置 run 编号与工具调用编号：run_template 以「调用编号」做崩溃重放幂等标记（挂在内置 run 名下） */
+  agentRunId?: number
+  callId?: string
   /** 等待轮询间隔（探针可调小）；缺省 250ms */
   pollMs?: number
 }
@@ -178,7 +183,7 @@ async function describeRun(row: PipelineRun): Promise<Record<string, unknown>> {
         message: gate.message,
         preview_asset_ids: outputAssetIds(waiting.output),
       },
-      hint: '运行停在人工审阅闸：先向用户说明并请用户明确表态（ask_user），用户同意后调用 review_run(decision="approve")，不同意或要修改则 review_run(decision="reject", note=...)；用户未明确同意前不得自行批准。',
+      hint: '运行停在人工审阅闸：由对话循环挂出审阅卡等用户批准或驳回，决定后系统自动续跑并把结果回给你。',
     }
   }
   return {
@@ -192,6 +197,33 @@ async function describeRun(row: PipelineRun): Promise<Record<string, unknown>> {
 
 function cancelledResult(runId: number): AgentToolResult {
   return fail('cancelled', `本轮已取消：已停止等待模板运行 #${runId}（在途运行随本轮取消一并中止）`)
+}
+
+/** 等一条模板运行到稳定点或超时，并把状态翻成模型回执（无行 = 运行已不存在）；供本模块与审阅闸续跑共用 */
+export async function waitTemplateRunOutcome(
+  ctx: TemplateRunContext,
+  runId: number,
+  timeoutSeconds = DEFAULT_WAIT_SECONDS,
+): Promise<{ stoppedByCancel: boolean; described: Record<string, unknown> | null }> {
+  const waited = await waitUntilStable(ctx, runId, timeoutSeconds)
+  if (waited.stoppedByCancel) return { stoppedByCancel: true, described: null }
+  if (!waited.row) return { stoppedByCancel: false, described: null }
+  return { stoppedByCancel: false, described: await describeRun(waited.row) }
+}
+
+/** 在人工审阅闸上落用户的决定（由 answerTurn 在收集到审阅卡答复后调用；模型侧没有这条通道） */
+export async function applyTemplateGateDecision(runId: number, stepKey: string, decision: 'approve' | 'reject', note: string): Promise<void> {
+  if (decision === 'approve') await engine.approveGate(runId, stepKey, note ? { note } : {})
+  else await engine.rejectGate(runId, stepKey, note ? { note } : {})
+}
+
+async function findRunTemplateMarker(agentRunId: number, markerKey: string): Promise<{ id: number; output: string | null } | null> {
+  const [row] = await db
+    .select({ id: pipelineSteps.id, output: pipelineSteps.output })
+    .from(pipelineSteps)
+    .where(and(eq(pipelineSteps.runId, agentRunId), eq(pipelineSteps.stepKey, markerKey)))
+    .limit(1)
+  return row ?? null
 }
 
 /** 启动一条模板运行：建 run、挂回会话、起跑，并等到稳定点（完成/失败/审阅闸）或等待超时 */
@@ -221,6 +253,17 @@ export async function runTemplateAction(ctx: TemplateRunContext, args: Record<st
       return fail('bad_asset', errMsg(error))
     }
   }
+  // 崩溃重放幂等：同一工具调用编号已建过 run（标记行与建 run 同事务提交）时直接复用那一条，
+  // 不重复建 run、不重复计费；续等后按当前状态回执
+  const markerKey = ctx.agentRunId && ctx.callId ? `run_template:${ctx.callId}` : null
+  const existingMarker = markerKey && ctx.agentRunId ? await findRunTemplateMarker(ctx.agentRunId, markerKey) : null
+  const priorRunId = existingMarker ? positiveInt(parseJsonObject(existingMarker.output)['run_id']) : null
+  if (priorRunId) {
+    const outcome = await waitTemplateRunOutcome(ctx, priorRunId, DEFAULT_WAIT_SECONDS)
+    if (outcome.stoppedByCancel) return cancelledResult(priorRunId)
+    if (!outcome.described) return fail('run_not_found', `模板运行 #${priorRunId} 在等待期间已不存在`)
+    return { ...outcome.described, idempotent_replay: true } as unknown as AgentToolResult
+  }
   // 同一项目已有在途模板运行时拒绝再开一条：避免模型重复启动把同一次制作打两遍费
   const inFlight = await db
     .select({ id: pipelineRuns.id, templateKey: pipelineRuns.templateKey, status: pipelineRuns.status })
@@ -228,28 +271,63 @@ export async function runTemplateAction(ctx: TemplateRunContext, args: Record<st
     .where(and(eq(pipelineRuns.projectId, ctx.session.projectId), ne(pipelineRuns.templateKey, AGENT_LOOP_KIND), inArray(pipelineRuns.status, [...ACTIVE_STATUSES])))
     .limit(1)
   if (inFlight[0]) {
-    return fail('run_in_flight', `已有模板运行 #${inFlight[0].id}（${inFlight[0].templateKey}，${inFlight[0].status}）在进行中，请先用 wait_run 等待或 review_run 处理它，不要重复启动`)
+    return fail('run_in_flight', `已有模板运行 #${inFlight[0].id}（${inFlight[0].templateKey}，${inFlight[0].status}）在进行中，请先用 wait_run 等待它，不要重复启动`)
   }
   let run: PipelineRun
   try {
-    run = await createRunRow({ projectId: ctx.session.projectId, templateKey, input })
+    // 建 run、挂回会话、回写项目模板键、写幂等标记四件事同一事务提交：
+    // 崩溃后重放只会看到「全有」或「全无」，不会出现建了 run 却查不到标记的孤儿
+    run = await creationWrite(() =>
+      db.transaction(async (tx) => {
+        const created = await createRunRow({ projectId: ctx.session.projectId, templateKey, input }, tx)
+        const now = Date.now()
+        await tx.update(creationSessions).set({ runId: created.id, updatedAt: now }).where(eq(creationSessions.id, ctx.session.id))
+        await tx.update(projects).set({ templateKey, updatedAt: now }).where(eq(projects.id, ctx.session.projectId))
+        if (markerKey && ctx.agentRunId) {
+          const markerIn = JSON.stringify({ template_key: templateKey, call_id: ctx.callId ?? null })
+          const markerOut = JSON.stringify({ run_id: created.id, template_key: templateKey })
+          if (existingMarker) {
+            await tx
+              .update(pipelineSteps)
+              .set({ status: 'succeeded', input: markerIn, output: markerOut, error: null, completedAt: now, updatedAt: now })
+              .where(eq(pipelineSteps.id, existingMarker.id))
+          } else {
+            const [lastSeq] = await tx
+              .select({ seq: pipelineSteps.seq })
+              .from(pipelineSteps)
+              .where(eq(pipelineSteps.runId, ctx.agentRunId))
+              .orderBy(desc(pipelineSteps.seq))
+              .limit(1)
+            await tx.insert(pipelineSteps).values({
+              runId: ctx.agentRunId,
+              seq: (lastSeq?.seq ?? 0) + 1,
+              stepKey: markerKey,
+              actionKey: 'run_template',
+              title: workspaceToolTitle('run_template'),
+              status: 'succeeded',
+              input: markerIn,
+              output: markerOut,
+              attempts: 1,
+              startedAt: now,
+              completedAt: now,
+              createdAt: now,
+              updatedAt: now,
+            })
+          }
+        }
+        return created
+      }),
+    )
   } catch (error) {
     if (error instanceof InvalidRunInputError) return fail(error.code, error.message)
     if (error instanceof ContinuityError) return fail(error.code, error.message)
     throw error
   }
-  // 挂回本会话：会话的当前制作运行指向这条模板 run（运行详情可反查会话，删除守卫按会话/轮次名下 run 活性拦截）；
-  // 同时把项目模板键回写为真实跑过的模板（建影子项目时的默认键只是占位，项目页/专业端默认模板要以真跑过的为准）
-  await creationWrite(async () => {
-    const now = Date.now()
-    await db.update(creationSessions).set({ runId: run.id, updatedAt: now }).where(eq(creationSessions.id, ctx.session.id))
-    await db.update(projects).set({ templateKey, updatedAt: now }).where(eq(projects.id, ctx.session.projectId))
-  })
   engine.startRun(run.id)
-  const waited = await waitUntilStable(ctx, run.id, DEFAULT_WAIT_SECONDS)
-  if (waited.stoppedByCancel) return cancelledResult(run.id)
-  if (!waited.row) return fail('run_not_found', `模板运行 #${run.id} 在等待期间已不存在`)
-  return (await describeRun(waited.row)) as unknown as AgentToolResult
+  const outcome = await waitTemplateRunOutcome(ctx, run.id, DEFAULT_WAIT_SECONDS)
+  if (outcome.stoppedByCancel) return cancelledResult(run.id)
+  if (!outcome.described) return fail('run_not_found', `模板运行 #${run.id} 在等待期间已不存在`)
+  return outcome.described as unknown as AgentToolResult
 }
 
 /** 等待已有模板运行推进：阻塞到稳定点、审阅闸或等待超时后把当前状态与产物编号交回模型 */
@@ -261,42 +339,10 @@ export async function waitRunAction(ctx: TemplateRunContext, args: Record<string
   if (row.templateKey === AGENT_LOOP_KIND) return fail('bad_run', 'run_id 需取自 run_template 的返回，不能是对话自身的运行编号')
   const rawTimeout = Number(args['timeout_seconds'])
   const timeoutSeconds = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(Math.floor(rawTimeout), MAX_WAIT_SECONDS) : DEFAULT_WAIT_SECONDS
-  const waited = await waitUntilStable(ctx, runId, timeoutSeconds)
-  if (waited.stoppedByCancel) return cancelledResult(runId)
-  if (!waited.row) return fail('run_not_found', `运行 #${runId} 在等待期间已不存在`)
-  return (await describeRun(waited.row)) as unknown as AgentToolResult
-}
-
-/** 在人工审阅闸上替用户落决定（approve 继续/交付；reject 驳回，重做或停止取决于模板），并等到下一个稳定点 */
-export async function reviewRunAction(ctx: TemplateRunContext, args: Record<string, unknown>): Promise<AgentToolResult> {
-  const runId = positiveInt(args['run_id'])
-  if (!runId) return fail('bad_arguments', 'run_id 必须为正整数')
-  const decision = args['decision'] === 'approve' || args['decision'] === 'reject' ? args['decision'] : null
-  if (!decision) return fail('bad_arguments', 'decision 只支持 approve | reject')
-  const note = typeof args['note'] === 'string' ? args['note'].trim().slice(0, 500) : ''
-  const row = await readRunRow(runId)
-  if (!row || row.projectId !== ctx.session.projectId) return fail('run_not_found', `运行 #${runId} 不存在或不属于本项目`)
-  if (row.templateKey === AGENT_LOOP_KIND) return fail('bad_run', '不能对对话自身的运行做审阅决定')
-  if (row.status !== 'waiting_input') {
-    return fail('not_waiting_gate', `模板运行 #${runId} 当前不在人工审阅闸（状态：${row.status}）`)
-  }
-  const [step] = await db
-    .select()
-    .from(pipelineSteps)
-    .where(and(eq(pipelineSteps.runId, runId), eq(pipelineSteps.status, 'waiting_input')))
-    .orderBy(asc(pipelineSteps.seq))
-    .limit(1)
-  if (!step) return fail('not_waiting_gate', `模板运行 #${runId} 没有等待审阅的步骤`)
-  try {
-    if (decision === 'approve') await engine.approveGate(runId, step.stepKey, note ? { note } : {})
-    else await engine.rejectGate(runId, step.stepKey, note ? { note } : {})
-  } catch (error) {
-    return fail('gate_failed', `审阅决定未生效：${errMsg(error)}`)
-  }
-  const waited = await waitUntilStable(ctx, runId, DEFAULT_WAIT_SECONDS)
-  if (!waited.row) return fail('run_not_found', `运行 #${runId} 在等待期间已不存在`)
-  const described = await describeRun(waited.row)
-  return { ...described, decision, step_key: step.stepKey } as unknown as AgentToolResult
+  const outcome = await waitTemplateRunOutcome(ctx, runId, timeoutSeconds)
+  if (outcome.stoppedByCancel) return cancelledResult(runId)
+  if (!outcome.described) return fail('run_not_found', `运行 #${runId} 在等待期间已不存在`)
+  return outcome.described as unknown as AgentToolResult
 }
 
 /** 用户取消本轮：中止该项目所有在途模板运行（先停引擎、等工作链退出后再由调用方收口轮次，避免与写事务抢锁） */
@@ -315,22 +361,11 @@ export async function cancelActiveTemplateRuns(sessionId: number): Promise<numbe
 }
 
 export function isTemplateToolName(name: string): boolean {
-  return name === 'run_template' || name === 'wait_run' || name === 'review_run'
+  return name === 'run_template' || name === 'wait_run'
 }
 
 export async function executeTemplateTool(ctx: TemplateRunContext, name: string, args: Record<string, unknown>): Promise<AgentToolResult> {
   if (name === 'run_template') return await runTemplateAction(ctx, args)
   if (name === 'wait_run') return await waitRunAction(ctx, args)
-  if (name === 'review_run') return await reviewRunAction(ctx, args)
   return fail('unknown_tool', `未知工具「${name}」`)
-}
-
-/** 会话当前是否还有在途模板运行（供其它模块/探针查询；只读） */
-export async function hasActiveTemplateRun(projectId: number): Promise<boolean> {
-  const rows = await db
-    .select({ id: pipelineRuns.id })
-    .from(pipelineRuns)
-    .where(and(eq(pipelineRuns.projectId, projectId), ne(pipelineRuns.templateKey, AGENT_LOOP_KIND), inArray(pipelineRuns.status, [...ACTIVE_STATUSES])))
-    .limit(1)
-  return rows.length > 0
 }

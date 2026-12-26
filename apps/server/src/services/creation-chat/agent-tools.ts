@@ -5,7 +5,7 @@
  * 读取类工具直接查库或走能力真源；动作类工具复用 pipeline_steps 行承载幂等键，
  * 命中已成功的同键步骤时只复放已产的 asset_ids，不再触发动作、任务登记或计费。
  */
-import { and, asc, desc, eq, isNull } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../../db'
 import { apiConfigs, assets, genTasks, pipelineSteps, projects, type Asset, type PipelineRun, type PipelineStep } from '../../db/schema'
 import { getAction } from '../../pipeline/actions'
@@ -765,6 +765,26 @@ export async function executeAgentTool(callCtx: AgentToolCallContext, name: stri
           return fail('bad_arguments', `output_format 仅支持：${TEXT_OUTPUT_FORMATS.join(' | ')}；收到「${rawFormat}」`)
         }
         const refs = positiveInts(args.reference_asset_ids)
+        if (refs.length > 0) {
+          // 文本模型只能读文本资产全文：图片/音视频编号传进来会被静默降级成一行占位说明，
+          // 模型会误以为「资料里看到了图」——在工具层直接拒绝并指路，不让它拿着空描述继续编
+          const rows = await db
+            .select({ id: assets.id, kind: assets.kind, name: assets.name })
+            .from(assets)
+            .where(and(eq(assets.projectId, runCtx.run.projectId), inArray(assets.id, refs), isNull(assets.deletedAt)))
+          const byId = new Map(rows.map((row) => [row.id, row]))
+          const missing = refs.filter((id) => !byId.has(id))
+          if (missing.length > 0) {
+            return fail('bad_asset', `参考资产 ${missing.map((id) => `#${id}`).join('、')} 不存在、已删除或不属于本项目`)
+          }
+          const nonText = rows.filter((row) => row.kind !== 'text')
+          if (nonText.length > 0) {
+            return fail(
+              'bad_asset',
+              `generate_text 只能注入文本资产全文；参考资产 ${nonText.map((row) => `#${row.id}（${row.kind}：${row.name}）`).join('、')} 不是文本资产。本轮附件里的图片在你的消息里已直接可见，无需再传；要按现成模板制作请用 run_template。`,
+            )
+          }
+        }
         return await runIdempotentTool(runCtx, 'generate_text', args, 'ai_text', async () => ({
           inputs: refs.length > 0 ? { refs } : {},
           params: {

@@ -1,9 +1,9 @@
 /**
  * 对话工作区的模板执行通道探针：真库隔离环境 + 注入假模型通道（零网络、零计费）。
  * 覆盖：模板目录进系统消息、run_template 校验（目录外模板 / 缺必填 / 资产归属 / 合法启动）、
- * 阻塞到稳定态的回执（产物资产编号与步骤进展）、session.runId 挂回本会话、
- * present_result 交付版本（manifest 记 template_run_id）、审阅闸 waiting_input 的等待（在途防重启动）、
- * review_run 批准续跑到完成 / 驳回按停型闸终止两条腿。
+ * 阻塞到稳定态的回执（产物资产编号与步骤进展）、session.runId 挂回本会话、项目模板键回写、
+ * present_result 交付版本（manifest 记 template_run_id）、同调用编号重放幂等、
+ * 审阅闸挂起为审阅卡（载荷/事件/在途防重/答复校验）、审阅卡批准续跑到完成 / 驳回按停型闸终止两条腿。
  * 手动执行：cd apps/server && npx tsx scripts/probe-workspace-templates.ts
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -61,11 +61,13 @@ async function main(): Promise<void> {
   const check = checker.check
 
   const { db, initDb } = await import('../src/db')
-  const { asc, eq } = await import('drizzle-orm')
+  const { and, asc, eq } = await import('drizzle-orm')
   const { assets, creationSessions, creationTurnEvents, creationTurns, creationVersions, pipelineRuns, pipelineSteps, projects } = await import('../src/db/schema')
   const engine = await import('../src/services/creation-workspace/turn-engine')
   const { loadTemplate } = await import('../src/pipeline/loader')
   const { resolveDefaultTemplateKey } = await import('../src/services/creation-chat/project-meta')
+  const { runTemplateAction } = await import('../src/services/creation-workspace/template-runs')
+  const { WORKSPACE_TOOL_NAMES } = await import('../src/services/creation-workspace/workspace-tools')
 
   await initDb()
 
@@ -154,7 +156,8 @@ async function main(): Promise<void> {
       const systemText = String((script.calls[0]?.[0] as { content?: unknown } | undefined)?.content ?? '')
       check(systemText.includes('【可调度模板目录】'), '系统消息注入可调度模板目录')
       check(systemText.includes('probe-ws-template') && systemText.includes('probe-ws-template-gate'), '模板目录列出探针模板（含输入声明）')
-      check(systemText.includes('run_template') && systemText.includes('wait_run') && systemText.includes('review_run'), '工作方式说明列出模板三枚工具')
+      check(systemText.includes('run_template') && systemText.includes('wait_run') && !systemText.includes('review_run'), '工作方式说明列出模板两枚工具（审阅决定不由模型作出）')
+      check(WORKSPACE_TOOL_NAMES.includes('run_template') && WORKSPACE_TOOL_NAMES.includes('wait_run') && !WORKSPACE_TOOL_NAMES.includes('review_run'), '工作区工具清单保留模板两枚工具且不含审阅决定工具')
 
       const [turn] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
       check(turn?.status === 'completed', '模板启动轮次正常收口')
@@ -211,14 +214,25 @@ async function main(): Promise<void> {
       check(v1?.runId === turn?.runId, '版本 runId 仍指本轮内置 run（断点重放幂等判据不漂移）')
       const [assetRow] = await db.select().from(assets).where(eq(assets.id, plainAssetId))
       check(assetRow?.runId === plainRunId && assetRow?.projectId === projectId, '模板产物归属到这条模板 run 与项目')
+
+      // 崩溃重放幂等：同一工具调用编号再调 run_template 复用原 run，不新建、不重复计费
+      const [marker] = await db
+        .select()
+        .from(pipelineSteps)
+        .where(and(eq(pipelineSteps.runId, turn1RunId), eq(pipelineSteps.stepKey, 'run_template:rt-ok')))
+      check(marker?.status === 'succeeded' && JSON.parse(marker?.output ?? '{}').run_id === plainRunId, '内置 run 名下留 run_template 幂等标记（输出记 run_id）')
+      const replay = await runTemplateAction({ session: { id: sessionId, projectId }, isCancelled: () => false, agentRunId: turn1RunId, callId: 'rt-ok' }, { template_key: 'probe-ws-template', input: { brief: '探针简报正文' } })
+      const replayBody = replay as unknown as { ok?: boolean; run_id?: number; idempotent_replay?: boolean; status?: string }
+      check(replayBody.ok === true && replayBody.run_id === plainRunId && replayBody.idempotent_replay === true && replayBody.status === 'completed', '同调用编号重放复用原模板 run 并返回当前状态')
+      check((await templateRunsOf(projectId)).length === 1, '重放路径不新建模板 run')
     },
 
     async gate() {
       const { sessionId, projectId } = deliverables
 
-      // 第一条闸门 run：run_template 阻塞到审阅闸返回 gating 信息
-      const startScript = scriptedChat([{ toolCalls: [call('gate-start', 'run_template', { template_key: 'probe-ws-template-gate', input: { brief: '闸门稿件甲' } })] }, { content: '成片已合成，请审阅。' }])
-      const startTurn = await engine.startTurn({ sessionId, content: '做一版带审阅的', requestKey: 'probe_wst_turn_gate_start' }, { chat: startScript.chat as never, resolveEndpoint: fakeEndpoint })
+      // 第一条闸门 run：run_template 等运行停在审阅闸时改挂审阅卡（本轮挂起等用户，不把闸门回执交给模型）
+      const approveScript = scriptedChat([{ toolCalls: [call('gate-start', 'run_template', { template_key: 'probe-ws-template-gate', input: { brief: '闸门稿件甲' } })] }, { content: '已按你的批准交付。' }])
+      const startTurn = await engine.startTurn({ sessionId, content: '做一版带审阅的', requestKey: 'probe_wst_turn_gate_start' }, { chat: approveScript.chat as never, resolveEndpoint: fakeEndpoint })
       await startTurn.done
       const runs = await templateRunsOf(projectId)
       const gateRun = runs[runs.length - 1]!
@@ -229,94 +243,99 @@ async function main(): Promise<void> {
       const previewIds = (JSON.parse(gateStep?.output ?? '{}').asset_ids ?? []) as number[]
       check(gateStep?.status === 'waiting_input' && gateStep?.stepKey === 'write' && previewIds.length === 1, '审阅闸挂起步骤带预览产物资产编号')
       const [startRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, startTurn.turnId))
-      const startResults = toolResultsOf(startRow!)
-      const gateResult = startResults.find((r) => r.status === 'waiting_input') as
-        | {
-            run_id?: number
-            asset_ids?: number[]
-            gate?: { step_key?: string; title?: string; message?: string; preview_asset_ids?: number[] }
-          }
-        | undefined
-      check(gateResult?.run_id === gateRun.id && gateResult?.gate?.step_key === 'write' && gateResult?.gate?.title === '写入简报', 'run_template 回执给出审阅闸步骤与标题')
-      check(gateResult?.gate?.message === '请审阅探针产物（闸门稿件甲）', '审阅闸提示语已按运行输入内插')
-      check(JSON.stringify(gateResult?.gate?.preview_asset_ids) === JSON.stringify(previewIds), '审阅闸回执带预览产物资产编号')
+      check(startRow?.status === 'waiting_user' && startRow?.pendingKind === 'gate', '模板停在审阅闸时本轮挂起为等待审阅（gate）')
+      const pending = JSON.parse(startRow?.pendingPayload ?? '{}') as {
+        callId?: string
+        runId?: number
+        stepKey?: string
+        title?: string
+        message?: string
+        previewAssetIds?: number[]
+      }
+      check(pending.callId === 'gate-start' && pending.runId === gateRun.id && pending.stepKey === 'write', '审阅卡载荷带工具调用、运行与挂起步骤')
+      check(pending.title === '写入简报' && pending.message === '请审阅探针产物（闸门稿件甲）', '审阅卡提示语已按运行输入内插')
+      check(JSON.stringify(pending.previewAssetIds) === JSON.stringify(previewIds), '审阅卡载荷带预览产物资产编号')
       const startEvents = await eventsOf(startTurn.turnId)
       check(
-        startEvents.some((e) => e.type === 'tool_finished' && e.payload.name === 'run_template' && e.payload.run_id === gateRun.id),
-        '审阅闸挂起的 run_template 事件带运行编号',
+        startEvents.some((e) => e.type === 'gate_waiting' && e.payload.callId === 'gate-start' && e.payload.message === pending.message),
+        'gate_waiting 事件带审阅卡内容',
+      )
+      check(!startEvents.some((e) => e.type === 'tool_finished' && e.payload.callId === 'gate-start'), '审阅期间工具收口事件留到放行后再发')
+      check(
+        startEvents.some((e) => e.type === 'tool_started' && e.payload.callId === 'gate-start'),
+        '工具开始事件在审阅卡挂起前已发出',
       )
 
-      // 闸门挂在途：wait_run 立刻回收审阅闸；再次 run_template 被在途防重拒绝
-      const waitScript = scriptedChat([{ toolCalls: [call('gate-dup', 'run_template', { template_key: 'probe-ws-template-gate', input: { brief: '闸门稿件乙' } })] }, { toolCalls: [call('gate-wait', 'wait_run', { run_id: gateRun.id, timeout_seconds: 5 })] }, { content: '等待你的审阅决定。' }])
-      const waitTurn = await engine.startTurn({ sessionId, content: '看看结果', requestKey: 'probe_wst_turn_gate_wait' }, { chat: waitScript.chat as never, resolveEndpoint: fakeEndpoint })
-      await waitTurn.done
-      const [waitRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, waitTurn.turnId))
-      const waitResults = toolResultsOf(waitRow!)
-      check(
-        waitResults.some((r) => r.ok === false && (r.error as { code?: string } | undefined)?.code === 'run_in_flight'),
-        '在途模板运行期间再次启动被拒（run_in_flight）',
-      )
-      const reWait = waitResults.find((r) => r.status === 'waiting_input') as { gate?: { message?: string } } | undefined
-      check(reWait?.gate?.message === '请审阅探针产物（闸门稿件甲）', 'wait_run 对已挂起运行立即回收审阅闸信息')
+      // 挂起期间：新消息被拒；直接重复启动被在途防重拒绝；答复缺明确批准/驳回被拒且不改状态
+      let busyRejected = false
+      try {
+        await engine.startTurn({ sessionId, content: '再来一条', requestKey: 'probe_wst_turn_gate_busy' }, { chat: scriptedChat([]).chat as never, resolveEndpoint: fakeEndpoint })
+      } catch (error) {
+        busyRejected = (error as { code?: string }).code === 'awaiting_answer'
+      }
+      check(busyRejected, '审阅卡挂起期间发新消息被拒（awaiting_answer）')
+      const dupAttempt = await runTemplateAction({ session: { id: sessionId, projectId }, isCancelled: () => false }, { template_key: 'probe-ws-template-gate', input: { brief: '闸门稿件乙' } })
+      check(!dupAttempt.ok && dupAttempt.error.code === 'run_in_flight', '在途模板运行期间再次启动被拒（run_in_flight）')
       check((await templateRunsOf(projectId)).length === runs.length, 'run_in_flight 拒绝路径零新建运行')
+      let badAnswer: unknown = null
+      try {
+        await engine.answerTurn({ sessionId, turnId: startTurn.turnId, callId: pending.callId ?? '', answer: '直接批准' }, { chat: approveScript.chat as never, resolveEndpoint: fakeEndpoint })
+      } catch (error) {
+        badAnswer = error
+      }
+      check((badAnswer as { code?: string } | null)?.code === 'bad_answer', '审阅卡答复缺明确批准/驳回被拒（bad_answer）')
+      const [stillRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, startTurn.turnId))
+      check(stillRow?.status === 'waiting_user' && stillRow?.pendingKind === 'gate', '被拒答复不改轮次挂起状态')
 
-      // 用户同意 → review_run 批准 → 阻塞到完成并带回产物
-      const approveScript = scriptedChat([{ toolCalls: [call('gate-approve', 'review_run', { run_id: gateRun.id, decision: 'approve' })] }, { content: '已按你的批准交付。' }])
-      const approveTurn = await engine.startTurn({ sessionId, content: '批准', requestKey: 'probe_wst_turn_gate_approve' }, { chat: approveScript.chat as never, resolveEndpoint: fakeEndpoint })
-      await approveTurn.done
-      const [approveRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, approveTurn.turnId))
-      const approveResults = toolResultsOf(approveRow!)
-      const approveAck = approveResults.find((r) => (r as { decision?: string }).decision === 'approve') as
-        | {
-            ok?: boolean
-            status?: string
-            step_key?: string
-            asset_ids?: number[]
-          }
-        | undefined
-      check(approveAck?.ok === true && approveAck?.status === 'completed' && approveAck?.step_key === 'write', 'review_run 批准后阻塞到运行完成并带回状态')
-      const approveEvents = await eventsOf(approveTurn.turnId)
+      // 用户在审阅卡上批准 → 引擎放行 → 运行续跑到完成 → 工具回执回填并交回模型
+      const resumed = await engine.answerTurn({ sessionId, turnId: startTurn.turnId, callId: pending.callId ?? '', approved: true }, { chat: approveScript.chat as never, resolveEndpoint: fakeEndpoint })
+      await resumed.done
+      const [doneTurn] = await db.select().from(creationTurns).where(eq(creationTurns.id, startTurn.turnId))
+      check(doneTurn?.status === 'completed', '审阅卡批准后本轮续跑到完成')
+      const doneResults = toolResultsOf(doneTurn!)
+      const approvedResult = doneResults.find((r) => r.status === 'completed') as { run_id?: number; asset_ids?: number[] } | undefined
+      check(approvedResult?.run_id === gateRun.id && (approvedResult?.asset_ids ?? []).length === 1, '批准后工具回执回填为完成状态并带产物编号')
+      const doneEvents = await eventsOf(startTurn.turnId)
       check(
-        approveEvents.some((e) => e.type === 'tool_finished' && e.payload.name === 'review_run' && e.payload.brief === '批准'),
-        'review_run 事件摘要标出批准',
+        doneEvents.some((e) => e.type === 'user_answer' && e.payload.await === 'gate' && e.payload.approved === true),
+        '审阅决定记入 user_answer 事件',
       )
+      const gateFinish = doneEvents.find((e) => e.type === 'tool_finished' && e.payload.callId === 'gate-start')
+      check(gateFinish?.payload.ok === true && gateFinish?.payload.run_id === gateRun.id && Array.isArray(gateFinish?.payload.asset_ids), '审阅放行后 tool_finished 事件带运行号与产物编号')
+      check(gateFinish?.payload.name === 'run_template' && String(gateFinish?.payload.brief ?? '').includes('probe-ws-template-gate'), '审阅放行后 tool_finished 保留工具名与摘要')
       const [doneRun] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, gateRun.id))
       check(doneRun?.status === 'completed', '批准后模板 run 走到 completed')
 
-      // 第二条闸门 run：驳回（reject: stop）→ 运行按模板语义终止为 failed
-      const rejectStartScript = scriptedChat([{ toolCalls: [call('gate2-start', 'run_template', { template_key: 'probe-ws-template-gate', input: { brief: '闸门稿件乙' } })] }, { content: '请审阅第二版。' }])
+      // 第二条闸门 run：用户在审阅卡上驳回（reject: stop）→ 运行按模板语义终止为 failed
+      const rejectStartScript = scriptedChat([{ toolCalls: [call('gate2-start', 'run_template', { template_key: 'probe-ws-template-gate', input: { brief: '闸门稿件乙' } })] }, { content: '按你的意见驳回了这版。' }])
       const rejectStart = await engine.startTurn({ sessionId, content: '再来一版', requestKey: 'probe_wst_turn_gate2_start' }, { chat: rejectStartScript.chat as never, resolveEndpoint: fakeEndpoint })
       await rejectStart.done
       const runsAfterSecond = await templateRunsOf(projectId)
       const gateRun2 = runsAfterSecond[runsAfterSecond.length - 1]!
       check(gateRun2.id !== gateRun.id && gateRun2.status === 'waiting_input', '第二条模板 run 停在审阅闸')
-      const rejectScript = scriptedChat([{ toolCalls: [call('gate2-wait', 'wait_run', { run_id: gateRun2.id, timeout_seconds: 5 })] }, { toolCalls: [call('gate2-reject', 'review_run', { run_id: gateRun2.id, decision: 'reject', note: '探针驳回意见' })] }, { content: '按你的意见驳回了这版。' }])
-      const rejectTurn = await engine.startTurn({ sessionId, content: '驳回', requestKey: 'probe_wst_turn_gate2_reject' }, { chat: rejectScript.chat as never, resolveEndpoint: fakeEndpoint })
-      await rejectTurn.done
-      const [rejectRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, rejectTurn.turnId))
+      const [rejectStartRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, rejectStart.turnId))
+      check(rejectStartRow?.status === 'waiting_user' && rejectStartRow?.pendingKind === 'gate', '第二条运行同样挂起为审阅卡')
+      const pending2 = JSON.parse(rejectStartRow?.pendingPayload ?? '{}') as { callId?: string; message?: string }
+      check(pending2.message === '请审阅探针产物（闸门稿件乙）', '第二条运行审阅卡提示语内插对应输入')
+      const rejectResume = await engine.answerTurn({ sessionId, turnId: rejectStart.turnId, callId: pending2.callId ?? '', approved: false, note: '探针驳回意见' }, { chat: rejectStartScript.chat as never, resolveEndpoint: fakeEndpoint })
+      await rejectResume.done
+      const [rejectRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, rejectStart.turnId))
+      check(rejectRow?.status === 'completed', '审阅卡驳回后本轮续跑收口')
       const rejectResults = toolResultsOf(rejectRow!)
-      const gateWait2 = rejectResults.find((r) => r.status === 'waiting_input') as { gate?: { message?: string } } | undefined
-      check(gateWait2?.gate?.message === '请审阅探针产物（闸门稿件乙）', '第二条运行审阅闸提示语内插对应输入')
-      const rejectAck = rejectResults.find((r) => (r as { decision?: string }).decision === 'reject') as
-        | {
-            ok?: boolean
-            status?: string
-            step_key?: string
-            error?: { code?: string; message?: string }
-          }
-        | undefined
-      check(rejectAck?.ok === false && rejectAck?.status === 'failed' && rejectAck?.step_key === 'write', 'review_run 驳回后停型审阅闸把运行终止为 failed 并原样回传')
-      check(rejectAck?.error?.code === 'run_failed' && String(rejectAck?.error?.message ?? '').includes('人工审阅未接受'), '驳回终止回执带 run_failed 与可读原因')
+      const failedResult = rejectResults.find((r) => r.status === 'failed') as { ok?: boolean; error?: { code?: string; message?: string } } | undefined
+      check(failedResult?.ok === false && failedResult?.error?.code === 'run_failed' && String(failedResult?.error?.message ?? '').includes('人工审阅未接受'), '审阅卡驳回后停型闸把运行终止为 failed 并回填失败回执')
       const [failedRun] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, gateRun2.id))
       check(failedRun?.status === 'failed' && String(failedRun?.error ?? '').includes('人工审阅未接受'), '驳回终止在模板 run 行留痕（status=failed + 原因）')
       const [rejectedStep] = await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, gateRun2.id))
       const gateDoc = JSON.parse(rejectedStep?.output ?? '{}').gate as { decision?: string; note?: string } | undefined
       check(gateDoc?.decision === 'reject' && gateDoc?.note === '探针驳回意见', '驳回决定与意见记入步骤产物（审阅留痕）')
-      const rejectEvents = await eventsOf(rejectTurn.turnId)
+      const rejectEvents = await eventsOf(rejectStart.turnId)
       check(
-        rejectEvents.some((e) => e.type === 'tool_finished' && e.payload.name === 'review_run' && e.payload.brief === '驳回'),
-        'review_run 事件摘要标出驳回',
+        rejectEvents.some((e) => e.type === 'user_answer' && e.payload.await === 'gate' && e.payload.approved === false && e.payload.note === '探针驳回意见'),
+        '驳回决定与意见记入 user_answer 事件',
       )
+      const rejectFinish = rejectEvents.find((e) => e.type === 'tool_finished' && e.payload.callId === 'gate2-start')
+      check(rejectFinish?.payload.ok === false && String(rejectFinish?.payload.error ?? '').includes('人工审阅未接受'), '驳回后 tool_finished 标明失败原因')
     },
   }
 

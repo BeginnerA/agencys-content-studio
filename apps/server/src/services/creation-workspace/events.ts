@@ -16,6 +16,7 @@ export type WorkspaceEventType =
   | 'tool_finished'
   | 'ask_user'
   | 'changes_proposed'
+  | 'gate_waiting'
   | 'user_answer'
   | 'version_created'
   | 'error'

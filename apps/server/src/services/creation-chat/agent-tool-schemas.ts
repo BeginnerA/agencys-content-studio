@@ -105,7 +105,7 @@ export const AGENT_TOOL_SCHEMAS: ToolSchema[] = [
         type: 'object',
         properties: {
           prompt: { type: 'string', description: '本次生成指令' },
-          reference_asset_ids: stringArrayProps('要注入提示词的参考文本资产编号'),
+          reference_asset_ids: stringArrayProps('要注入提示词的参考文本资产编号（仅文本资产；图片已随本轮消息附带，不要填图片编号）'),
           output_format: {
             type: 'string',
             enum: [...TEXT_OUTPUT_FORMATS],

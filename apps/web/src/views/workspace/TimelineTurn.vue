@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import BudgetGuardNote from '../../components/common/BudgetGuardNote.vue'
 import AssetPreviewer from '../../components/asset/previewer/index.vue'
+import InlineAssetPreview from '../../components/asset/previewer/InlineAssetPreview.vue'
+import { assetApi } from '../../lib/api'
 import { fmtTime } from '../../lib/format'
 import type {
   Asset,
@@ -43,7 +45,7 @@ const emit = defineEmits<{
     e: 'answer',
     turnId: number,
     callId: string,
-    payload: { answer?: string; approved?: boolean },
+    payload: { answer?: string; approved?: boolean; note?: string },
   ): void
   (e: 'cancel', turnId: number): void
   (e: 'resume', turnId: number): void
@@ -123,19 +125,24 @@ const trace = computed(() => buildTrace(props.turn.events, pendingCallId.value))
 
 interface HistoryBlock {
   key: string
-  kind: 'narration' | 'ask' | 'change'
+  kind: 'narration' | 'ask' | 'change' | 'gate'
   text?: string
   question?: string
   answer?: string
   reason?: string
+  title?: string
+  note?: string
   targets?: Array<{ shot_id: string; field: string; from: string; to: string }>
   notes?: string[]
   approved?: boolean
 }
 
-/** 按事件顺序还原对话过程：叙述、已完成的提问与回答、已裁剪过的改动预览（含批准/拒绝结果） */
+/** 按事件顺序还原对话过程：叙述、已完成的提问与回答、已裁剪过的改动预览与模板审阅闸（含决定结果） */
 const historyBlocks = computed<HistoryBlock[]>(() => {
-  const answers = new Map<string, { answer?: string; approved?: boolean }>()
+  const answers = new Map<
+    string,
+    { answer?: string; approved?: boolean; note?: string }
+  >()
   for (const ev of props.turn.events) {
     if (ev.type !== 'user_answer') continue
     const callId = String(ev.payload.callId ?? '')
@@ -147,6 +154,7 @@ const historyBlocks = computed<HistoryBlock[]>(() => {
         typeof ev.payload.approved === 'boolean'
           ? ev.payload.approved
           : undefined,
+      note: typeof ev.payload.note === 'string' ? ev.payload.note : undefined,
     })
   }
   const blocks: HistoryBlock[] = []
@@ -167,6 +175,21 @@ const historyBlocks = computed<HistoryBlock[]>(() => {
         question:
           typeof ev.payload.question === 'string' ? ev.payload.question : '',
         answer: answers.get(callId)?.answer,
+      })
+      continue
+    }
+    if (ev.type === 'gate_waiting') {
+      const callId = String(ev.payload.callId ?? '')
+      if (!callId) continue
+      if (waiting.value && pendingCallId.value === callId) continue
+      blocks.push({
+        key: `g${ev.seq}`,
+        kind: 'gate',
+        reason:
+          typeof ev.payload.message === 'string' ? ev.payload.message : '',
+        title: typeof ev.payload.title === 'string' ? ev.payload.title : '',
+        approved: answers.get(callId)?.approved,
+        note: answers.get(callId)?.note,
       })
       continue
     }
@@ -229,11 +252,13 @@ const waitingHint = computed(() => {
 
 const freeAnswer = ref('')
 const answering = ref(false)
+const gateNote = ref('')
 watch(
   () => props.turn.pending?.callId,
   () => {
     answering.value = false
     freeAnswer.value = ''
+    gateNote.value = ''
   },
 )
 
@@ -250,6 +275,45 @@ function decide(approved: boolean): void {
   answering.value = true
   emit('answer', props.turn.id, pending.callId, { approved })
 }
+function decideGate(approved: boolean): void {
+  const pending = props.turn.pending
+  if (!pending || answering.value) return
+  answering.value = true
+  const note = approved ? '' : gateNote.value.trim()
+  emit('answer', props.turn.id, pending.callId, {
+    approved,
+    ...(note ? { note } : {}),
+  })
+}
+
+// 审阅闸预览：按待审产物编号取完整资产字段喂给内嵌舞台；取不到时留空，不妨碍批准/驳回
+const gatePreviewAsset = ref<Asset | null>(null)
+let gatePreviewReq = 0
+watch(
+  () =>
+    [
+      props.turn.id,
+      props.turn.pending?.kind ?? '',
+      props.turn.pending?.callId ?? '',
+      (props.turn.pending?.previewAssetIds ?? []).join(','),
+    ].join('|'),
+  async () => {
+    const first =
+      props.turn.pending?.kind === 'gate'
+        ? (props.turn.pending.previewAssetIds ?? [])[0]
+        : undefined
+    const req = ++gatePreviewReq
+    gatePreviewAsset.value = null
+    if (!first) return
+    try {
+      const res = await assetApi.detail(first)
+      if (req === gatePreviewReq) gatePreviewAsset.value = res.asset
+    } catch {
+      /* 预览资产取不到：卡片仍可批准/驳回 */
+    }
+  },
+  { immediate: true },
+)
 
 // ===== 长输入缩略 =====
 // 是否真的被裁不看字数（中英字宽不同、少字数多换行也会超行），而是钳行后量出来的；
@@ -359,7 +423,7 @@ onBeforeUnmount(() => {
                 <span>{{ b.answer || '（未回答）' }}</span>
               </div>
             </template>
-            <template v-else>
+            <template v-else-if="b.kind === 'change'">
               <div class="bubble">{{ b.reason }}</div>
               <div class="changecard hist-change">
                 <div class="cc-head">
@@ -394,6 +458,21 @@ onBeforeUnmount(() => {
                 >
                   {{ n }}
                 </p>
+              </div>
+            </template>
+            <template v-else>
+              <div class="bubble">{{ b.reason }}</div>
+              <div class="hist-answer">
+                <span class="ha-tag">{{ b.title || '人工审阅' }}</span>
+                <span>
+                  {{
+                    b.approved === true
+                      ? '已批准'
+                      : b.approved === false
+                        ? '已驳回'
+                        : '已处理'
+                  }}<template v-if="b.note">：{{ b.note }}</template>
+                </span>
               </div>
             </template>
           </template>
@@ -539,6 +618,61 @@ onBeforeUnmount(() => {
                 @click="decide(false)"
               >
                 拒绝
+              </button>
+            </div>
+          </div>
+        </template>
+
+        <!-- 挂起：模板人工审阅闸 -->
+        <template v-else-if="waiting && turn.pending?.kind === 'gate'">
+          <div class="bubble">{{ turn.pending.message }}</div>
+          <div class="gatecard">
+            <div class="cc-head">
+              <span class="cc-title">{{
+                turn.pending.title || '人工审阅'
+              }}</span>
+              <span class="cc-pill">待审阅</span>
+            </div>
+            <div v-if="gatePreviewAsset" class="gate-preview">
+              <InlineAssetPreview
+                :key="`gate-${gatePreviewAsset.id}`"
+                :assets="[gatePreviewAsset]"
+                readonly
+              />
+            </div>
+            <p
+              v-else-if="!(turn.pending.previewAssetIds ?? []).length"
+              class="cc-note"
+            >
+              本次审阅没有可预览的产物。
+            </p>
+            <p v-else class="cc-note">预览加载中…</p>
+            <div class="gate-note">
+              <input
+                v-model="gateNote"
+                class="free-input"
+                type="text"
+                placeholder="驳回意见（选填，仅驳回时带上）"
+                maxlength="2000"
+                :disabled="answering"
+              />
+            </div>
+            <div class="cc-actions">
+              <button
+                class="btn sm primary"
+                type="button"
+                :disabled="answering"
+                @click="decideGate(true)"
+              >
+                批准交付
+              </button>
+              <button
+                class="btn sm ghost"
+                type="button"
+                :disabled="answering"
+                @click="decideGate(false)"
+              >
+                驳回
               </button>
             </div>
           </div>

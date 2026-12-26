@@ -31,7 +31,7 @@ import {
 } from '../creation-chat/agent-tool-channel'
 import { appendWorkspaceEvent, emitWorkspaceDelta } from './events'
 import { buildTurnMessages, expandMessageImages } from './context'
-import { executeTemplateTool, isTemplateToolName } from './template-runs'
+import { executeTemplateTool, isTemplateToolName, waitTemplateRunOutcome } from './template-runs'
 import { WORKSPACE_MAX_STEPS, WORKSPACE_RUNTIME_VERSION, type TurnStatus } from './contract'
 import {
   WORKSPACE_TOOL_SCHEMAS,
@@ -63,6 +63,8 @@ export interface LoopState extends ActionResultState {
   messages: Record<string, unknown>[]
   rounds: number
   steps: number
+  /** 模板运行停在人工审阅闸、挂起等用户答复期间：同一工具调用的回执待闸门续跑后回填 */
+  awaitingGate?: { callId: string; runId: number; toolName: string; brief: string }
 }
 
 interface ResolvedChannel extends ToolChannelEndpoint {
@@ -162,7 +164,7 @@ async function completeTurn(turnId: number, sessionId: number, summary: string):
   if (changed) await appendWorkspaceEvent(turnId, sessionId, 'turn_finished', { status: 'completed', summary })
 }
 
-async function failTurn(turnId: number, sessionId: number, message: string): Promise<void> {
+export async function failTurn(turnId: number, sessionId: number, message: string): Promise<void> {
   const changed = await finalizeTurn(turnId, sessionId, { status: 'failed', error: message })
   if (!changed) return
   await appendWorkspaceEvent(turnId, sessionId, 'error', { message })
@@ -217,7 +219,7 @@ async function suspendTurn(
   turnId: number,
   sessionId: number,
   state: LoopState,
-  kind: 'ask' | 'approval',
+  kind: 'ask' | 'approval' | 'gate',
   pending: Record<string, unknown>,
 ): Promise<void> {
   state.steps += 1
@@ -356,7 +358,7 @@ async function runToolCall(ctx: ToolRunContext, tc: ToolCallShape, tcIndex: numb
     } else if (tc.name === 'get_version') {
       result = await getVersionAction(session, args)
     } else if (isTemplateToolName(tc.name)) {
-      result = await executeTemplateTool({ session, isCancelled: () => cancelled.has(turnId) }, tc.name, args)
+      result = await executeTemplateTool({ session, isCancelled: () => cancelled.has(turnId), agentRunId: active.runId ?? undefined, callId: tc.id }, tc.name, args)
     } else if (deps.executeTool) {
       result = await deps.executeTool(turn, tc.name, args, tc.id)
     } else {
@@ -368,6 +370,18 @@ async function runToolCall(ctx: ToolRunContext, tc: ToolCallShape, tcIndex: numb
       return { kind: 'failed', message: `预算阻断（工具「${title}」执行前）：${error.message}` }
     }
     result = { ok: false, error: { code: 'tool_failed', message: errMsg(error) }, step_attribution: 'unknown' }
+  }
+  // 模板运行停在人工审阅闸：不把闸门回执交给模型，而是挂起本轮挂审阅卡等用户决定
+  if (result.ok === true && result.status === 'waiting_input') {
+    const gate = gateOfResult(result as unknown as Record<string, unknown>)
+    if (gate) {
+      const payload = gatePendingPayload(tc.id, gate)
+      await appendWorkspaceEvent(turnId, sessionId, 'gate_waiting', payload)
+      active.awaitingGate = { callId: tc.id, runId: gate.runId, toolName: tc.name, brief: toolBriefOf(tc.name, args) }
+      active.messages.push(...suspendedToolResults(ctx.toolCalls, tcIndex, tc.id, '模板运行停在人工审阅闸，等待用户在审阅卡上批准或驳回。'))
+      await suspendTurn(turnId, sessionId, active, 'gate', payload)
+      return { kind: 'suspended' }
+    }
   }
   active.steps += 1
   active.messages.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(result) })
@@ -431,6 +445,74 @@ function danglingToolCalls(messages: Record<string, unknown>[]): DanglingToolCal
   }
   const missing = toolCalls.map((call, index) => ({ ...call, index })).filter((call) => !answered.has(call.id))
   return missing.length ? { toolCalls, missing } : null
+}
+
+/** 工具回执里的人工审阅闸信息（run_template / wait_run 停在 waiting_input 时携带） */
+function gateOfResult(result: Record<string, unknown>): { runId: number; stepKey: string; title: string; message: string; previewAssetIds: number[] } | null {
+  const runId = Number(result['run_id'])
+  const gate = result['gate'] as { step_key?: unknown; title?: unknown; message?: unknown; preview_asset_ids?: unknown } | undefined
+  if (!Number.isInteger(runId) || runId <= 0 || !gate || typeof gate !== 'object') return null
+  const stepKey = typeof gate.step_key === 'string' ? gate.step_key : ''
+  if (!stepKey) return null
+  const preview = Array.isArray(gate.preview_asset_ids) ? gate.preview_asset_ids : []
+  return {
+    runId,
+    stepKey,
+    title: typeof gate.title === 'string' ? gate.title : '',
+    message: typeof gate.message === 'string' && gate.message ? gate.message : '请审阅',
+    previewAssetIds: preview.map(Number).filter((n) => Number.isInteger(n) && n > 0),
+  }
+}
+
+function gatePendingPayload(
+  callId: string,
+  gate: { runId: number; stepKey: string; title: string; message: string; previewAssetIds: number[] },
+): Record<string, unknown> {
+  return { callId, runId: gate.runId, stepKey: gate.stepKey, title: gate.title, message: gate.message, previewAssetIds: gate.previewAssetIds }
+}
+
+function toolFinishedEventOf(gate: { callId: string; runId: number; toolName: string; brief: string }, payload: Record<string, unknown>): Record<string, unknown> {
+  const ok = payload['ok'] === true
+  const produced = assetIdsFromResult(payload)
+  const err = payload['error'] as { message?: unknown } | undefined
+  return {
+    callId: gate.callId,
+    name: gate.toolName,
+    title: workspaceToolTitle(gate.toolName),
+    ok,
+    brief: gate.brief,
+    ...(typeof payload['run_id'] === 'number' ? { run_id: payload['run_id'] } : {}),
+    ...(produced.length ? { asset_ids: produced } : {}),
+    ...(ok ? {} : { error: String(err?.message ?? '模板运行失败') }),
+  }
+}
+
+/** 审阅卡答复后：等模板运行从闸门续跑到下一个稳定点，回填工具回执（再停闸门则重新挂卡） */
+async function settleAwaitingGate(turn: CreationTurn, session: CreationSession, state: LoopState, sessionId: number): Promise<'continue' | 'suspended' | 'cancelled'> {
+  const gate = state.awaitingGate!
+  const outcome = await waitTemplateRunOutcome({ session, isCancelled: () => cancelled.has(turn.id) }, gate.runId)
+  if (outcome.stoppedByCancel) return 'cancelled'
+  const described = outcome.described
+  if (described && described['status'] === 'waiting_input') {
+    const next = gateOfResult(described)
+    if (next) {
+      const payload = gatePendingPayload(gate.callId, next)
+      await appendWorkspaceEvent(turn.id, sessionId, 'gate_waiting', payload)
+      await suspendTurn(turn.id, sessionId, state, 'gate', payload)
+      return 'suspended'
+    }
+  }
+  const payload = described ?? { ok: false, error: { code: 'run_not_found', message: `模板运行 #${gate.runId} 已不存在` }, step_attribution: 'unknown' }
+  const content = JSON.stringify(payload)
+  state.messages = state.messages.map((message) =>
+    message.role === 'tool' && String(message.tool_call_id ?? '') === gate.callId
+      ? { ...message, role: 'tool', tool_call_id: gate.callId, content }
+      : message,
+  )
+  delete state.awaitingGate
+  await appendWorkspaceEvent(turn.id, sessionId, 'tool_finished', toolFinishedEventOf(gate, payload))
+  await saveLoopState(turn.id, state)
+  return 'continue'
 }
 
 export async function continueLoop(turnId: number, deps: WorkspaceTurnDeps): Promise<void> {
@@ -509,6 +591,17 @@ export async function continueLoop(turnId: number, deps: WorkspaceTurnDeps): Pro
     // 模型请求前先落 run 行：首轮尚未触发工具调用时的 token 也必须能归属到本轮 run，而不是落到项目级空归属。
     await ensureRun(turn, session, active)
     await saveLoopState(turnId, active)
+
+    // 审阅卡答复后从闸门续跑：等模板运行到下一个稳定点并回填工具回执（再停闸门则重新挂卡）
+    if (active.awaitingGate) {
+      if (await stopIfCancelled(turnId, sessionId)) return
+      const resumed = await settleAwaitingGate(turn, session, active, sessionId)
+      if (resumed === 'suspended') return
+      if (resumed === 'cancelled') {
+        await settleCancelled(turnId, sessionId)
+        return
+      }
+    }
 
     // 中断续跑：消息链末尾缺回执的 tool_call 用同一 callId 重放，已完成步骤只复放产物、不重复计费。
     const dangling = danglingToolCalls(active.messages)

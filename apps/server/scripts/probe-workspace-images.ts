@@ -34,15 +34,16 @@ async function main(): Promise<void> {
 
   const state = { sessionId: 0, projectId: 0, assetIds: [] as number[], messages: [] as Record<string, unknown>[], originalBase64Total: 0 }
 
-  type ScriptStep = { content?: string }
+  type ScriptStep = { content?: string; toolCalls?: Array<{ id: string; name: string; arguments: string }> }
   function scriptedChat(steps: ScriptStep[]) {
     const calls: Array<Array<Record<string, unknown>>> = []
     let index = 0
-    const chat = async (_endpoint: unknown, messages: Record<string, unknown>[]): Promise<{ content: string; toolCalls: []; usage: null; finishReason: string }> => {
+    const chat = async (_endpoint: unknown, messages: Record<string, unknown>[]): Promise<{ content: string; toolCalls: Array<{ id: string; name: string; arguments: string }>; usage: null; finishReason: string }> => {
       calls.push(JSON.parse(JSON.stringify(messages)) as Array<Record<string, unknown>>)
       const step = steps[index] ?? { content: '好的' }
       index += 1
-      return { content: step.content ?? '', toolCalls: [], usage: null, finishReason: 'stop' }
+      const toolCalls = (step.toolCalls ?? []).map((tc) => ({ ...tc }))
+      return { content: step.content ?? '', toolCalls, usage: null, finishReason: toolCalls.length ? 'tool_calls' : 'stop' }
     }
     return { chat, calls }
   }
@@ -188,6 +189,19 @@ async function main(): Promise<void> {
       check(loopState.length < 60_000, `单轮 loop_state 体积保持轻量（实得 ${loopState.length} 字节）`)
       const [session] = await db.select().from(creationSessions).where(eq(creationSessions.id, state.sessionId))
       check(session?.status === 'idle' && session?.activeTurnId === null, '收口后会话回到 idle')
+
+      // 图片参考塞进 generate_text：工具层明确拒绝并指路，不落到「文本模型无法读取」的占位说明
+      const genScript = scriptedChat([{ toolCalls: [{ id: 'gen-img', name: 'generate_text', arguments: JSON.stringify({ prompt: '逐张描述这些照片', reference_asset_ids: [state.assetIds[0]] }) }] }, { content: '图片参考不能注入文本生成，我改用对话里直接看到的图片。' }])
+      const genTurn = await engine.startTurn({ sessionId: state.sessionId, content: '逐张描述这些照片', requestKey: 'probe_wsi_turn_gen_reject' }, { chat: genScript.chat as never, resolveEndpoint: fakeEndpoint })
+      await genTurn.done
+      const [genRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, genTurn.turnId))
+      const genState = JSON.parse(genRow?.loopState ?? '{}') as { messages?: Array<{ role?: string; content?: string }> }
+      const genResult = (genState.messages ?? [])
+        .filter((m) => m.role === 'tool')
+        .map((m) => JSON.parse(String(m.content ?? '{}')) as { ok?: boolean; error?: { code?: string; message?: string } })
+        .find((r) => r.ok === false)
+      check(genResult?.error?.code === 'bad_asset' && String(genResult?.error?.message ?? '').includes('不是文本资产'), 'generate_text 传图片参考被拒（bad_asset 说明非文本资产）')
+      check(String(genResult?.error?.message ?? '').includes('run_template') && String(genResult?.error?.message ?? '').includes('已直接可见'), '拒绝文案指路：图片在消息里可见、模板走 run_template')
     },
   }
 

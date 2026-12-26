@@ -27,7 +27,7 @@ export interface WorkspaceEventView {
 }
 
 export interface WorkspacePendingView {
-  kind: 'ask' | 'approval'
+  kind: 'ask' | 'approval' | 'gate'
   callId: string
   question?: string
   options?: string[]
@@ -35,6 +35,13 @@ export interface WorkspacePendingView {
   reason?: string
   targets?: Array<{ shot_id: string; field: string; from: string; to: string }>
   notes?: string[]
+  /** 模板审阅闸（kind=gate）：待审阅的运行、步骤标题/提示语与可预览的产物资产编号 */
+  runId?: number
+  stepKey?: string
+  title?: string
+  message?: string
+  previewAssetIds?: number[]
+  note?: string
 }
 
 export interface WorkspaceTurnView {
