@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import Modal from '../../components/common/Modal.vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import type { EntitiesApi } from './use-entities'
 const props = defineProps<{ s: EntitiesApi }>()
 const {
@@ -15,6 +16,11 @@ const {
   refLive,
   submitRefGen,
 } = props.s
+
+const VARIANT_OPTIONS = [1, 2, 3, 4].map((n) => ({
+  value: n,
+  label: `${n} 张`,
+}))
 </script>
 
 <template>
@@ -39,12 +45,7 @@ const {
       </div>
       <label class="fld">
         每个素材生成变体数
-        <select v-model.number="refVariants">
-          <option :value="1">1 张</option>
-          <option :value="2">2 张</option>
-          <option :value="3">3 张</option>
-          <option :value="4">4 张</option>
-        </select>
+        <Select v-model="refVariants" :options="VARIANT_OPTIONS" />
       </label>
       <div class="rg-note">
         将生成

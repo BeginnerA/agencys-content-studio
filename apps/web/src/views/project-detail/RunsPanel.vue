@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import SeriesBoard from '../../components/project/SeriesBoard.vue'
 import { templateApi } from '../../lib/api'
 import { actionText } from '../../lib/template-dict'
@@ -44,6 +45,11 @@ const {
   deleteRunRow,
   deleteBatchRow,
 } = props.s
+
+const runFilterOptions = RUN_FILTERS.map((f) => ({
+  value: f.v,
+  label: f.t,
+}))
 
 const waitingStepTitles = ref<Record<string, Record<string, string>>>({})
 
@@ -128,11 +134,12 @@ function waitingStepText(r: {
       <div class="bh">
         <span class="bt">批次与运行</span>
         <span class="muted">{{ topRows.length }} 条记录</span>
-        <select v-model="runFilter" class="filter" aria-label="按状态筛选运行">
-          <option v-for="f in RUN_FILTERS" :key="f.v" :value="f.v">
-            {{ f.t }}
-          </option>
-        </select>
+        <Select
+          v-model="runFilter"
+          class="filter"
+          :options="runFilterOptions"
+          aria-label="按状态筛选运行"
+        />
       </div>
       <table class="tbl">
         <thead>
@@ -470,8 +477,11 @@ function waitingStepText(r: {
 .filter {
   margin-left: auto;
   width: 122px;
-  padding: 3px 8px;
   font-size: 12px;
+}
+
+.filter :deep(.u-select-trigger) {
+  padding: 3px 8px;
 }
 .rrow {
   cursor: pointer;

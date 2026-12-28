@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import Modal from '../../components/common/Modal.vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import type { ProjectDetailApi } from './use-project-detail'
 
 const props = defineProps<{ s: ProjectDetailApi }>()
@@ -27,6 +28,13 @@ const TABS = [
   { key: 'file', label: '上传文件', icon: 'upload' },
   { key: 'url', label: '从 URL 抓取', icon: 'link' },
 ] as const
+
+const PURPOSE_OPTIONS = [
+  { value: 'source', label: '素材 source（设定/参考底稿）' },
+  { value: 'reference_character', label: '角色参考 reference_character' },
+  { value: 'brief', label: '题材简报 brief' },
+  { value: 'archive', label: '归档 archive' },
+]
 
 /** 说明写成整串常量：模板里的字面文本换行会被 Vue 压成一个空格，落在中文句中就是看得见的白缝 */
 const UPLOAD_HINT = '入库按 sha256 去重，同一文件重复上传不会多占一份。'
@@ -61,14 +69,7 @@ const FETCH_DISCLAIMER =
     <template v-if="addAssetTab === 'file'">
       <label class="fld">
         用途
-        <select v-model="uploadPurpose">
-          <option value="source">素材 source（设定/参考底稿）</option>
-          <option value="reference_character">
-            角色参考 reference_character
-          </option>
-          <option value="brief">题材简报 brief</option>
-          <option value="archive">归档 archive</option>
-        </select>
+        <Select v-model="uploadPurpose" :options="PURPOSE_OPTIONS" />
       </label>
       <div class="fld">
         文件（可多选）

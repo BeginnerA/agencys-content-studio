@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import Modal from '../../components/common/Modal.vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import EntityRefsPanel from '../../components/project/EntityRefsPanel.vue'
 import type { EntitiesApi } from './use-entities'
 const props = defineProps<{ s: EntitiesApi }>()
@@ -51,6 +52,31 @@ const formStatesList = computed(() =>
  * 登记与停用统一在下方分层面板进行。
  */
 const layeredReadonly = computed(() => form.id > 0 && refsTakeover.value)
+
+const GENDER_OPTIONS = [
+  { value: '', label: '未设定' },
+  { value: 'female', label: '女' },
+  { value: 'male', label: '男' },
+]
+const cloneOptions = computed(() => [
+  {
+    value: '',
+    label: clones.value.length
+      ? '选克隆音色（clone:{id}）…'
+      : '音色库为空（先到 Settings → 音色库复刻）',
+  },
+  ...clones.value.map((c) => ({
+    value: String(c.id),
+    label: `${c.name}（${c.providerKey} / ${c.model}）`,
+  })),
+])
+const projectOptions = computed(() => [
+  { value: 0, label: '全局（挂全局池参考图）' },
+  ...projects.value.map((p) => ({
+    value: p.id,
+    label: `项目#${p.id} ${p.name}`,
+  })),
+])
 </script>
 
 <template>
@@ -100,11 +126,11 @@ const layeredReadonly = computed(() => form.id > 0 && refsTakeover.value)
         <span class="voice-label"
           >人设性别（配音自动选声依据，未设定则需启动时手动确认）</span
         >
-        <select v-model="form.gender" class="voice-sel gender-sel">
-          <option value="">未设定</option>
-          <option value="female">女</option>
-          <option value="male">男</option>
-        </select>
+        <Select
+          v-model="form.gender"
+          class="voice-sel gender-sel"
+          :options="GENDER_OPTIONS"
+        />
       </label>
       <!-- [B③] 声线描述：自然语言短语，仅供展示/审计，不进 TTS 声链 -->
       <label class="fld voice-fld">
@@ -128,22 +154,12 @@ const layeredReadonly = computed(() => form.id > 0 && refsTakeover.value)
             class="voice-ta"
           />
           <!-- 选克隆音色：选中写入 clone:{id}（服务端换克隆端点并覆盖为克隆绑定模型）；选首项仅清除克隆令牌 -->
-          <select
+          <Select
             v-model="cloneSel"
-            @change="onCloneSelChange"
+            :options="cloneOptions"
             class="voice-sel"
-          >
-            <option value="">
-              {{
-                clones.length
-                  ? '选克隆音色（clone:{id}）…'
-                  : '音色库为空（先到 Settings → 音色库复刻）'
-              }}
-            </option>
-            <option v-for="c in clones" :key="c.id" :value="String(c.id)">
-              {{ c.name }}（{{ c.providerKey }} / {{ c.model }}）
-            </option>
-          </select>
+            @change="onCloneSelChange"
+          />
         </div>
       </label>
     </div>
@@ -175,16 +191,12 @@ const layeredReadonly = computed(() => form.id > 0 && refsTakeover.value)
         <span>{{ cfg.refLabel }}</span>
         <span v-if="!form.id" class="muted">
           归属：
-          <select
-            v-model.number="form.projectId"
+          <Select
+            v-model="form.projectId"
+            :options="projectOptions"
             style="width: 200px"
             @change="onPickProject"
-          >
-            <option :value="0">全局（挂全局池参考图）</option>
-            <option v-for="p in projects" :key="p.id" :value="p.id">
-              项目#{{ p.id }} {{ p.name }}
-            </option>
-          </select>
+          />
         </span>
         <span v-else class="muted"
           >归属：{{

@@ -1,8 +1,33 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { CanvasDocNode } from '../../../lib/types'
 import Icon from '../../common/Icon.vue'
+import Select from '../../common/Select.vue'
 import { TRANSITION_OPTIONS } from './internals'
 import type { InspectorApi, InspectorForm } from './use-inspector-form'
+
+const GEN_KIND_OPTIONS = [
+  { value: 'image', label: '图片', icon: 'photo' },
+  { value: 'video', label: '视频', icon: 'video' },
+  { value: 'audio', label: '音频（TTS）', icon: 'speaker-wave' },
+  { value: 'compose', label: '音视频合成', icon: 'film' },
+  { value: 'llm', label: 'LLM 文本处理', icon: 'doc' },
+]
+const FIT_OPTIONS = [
+  { value: 'pad', label: '信箱补边（完整画面）' },
+  { value: 'crop', label: '裁切满幅（铺满画幅）' },
+]
+const SUBTITLE_OPTIONS = [
+  { value: 'none', label: '无' },
+  { value: 'auto', label: '自动生成（取音轨文本）' },
+  { value: 'asset', label: '已有字幕资产' },
+]
+const EDIT_MODE_OPTIONS = [
+  { value: '', label: '无（普通生成）' },
+  { value: 'inpaint', label: '局部重绘（涂抹后重画）' },
+  { value: 'erase', label: '消除（涂抹后去除）' },
+  { value: 'outpaint', label: '扩图（向外扩展画布）' },
+]
 
 const props = defineProps<{
   node: CanvasDocNode
@@ -13,6 +38,18 @@ const props = defineProps<{
   openBrush: InspectorApi['openBrush']
 }>()
 const form = props.form
+
+const bgmOptions = computed(() => [
+  { value: '', label: '无' },
+  ...form.bgmOptions.map((a) => ({ value: String(a.id), label: a.name })),
+])
+const subtitleAssetOptions = computed(() => [
+  { value: '', label: '选择 SRT 资产…' },
+  ...form.subtitleOptions.map((a) => ({
+    value: String(a.id),
+    label: a.name,
+  })),
+])
 </script>
 
 <template>
@@ -22,13 +59,7 @@ const form = props.form
       <div class="sec-h">生成参数</div>
       <div class="frow">
         <label class="flabel">生成类型</label>
-        <select v-model="form.fGenKind">
-          <option value="image">图片</option>
-          <option value="video">视频</option>
-          <option value="audio">音频（TTS）</option>
-          <option value="compose">音视频合成</option>
-          <option value="llm">LLM 文本处理</option>
-        </select>
+        <Select v-model="form.fGenKind" :options="GEN_KIND_OPTIONS" />
       </div>
       <div v-if="form.fGenKind !== 'compose'" class="frow">
         <label class="flabel">{{
@@ -180,25 +211,14 @@ const form = props.form
         </div>
         <div class="frow">
           <label class="flabel">画面适配</label>
-          <select v-model="form.fFit">
-            <option value="pad">信箱补边（完整画面）</option>
-            <option value="crop">裁切满幅（铺满画幅）</option>
-          </select>
+          <Select v-model="form.fFit" :options="FIT_OPTIONS" />
         </div>
         <div v-if="form.fFit === 'crop'" class="warn-t mini">
           裁切会裁掉画面边缘（输入画面比例不一致时铺满整幅）。
         </div>
         <div class="frow">
           <label class="flabel">转场</label>
-          <select v-model="form.fTransition">
-            <option
-              v-for="t in TRANSITION_OPTIONS"
-              :key="t.value"
-              :value="t.value"
-            >
-              {{ t.label }}
-            </option>
-          </select>
+          <Select v-model="form.fTransition" :options="TRANSITION_OPTIONS" />
         </div>
         <div v-if="form.fTransition !== 'none'" class="frow">
           <label class="flabel">转场时长</label>
@@ -213,16 +233,7 @@ const form = props.form
         </div>
         <div class="frow">
           <label class="flabel">背景音乐</label>
-          <select v-model="form.fBgmAssetId">
-            <option value="">无</option>
-            <option
-              v-for="a in form.bgmOptions"
-              :key="a.id"
-              :value="String(a.id)"
-            >
-              {{ a.name }}
-            </option>
-          </select>
+          <Select v-model="form.fBgmAssetId" :options="bgmOptions" />
         </div>
         <template v-if="form.fBgmAssetId">
           <div class="frow">
@@ -247,24 +258,14 @@ const form = props.form
         </label>
         <div class="frow">
           <label class="flabel">字幕</label>
-          <select v-model="form.fSubtitle">
-            <option value="none">无</option>
-            <option value="auto">自动生成（取音轨文本）</option>
-            <option value="asset">已有字幕资产</option>
-          </select>
+          <Select v-model="form.fSubtitle" :options="SUBTITLE_OPTIONS" />
         </div>
         <div v-if="form.fSubtitle === 'asset'" class="frow">
           <label class="flabel">字幕资产</label>
-          <select v-model="form.fSubtitleAssetId">
-            <option value="">选择 SRT 资产…</option>
-            <option
-              v-for="a in form.subtitleOptions"
-              :key="a.id"
-              :value="String(a.id)"
-            >
-              {{ a.name }}
-            </option>
-          </select>
+          <Select
+            v-model="form.fSubtitleAssetId"
+            :options="subtitleAssetOptions"
+          />
         </div>
         <div
           v-if="form.fSubtitle === 'asset' && !form.subtitleOptions.length"
@@ -298,12 +299,11 @@ const form = props.form
 
       <div class="frow">
         <label class="flabel">编辑模式</label>
-        <select v-model="form.fEditMode" :disabled="form.fGenKind !== 'image'">
-          <option value="">无（普通生成）</option>
-          <option value="inpaint">局部重绘（涂抹后重画）</option>
-          <option value="erase">消除（涂抹后去除）</option>
-          <option value="outpaint">扩图（向外扩展画布）</option>
-        </select>
+        <Select
+          v-model="form.fEditMode"
+          :options="EDIT_MODE_OPTIONS"
+          :disabled="form.fGenKind !== 'image'"
+        />
       </div>
       <div
         v-if="form.fGenKind !== 'image' && form.fEditMode"
@@ -467,7 +467,14 @@ const form = props.form
   color: var(--text-3);
 }
 
-.frow select,
+.frow .u-select {
+  font-size: 12.5px;
+}
+
+.frow :deep(.u-select-trigger) {
+  padding: 6px 9px;
+}
+
 .frow input,
 .frow textarea {
   font-size: 12.5px;

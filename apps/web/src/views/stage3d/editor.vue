@@ -6,6 +6,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import type { Stage3dActor, Stage3dLight } from '../../lib/types'
 import { useStage3dEditor } from './use-stage3d-editor'
 import { createStage3dEngine, type Stage3dEngine } from './use-stage3d-engine'
@@ -52,6 +53,26 @@ const viewportEl = ref<HTMLDivElement | null>(null)
 const canvasEl = ref<HTMLCanvasElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 let engine: Stage3dEngine | null = null
+
+const MODEL_OPTIONS = () => [
+  { value: '', label: '内置人台' },
+  ...models.value.map((m) => ({ value: String(m.id), label: m.name })),
+]
+const POSE_OPTIONS: Array<{
+  value: Stage3dActor['pose']
+  label: string
+}> = [
+  { value: 'stand', label: '站立' },
+  { value: 'custom', label: '展开' },
+]
+const LIGHT_TYPE_OPTIONS: Array<{
+  value: Stage3dLight['type']
+  label: string
+}> = [
+  { value: 'ambient', label: '环境光' },
+  { value: 'directional', label: '方向光' },
+  { value: 'point', label: '点光' },
+]
 
 function initEngine(): void {
   if (engine || !viewportEl.value || !canvasEl.value) return
@@ -126,12 +147,12 @@ function onPickFiles(ev: Event): void {
   void uploadModels(files)
 }
 
-function onModelChange(actor: Stage3dActor, ev: Event): void {
-  addActorModel(actor, (ev.target as HTMLSelectElement).value)
+function onModelChange(actor: Stage3dActor, value: string): void {
+  addActorModel(actor, value)
 }
 
-function onLightType(light: Stage3dLight, ev: Event): void {
-  light.type = (ev.target as HTMLSelectElement).value as Stage3dLight['type']
+function onLightType(light: Stage3dLight, value: Stage3dLight['type']): void {
+  light.type = value
   if (light.type !== 'ambient' && !light.position) light.position = [3, 5, 4]
   if (light.type === 'ambient') delete light.position
 }
@@ -383,15 +404,15 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
           </label>
           <label class="fld">
             <span>模型</span>
-            <select
-              :value="selectedActor.modelAssetId ?? ''"
+            <Select
+              :model-value="
+                selectedActor.modelAssetId == null
+                  ? ''
+                  : String(selectedActor.modelAssetId)
+              "
+              :options="MODEL_OPTIONS()"
               @change="onModelChange(selectedActor, $event)"
-            >
-              <option value="">内置人台</option>
-              <option v-for="m in models" :key="m.id" :value="m.id">
-                {{ m.name }}
-              </option>
-            </select>
+            />
           </label>
           <label class="fld">
             <span>颜色</span>
@@ -399,10 +420,7 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
           </label>
           <label class="fld">
             <span>姿态</span>
-            <select v-model="selectedActor.pose">
-              <option value="stand">站立</option>
-              <option value="custom">展开</option>
-            </select>
+            <Select v-model="selectedActor.pose" :options="POSE_OPTIONS" />
           </label>
           <div class="fld">
             <span>位置（米）</span>
@@ -560,15 +578,12 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
             class="light-row"
           >
             <div class="light-top">
-              <select
-                :value="l.type"
+              <Select
+                :model-value="l.type"
+                :options="LIGHT_TYPE_OPTIONS"
                 aria-label="灯光类型"
                 @change="onLightType(l, $event)"
-              >
-                <option value="ambient">环境光</option>
-                <option value="directional">方向光</option>
-                <option value="point">点光</option>
-              </select>
+              />
               <input v-model="l.color" type="color" aria-label="灯光颜色" />
               <input
                 v-model.number="l.intensity"

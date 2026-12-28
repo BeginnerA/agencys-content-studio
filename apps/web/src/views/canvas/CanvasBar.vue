@@ -7,6 +7,7 @@
  */
 import { computed } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import { fmtTime, runStatus } from '../../lib/format'
 import { filterSelectable } from '../../lib/scene'
 import type {
@@ -56,6 +57,24 @@ const selTplKey = defineModel<string>('tplSel', { required: true })
 const selProject = defineModel<string>('project', { required: true })
 // 顶栏「选模板→启动运行」不呈现轻松创作批准链模板（无 recipe 无法启动）；CanvasGuide 浏览设计不受影响
 const selectableTpls = computed(() => filterSelectable(props.tplMetas))
+const runOptions = computed(() => [
+  { value: '', label: '选择运行…', disabled: true },
+  ...props.runs.map((r) => ({
+    value: String(r.id),
+    label: `#${r.id} · ${r.templateKey} · ${runStatus(r.status).text} · ${fmtTime(r.createdAt)}`,
+  })),
+])
+const templateOptions = computed(() => [
+  { value: '', label: '选择模板…', disabled: true },
+  ...selectableTpls.value.map((t) => ({
+    value: t.key,
+    label: `${t.name}（v${t.version}）`,
+  })),
+])
+const projectOptions = computed(() => [
+  { value: '', label: '选择项目…', disabled: true },
+  ...props.projects.map((p) => ({ value: String(p.id), label: p.name })),
+])
 // 轻松创作批准链已退场：服务端按链身份标记 resumeRetired，失败/取消态隐藏断点续跑并保留只读会话入口
 const showCreationSessionLink = computed(
   () =>
@@ -107,18 +126,13 @@ const showCreationSessionLink = computed(
     </div>
 
     <template v-if="tab === 'run'">
-      <select
+      <Select
         v-model="selRunId"
         class="sel"
+        :options="runOptions"
         aria-label="选择运行"
         :disabled="!runs.length"
-      >
-        <option value="" disabled>选择运行…</option>
-        <option v-for="r in runs" :key="r.id" :value="String(r.id)">
-          #{{ r.id }} · {{ r.templateKey }} · {{ runStatus(r.status).text }} ·
-          {{ fmtTime(r.createdAt) }}
-        </option>
-      </select>
+      />
       <template v-if="curRun">
         <span class="badge" :class="curRun.status">{{
           runStatus(curRun.status).text
@@ -159,28 +173,20 @@ const showCreationSessionLink = computed(
     </template>
 
     <template v-else-if="tab === 'template'">
-      <select
+      <Select
         v-model="selTplKey"
         class="sel"
+        :options="templateOptions"
         aria-label="选择模板"
         :disabled="!selectableTpls.length"
-      >
-        <option value="" disabled>选择模板…</option>
-        <option v-for="t in selectableTpls" :key="t.key" :value="t.key">
-          {{ t.name }}（v{{ t.version }}）
-        </option>
-      </select>
-      <select
+      />
+      <Select
         v-model="selProject"
         class="sel"
+        :options="projectOptions"
         aria-label="选择启动项目"
         :disabled="!projects.length"
-      >
-        <option value="" disabled>选择项目…</option>
-        <option v-for="p in projects" :key="p.id" :value="String(p.id)">
-          {{ p.name }}
-        </option>
-      </select>
+      />
       <!-- 空态出路：无项目时「启动运行」永远灰着，给出新建项目入口 -->
       <RouterLink
         v-if="projectsLoaded && !projects.length"
@@ -258,17 +264,13 @@ const showCreationSessionLink = computed(
     </template>
 
     <template v-else>
-      <select
+      <Select
         v-model="selProject"
         class="sel"
+        :options="projectOptions"
         aria-label="选择项目"
         :disabled="!projects.length"
-      >
-        <option value="" disabled>选择项目…</option>
-        <option v-for="p in projects" :key="p.id" :value="String(p.id)">
-          {{ p.name }}
-        </option>
-      </select>
+      />
       <span v-if="overview" class="muted mono"
         >{{ overview.stats.runCount }} 条运行 ·
         {{ overview.batches.length }} 个批次</span
@@ -296,8 +298,11 @@ const showCreationSessionLink = computed(
 .sel {
   width: auto;
   max-width: 320px;
-  padding: 5px 8px;
   font-size: 12px;
+}
+
+.sel :deep(.u-select-trigger) {
+  padding: 5px 8px;
 }
 
 /* 空态出路链接：与下拉同高同字号，胶囊描边区分于控件 */

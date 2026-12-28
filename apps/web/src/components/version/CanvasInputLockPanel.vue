@@ -8,6 +8,7 @@ import { computed, ref, watch } from 'vue'
 import type { CanvasDocEdge, CanvasDocNode } from '../../lib/types'
 import { canvasLockApi } from '../../lib/api'
 import Icon from '../common/Icon.vue'
+import Select from '../common/Select.vue'
 
 const props = defineProps<{
   node: CanvasDocNode
@@ -107,8 +108,8 @@ async function unlock(up: CanvasDocNode) {
   }
 }
 
-function onPick(up: CanvasDocNode, ev: Event) {
-  const v = Number((ev.target as HTMLSelectElement).value)
+function onPick(up: CanvasDocNode, raw: number | null) {
+  const v = Number(raw)
   selected.value = { ...selected.value, [up.id]: Number.isInteger(v) ? v : -1 }
 }
 
@@ -163,16 +164,13 @@ watch(
             <span v-else class="muted">跟随最新 / 采纳</span>
           </div>
         </div>
-        <select
+        <Select
           class="lsel"
-          :value="row.sel ?? undefined"
+          :model-value="row.sel"
+          :options="row.cands.map((c) => ({ value: c.assetId, label: c.name }))"
           :disabled="busyNode === row.up.id"
           @change="onPick(row.up, $event)"
-        >
-          <option v-for="c in row.cands" :key="c.assetId" :value="c.assetId">
-            {{ c.name }}
-          </option>
-        </select>
+        />
         <button
           v-if="pins[row.up.id] != null"
           type="button"
@@ -288,6 +286,9 @@ watch(
   flex: none;
   max-width: 120px;
   font-size: 11.5px;
+}
+
+.lsel :deep(.u-select-trigger) {
   padding: 4px 6px;
 }
 

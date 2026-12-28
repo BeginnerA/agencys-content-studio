@@ -6,6 +6,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import AspectDeriveModal from '../../components/run/AspectDeriveModal.vue'
 import ComposeSettingsModal from '../../components/run/ComposeSettingsModal.vue'
 import ComposeInputReworkEntry from '../../components/run/compose-input-rework/ComposeInputReworkEntry.vue'
@@ -177,8 +178,8 @@ const deriveTitle = computed(() => {
   return '从成片再编码一份 9:16 / 1:1 / 4:5 / 16:9 产物（不动原片）'
 })
 
-function onTransitionChange(e: Event): void {
-  cfgTransition.value = asTransition((e.target as HTMLSelectElement).value)
+function onTransitionChange(value: string): void {
+  cfgTransition.value = asTransition(value)
 }
 
 function onDurInput(e: Event): void {
@@ -266,18 +267,15 @@ function onSaveTransition(): void {
     <div class="cp-sec">
       <div class="cp-sec-t"><Icon name="film" :size="12" /> 转场</div>
       <div class="cp-row">
-        <select
+        <Select
           class="cp-sel"
-          :value="cfgTransition"
+          :model-value="cfgTransition"
+          :options="TRANSITIONS"
           :disabled="controlLocked || savingCfg"
           :title="lockReason || '镜头之间的转场效果'"
           aria-label="镜头转场"
           @change="onTransitionChange"
-        >
-          <option v-for="t in TRANSITIONS" :key="t.value" :value="t.value">
-            {{ t.label }}
-          </option>
-        </select>
+        />
         <span class="cp-dur">
           <input
             class="cp-num"
@@ -523,16 +521,20 @@ function onSaveTransition(): void {
 .cp-sel {
   width: auto;
   max-width: 132px;
+  font-size: 12px;
+  color: inherit;
+}
+
+.cp-sel :deep(.u-select-trigger) {
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 7px;
+  padding: 4px 6px;
   color: inherit;
   font-size: 12px;
-  padding: 4px 6px;
-  outline: none;
 }
 
-.cp-sel:disabled {
+.cp-sel.is-disabled {
   opacity: 0.5;
 }
 

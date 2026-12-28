@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import Modal from '../common/Modal.vue'
 import Icon from '../common/Icon.vue'
+import Select from '../common/Select.vue'
 import BudgetGuardNote from '../common/BudgetGuardNote.vue'
 import TemplateInputFields from '../template/TemplateInputFields.vue'
 import type {
@@ -28,6 +29,16 @@ const loading = ref(true)
 const templates = ref<TemplateMeta[]>([])
 /** 模板下拉按场景分组（optgroup） */
 const tplGroups = computed(() => groupTemplates(templates.value))
+const tplGroupOptions = computed(() =>
+  tplGroups.value.map((g) => ({
+    key: g.key,
+    label: g.label,
+    items: g.items.map((t) => ({
+      value: t.key,
+      label: `${t.name}（${genreText(t.genre)} · ${t.stepCount} 步）`,
+    })),
+  })),
+)
 const tplKey = ref('')
 const tpl = ref<TemplateDetail | null>(null)
 const assets = ref<Asset[]>([])
@@ -333,13 +344,7 @@ async function submit() {
       <div class="top">
         <label class="fld">
           模板 <span class="req">*</span>
-          <select v-model="tplKey">
-            <optgroup v-for="g in tplGroups" :key="g.key" :label="g.label">
-              <option v-for="t in g.items" :key="t.key" :value="t.key">
-                {{ t.name }}（{{ genreText(t.genre) }} · {{ t.stepCount }} 步）
-              </option>
-            </optgroup>
-          </select>
+          <Select v-model="tplKey" :groups="tplGroupOptions" />
         </label>
         <label class="fld">
           批次名（留空自动生成）

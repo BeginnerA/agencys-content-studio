@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import RefGenPanel from './RefGenPanel.vue'
 import EntityCard from './EntityCard.vue'
 import EntityFormModal from './EntityFormModal.vue'
@@ -26,6 +28,15 @@ const {
   REFGEN_MAX_ITEMS,
   openRefGen,
 } = s
+
+const filterOptions = computed(() => [
+  { value: '', label: '全部归属' },
+  { value: 'global', label: '仅全局' },
+  ...projects.value.map((p) => ({
+    value: String(p.id),
+    label: `项目#${p.id} ${p.name}`,
+  })),
+])
 </script>
 
 <template>
@@ -46,18 +57,13 @@ const {
         </button>
       </div>
       <span class="sub">{{ items.length }} 项</span>
-      <select
+      <Select
         v-model="projectFilter"
+        :options="filterOptions"
         style="width: 180px"
         aria-label="按归属筛选"
         @change="onFilterChange"
-      >
-        <option value="">全部归属</option>
-        <option value="global">仅全局</option>
-        <option v-for="p in projects" :key="p.id" :value="String(p.id)">
-          项目#{{ p.id }} {{ p.name }}
-        </option>
-      </select>
+      />
       <button
         class="btn"
         style="margin-left: auto"

@@ -8,6 +8,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import ScheduleFormModal from './ScheduleFormModal.vue'
 import { useScheduleForm } from './use-schedule-form'
 import { useScheduleRealtime } from './use-schedule-realtime'
@@ -33,6 +34,12 @@ const items = ref<ScheduleCalendarItem[]>([])
 const projects = ref<Project[]>([])
 const templates = ref<TemplateMeta[]>([])
 const projectId = ref<number | ''>('')
+const projectOptions = computed<Array<{ value: number | ''; label: string }>>(
+  () => [
+    { value: '', label: '全部项目' },
+    ...projects.value.map((p) => ({ value: p.id, label: p.name })),
+  ],
+)
 
 // 日历状态
 const viewDate = ref(new Date())
@@ -322,12 +329,11 @@ const monthStats = computed<MonthStats>(() => {
           <button class="btn sm" @click="goToday">今天</button>
         </div>
         <div class="cal-filters">
-          <select v-model="projectId" aria-label="按项目筛选">
-            <option value="">全部项目</option>
-            <option v-for="p in projects" :key="p.id" :value="p.id">
-              {{ p.name }}
-            </option>
-          </select>
+          <Select
+            v-model="projectId"
+            :options="projectOptions"
+            aria-label="按项目筛选"
+          />
           <button class="btn primary sm" @click="openForm">
             <Icon name="plus" :size="12" /> 新建计划
           </button>

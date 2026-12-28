@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import { projectApi, statsApi } from '../../lib/api'
 import type { Overview, Project, UsageSummary } from '../../lib/types'
 import { KIND_TEXT, fmtCost, fmtQty } from '../../lib/format'
@@ -51,6 +52,12 @@ const usage = ref<UsageSummary | null>(null)
 const projects = ref<Project[]>([])
 
 const projectId = ref<number | ''>('')
+const projectOptions = computed<Array<{ value: number | ''; label: string }>>(
+  () => [
+    { value: '', label: '全部项目' },
+    ...projects.value.map((p) => ({ value: p.id, label: p.name })),
+  ],
+)
 const days = ref(30)
 const DAY_OPTIONS = [7, 30, 90] as const
 const usageGroup = ref<'provider_model' | 'kind'>('provider_model')
@@ -218,12 +225,11 @@ function pct(n: number): string {
           </button>
         </div>
         <template v-if="activeTab === 'overview'">
-          <select v-model="projectId" aria-label="按项目筛选">
-            <option value="">全部项目</option>
-            <option v-for="p in projects" :key="p.id" :value="p.id">
-              {{ p.name }}
-            </option>
-          </select>
+          <Select
+            v-model="projectId"
+            :options="projectOptions"
+            aria-label="按项目筛选"
+          />
           <div class="seg" role="group" aria-label="时间窗口">
             <button
               v-for="d in DAY_OPTIONS"
@@ -494,7 +500,7 @@ function pct(n: number): string {
   gap: 10px;
 }
 
-.ctl select {
+.ctl .u-select {
   width: 170px;
 }
 

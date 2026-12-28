@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import AssetGrid from '../../components/asset/AssetGrid.vue'
 import AssetTrashModal from '../../components/asset/AssetTrashModal.vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import { tagText } from '../../lib/format'
 import type { ProjectDetailApi } from './use-project-detail'
 const props = defineProps<{ s: ProjectDetailApi }>()
@@ -56,6 +57,17 @@ const {
   restoreTrashed,
   purgeTrashed,
 } = props.s
+
+const purposeOptions = computed(() => [
+  { value: 'all', label: '全部用途' },
+  ...purposes.value
+    .filter((p) => p !== 'all')
+    .map((p) => ({ value: p, label: tagText(p) })),
+])
+const tagOptions = computed(() => [
+  { value: 'all', label: '全部标签' },
+  ...allTags.value.map((t) => ({ value: t, label: tagText(t) })),
+])
 </script>
 
 <template>
@@ -79,28 +91,18 @@ const {
           <label class="fav-ck muted">
             <input v-model="favOnly" type="checkbox" /> 仅收藏
           </label>
-          <select
+          <Select
             v-model="purposeFilter"
+            :options="purposeOptions"
             style="width: 150px"
             aria-label="按用途筛选资产"
-          >
-            <option value="all">全部用途</option>
-            <template v-for="p in purposes" :key="p">
-              <option v-if="p !== 'all'" :value="p">
-                {{ tagText(p) }}
-              </option>
-            </template>
-          </select>
-          <select
+          />
+          <Select
             v-model="tagFilter"
+            :options="tagOptions"
             style="width: 130px"
             aria-label="按标签筛选资产"
-          >
-            <option value="all">全部标签</option>
-            <option v-for="t in allTags" :key="t" :value="t" :title="t">
-              {{ tagText(t) }}
-            </option>
-          </select>
+          />
           <button
             class="btn sm"
             :class="{ danger: tagSelectMode }"

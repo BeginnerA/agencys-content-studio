@@ -5,6 +5,10 @@
    主交互靛 · 高亮紫 · 承接口（输入/代码）用卯槽深色
    ============================================================ */
 :root {
+  /* 全站只有暗色一档。不向浏览器声明的话，原生控件的系统绘制面（下拉弹层、复选框、
+     校验气泡、滚动条、溢出回弹区）按系统亮色画，在暗面板里就是一块亮斑。 */
+  color-scheme: dark;
+
   /* 背景与表面 */
   --bg: #0a0e19;
   --panel: #0f172a;
@@ -411,7 +415,8 @@ label.fld {
 
 label.fld > input,
 label.fld > textarea,
-label.fld > select {
+label.fld > select,
+label.fld > .u-select {
   margin-top: 5px;
   font-size: 13px;
   color: var(--text);

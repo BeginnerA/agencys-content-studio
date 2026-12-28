@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import Modal from '../../components/common/Modal.vue'
+import Select from '../../components/common/Select.vue'
 import type { CanvasViewState } from './use-canvas-view'
 
 const props = defineProps<{
@@ -21,6 +23,24 @@ const props = defineProps<{
   >
 }>()
 const cv = props.cv
+
+const projectOptions = computed(() =>
+  cv.copyToProjects.map((p) => ({
+    value: p.id,
+    label: `${p.name}${p.id === cv.projectId ? '（当前项目）' : ''}`,
+  })),
+)
+const targetOptions = computed(() => [
+  {
+    value: null,
+    label: cv.copyTargetsBusy ? '加载中…' : '选择目标画布',
+    disabled: true,
+  },
+  ...cv.copyToTargets.map((c) => ({
+    value: c.id,
+    label: `${c.name}（${c.nodeCount} 节点）`,
+  })),
+])
 </script>
 
 <template>
@@ -33,31 +53,22 @@ const cv = props.cv
   >
     <div class="ct-row">
       <label class="ct-lab">目标项目</label>
-      <select
-        v-model.number="cv.copyToPid"
+      <Select
+        v-model="cv.copyToPid"
         class="ct-sel"
+        :options="projectOptions"
         :disabled="cv.copyToBusy"
         @change="cv.loadCopyTargets()"
-      >
-        <option v-for="p in cv.copyToProjects" :key="p.id" :value="p.id">
-          {{ p.name }}{{ p.id === cv.projectId ? '（当前项目）' : '' }}
-        </option>
-      </select>
+      />
     </div>
     <div class="ct-row">
       <label class="ct-lab">目标画布</label>
-      <select
-        v-model.number="cv.copyToTarget"
+      <Select
+        v-model="cv.copyToTarget"
         class="ct-sel"
+        :options="targetOptions"
         :disabled="cv.copyToBusy || cv.copyTargetsBusy"
-      >
-        <option :value="null" disabled>
-          {{ cv.copyTargetsBusy ? '加载中…' : '选择目标画布' }}
-        </option>
-        <option v-for="c in cv.copyToTargets" :key="c.id" :value="c.id">
-          {{ c.name }}（{{ c.nodeCount }} 节点）
-        </option>
-      </select>
+      />
     </div>
     <div class="muted mini">
       将复制
@@ -109,7 +120,10 @@ const cv = props.cv
 .ct-sel {
   flex: 1;
   min-width: 0;
-  padding: 6px 8px;
   font-size: 12.5px;
+}
+
+.ct-sel :deep(.u-select-trigger) {
+  padding: 6px 8px;
 }
 </style>

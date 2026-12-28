@@ -15,6 +15,7 @@ import type { Asset, CanvasDocEdge, CanvasDocNode } from '../../../lib/types'
 import { assetApi, type CanvasNodePatch } from '../../../lib/api'
 import { fmtTime } from '../../../lib/format'
 import Icon from '../../common/Icon.vue'
+import Select from '../../common/Select.vue'
 import AssetPreviewer from '../../asset/previewer/index.vue'
 import EditBrushModal from '../EditBrushModal.vue'
 import ExpandModal from './ExpandModal.vue'
@@ -64,6 +65,21 @@ const props = defineProps<{
   }) => void | Promise<void>
 }>()
 const emit = defineEmits<{ refresh: []; clear: []; notice: [msg: string] }>()
+
+const VARIANT_OPTIONS = [1, 2, 3, 4].map((n) => ({
+  value: n,
+  label: String(n),
+}))
+const FRAME_MODE_OPTIONS = [
+  { value: 'first', label: '首帧' },
+  { value: 'last', label: '尾帧' },
+  { value: 'custom', label: '指定时刻' },
+  { value: 'uniform', label: '均匀抽帧' },
+]
+const UNIFORM_COUNT_OPTIONS = Array.from({ length: 8 }, (_, i) => ({
+  value: i + 2,
+  label: `${i + 2} 帧`,
+}))
 
 // ---- 装配：状态/操作经 composable；模板标识符解构直用 ----
 const {
@@ -246,9 +262,7 @@ function onPreviewChanged(updated: Asset): void {
             title="执行变体数（1-4，建多个任务并行排队）"
           >
             变体
-            <select v-model.number="fVariants">
-              <option v-for="n in 4" :key="n" :value="n">{{ n }}</option>
-            </select>
+            <Select v-model="fVariants" :options="VARIANT_OPTIONS" />
           </label>
           <button
             v-if="node.kind === 'gen'"
@@ -278,12 +292,7 @@ function onPreviewChanged(updated: Asset): void {
             title="抽帧位置（首/尾帧可接力 i2v；均匀抽帧批量出图）"
           >
             抽帧
-            <select v-model="frameMode">
-              <option value="first">首帧</option>
-              <option value="last">尾帧</option>
-              <option value="custom">指定时刻</option>
-              <option value="uniform">均匀抽帧</option>
-            </select>
+            <Select v-model="frameMode" :options="FRAME_MODE_OPTIONS" />
           </label>
           <label
             v-if="canExtractFrame && frameMode === 'uniform'"
@@ -291,11 +300,7 @@ function onPreviewChanged(updated: Asset): void {
             title="均匀抽帧数量（2–9；3 帧恰为首/中/尾）"
           >
             数量
-            <select v-model.number="uniformCount">
-              <option v-for="n in 8" :key="n + 1" :value="n + 1">
-                {{ n + 1 }} 帧
-              </option>
-            </select>
+            <Select v-model="uniformCount" :options="UNIFORM_COUNT_OPTIONS" />
           </label>
           <input
             v-if="canExtractFrame && frameMode === 'custom'"
@@ -722,8 +727,12 @@ function onPreviewChanged(updated: Asset): void {
   padding: 4px 6px;
 }
 
-.vsel select {
+.vsel .u-select {
+  width: auto;
   font-size: 12px;
+}
+
+.vsel :deep(.u-select-trigger) {
   padding: 4px 6px;
 }
 </style>

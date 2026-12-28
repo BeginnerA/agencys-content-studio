@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import Modal from '../common/Modal.vue'
+import Select from '../common/Select.vue'
 import TemplatePicker from '../template/TemplatePicker.vue'
 import TemplateInputFields from '../template/TemplateInputFields.vue'
 import ProvenanceBadge from '../common/ProvenanceBadge.vue'
@@ -57,6 +58,10 @@ const videoOverride = ref<VideoOverride | null>(null)
 const resolutionOptions = computed<string[]>(
   () => videoOverride.value?.selectableResolutions ?? [],
 )
+const resolutionSelectOptions = computed(() => [
+  { value: '', label: '默认' },
+  ...resolutionOptions.value.map((r) => ({ value: r, label: r })),
+])
 /** 画质输入的三态：有背书档→下拉；能力未命中→手填交服务端裁决；像素/忽略档位通道→无档可覆盖 */
 const advResolutionMode = computed<'select' | 'text' | 'none'>(() => {
   const vo = videoOverride.value
@@ -576,12 +581,10 @@ init()
                 v-if="showVideo && advResolutionMode === 'select'"
                 class="fld"
                 >视频清晰度
-                <select v-model="adv.resolution">
-                  <option value="">默认</option>
-                  <option v-for="r in resolutionOptions" :key="r" :value="r">
-                    {{ r }}
-                  </option>
-                </select>
+                <Select
+                  v-model="adv.resolution"
+                  :options="resolutionSelectOptions"
+                />
                 <span v-if="videoOverride?.defaultResolution" class="cap-hint"
                   >推荐 {{ videoOverride.defaultResolution }}（本模型
                   {{ videoOverride.model }}）</span

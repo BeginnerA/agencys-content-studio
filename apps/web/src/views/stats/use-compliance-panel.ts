@@ -192,8 +192,8 @@ export function useCompliancePanel() {
   }
 
   /** 选「新类别」后切输入框手填：下拉不会凭空造出一个候选外的类别，手填才允许 */
-  function onCatPick(e: Event): void {
-    if ((e.target as HTMLSelectElement).value !== NEW_CATEGORY) return
+  function onCatPick(value: string): void {
+    if (value !== NEW_CATEGORY) return
     catCustom.value = true
     editDraft.category = ''
   }

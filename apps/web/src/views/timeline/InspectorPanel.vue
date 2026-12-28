@@ -5,6 +5,7 @@
  */
 import { computed } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import type {
   Asset,
   EditClip,
@@ -37,6 +38,16 @@ const transitionTypes = [
   'slideleft',
   'slideright',
   'dissolve',
+]
+type TextAlign = NonNullable<EditTextStyle['align']>
+const ALIGN_OPTIONS: Array<{ value: TextAlign; label: string }> = [
+  { value: 'bottom', label: '底部' },
+  { value: 'center', label: '居中' },
+  { value: 'top', label: '顶部' },
+]
+const TRANSITION_TYPE_OPTIONS = [
+  { value: '', label: '无' },
+  ...transitionTypes.map((tt) => ({ value: tt, label: tt })),
 ]
 
 function readNum(ev: Event): number | null {
@@ -115,15 +126,18 @@ function onOutlineWidth(ev: Event): void {
   })
 }
 
-function setTransitionType(ev: Event): void {
+function setTransitionType(value: string): void {
   if (locked.value || !props.clip) return
-  const type = (ev.target as HTMLSelectElement).value
-  if (!type) {
+  if (!value) {
     emit('updateProps', { transition: undefined })
     return
   }
   const durSec = props.clip.transition?.durSec ?? 0.5
-  emit('updateProps', { transition: { type, durSec } })
+  emit('updateProps', { transition: { type: value, durSec } })
+}
+
+function setAlign(value: TextAlign): void {
+  patchStyle({ align: value })
 }
 
 function setTransitionDur(ev: Event): void {
@@ -359,20 +373,12 @@ function onTransformNum(
             </label>
             <label class="insp-field">
               <span>位置</span>
-              <select
+              <Select
+                :model-value="clip.style?.align ?? 'bottom'"
+                :options="ALIGN_OPTIONS"
                 :disabled="locked"
-                :value="clip.style?.align ?? 'bottom'"
-                @change="
-                  patchStyle({
-                    align: ($event.target as HTMLSelectElement)
-                      .value as EditTextStyle['align'],
-                  })
-                "
-              >
-                <option value="bottom">底部</option>
-                <option value="center">居中</option>
-                <option value="top">顶部</option>
-              </select>
+                @change="setAlign"
+              />
             </label>
           </div>
         </div>
@@ -467,16 +473,12 @@ function onTransformNum(
           <div class="insp-two">
             <label class="insp-field">
               <span>类型</span>
-              <select
+              <Select
+                :model-value="clip.transition?.type ?? ''"
+                :options="TRANSITION_TYPE_OPTIONS"
                 :disabled="locked"
-                :value="clip.transition?.type ?? ''"
                 @change="setTransitionType"
-              >
-                <option value="">无</option>
-                <option v-for="tt in transitionTypes" :key="tt" :value="tt">
-                  {{ tt }}
-                </option>
-              </select>
+              />
             </label>
             <label class="insp-field">
               <span>时长（秒）</span>

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import Modal from '../common/Modal.vue'
 import DatePicker from '../common/DatePicker.vue'
+import Select from '../common/Select.vue'
 import { publicationApi } from '../../lib/api'
 import { PLATFORM_TEXT } from '../../lib/format'
 import type { Publication } from '../../lib/types'
@@ -41,6 +42,19 @@ const busy = ref(false)
 const err = ref('')
 
 const PLATFORMS = Object.keys(PLATFORM_TEXT)
+const PLATFORM_OPTIONS = PLATFORMS.map((k) => ({
+  value: k,
+  label: PLATFORM_TEXT[k] ?? k,
+}))
+const assetSelectOptions = computed<
+  Array<{ value: number | ''; label: string }>
+>(() => [
+  { value: '', label: '不关联' },
+  ...props.assetOptions.map((a) => ({
+    value: a.id,
+    label: `#${a.id} ${a.name}`,
+  })),
+])
 const METRICS = [
   { k: 'views', t: '播放' },
   { k: 'likes', t: '点赞' },
@@ -112,11 +126,11 @@ async function submit() {
     <div class="grid2">
       <label class="fld">
         平台 <span class="req">*</span>
-        <select v-model="platform" aria-label="发布平台">
-          <option v-for="k in PLATFORMS" :key="k" :value="k">
-            {{ PLATFORM_TEXT[k] }}
-          </option>
-        </select>
+        <Select
+          v-model="platform"
+          :options="PLATFORM_OPTIONS"
+          aria-label="发布平台"
+        />
       </label>
       <label class="fld">
         发布日期
@@ -138,12 +152,7 @@ async function submit() {
     </label>
     <label v-if="!p?.id" class="fld">
       关联资产（可选）
-      <select v-model="assetId">
-        <option value="">不关联</option>
-        <option v-for="a in assetOptions" :key="a.id" :value="a.id">
-          #{{ a.id }} {{ a.name }}
-        </option>
-      </select>
+      <Select v-model="assetId" :options="assetSelectOptions" />
     </label>
     <div class="fld">
       指标（手工回填，仅存不算）

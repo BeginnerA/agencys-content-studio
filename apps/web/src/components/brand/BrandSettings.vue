@@ -9,10 +9,11 @@
  * 选中值原样写进 ASS 的 FontName；不在表内的存量手填值保留为可选顶置项。
  * 全部操作不触发执行（提示「重新合成后生效」）；成功后 emit changed。
  */
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { brandAssetApi } from '../../lib/api'
 import type { BrandConfig } from '../../lib/types'
 import Icon from '../common/Icon.vue'
+import Select from '../common/Select.vue'
 import { SUB_DEFAULTS, WM_POSITIONS, layerSummary } from './brand-form-helpers'
 import type { LayerKind } from './brand-form-helpers'
 import { useBrandForm } from './use-brand-form'
@@ -90,6 +91,30 @@ watch(complianceCheckEnabled, (on) => {
 const assets = useBrandAssets(props)
 const { imgAssets, vidAssets, assetName, assetFileUrl, refreshProjectAssets } =
   assets
+
+const SUB_ALIGN_OPTIONS = [
+  { value: 2, label: '底部居中' },
+  { value: 5, label: '中部居中' },
+  { value: 8, label: '顶部居中' },
+]
+const fontSelectOptions = computed(() =>
+  fontOpts.value.map((o) => ({ value: o.v, label: o.t })),
+)
+const wmPositionOptions = computed(() =>
+  WM_POSITIONS.map((p) => ({ value: p.v, label: p.t })),
+)
+const imgAssetOptions = computed(() => [
+  { value: 0, label: '不使用项目资产（跟随全局来源）' },
+  ...imgAssets.value.map((a) => ({ value: a.id, label: `#${a.id} ${a.name}` })),
+])
+const imgAssetRunOptions = computed(() => [
+  { value: 0, label: '继承项目/平台素材' },
+  ...imgAssets.value.map((a) => ({ value: a.id, label: `#${a.id} ${a.name}` })),
+])
+const vidAssetOptions = computed(() => [
+  { value: 0, label: '不使用项目资产（跟随全局来源）' },
+  ...vidAssets.value.map((a) => ({ value: a.id, label: `#${a.id} ${a.name}` })),
+])
 
 // ---------- 平台文件路径（platform/project 预览 + 表单联动共用） ----------
 const wmFile = ref('')
@@ -194,15 +219,12 @@ const {
         <div class="st-grid" :class="{ off: !subOn }">
           <div class="bs-row">
             <span class="bs-lb">字体</span>
-            <select
+            <Select
               v-model="subFont"
               class="bs-sel grow"
+              :options="fontSelectOptions"
               :disabled="busy || !subOn"
-            >
-              <option v-for="o in fontOpts" :key="o.v" :value="o.v">
-                {{ o.t }}
-              </option>
-            </select>
+            />
           </div>
           <div class="bs-row">
             <span class="bs-lb">字号</span>
@@ -269,15 +291,12 @@ const {
             />
             <span class="muted">%</span>
             <span class="bs-lb bs-lb-2">对齐</span>
-            <select
-              v-model.number="subAlign"
+            <Select
+              v-model="subAlign"
               class="bs-sel"
+              :options="SUB_ALIGN_OPTIONS"
               :disabled="busy || !subOn"
-            >
-              <option :value="2">底部居中</option>
-              <option :value="5">中部居中</option>
-              <option :value="8">顶部居中</option>
-            </select>
+            />
             <label class="bs-ck bs-ck-in">
               <input
                 v-model="subBold"
@@ -369,16 +388,12 @@ const {
               @load="previewBroken.watermark = false"
             />
             <span class="bs-lb">素材</span>
-            <select
-              v-model.number="wmAssetId"
+            <Select
+              v-model="wmAssetId"
               class="bs-sel grow"
+              :options="imgAssetOptions"
               :disabled="busy"
-            >
-              <option :value="0">不使用项目资产（跟随全局来源）</option>
-              <option v-for="a in imgAssets" :key="a.id" :value="a.id">
-                #{{ a.id }} {{ a.name }}
-              </option>
-            </select>
+            />
             <button
               class="btn sm"
               :disabled="busy"
@@ -428,16 +443,12 @@ const {
           <div class="muted bs-tip">{{ inheritLine('watermark') }}</div>
           <div v-if="wmMode === 'custom'" class="bs-row">
             <span class="bs-lb">素材</span>
-            <select
-              v-model.number="wmAssetIdRun"
+            <Select
+              v-model="wmAssetIdRun"
               class="bs-sel grow"
+              :options="imgAssetRunOptions"
               :disabled="busy"
-            >
-              <option :value="0">继承项目/平台素材</option>
-              <option v-for="a in imgAssets" :key="a.id" :value="a.id">
-                #{{ a.id }} {{ a.name }}
-              </option>
-            </select>
+            />
           </div>
         </template>
 
@@ -447,15 +458,12 @@ const {
           :class="{ dim: scope === 'run' && wmMode !== 'custom' }"
         >
           <span class="bs-lb">位置</span>
-          <select
+          <Select
             v-model="wmPosition"
             class="bs-sel"
+            :options="wmPositionOptions"
             :disabled="wmParamsDisabled"
-          >
-            <option v-for="p in WM_POSITIONS" :key="p.v" :value="p.v">
-              {{ p.t }}
-            </option>
-          </select>
+          />
           <span class="bs-lb bs-lb-2">透明度</span>
           <input
             v-model.number="wmOpacity"
@@ -591,28 +599,20 @@ const {
         <template v-else-if="scope === 'project'">
           <div class="bs-row">
             <span class="bs-lb">素材</span>
-            <select
+            <Select
               v-if="slot === 'intro'"
-              v-model.number="introAssetId"
+              v-model="introAssetId"
               class="bs-sel grow"
+              :options="vidAssetOptions"
               :disabled="busy"
-            >
-              <option :value="0">不使用项目资产（跟随全局来源）</option>
-              <option v-for="a in vidAssets" :key="a.id" :value="a.id">
-                #{{ a.id }} {{ a.name }}
-              </option>
-            </select>
-            <select
+            />
+            <Select
               v-else
-              v-model.number="outroAssetId"
+              v-model="outroAssetId"
               class="bs-sel grow"
+              :options="vidAssetOptions"
               :disabled="busy"
-            >
-              <option :value="0">不使用项目资产（跟随全局来源）</option>
-              <option v-for="a in vidAssets" :key="a.id" :value="a.id">
-                #{{ a.id }} {{ a.name }}
-              </option>
-            </select>
+            />
             <button class="btn sm" :disabled="busy" @click="pickFile(slot)">
               <Icon name="upload" :size="12" /> 上传视频
             </button>

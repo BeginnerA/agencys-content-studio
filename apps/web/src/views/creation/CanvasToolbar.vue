@@ -4,6 +4,7 @@ import { computed, ref, toRef } from 'vue'
 import ActionMenu, {
   type ActionMenuItem,
 } from '../../components/common/ActionMenu.vue'
+import Select from '../../components/common/Select.vue'
 import type { CanvasViewState } from './use-canvas-view'
 import type { NodePreset } from './use-canvas-commands'
 
@@ -82,11 +83,30 @@ const episodeOptions = computed(() => {
   }
   return list
 })
-function onEpisodeChange(e: Event): void {
-  const raw = (e.target as HTMLSelectElement).value
+function onEpisodeChange(raw: string): void {
   const n = Number(raw)
   cv.setEpisode(raw !== '' && Number.isInteger(n) && n > 0 ? n : null)
 }
+const projectOptions = computed(() =>
+  cv.projects.length
+    ? cv.projects.map((p) => ({ value: String(p.id), label: p.name }))
+    : [{ value: '', label: '暂无项目' }],
+)
+const canvasOptions = computed(() =>
+  cv.canvases.length
+    ? cv.canvases.map((c) => ({ value: String(c.id), label: c.name }))
+    : [{ value: '', label: '暂无画布' }],
+)
+const episodeSelectOptions = computed(() => [
+  { value: '', label: '全集' },
+  ...episodeOptions.value.map((ep) => ({
+    value: String(ep.episodeId),
+    label:
+      ep.number != null
+        ? `第 ${ep.number} 集（${ep.nodeCount}）`
+        : `剧集 #${ep.episodeId}`,
+  })),
+])
 const NODE_KIND_ORDER: Array<[string, string]> = [
   ['asset', '资产'],
   ['gen', '生成'],
@@ -267,16 +287,12 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
         <span class="canvas-mark"><Icon name="flow" :size="19" /></span>
         <label class="location-field project-field">
           <span>项目</span>
-          <select
+          <Select
             v-model="cv.projSel"
+            :options="projectOptions"
             aria-label="项目"
             :disabled="!cv.projects.length"
-          >
-            <option v-if="!cv.projects.length" value="">暂无项目</option>
-            <option v-for="p in cv.projects" :key="p.id" :value="String(p.id)">
-              {{ p.name }}
-            </option>
-          </select>
+          />
         </label>
         <Icon class="location-separator" name="chevron-right" :size="13" />
         <label class="location-field canvas-field">
@@ -290,17 +306,13 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
             @keydown.esc.stop.prevent="cv.renamingCanvas = false"
             @blur="cv.saveCanvasName"
           />
-          <select
+          <Select
             v-else
             v-model="cv.canvasSel"
+            :options="canvasOptions"
             aria-label="画布"
             :disabled="!cv.canvases.length"
-          >
-            <option v-if="!cv.canvases.length" value="">暂无画布</option>
-            <option v-for="c in cv.canvases" :key="c.id" :value="String(c.id)">
-              {{ c.name }}
-            </option>
-          </select>
+          />
         </label>
       </div>
       <div class="document-actions">
@@ -400,24 +412,12 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
           title="按剧集过滤节点；无集关联的节点只在全集视图出现"
         >
           <span>剧集</span>
-          <select
-            :value="cv.episode == null ? '' : String(cv.episode)"
+          <Select
+            :model-value="cv.episode == null ? '' : String(cv.episode)"
+            :options="episodeSelectOptions"
             aria-label="按集过滤画布节点"
             @change="onEpisodeChange"
-          >
-            <option value="">全集</option>
-            <option
-              v-for="ep in episodeOptions"
-              :key="ep.episodeId"
-              :value="String(ep.episodeId)"
-            >
-              {{
-                ep.number != null
-                  ? `第 ${ep.number} 集（${ep.nodeCount}）`
-                  : `剧集 #${ep.episodeId}`
-              }}
-            </option>
-          </select>
+          />
         </label>
       </div>
       <div class="view-tools" role="group" aria-label="面板与辅助工具">
@@ -536,6 +536,7 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
   font-size: 11px;
   color: var(--text-2);
   padding-left: 6px;
+  white-space: nowrap;
 }
 .project-field {
   flex: 0 1 174px;
@@ -543,7 +544,6 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
 .canvas-field {
   flex: 0 1 240px;
 }
-.location-field select,
 .location-field input {
   font-size: 13px;
   min-height: 30px;
@@ -551,7 +551,16 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
   background: transparent;
   border-color: transparent;
 }
-.canvas-field select {
+.location-field .u-select {
+  font-size: 13px;
+}
+.location-field :deep(.u-select-trigger) {
+  min-height: 30px;
+  padding: 3px 6px;
+  background: transparent;
+  border-color: transparent;
+}
+.canvas-field .u-select {
   font-weight: 600;
 }
 .episode-field {
@@ -563,14 +572,22 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
 .episode-field > span {
   font-size: 12px;
   color: var(--text-2);
+  /* 中文可在任意字间断行，min-content 只有一个字宽；工具条挤压时不设 nowrap 就会竖排成两行 */
+  flex: none;
+  white-space: nowrap;
 }
-.episode-field select {
-  min-height: 30px;
+.episode-field .u-select {
+  /* 全局下拉是 width: 100%，在 flex 行里会占满整格宽度，把标签挤到只剩一字宽 */
+  width: auto;
+  min-width: 104px;
   max-width: 168px;
-  padding: 3px 6px;
   font-size: 12.5px;
 }
-.location-field select:hover,
+.episode-field :deep(.u-select-trigger) {
+  min-height: 30px;
+  padding: 3px 6px;
+}
+.location-field :deep(.u-select-trigger:hover),
 .location-field input {
   border-color: var(--border-strong);
   background: var(--code-bg);

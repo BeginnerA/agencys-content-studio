@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import Modal from '../../components/common/Modal.vue'
+import Select from '../../components/common/Select.vue'
 import { fmtTime } from '../../lib/format'
 import type { SnapshotDiffBucket } from '../../lib/types'
 import type { CanvasViewState } from './use-canvas-view'
@@ -38,6 +39,10 @@ const cv = props.cv
 const otherSnaps = computed(() =>
   cv.snapItems.filter((s) => s.id !== cv.diffFor?.id),
 )
+const diffOptions = computed(() => [
+  { value: 'live', label: '当前画布（live）' },
+  ...otherSnaps.value.map((s) => ({ value: String(s.id), label: s.label })),
+])
 
 /** diff 三分区（节点/连线/分组） */
 const diffSections = computed<
@@ -75,16 +80,12 @@ function dv(v: unknown): string {
           <Icon name="arrow-left" :size="11" /> 返回列表
         </button>
         <span class="muted mini">{{ cv.diffFor.label }} ↔</span>
-        <select
+        <Select
           v-model="cv.diffAgainst"
           class="diff-sel"
+          :options="diffOptions"
           @change="cv.loadDiff()"
-        >
-          <option value="live">当前画布（live）</option>
-          <option v-for="s in otherSnaps" :key="s.id" :value="String(s.id)">
-            {{ s.label }}
-          </option>
-        </select>
+        />
       </div>
       <div class="muted mini">
         基准「{{ cv.diffFor.label }}」→ 目标；＋新增 −删除
@@ -329,8 +330,11 @@ function dv(v: unknown): string {
 .diff-sel {
   flex: 1;
   min-width: 0;
-  padding: 5px 8px;
   font-size: 12.5px;
+}
+
+.diff-sel :deep(.u-select-trigger) {
+  padding: 5px 8px;
 }
 
 .diff-sum {

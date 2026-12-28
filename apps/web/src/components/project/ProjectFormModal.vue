@@ -6,6 +6,7 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import Modal from '../common/Modal.vue'
+import Select from '../common/Select.vue'
 import {
   ApiError,
   projectApi,
@@ -100,6 +101,25 @@ const genreOptions = computed(() => {
 const tplMissing = computed(
   () => !!tplKey.value && !templates.value.some((t) => t.key === tplKey.value),
 )
+
+const tplSelectGroups = computed(() => {
+  const special: Array<{ value: string; label: string }> = []
+  if (tplMissing.value)
+    special.push({ value: tplKey.value, label: `${tplKey.value}（已失效）` })
+  if (boundConversationTpl.value)
+    special.push({
+      value: boundConversationTpl.value.key,
+      label: `${boundConversationTpl.value.name}（轻松创作专用·由对话页管理）`,
+    })
+  const groups = tplGroups.value.map((g) => ({
+    key: g.key,
+    label: g.label,
+    items: g.items.map((t) => ({ value: t.key, label: t.name })),
+  }))
+  return special.length
+    ? [{ key: '__special', label: '', items: special }, ...groups]
+    : groups
+})
 
 /** 启用中预设（按 sortOrder 展示；勾选叠加顺序 = 数组顺序） */
 const activePresets = computed(() =>
@@ -226,27 +246,15 @@ async function submit() {
     </label>
     <label class="fld">
       体裁
-      <select v-model="genre" @change="onGenreChange">
-        <option v-for="g in genreOptions" :key="g.value" :value="g.value">
-          {{ g.label }}
-        </option>
-      </select>
+      <Select v-model="genre" :options="genreOptions" @change="onGenreChange" />
     </label>
     <label class="fld">
       默认模板
-      <select v-model="tplKey" @change="tplTouched = true">
-        <option v-if="tplMissing" :value="tplKey">
-          {{ tplKey }}（已失效）
-        </option>
-        <option v-if="boundConversationTpl" :value="boundConversationTpl.key">
-          {{ boundConversationTpl.name }}（轻松创作专用·由对话页管理）
-        </option>
-        <optgroup v-for="g in tplGroups" :key="g.key" :label="g.label">
-          <option v-for="t in g.items" :key="t.key" :value="t.key">
-            {{ t.name }}
-          </option>
-        </optgroup>
-      </select>
+      <Select
+        v-model="tplKey"
+        :groups="tplSelectGroups"
+        @change="tplTouched = true"
+      />
     </label>
     <!-- brief 推荐命中（前 3）：点击徽标预设 tplKey；不自动改选，避免静默覆盖 -->
     <div v-if="recommends.length && !isEdit" class="rec-bar">

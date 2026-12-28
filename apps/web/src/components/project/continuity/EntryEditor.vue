@@ -10,6 +10,7 @@ import type {
   EntryDoc,
   EntryView,
 } from '../../../lib/types/continuity'
+import Select from '../../common/Select.vue'
 
 const props = defineProps<{ entry: EntryView; sourceText: string }>()
 const emit = defineEmits<{ save: [doc: EntryDoc] }>()
@@ -63,6 +64,14 @@ function onEdit(item: ContinuityItem) {
 
 const CHANNELS = ['fact', 'plan', 'knowledge'] as const
 const OPERATIONS = ['set', 'close', 'retract'] as const
+const CHANNEL_OPTIONS = CHANNELS.map((c) => ({ value: c, label: c }))
+const OPERATION_OPTIONS = OPERATIONS.map((o) => ({ value: o, label: o }))
+const subjectOptions = computed(() =>
+  (doc.value?.subjects ?? []).map((s) => ({ value: s.key, label: s.label })),
+)
+const topicOptions = computed(() =>
+  (doc.value?.topics ?? []).map((t) => ({ value: t.key, label: t.label })),
+)
 const newChannel = ref<(typeof CHANNELS)[number]>('fact')
 const newTopic = ref('')
 const newOperation = ref<(typeof OPERATIONS)[number]>('set')
@@ -190,11 +199,11 @@ function save() {
           />
           <div v-if="item.channel === 'knowledge'" class="ee-know">
             <span class="muted">knower</span>
-            <select v-model="item.knower" @change="onEdit(item)">
-              <option v-for="s in doc.subjects" :key="s.key" :value="s.key">
-                {{ s.label }}
-              </option>
-            </select>
+            <Select
+              v-model="item.knower"
+              :options="subjectOptions"
+              @change="onEdit(item)"
+            />
           </div>
           <div v-if="item.previous" class="muted ee-prev">
             previous → 第 {{ item.previous.unitOrdinal }} 集 entry #{{
@@ -203,17 +212,9 @@ function save() {
           </div>
         </div>
         <div v-if="addOpen" class="ee-add">
-          <select v-model="newChannel">
-            <option v-for="c in CHANNELS" :key="c" :value="c">{{ c }}</option>
-          </select>
-          <select v-model="newOperation">
-            <option v-for="o in OPERATIONS" :key="o" :value="o">{{ o }}</option>
-          </select>
-          <select v-model="newTopic">
-            <option v-for="t in doc.topics" :key="t.key" :value="t.key">
-              {{ t.label }}
-            </option>
-          </select>
+          <Select v-model="newChannel" :options="CHANNEL_OPTIONS" />
+          <Select v-model="newOperation" :options="OPERATION_OPTIONS" />
+          <Select v-model="newTopic" :options="topicOptions" />
           <input v-model="newValue" placeholder="内容" />
           <input
             v-model="newKnower"

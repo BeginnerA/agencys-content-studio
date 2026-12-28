@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import type { CanvasDocNode } from '../../../lib/types'
 import Icon from '../../common/Icon.vue'
+import Select from '../../common/Select.vue'
 import { ENT_KIND_LABEL } from './internals'
 import type { InspectorApi, InspectorForm } from './use-inspector-form'
+
+const KIND_OPTIONS = [
+  { value: 'character', label: '角色', icon: 'users' },
+  { value: 'scene', label: '场景', icon: 'map' },
+  { value: 'prop', label: '道具', icon: 'cube' },
+]
 
 const props = defineProps<{
   node: CanvasDocNode
@@ -29,11 +36,7 @@ const form = props.form
     <template v-if="form.entOpen">
       <div class="frow">
         <label class="flabel">实体类型</label>
-        <select v-model="form.entKind">
-          <option value="character">角色</option>
-          <option value="scene">场景</option>
-          <option value="prop">道具</option>
-        </select>
+        <Select v-model="form.entKind" :options="KIND_OPTIONS" />
       </div>
       <div v-if="form.entLoading" class="muted">加载中…</div>
       <div v-else-if="!form.entList.length" class="muted">
@@ -87,7 +90,14 @@ const form = props.form
   color: var(--text-3);
 }
 
-.frow select,
+.frow .u-select {
+  font-size: 12.5px;
+}
+
+.frow :deep(.u-select-trigger) {
+  padding: 6px 9px;
+}
+
 .frow input,
 .frow textarea {
   font-size: 12.5px;

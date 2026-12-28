@@ -3,9 +3,11 @@
  * 合规面板视图层：词库行级增删改 + 补充建议采纳两块面板的模板与样式。
  * 状态与写面在 use-compliance-panel.ts（≤800 行红线拆分，行为零变更）。
  */
+import { computed } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import ProvenanceBadge from '../../components/common/ProvenanceBadge.vue'
 import SearchSelect from '../../components/common/SearchSelect.vue'
+import Select from '../../components/common/Select.vue'
 import { useCompliancePanel } from './use-compliance-panel'
 
 const {
@@ -53,6 +55,17 @@ const {
   toggleAll,
   adopt,
 } = useCompliancePanel()
+
+const catSelectOptions = computed(() => [
+  ...catChoices.value.map((c) => ({ value: c, label: c })),
+  { value: NEW_CATEGORY, label: '＋ 新类别…' },
+])
+const projectOptions = computed<Array<{ value: number | ''; label: string }>>(
+  () => [
+    { value: '', label: '全域项目' },
+    ...projects.value.map((p) => ({ value: p.id, label: p.name })),
+  ],
+)
 </script>
 <template>
   <div class="compliance-panel">
@@ -191,18 +204,14 @@ const {
               <tr v-for="row in items" :key="row.lineNo">
                 <template v-if="editingLine === row.lineNo">
                   <td>
-                    <select
+                    <Select
                       v-if="!catCustom"
                       v-model="editDraft.category"
                       class="cp-cat"
+                      :options="catSelectOptions"
                       aria-label="类别"
                       @change="onCatPick"
-                    >
-                      <option v-for="c in catChoices" :key="c" :value="c">
-                        {{ c }}
-                      </option>
-                      <option :value="NEW_CATEGORY">＋ 新类别…</option>
-                    </select>
+                    />
                     <input
                       v-else
                       v-model="editDraft.category"
@@ -302,12 +311,11 @@ const {
             />
           </h3>
           <div class="cp-tools">
-            <select v-model="projectId">
-              <option value="">全域项目</option>
-              <option v-for="p in projects" :key="p.id" :value="p.id">
-                {{ p.name }}
-              </option>
-            </select>
+            <Select
+              v-model="projectId"
+              :options="projectOptions"
+              aria-label="选择项目"
+            />
             <button
               class="btn primary sm"
               :disabled="loadingSuggest"
@@ -443,13 +451,16 @@ const {
   gap: 8px;
   align-items: center;
 }
-.cp-tools select {
+.cp-tools .u-select {
+  font-size: 12px;
+  color: var(--text);
+}
+.cp-tools :deep(.u-select-trigger) {
   background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 7px;
   padding: 2px 10px;
   line-height: 1.4;
-  color: var(--text);
   font-size: 12px;
 }
 .cp-filter {

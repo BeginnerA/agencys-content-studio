@@ -9,6 +9,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import Icon from '../common/Icon.vue'
+import Select from '../common/Select.vue'
 import EntityRefPreviewPanel from './EntityRefPreviewPanel.vue'
 import {
   entityRefsApi,
@@ -72,6 +73,11 @@ const ROLE_LABEL: Record<EntityRefRole, string> = {
   state: '状态变体',
   view: '多视角',
 }
+const ROLE_OPTIONS: Array<{ value: EntityRefRole; label: string }> = [
+  { value: 'base', label: '基准' },
+  { value: 'state', label: '状态变体' },
+  { value: 'view', label: '多视角' },
+]
 
 const hasAssetOptions = computed(() => (props.assets?.length ?? 0) > 0)
 
@@ -81,6 +87,29 @@ const hasAssetOptions = computed(() => (props.assets?.length ?? 0) > 0)
  * 已有状态行随即判为失效（服务端不替用户删行，界面只标注、不静默改写）。
  */
 const stateKeys = computed(() => props.states ?? snapshotStates.value)
+const stateKeyOptions = computed(() => [
+  { value: '', label: '选状态条目…', disabled: true },
+  ...stateKeys.value.map((s) => ({ value: s, label: s })),
+])
+const assetSelectOptions = computed<
+  Array<{ value: number | ''; label: string; disabled?: boolean }>
+>(() => [
+  { value: '', label: '选择图片资产…', disabled: true },
+  ...(props.assets ?? []).map((a) => ({
+    value: a.id,
+    label: `#${a.id} ${a.name}`,
+  })),
+])
+function stateSelectOptions(
+  r: EntityRefView,
+): Array<{ value: string; label: string; disabled?: boolean }> {
+  const out: Array<{ value: string; label: string; disabled?: boolean }> = []
+  if (!r.stateKey) out.push({ value: '', label: '选状态条目…', disabled: true })
+  if (isStaleState(r))
+    out.push({ value: r.stateKey ?? '', label: `${r.stateKey}（已失效）` })
+  for (const s of stateKeys.value) out.push({ value: s, label: s })
+  return out
+}
 
 /** 三层分组（base → state → view，组内保持服务端 id 序） */
 const groups = computed(() =>
@@ -129,11 +158,6 @@ function emptyHint(role: EntityRefRole): string {
   return role === 'base' && refs.value.length === 0
     ? NO_LAYER_ROWS
     : GROUP_EMPTY[role]
-}
-
-/** select 事件值提取（模板内联 as 断言折行代价高，统一走这里） */
-function evVal(e: Event): string {
-  return (e.target as HTMLSelectElement).value
 }
 
 /** 负向词一律以「必须剔除：」写进提示词锚点；能力位只说明供应商是否另有结构化负向通道 */
@@ -449,46 +473,31 @@ watch(
           </div>
         </div>
         <div class="rops">
-          <select
+          <Select
             class="rsel"
             aria-label="该行的分层角色"
-            :value="roleValueOf(r)"
+            :model-value="roleValueOf(r) as EntityRefRole"
+            :options="ROLE_OPTIONS"
             :disabled="busyRowId !== null"
-            @change="changeRole(r, evVal($event))"
-          >
-            <option value="base">基准</option>
-            <option value="state">状态变体</option>
-            <option value="view">多视角</option>
-          </select>
+            @change="changeRole(r, $event)"
+          />
           <!-- 待确认改层：下拉只预填，确认前该行仍是原层 -->
-          <select
+          <Select
             v-if="pendRefId === r.id"
             v-model="pendKey"
             class="rsel"
             aria-label="为该行选择状态条目"
-          >
-            <option value="" disabled selected>选状态条目…</option>
-            <option v-for="s in stateKeys" :key="s" :value="s">{{ s }}</option>
-          </select>
-          <select
+            :options="stateKeyOptions"
+          />
+          <Select
             v-else-if="r.role === 'state'"
             class="rsel"
             aria-label="绑定的状态条目"
-            :value="r.stateKey ?? ''"
+            :model-value="r.stateKey ?? ''"
+            :options="stateSelectOptions(r)"
             :disabled="busyRowId !== null"
-            @change="changeStateKey(r, evVal($event))"
-          >
-            <option v-if="!r.stateKey" value="" disabled selected>
-              选状态条目…
-            </option>
-            <!-- 失效条目仍列出：保留该行现值可见，改选或停用由用户决定 -->
-            <option v-if="isStaleState(r)" :value="r.stateKey ?? ''">
-              {{ r.stateKey }}（已失效）
-            </option>
-            <option v-for="s in stateKeys" :key="s" :value="s">
-              {{ s }}
-            </option>
-          </select>
+            @change="changeStateKey(r, $event)"
+          />
           <template v-if="pendRefId === r.id">
             <button
               class="btn sm primary"
@@ -527,17 +536,13 @@ watch(
         <span class="grp-t">新增登记</span>
       </div>
       <div class="addrow">
-        <select
+        <Select
           v-if="hasAssetOptions"
           v-model="addAssetSelect"
           class="agrow"
+          :options="assetSelectOptions"
           aria-label="选择图片资产"
-        >
-          <option :value="''" disabled selected>选择图片资产…</option>
-          <option v-for="a in assets" :key="a.id" :value="a.id">
-            #{{ a.id }} {{ a.name }}
-          </option>
-        </select>
+        />
         <input
           v-else
           v-model="addAssetRaw"
@@ -549,20 +554,19 @@ watch(
           aria-label="资产 id"
           :title="assetInputHint"
         />
-        <select v-model="addRole" class="agrow" aria-label="分层角色">
-          <option value="base">基准</option>
-          <option value="state">状态变体</option>
-          <option value="view">多视角</option>
-        </select>
-        <select
+        <Select
+          v-model="addRole"
+          class="agrow"
+          :options="ROLE_OPTIONS"
+          aria-label="分层角色"
+        />
+        <Select
           v-if="addRole === 'state'"
           v-model="addStateKey"
           class="agrow"
+          :options="stateKeyOptions"
           aria-label="状态条目（需精确命中实体 states）"
-        >
-          <option value="" disabled selected>选状态条目…</option>
-          <option v-for="s in stateKeys" :key="s" :value="s">{{ s }}</option>
-        </select>
+        />
         <input
           v-if="addRole === 'view'"
           v-model="addViewKey"
@@ -745,12 +749,14 @@ watch(
 }
 .rsel {
   font-size: 11.5px;
+  max-width: 140px;
+}
+
+.rsel :deep(.u-select-trigger) {
   padding: 2px 4px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--panel-2);
-  color: var(--text);
-  max-width: 140px;
 }
 /* 新增/预览行 */
 .addrow {
@@ -759,7 +765,7 @@ watch(
   gap: 6px;
   flex-wrap: wrap;
 }
-.agrow {
+input.agrow {
   font-size: 12px;
   padding: 4px 7px;
   border: 1px solid var(--border);
@@ -768,6 +774,19 @@ watch(
   color: var(--text);
   min-width: 0;
   max-width: 220px;
+}
+.u-select.agrow {
+  width: auto;
+  font-size: 12px;
+  color: var(--text);
+  min-width: 0;
+  max-width: 220px;
+}
+.u-select.agrow :deep(.u-select-trigger) {
+  padding: 4px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
 }
 .aghint {
   font-size: 11.5px;

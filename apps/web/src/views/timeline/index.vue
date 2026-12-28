@@ -6,6 +6,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
 import Modal from '../../components/common/Modal.vue'
+import Select from '../../components/common/Select.vue'
 import { projectApi, runApi, seriesApi, timelineApi } from '../../lib/api'
 import { confirmDialog } from '../../lib/confirm'
 import { fmtTime } from '../../lib/format'
@@ -63,6 +64,38 @@ const SIZE_PRESETS = [
   '1080x1080',
   '720x1280',
 ] as const
+const FPS_OPTIONS = [
+  { value: 24, label: '24 fps' },
+  { value: 25, label: '25 fps' },
+  { value: 30, label: '30 fps' },
+]
+const SIZE_OPTIONS = computed(() => [
+  ...SIZE_PRESETS.map((s) => ({ value: s, label: s.replace('x', ' × ') })),
+  { value: 'custom', label: '自定义宽高' },
+])
+const episodeOptions = computed<Array<{ value: number | ''; label: string }>>(
+  () => [
+    { value: '', label: '全部集' },
+    ...episodes.value.map((ep) => ({
+      value: ep.id,
+      label: `第 ${ep.number} 集${ep.title ? ` · ${ep.title}` : ''}`,
+    })),
+  ],
+)
+const episodePickOptions = computed<
+  Array<{ value: number | ''; label: string }>
+>(() => [
+  { value: '', label: '不归属集' },
+  ...episodes.value.map((ep) => ({
+    value: ep.id,
+    label: `第 ${ep.number} 集${ep.title ? ` · ${ep.title}` : ''}`,
+  })),
+])
+const runOptions = computed<Array<{ value: number | ''; label: string }>>(() =>
+  runs.value.length
+    ? runs.value.map((r) => ({ value: r.id, label: runLabel(r) }))
+    : [{ value: '' as number | '', label: '该项目暂无可导入的运行' }],
+)
 
 function statusLabel(s: EditRenderStatus): string {
   if (s === 'rendering') return '渲染中'
@@ -282,17 +315,13 @@ watch(episodeFilter, () => void load())
         自由时间轴（视频/叠加/字幕/多轨音频）</span
       >
       <div class="head-actions">
-        <select
+        <Select
           v-if="episodes.length > 0"
           v-model="episodeFilter"
           class="ep-filter"
+          :options="episodeOptions"
           aria-label="按集筛选"
-        >
-          <option value="">全部集</option>
-          <option v-for="ep in episodes" :key="ep.id" :value="ep.id">
-            第 {{ ep.number }} 集{{ ep.title ? ` · ${ep.title}` : '' }}
-          </option>
-        </select>
+        />
         <button type="button" class="btn sm" :disabled="loading" @click="load">
           <Icon name="refresh" :size="14" /> 刷新
         </button>
@@ -405,20 +434,15 @@ watch(episodeFilter, () => void load())
         <div class="form-row">
           <div class="form-col">
             <label for="tl-new-fps">帧率</label>
-            <select id="tl-new-fps" v-model.number="form.fps">
-              <option :value="24">24 fps</option>
-              <option :value="25">25 fps</option>
-              <option :value="30">30 fps</option>
-            </select>
+            <Select id="tl-new-fps" v-model="form.fps" :options="FPS_OPTIONS" />
           </div>
           <div class="form-col">
             <label for="tl-new-size">画幅</label>
-            <select id="tl-new-size" v-model="form.sizePreset">
-              <option v-for="s in SIZE_PRESETS" :key="s" :value="s">
-                {{ s.replace('x', ' × ') }}
-              </option>
-              <option value="custom">自定义宽高</option>
-            </select>
+            <Select
+              id="tl-new-size"
+              v-model="form.sizePreset"
+              :options="SIZE_OPTIONS"
+            />
           </div>
         </div>
         <div v-if="form.sizePreset === 'custom'" class="form-row">
@@ -448,12 +472,11 @@ watch(episodeFilter, () => void load())
         <div class="form-row">
           <div class="form-col">
             <label for="tl-new-ep">归属集（可选）</label>
-            <select id="tl-new-ep" v-model="form.episodeId">
-              <option value="">不归属集</option>
-              <option v-for="ep in episodes" :key="ep.id" :value="ep.id">
-                第 {{ ep.number }} 集{{ ep.title ? ` · ${ep.title}` : '' }}
-              </option>
-            </select>
+            <Select
+              id="tl-new-ep"
+              v-model="form.episodeId"
+              :options="episodePickOptions"
+            />
           </div>
         </div>
         <label class="check-row">
@@ -485,18 +508,12 @@ watch(episodeFilter, () => void load())
           导入运行成片的时间轴快照（镜头段、逐句配音、音效、BGM、字幕）为可编辑的多轨文档；导入后与原运行解耦。
         </p>
         <label for="tl-imp-run">来源运行</label>
-        <select
+        <Select
           id="tl-imp-run"
           v-model="importForm.runId"
+          :options="runOptions"
           :disabled="runs.length === 0"
-        >
-          <option v-if="runs.length === 0" value="">
-            该项目暂无可导入的运行
-          </option>
-          <option v-for="r in runs" :key="r.id" :value="r.id">
-            {{ runLabel(r) }}
-          </option>
-        </select>
+        />
         <label for="tl-imp-name">文档名称（可选）</label>
         <input
           id="tl-imp-name"
@@ -506,12 +523,11 @@ watch(episodeFilter, () => void load())
           placeholder="留空则按运行编号命名"
         />
         <label for="tl-imp-ep">归属集（可选）</label>
-        <select id="tl-imp-ep" v-model="importForm.episodeId">
-          <option value="">不归属集</option>
-          <option v-for="ep in episodes" :key="ep.id" :value="ep.id">
-            第 {{ ep.number }} 集{{ ep.title ? ` · ${ep.title}` : '' }}
-          </option>
-        </select>
+        <Select
+          id="tl-imp-ep"
+          v-model="importForm.episodeId"
+          :options="episodePickOptions"
+        />
         <div v-if="importErr" class="err-text" role="alert">
           {{ importErr }}
         </div>
@@ -570,11 +586,15 @@ watch(episodeFilter, () => void load())
 }
 
 .ep-filter {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.ep-filter :deep(.u-select-trigger) {
   padding: 5px 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel-2);
-  color: var(--text);
   font-size: 12.5px;
 }
 
@@ -706,13 +726,18 @@ watch(episodeFilter, () => void load())
 }
 
 .form input,
-.form select {
+.form :deep(.u-select-trigger) {
   padding: 7px 9px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-2, #111827);
   color: var(--text);
   font-size: 13px;
+}
+
+.form .u-select {
+  font-size: 13px;
+  color: var(--text);
 }
 
 .form-row {

@@ -23,6 +23,7 @@ import {
   isGhostInstanceVoice,
 } from '../../lib/voice-echo'
 import Icon from '../common/Icon.vue'
+import Select from '../common/Select.vue'
 
 const props = defineProps<{ projectId: number }>()
 const emit = defineEmits<{
@@ -158,6 +159,18 @@ function cleanAnswers(): Record<string, unknown> {
   return out
 }
 
+function selectOptionsOf(
+  f: OneLinerField,
+): Array<{ value: string; label: string }> {
+  return [
+    { value: '', label: '（未选）' },
+    ...(f.options ?? []).map((o, i) => ({
+      value: o,
+      label: f.option_labels?.[i] ?? o,
+    })),
+  ]
+}
+
 function onPickField(f: OneLinerField, raw: unknown): void {
   if (f.kind === 'int' || f.kind === 'float') {
     answers.value[f.key] = raw === '' ? '' : Number(raw)
@@ -263,17 +276,13 @@ watch(
       <div v-if="askFields.length" class="ol-fields">
         <div v-for="f in askFields" :key="f.key" class="fld">
           <label :for="`ol-${f.key}`">{{ f.label }}</label>
-          <select
+          <Select
             v-if="f.kind === 'select'"
             :id="`ol-${f.key}`"
-            :value="answers[f.key] ?? ''"
-            @change="onPickField(f, ($event.target as HTMLSelectElement).value)"
-          >
-            <option value="">（未选）</option>
-            <option v-for="(o, i) in f.options ?? []" :key="o" :value="o">
-              {{ f.option_labels?.[i] ?? o }}
-            </option>
-          </select>
+            :model-value="String(answers[f.key] ?? '')"
+            :options="selectOptionsOf(f)"
+            @change="onPickField(f, $event)"
+          />
           <div v-else-if="f.kind === 'multi_select'" class="ms">
             <label v-for="(o, i) in f.options ?? []" :key="o" class="ms-o">
               <input

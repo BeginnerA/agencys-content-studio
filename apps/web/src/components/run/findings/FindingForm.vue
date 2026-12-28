@@ -4,8 +4,10 @@
  * 纯展示 + 本地联动（类别收窄范围），提交与状态由父面板负责。
  */
 import { computed } from 'vue'
+import Select from '../../common/Select.vue'
 import {
   CATEGORY_TEXT,
+  SEVERITY_TEXT,
   allowedScopes,
   type FindingFormState,
   type FindingSegment,
@@ -24,6 +26,33 @@ const emit = defineEmits<{ submit: []; cancel: [] }>()
 
 /** 由本次表单的类别本地推算：props.scopes 在 v-model 更新后同 tick 仍是旧值 */
 const scopes = computed(() => allowedScopes(form.value.category))
+const CATEGORY_OPTIONS = Object.entries(CATEGORY_TEXT).map(
+  ([value, label]) => ({
+    value: value as FindingFormState['category'],
+    label,
+  }),
+)
+const SEVERITY_OPTIONS = Object.entries(SEVERITY_TEXT).map(
+  ([value, label]) => ({
+    value: value as FindingFormState['severity'],
+    label,
+  }),
+)
+const SCOPE_TEXT: Record<FindingFormState['scopeKind'], string> = {
+  shot: '当前镜头',
+  time: '时间窗',
+  global: '全片',
+}
+const scopeOptions = computed(() =>
+  scopes.value.map((k) => ({ value: k, label: SCOPE_TEXT[k] })),
+)
+const shotOptions = computed(() => [
+  { value: '', label: '选择镜头', disabled: true },
+  ...props.segments.map((s) => ({
+    value: s.shotId ?? '',
+    label: `${s.shotId ?? '—'}（${props.formatMs(s.startMs)}–${props.formatMs(s.endMs)}）`,
+  })),
+])
 
 const canSubmit = computed(
   () =>
@@ -41,35 +70,16 @@ function onCategoryChange(): void {
 <template>
   <div class="form">
     <div class="frow">
-      <select v-model="form.category" @change="onCategoryChange">
-        <option v-for="(t, k) in CATEGORY_TEXT" :key="k" :value="k">
-          {{ t }}
-        </option>
-      </select>
-      <select v-model="form.severity">
-        <option value="blocker">阻断</option>
-        <option value="major">重要</option>
-        <option value="minor">轻微</option>
-      </select>
+      <Select
+        v-model="form.category"
+        :options="CATEGORY_OPTIONS"
+        @change="onCategoryChange"
+      />
+      <Select v-model="form.severity" :options="SEVERITY_OPTIONS" />
     </div>
     <div class="frow">
-      <select v-model="form.scopeKind">
-        <option v-if="scopes.includes('shot')" value="shot">当前镜头</option>
-        <option v-if="scopes.includes('time')" value="time">时间窗</option>
-        <option v-if="scopes.includes('global')" value="global">全片</option>
-      </select>
-      <select v-if="needsShot" v-model="form.shotId">
-        <option value="" disabled>选择镜头</option>
-        <option
-          v-for="s in segments"
-          :key="s.shotId ?? s.startMs"
-          :value="s.shotId ?? ''"
-        >
-          {{ s.shotId ?? '—' }}（{{ formatMs(s.startMs) }}–{{
-            formatMs(s.endMs)
-          }}）
-        </option>
-      </select>
+      <Select v-model="form.scopeKind" :options="scopeOptions" />
+      <Select v-if="needsShot" v-model="form.shotId" :options="shotOptions" />
       <template v-if="form.scopeKind === 'time'">
         <input v-model.number="form.startMs" type="number" min="0" step="100" />
         –
@@ -111,7 +121,18 @@ function onCategoryChange(): void {
 .frow.end {
   justify-content: flex-end;
 }
-.form select,
+.form .u-select {
+  font-size: 12px;
+  color: inherit;
+}
+.form :deep(.u-select-trigger) {
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid rgb(148 163 184 / 25%);
+  background: var(--bg);
+  color: inherit;
+  font-size: 12px;
+}
 .form input,
 .form textarea {
   font-size: 12px;

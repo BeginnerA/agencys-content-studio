@@ -8,6 +8,7 @@ import { computed, ref } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import Modal from '../../components/common/Modal.vue'
 import DatePicker from '../../components/common/DatePicker.vue'
+import Select from '../../components/common/Select.vue'
 import TemplateInputFields from '../../components/template/TemplateInputFields.vue'
 import { filterSelectable } from '../../lib/scene'
 import type {
@@ -32,6 +33,15 @@ const props = defineProps<{
 }>()
 // 排程选模板不呈现轻松创作批准链模板（无 recipe、到点必失败）
 const selectableTpls = computed(() => filterSelectable(props.templates))
+const projectOptions = computed<Array<{ value: number | ''; label: string }>>(
+  () => [
+    { value: '', label: '请选择' },
+    ...props.projects.map((p) => ({ value: p.id, label: p.name })),
+  ],
+)
+const templateOptions = computed(() =>
+  selectableTpls.value.map((t) => ({ value: t.key, label: t.name })),
+)
 
 // files/publications 字段内联上传/提示反馈（就地展示，不离开弹窗）
 const notice = ref('')
@@ -70,22 +80,13 @@ const formInputs = defineModel<Array<Record<string, unknown>>>('formInputs', {
         </label>
         <label class="fld">
           项目 <span class="req">*</span>
-          <select v-model="projectId">
-            <option value="">请选择</option>
-            <option v-for="p in projects" :key="p.id" :value="p.id">
-              {{ p.name }}
-            </option>
-          </select>
+          <Select v-model="projectId" :options="projectOptions" />
         </label>
       </div>
       <div class="form-row2">
         <label class="fld">
           模板
-          <select v-model="formTemplateKey">
-            <option v-for="t in selectableTpls" :key="t.key" :value="t.key">
-              {{ t.name }}
-            </option>
-          </select>
+          <Select v-model="formTemplateKey" :options="templateOptions" />
         </label>
         <label class="fld">
           触发时间 <span class="req">*</span>

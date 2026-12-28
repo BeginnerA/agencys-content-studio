@@ -116,11 +116,14 @@
 }
 
 .bs-sel {
-  /* 覆盖全局 select width:100%：按内容宽收缩（grow 时占满） */
+  /* 覆盖全局下拉 width:100%：按内容宽收缩（grow 时占满） */
   width: auto;
   max-width: 260px;
-  padding: 3px 8px;
   font-size: 12.5px;
+}
+
+.bs-sel :deep(.u-select-trigger) {
+  padding: 3px 8px;
 }
 
 .bs-color {

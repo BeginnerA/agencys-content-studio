@@ -34,6 +34,7 @@ import type {
   VoiceOverride,
 } from '../../lib/types'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import RunParamField from './RunParamField.vue'
 import { useParamFieldCtx } from './use-param-field-ctx'
 
@@ -134,6 +135,10 @@ const COMPLIANCE_OPTIONS = [
   { v: 'true', t: '启用（词库扫描与拦截）' },
   { v: 'false', t: '关闭（跳过扫描与拦截）' },
 ] as const
+const COMPLIANCE_SELECT_OPTIONS = COMPLIANCE_OPTIONS.map((o) => ({
+  value: o.v,
+  label: o.t,
+}))
 const complianceSel = ref<'' | 'true' | 'false'>('')
 
 /**
@@ -365,11 +370,11 @@ onBeforeUnmount(() => {
         </div>
         <div class="pp-fields">
           <div class="pf">
-            <select v-model="complianceSel" aria-label="合规检查开关">
-              <option v-for="o in COMPLIANCE_OPTIONS" :key="o.v" :value="o.v">
-                {{ o.t }}
-              </option>
-            </select>
+            <Select
+              v-model="complianceSel"
+              :options="COMPLIANCE_SELECT_OPTIONS"
+              aria-label="合规检查开关"
+            />
             <p class="pf-n">关闭后本集跳过词库扫描与拦截，后续步骤照常执行</p>
           </div>
         </div>
@@ -548,23 +553,25 @@ onBeforeUnmount(() => {
   gap: 3px;
 }
 
-.pf select {
+.pf .u-select {
+  font-size: 12px;
+  color: var(--text);
+  min-width: 0;
+}
+
+.pf :deep(.u-select-trigger) {
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 5px 8px;
   font-size: 12px;
   color: var(--text);
-  font-family: inherit;
-  appearance: none;
-  cursor: pointer;
-  min-width: 0;
-  width: 100%;
 }
 
-.pf select:focus {
-  outline: none;
+.pf :deep(.u-select-trigger:focus-visible),
+.pf .u-select.is-open :deep(.u-select-trigger) {
   border-color: var(--accent);
+  box-shadow: none;
 }
 
 .pf-n {

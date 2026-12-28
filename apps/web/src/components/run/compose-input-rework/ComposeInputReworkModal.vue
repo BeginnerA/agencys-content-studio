@@ -9,6 +9,7 @@
 import { computed, ref, toRef } from 'vue'
 import Modal from '../../common/Modal.vue'
 import Icon from '../../common/Icon.vue'
+import Select from '../../common/Select.vue'
 import { useComposeInputRework } from './use-compose-input-rework'
 import {
   BGM_BINDING_ROW_EXPLAIN,
@@ -91,6 +92,22 @@ function fieldLabel(d: ComposeInputDiffView): string {
   if (d.kind === 'sfx') return `音效 · ${d.field}`
   if (d.kind === 'shot-duration') return `时长 · ${d.field}`
   return FIELD_LABELS[d.field] ?? d.field
+}
+
+function sfxOptions(assetId: number | null): Array<{
+  value: string
+  label: string
+  disabled?: boolean
+}> {
+  return [
+    { value: 'keep', label: '保持当前音效' },
+    { value: 'remove', label: '移除音效' },
+    ...candidates.value.map((a) => ({
+      value: String(a.id),
+      label: `换成：${a.name}`,
+      disabled: a.id === assetId,
+    })),
+  ]
 }
 
 function assetLabel(id: unknown): string {
@@ -190,15 +207,12 @@ load()
         <div class="crw-grid">
           <label class="crw-field">
             <span>转场</span>
-            <select
+            <Select
               v-model="form.transition"
+              :options="TRANSITIONS"
               :disabled="submitting || applying"
               @change="onFormEdited()"
-            >
-              <option v-for="o in TRANSITIONS" :key="o.value" :value="o.value">
-                {{ o.label }}
-              </option>
-            </select>
+            />
           </label>
           <label class="crw-field">
             <span>转场时长（0.1–2 秒）</span>
@@ -340,28 +354,13 @@ load()
               :title="BGM_BINDING_ROW_EXPLAIN"
               >{{ BGM_BINDING_ROW_LABEL }}（保留当前选择）</span
             >
-            <select
+            <Select
               class="crw-sfxsel"
-              :value="sfxSelectValue(s.shotId)"
+              :model-value="sfxSelectValue(s.shotId)"
+              :options="sfxOptions(s.assetId)"
               :disabled="submitting || applying"
-              @change="
-                onSfxSelect(
-                  s.shotId,
-                  ($event.target as HTMLSelectElement).value,
-                )
-              "
-            >
-              <option value="keep">保持当前音效</option>
-              <option value="remove">移除音效</option>
-              <option
-                v-for="a in candidates"
-                :key="a.id"
-                :value="String(a.id)"
-                :disabled="a.id === s.assetId"
-              >
-                换成：{{ a.name }}
-              </option>
-            </select>
+              @change="onSfxSelect(s.shotId, $event)"
+            />
           </div>
         </div>
         <div v-if="!candidates.length" class="crw-hint">{{ emptyHint }}</div>
@@ -513,7 +512,20 @@ load()
   font-size: 12px;
   color: var(--text-2);
 }
-.crw-field select,
+.crw-field .u-select {
+  width: 100%;
+  font-size: 13px;
+  color: inherit;
+}
+.crw-field :deep(.u-select-trigger) {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+}
 .crw-field input[type='number'] {
   width: 100%;
   padding: 6px 8px;
@@ -580,6 +592,10 @@ load()
 .crw-sfxsel {
   flex: 0 0 auto;
   min-width: 180px;
+  font-size: 12.5px;
+  color: inherit;
+}
+.crw-sfxsel :deep(.u-select-trigger) {
   padding: 5px 8px;
   border: 1px solid var(--border);
   border-radius: 7px;

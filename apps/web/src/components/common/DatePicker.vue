@@ -7,6 +7,7 @@
 // - 触发按钮：Enter/空格/↓ 打开；点击外部收起；空间不足自动上翻
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from './Icon.vue'
+import Select from './Select.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -43,8 +44,14 @@ function pad2(n: number): string {
 }
 
 /** 时间下拉选项（00-23 时 / 00-59 分） */
-const HOURS = Array.from({ length: 24 }, (_, i) => pad2(i))
-const MINUTES = Array.from({ length: 60 }, (_, i) => pad2(i))
+const HOURS = Array.from({ length: 24 }, (_, i) => ({
+  value: pad2(i),
+  label: pad2(i),
+}))
+const MINUTES = Array.from({ length: 60 }, (_, i) => ({
+  value: pad2(i),
+  label: pad2(i),
+}))
 function toKey(y: number, m: number, d: number): string {
   return `${y}-${pad2(m + 1)}-${pad2(d)}`
 }
@@ -359,23 +366,21 @@ onBeforeUnmount(() =>
       <div v-if="withTime" class="dp-time-row">
         <span class="dp-time-label">时间</span>
         <div class="dp-time">
-          <select
+          <Select
             v-model="timeH"
             class="dp-tsel"
+            :options="HOURS"
             aria-label="时"
             @change="commitTime"
-          >
-            <option v-for="h in HOURS" :key="h" :value="h">{{ h }}</option>
-          </select>
+          />
           <span class="dp-tsep" aria-hidden="true">:</span>
-          <select
+          <Select
             v-model="timeM"
             class="dp-tsel"
+            :options="MINUTES"
             aria-label="分"
             @change="commitTime"
-          >
-            <option v-for="m in MINUTES" :key="m" :value="m">{{ m }}</option>
-          </select>
+          />
         </div>
       </div>
 
@@ -658,28 +663,24 @@ onBeforeUnmount(() =>
 
 .dp-tsel {
   width: auto;
-  height: 26px;
-  padding: 0 4px 0 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--code-bg);
-  color: var(--text);
   font-size: 12.5px;
-  font-family: inherit;
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  outline: none;
-  color-scheme: dark;
-  transition:
-    border-color 0.15s,
-    box-shadow 0.15s;
 }
 
-.dp-tsel:hover {
+.dp-tsel :deep(.u-select-trigger) {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 4px 0 8px;
+  border-radius: 6px;
+  gap: 4px;
+}
+
+.dp-tsel :deep(.u-select-trigger:hover) {
   border-color: rgb(99 102 241 / 45%);
 }
 
-.dp-tsel:focus {
+.dp-tsel :deep(.u-select-trigger:focus-visible),
+.dp-tsel.is-open :deep(.u-select-trigger) {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgb(99 102 241 / 26%);
 }

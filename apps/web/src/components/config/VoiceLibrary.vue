@@ -12,6 +12,7 @@ import { confirmDialog } from '../../lib/confirm'
 import type { VoiceCloneItem, VoiceCloneProvider } from '../../lib/types'
 import { fmtSize, fmtTime } from '../../lib/format'
 import Icon from '../common/Icon.vue'
+import Select from '../common/Select.vue'
 
 const SAMPLE_MAX_BYTES = 10 * 1024 * 1024
 const DEFAULT_TEST_TEXT = '大家好，这是一段克隆音色的试听效果。'
@@ -35,6 +36,14 @@ const fileKey = ref(0)
 const providerSpec = computed(
   () => providers.value.find((p) => p.key === fProvider.value) ?? null,
 )
+const providerOptions = computed(() => [
+  { value: '', label: '选择供应商', disabled: true },
+  ...providers.value.map((p) => ({
+    value: p.key,
+    label: `${p.name}${p.available ? '' : '（不支持克隆）'}`,
+    disabled: !p.available,
+  })),
+])
 const canCreate = computed(
   () =>
     !!fName.value.trim() &&
@@ -217,17 +226,7 @@ function metaOf(r: VoiceCloneItem): { protocol?: string; prefix?: string } {
         </label>
         <label class="vl-f">
           <span>供应商</span>
-          <select v-model="fProvider">
-            <option value="" disabled>选择供应商</option>
-            <option
-              v-for="p in providers"
-              :key="p.key"
-              :value="p.key"
-              :disabled="!p.available"
-            >
-              {{ p.name }}{{ p.available ? '' : '（不支持克隆）' }}
-            </option>
-          </select>
+          <Select v-model="fProvider" :options="providerOptions" />
         </label>
         <label class="vl-f">
           <span>目标模型</span>

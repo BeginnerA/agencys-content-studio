@@ -24,6 +24,7 @@ import {
   liveAudioPatch,
 } from './compose-live-audio'
 import Icon from '../common/Icon.vue'
+import Select from '../common/Select.vue'
 
 const props = defineProps<{
   runId: number
@@ -68,11 +69,12 @@ function clear() {
   <div class="bg-sec">
     <div class="bg-row">
       <span class="st-lb"><Icon name="music" :size="12" /> 镜头原声</span>
-      <select v-model="mode" class="st-sel" :disabled="busy">
-        <option v-for="o in LIVE_AUDIO_OPTIONS" :key="o.value" :value="o.value">
-          {{ o.label }}
-        </option>
-      </select>
+      <Select
+        v-model="mode"
+        class="st-sel"
+        :options="LIVE_AUDIO_OPTIONS"
+        :disabled="busy"
+      />
       <button class="btn sm" :disabled="busy || !persisted" @click="clear">
         清除声明
       </button>
@@ -118,10 +120,13 @@ function clear() {
 }
 
 .st-sel {
-  /* 覆盖全局 select width:100%：按内容宽收缩 */
+  /* 覆盖全局下拉 width:100%：按内容宽收缩 */
   width: auto;
   max-width: 140px;
-  padding: 3px 8px;
   font-size: 12.5px;
+}
+
+.st-sel :deep(.u-select-trigger) {
+  padding: 3px 8px;
 }
 </style>

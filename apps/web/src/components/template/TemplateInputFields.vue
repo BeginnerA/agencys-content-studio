@@ -14,6 +14,7 @@ import { uploadFiles } from '../../lib/api'
 import AssetPreviewer from '../asset/previewer/index.vue'
 import DatePicker from '../common/DatePicker.vue'
 import Icon from '../common/Icon.vue'
+import Select from '../common/Select.vue'
 import ProvenanceBadge from '../common/ProvenanceBadge.vue'
 
 const props = withDefaults(
@@ -214,6 +215,17 @@ function pickedOpts(k: string): string[] {
 function optLabel(inp: TemplateInputDef, i: number, o: string): string {
   return inp.option_labels?.[i] ?? o
 }
+function selectOptionsOf(
+  inp: TemplateInputDef,
+): Array<{ value: string; label: string; disabled?: boolean }> {
+  return [
+    { value: '', label: '（未选）', disabled: inp.required },
+    ...(inp.options ?? []).map((o, oi) => ({
+      value: o,
+      label: optLabel(inp, oi, o),
+    })),
+  ]
+}
 function onText(k: string, e: Event) {
   emit('change', k, (e.target as HTMLTextAreaElement).value)
 }
@@ -343,17 +355,11 @@ function srcChip(k: string): string {
           title="系统自动预填，可直接修改"
         />
         <span v-if="!dense && lnote(inp)" class="fnote">{{ lnote(inp) }}</span>
-        <select
-          :value="selOf(inp.key)"
-          @change="
-            emit('change', inp.key, ($event.target as HTMLSelectElement).value)
-          "
-        >
-          <option value="" :disabled="inp.required">（未选）</option>
-          <option v-for="(o, oi) in inp.options ?? []" :key="o" :value="o">
-            {{ optLabel(inp, oi, o) }}
-          </option>
-        </select>
+        <Select
+          :model-value="selOf(inp.key)"
+          :options="selectOptionsOf(inp)"
+          @change="emit('change', inp.key, $event)"
+        />
       </label>
 
       <div v-else-if="inp.kind === 'multi_select'" class="fld">

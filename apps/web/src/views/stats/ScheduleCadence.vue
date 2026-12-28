@@ -9,6 +9,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import DatePicker from '../../components/common/DatePicker.vue'
 import ProvenanceBadge from '../../components/common/ProvenanceBadge.vue'
+import Select from '../../components/common/Select.vue'
 import { projectApi, scheduleApi } from '../../lib/api'
 import type { Cadence, Project, Schedule } from '../../lib/types'
 
@@ -35,6 +36,28 @@ const preview = ref<number[]>([])
 const previewErrors = ref<string[]>([])
 const previewing = ref(false)
 const creating = ref(false)
+
+const projectOptions = computed<
+  Array<{ value: number | ''; label: string; disabled?: boolean }>
+>(() => [
+  { value: '', label: '请选择项目', disabled: true },
+  ...projects.value.map((p) => ({ value: p.id, label: p.name })),
+])
+const sourceOptions = computed<
+  Array<{ value: number | ''; label: string; disabled?: boolean }>
+>(() => [
+  {
+    value: '',
+    label: sources.value.length ? '请选择' : '该项目暂无计划可选',
+    disabled: true,
+  },
+  ...sources.value.map((s) => ({ value: s.id, label: s.name })),
+])
+const KIND_OPTIONS: Array<{ value: Kind; label: string }> = [
+  { value: 'daily', label: '每日' },
+  { value: 'interval', label: '隔 N 日' },
+  { value: 'weekly', label: '每周指定日' },
+]
 
 const WEEKDAYS: Array<{ v: number; label: string }> = [
   { v: 1, label: '一' },
@@ -168,31 +191,19 @@ function toggleWeekday(v: number) {
     <div class="cp-grid">
       <label>
         项目
-        <select v-model="projectId">
-          <option value="" disabled>请选择项目</option>
-          <option v-for="p in projects" :key="p.id" :value="p.id">
-            {{ p.name }}
-          </option>
-        </select>
+        <Select v-model="projectId" :options="projectOptions" />
       </label>
       <label>
         模板源计划
-        <select v-model="sourceId" :disabled="projectId === ''">
-          <option value="" disabled>
-            {{ sources.length ? '请选择' : '该项目暂无计划可选' }}
-          </option>
-          <option v-for="s in sources" :key="s.id" :value="s.id">
-            {{ s.name }}
-          </option>
-        </select>
+        <Select
+          v-model="sourceId"
+          :options="sourceOptions"
+          :disabled="projectId === ''"
+        />
       </label>
       <label>
         节奏类型
-        <select v-model="kind">
-          <option value="daily">每日</option>
-          <option value="interval">隔 N 日</option>
-          <option value="weekly">每周指定日</option>
-        </select>
+        <Select v-model="kind" :options="KIND_OPTIONS" />
       </label>
       <label v-if="kind === 'interval'">
         间隔天数
@@ -306,13 +317,25 @@ function toggleWeekday(v: number) {
   font-size: 11px;
   color: var(--text-3);
 }
-.cp-grid input,
-.cp-grid select {
+.cp-grid input {
   background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 5px 8px;
   color: var(--text);
+  font-size: 12px;
+}
+
+.cp-grid .u-select {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.cp-grid :deep(.u-select-trigger) {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 8px;
   font-size: 12px;
 }
 /* 日期选择器触发器与同排紧凑输入框对齐尺寸 */

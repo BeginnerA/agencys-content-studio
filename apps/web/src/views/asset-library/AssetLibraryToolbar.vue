@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import { PROJECT_ASPECT_OPTIONS } from '../../lib/aspect'
 import type { CanvasListItem, ProjectDetail } from '../../lib/types'
 
-defineProps<{
+const props = defineProps<{
   project: ProjectDetail | null
   pinnedPresetNames: string[]
   aspectDraft: string
@@ -25,12 +27,20 @@ const emit = defineEmits<{
   retryCanvases: []
 }>()
 
-function onAspectChange(e: Event): void {
-  emit('pickAspect', (e.target as HTMLSelectElement).value)
+const aspectOptions = computed(() => [
+  { value: '', label: '未设置（节点各自指定）' },
+  ...PROJECT_ASPECT_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+])
+const canvasOptions = computed(() =>
+  props.canvases.map((c) => ({ value: c.id, label: c.name })),
+)
+
+function onAspectChange(value: string): void {
+  emit('pickAspect', value)
 }
 
-function onCanvasChange(e: Event): void {
-  const n = Number((e.target as HTMLSelectElement).value)
+function onCanvasChange(value: number | null): void {
+  const n = Number(value)
   if (Number.isInteger(n) && n > 0) emit('setCanvas', n)
 }
 </script>
@@ -58,39 +68,28 @@ function onCanvasChange(e: Event): void {
 
     <div class="tb-group">
       <label class="tb-label" for="lib-aspect-select">全局比例</label>
-      <select
+      <Select
         id="lib-aspect-select"
         class="tb-select"
-        :value="aspectDraft"
+        :model-value="aspectDraft"
+        :options="aspectOptions"
         :disabled="!project || aspectSaving"
         @change="onAspectChange"
-      >
-        <option value="">未设置（节点各自指定）</option>
-        <option
-          v-for="o in PROJECT_ASPECT_OPTIONS"
-          :key="o.value"
-          :value="o.value"
-        >
-          {{ o.label }}
-        </option>
-      </select>
+      />
       <span v-if="aspectSaving" class="muted tb-hint">保存中…</span>
     </div>
 
     <div class="tb-group tb-stats">
       <span class="tb-label">节点统计</span>
       <template v-if="canvases.length">
-        <select
+        <Select
           v-if="canvases.length > 1"
           class="tb-select tb-canvas-select"
-          :value="selectedCanvasId ?? ''"
+          :model-value="selectedCanvasId"
+          :options="canvasOptions"
           aria-label="选择画布查看节点统计"
           @change="onCanvasChange"
-        >
-          <option v-for="c in canvases" :key="c.id" :value="c.id">
-            {{ c.name }}
-          </option>
-        </select>
+        />
         <span v-else class="tb-val" :title="selectedCanvas?.name ?? ''">
           {{ selectedCanvas?.name ?? '画布' }}
         </span>
@@ -157,8 +156,10 @@ function onCanvasChange(e: Event): void {
   width: auto;
   min-width: 120px;
   max-width: 240px;
-  padding: 5px 8px;
   font-size: 12.5px;
+}
+.tb-select :deep(.u-select-trigger) {
+  padding: 5px 8px;
 }
 .tb-canvas-select {
   min-width: 130px;

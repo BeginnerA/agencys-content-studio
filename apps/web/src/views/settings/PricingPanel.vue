@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import SearchSelect from '../../components/common/SearchSelect.vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import { fmtQty } from '../../lib/format'
 import type { SettingsApi } from './use-settings'
 const props = defineProps<{ s: SettingsApi }>()
@@ -19,6 +20,16 @@ const {
   addFromUnpriced,
   savePricing,
 } = props.s
+
+const kindOptions = PRICE_KINDS.map((k) => ({ value: k.key, label: k.label }))
+function unitSelectOptions(
+  kind: string,
+): Array<{ value: string; label: string }> {
+  return unitOptionsOf(kind).map((u) => ({
+    value: u,
+    label: PRICE_UNIT_TEXT[u] ?? u,
+  }))
+}
 </script>
 
 <template>
@@ -71,11 +82,11 @@ const {
         <tbody>
           <tr v-for="(r, i) in priceRows" :key="i">
             <td>
-              <select v-model="r.kind" @change="onKindChange(r)">
-                <option v-for="k in PRICE_KINDS" :key="k.key" :value="k.key">
-                  {{ k.label }}
-                </option>
-              </select>
+              <Select
+                v-model="r.kind"
+                :options="kindOptions"
+                @change="onKindChange(r)"
+              />
             </td>
             <td>
               <SearchSelect
@@ -87,11 +98,7 @@ const {
               />
             </td>
             <td>
-              <select v-model="r.unit">
-                <option v-for="u in unitOptionsOf(r.kind)" :key="u" :value="u">
-                  {{ PRICE_UNIT_TEXT[u] }}
-                </option>
-              </select>
+              <Select v-model="r.unit" :options="unitSelectOptions(r.kind)" />
             </td>
             <td>
               <input
@@ -212,7 +219,7 @@ const {
 }
 
 .pbody .tbl td input,
-.pbody .tbl td select {
+.pbody .tbl td .u-select {
   width: 100%;
 }
 

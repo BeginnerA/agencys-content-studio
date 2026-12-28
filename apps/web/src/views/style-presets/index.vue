@@ -4,9 +4,10 @@
  * 从参考图提取画风词（视觉 LLM → 预填新建表单，不落库）；项目多选绑定在项目「编辑」弹窗
  * （settings.style_preset_ids）；出图时由 ai_image 运行时解析拼接注入。
  */
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import Modal from '../../components/common/Modal.vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import ViewModeToggle from '../../components/common/ViewModeToggle.vue'
 import { projectApi, stylePresetApi } from '../../lib/api'
 import { ApiError } from '../../lib/api'
@@ -40,6 +41,13 @@ const assetsLoading = ref(false)
 const extracting = ref(false)
 const extractErr = ref('')
 const extractNote = ref('')
+const projectOptions = computed(() => [
+  { value: 0, label: '选择项目…' },
+  ...projects.value.map((p) => ({
+    value: p.id,
+    label: `项目#${p.id} ${p.name}`,
+  })),
+])
 
 async function load() {
   loading.value = true
@@ -370,12 +378,11 @@ async function doExtract() {
         <div class="frow">
           <label class="fld" style="max-width: 220px">
             项目
-            <select v-model.number="extractPid" @change="onExtractProject">
-              <option :value="0">选择项目…</option>
-              <option v-for="p in projects" :key="p.id" :value="p.id">
-                项目#{{ p.id }} {{ p.name }}
-              </option>
-            </select>
+            <Select
+              v-model="extractPid"
+              :options="projectOptions"
+              @change="onExtractProject"
+            />
           </label>
           <div class="eb-imgs">
             <span>参考图（已选 {{ extractIds.length }}/4）</span>

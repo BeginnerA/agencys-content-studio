@@ -5,6 +5,7 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import { projectApi, statsApi } from '../../lib/api'
 import type { CompareResult, Project } from '../../lib/types'
 import { fmtCost, fmtQty } from '../../lib/format'
@@ -13,6 +14,12 @@ const loading = ref(false)
 const err = ref('')
 const projects = ref<Project[]>([])
 const projectId = ref<number | ''>('')
+const projectOptions = computed<Array<{ value: number | ''; label: string }>>(
+  () => [
+    { value: '', label: '全部项目' },
+    ...projects.value.map((p) => ({ value: p.id, label: p.name })),
+  ],
+)
 const days = ref(30)
 const DAY_OPTIONS = [7, 30, 90] as const
 const compare = ref<CompareResult | null>(null)
@@ -88,12 +95,12 @@ function deltaColor(d: number, invert = false): string {
 
     <!-- 工具栏 -->
     <div class="review-toolbar">
-      <select v-model="projectId" @change="loadCompare()">
-        <option value="">全部项目</option>
-        <option v-for="p in projects" :key="p.id" :value="p.id">
-          {{ p.name }}
-        </option>
-      </select>
+      <Select
+        v-model="projectId"
+        :options="projectOptions"
+        aria-label="按项目筛选"
+        @change="loadCompare()"
+      />
       <div class="seg" role="group">
         <button
           v-for="d in DAY_OPTIONS"
@@ -238,7 +245,7 @@ function deltaColor(d: number, invert = false): string {
   flex-wrap: wrap;
   margin-bottom: 12px;
 }
-.review-toolbar select {
+.review-toolbar .u-select {
   width: 150px;
 }
 .seg {

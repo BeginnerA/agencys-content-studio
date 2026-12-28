@@ -6,6 +6,7 @@
 import { onMounted, ref } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import ProvenanceBadge from '../../components/common/ProvenanceBadge.vue'
+import Select from '../../components/common/Select.vue'
 import { exportApi } from '../../lib/api'
 import type { ExportPreset } from '../../lib/types'
 
@@ -15,6 +16,13 @@ const saving = ref(false)
 const presets = ref<ExportPreset[]>([])
 const editing = ref(false)
 const editItems = ref<ExportPreset[]>([])
+const ASPECT_OPTIONS: Array<{ value: ExportPreset['aspect']; label: string }> =
+  [
+    { value: '9:16', label: '9:16' },
+    { value: '16:9', label: '16:9' },
+    { value: '1:1', label: '1:1' },
+    { value: '4:5', label: '4:5' },
+  ]
 // 从平台目录一键补全缺失预设
 const seeding = ref(false)
 const seedMsg = ref('')
@@ -168,12 +176,7 @@ async function seedFromCatalog() {
             /></label>
             <label
               >画幅
-              <select v-model="p.aspect">
-                <option value="9:16">9:16</option>
-                <option value="16:9">16:9</option>
-                <option value="1:1">1:1</option>
-                <option value="4:5">4:5</option>
-              </select>
+              <Select v-model="p.aspect" :options="ASPECT_OPTIONS" />
             </label>
             <label
               >最长时长(s)
@@ -267,13 +270,25 @@ async function seedFromCatalog() {
   font-size: 11px;
   color: var(--text-3);
 }
-.pe-grid input,
-.pe-grid select {
+.pe-grid input {
   background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 5px 8px;
   color: var(--text);
+  font-size: 12px;
+}
+
+.pe-grid .u-select {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.pe-grid :deep(.u-select-trigger) {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 8px;
   font-size: 12px;
 }
 .pe-grid .wide {

@@ -7,6 +7,7 @@
 import { computed, ref, watch } from 'vue'
 import FieldHelp from '../../components/common/FieldHelp.vue'
 import SearchSelect from '../../components/common/SearchSelect.vue'
+import Select from '../../components/common/Select.vue'
 import { CUSTOM_CHOICE, renderPlanOf } from '../../lib/run-params-ui'
 import type { FieldCtx, ParamFieldUi } from '../../lib/run-params-ui'
 
@@ -26,14 +27,28 @@ const plan = computed(() =>
   renderPlanOf(props.ctx, props.modelValue, forcedCustom.value),
 )
 const numericInput = computed(() => props.field.numeric === true)
+const selectOptions = computed(() => {
+  const out: Array<{ value: string; label: string }> = [
+    { value: '', label: props.ctx.blank },
+  ]
+  if (plan.value.keepValue)
+    out.push({
+      value: plan.value.keepValue,
+      label: `${plan.value.keepValue}（当前值，不在候选）`,
+    })
+  for (const c of props.ctx.choices)
+    out.push({ value: c.value, label: c.label })
+  if (props.ctx.allowCustom)
+    out.push({ value: CUSTOM_CHOICE, label: '其他（手动填写）' })
+  return out
+})
 
 watch(trimmed, (v) => {
   if (v && props.ctx.choices.some((c) => c.value === v))
     forcedCustom.value = false
 })
 
-function onPick(e: Event): void {
-  const raw = (e.target as HTMLSelectElement).value
+function onPick(raw: string): void {
   if (raw === CUSTOM_CHOICE) {
     forcedCustom.value = true
     emit('update:modelValue', '')
@@ -106,18 +121,12 @@ function onPick(e: Event): void {
     </template>
 
     <template v-else>
-      <select v-if="plan.select" :value="plan.selectValue" @change="onPick">
-        <option value="">{{ ctx.blank }}</option>
-        <option v-if="plan.keepValue" :value="plan.keepValue">
-          {{ plan.keepValue }}（当前值，不在候选）
-        </option>
-        <option v-for="c in ctx.choices" :key="c.value" :value="c.value">
-          {{ c.label }}
-        </option>
-        <option v-if="ctx.allowCustom" :value="CUSTOM_CHOICE">
-          其他（手动填写）
-        </option>
-      </select>
+      <Select
+        v-if="plan.select"
+        :model-value="plan.selectValue"
+        :options="selectOptions"
+        @change="onPick"
+      />
       <input
         v-if="plan.input"
         :value="modelValue"
@@ -152,8 +161,32 @@ function onPick(e: Event): void {
   color: var(--text-2);
 }
 
-.pf input,
-.pf select {
+.pf .u-select {
+  font-size: 12px;
+  color: var(--text);
+  min-width: 0;
+}
+
+.pf :deep(.u-select-trigger) {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.pf :deep(.u-select-trigger:hover) {
+  border-color: rgb(99 102 241 / 45%);
+}
+
+.pf :deep(.u-select-trigger:focus-visible),
+.pf .u-select.is-open :deep(.u-select-trigger) {
+  border-color: var(--accent);
+  box-shadow: none;
+}
+
+.pf input {
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -165,24 +198,7 @@ function onPick(e: Event): void {
   width: 100%;
 }
 
-.pf select {
-  appearance: none;
-  cursor: pointer;
-  background-image:
-    linear-gradient(45deg, transparent 50%, var(--text-3) 50%),
-    linear-gradient(135deg, var(--text-3) 50%, transparent 50%);
-  background-position:
-    calc(100% - 13px) calc(50% + 1px),
-    calc(100% - 8px) calc(50% + 1px);
-  background-size:
-    5px 5px,
-    5px 5px;
-  background-repeat: no-repeat;
-  padding-right: 22px;
-}
-
-.pf input:focus,
-.pf select:focus {
+.pf input:focus {
   outline: none;
   border-color: var(--accent);
 }

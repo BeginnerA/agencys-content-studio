@@ -7,6 +7,7 @@
 import { computed, ref, watch } from 'vue'
 import Modal from '../../common/Modal.vue'
 import Icon from '../../common/Icon.vue'
+import Select from '../../common/Select.vue'
 import BudgetGuardNote from '../../common/BudgetGuardNote.vue'
 import ContinuityPreview from '../../run/ContinuityPreview.vue'
 import { templateApi, workflowApi } from '../../../lib/api'
@@ -49,6 +50,13 @@ const nameOf = (k: string) => byKey.value.get(k)?.name ?? k
 // 「追加为段」选择器不呈现轻松创作批准链模板（无 recipe，启动首段/到点必失败）；
 // byKey/nameOf 仍用全量，保证存量链里已引用的 easy-* 段能正常反查名字展示。真源为服务端 isCreationTemplate。
 const selectableTemplates = computed(() => filterSelectable(props.templates))
+const templateOptions = computed(() => [
+  { value: '', label: '＋ 选择模板追加为段…' },
+  ...selectableTemplates.value.map((t) => ({
+    value: t.key,
+    label: `${t.name}（${t.key}）`,
+  })),
+])
 
 /** 下一段建议：末段 template.next 命中项（无末段 / 无 next → 空） */
 const suggestions = computed<string[]>(() => {
@@ -233,12 +241,12 @@ function cancelStart() {
           </div>
         </div>
 
-        <select v-model="pick" class="picker" aria-label="选择模板添加为段">
-          <option value="">＋ 选择模板追加为段…</option>
-          <option v-for="t in selectableTemplates" :key="t.key" :value="t.key">
-            {{ t.name }}（{{ t.key }}）
-          </option>
-        </select>
+        <Select
+          v-model="pick"
+          class="picker"
+          :options="templateOptions"
+          aria-label="选择模板添加为段"
+        />
 
         <div v-if="suggestions.length" class="suggest">
           <span class="muted mini">下一段建议：</span>
@@ -416,9 +424,11 @@ function cancelStart() {
 
 .picker {
   margin-top: 6px;
-  font: inherit;
   font-size: 12.5px;
   color: var(--text);
+}
+
+.picker :deep(.u-select-trigger) {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 8px;

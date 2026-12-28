@@ -18,6 +18,7 @@
 import { computed, ref, watch } from 'vue'
 import type { ExtraField } from '../../lib/types'
 import FieldHelp from '../common/FieldHelp.vue'
+import Select from '../common/Select.vue'
 
 const props = defineProps<{
   fields: ExtraField[]
@@ -210,12 +211,14 @@ defineExpose({ buildExtra, managedKeys })
           >{{ f.label }}<em v-if="f.required" class="req">必填</em
           ><FieldHelp v-if="f.help" :text="f.help"
         /></span>
-        <select v-model="strVals[f.key]" @change="markDirty(f.key)">
-          <option value="">—— 使用默认 ——</option>
-          <option v-for="o in selectOptions(f)" :key="o.value" :value="o.value">
-            {{ o.label }}
-          </option>
-        </select>
+        <Select
+          v-model="strVals[f.key]"
+          :options="[
+            { value: '', label: '—— 使用默认 ——' },
+            ...selectOptions(f),
+          ]"
+          @change="markDirty(f.key)"
+        />
       </label>
 
       <!-- 多行 URL -->
@@ -316,8 +319,20 @@ defineExpose({ buildExtra, managedKeys })
   border: 1px solid var(--warn);
 }
 
+.xin .u-select {
+  display: block;
+  width: 100%;
+  font-size: 13px;
+}
+
+.xin :deep(.u-select-trigger) {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
 .xin input,
-.xin select,
 .xin textarea {
   display: block;
   width: 100%;

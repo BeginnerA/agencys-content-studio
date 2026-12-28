@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import Modal from '../common/Modal.vue'
 import SearchSelect from '../common/SearchSelect.vue'
+import Select from '../common/Select.vue'
 import type {
   ApiProvider,
   ExtraField,
@@ -347,16 +348,14 @@ async function submit() {
         >密钥保管（厂商/网关）<FieldHelp
           text="选中后不必每次填 Key；条目在「密钥保管」页签统一维护"
       /></span>
-      <select v-model="credentialId" class="cred-sel">
-        <option :value="null">—— 选择已保管的 Key ——</option>
-        <option
-          v-for="opt in credentialOptions"
-          :key="opt.value"
-          :value="opt.value"
-        >
-          {{ opt.label }}
-        </option>
-      </select>
+      <Select
+        v-model="credentialId"
+        class="cred-sel"
+        :options="[
+          { value: null, label: '—— 选择已保管的 Key ——' },
+          ...credentialOptions,
+        ]"
+      />
     </div>
 
     <!-- 无凭证时回退显示独立 Key 输入 -->
@@ -504,12 +503,14 @@ async function submit() {
   display: block;
   width: 100%;
   margin-top: 5px;
+  font-size: 13px;
+}
+
+.cred-sel :deep(.u-select-trigger) {
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  font-size: 13px;
   background: var(--bg);
-  color: var(--text);
 }
 
 .mrow {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import MarkdownPreview from '../common/MarkdownPreview.vue'
+import Select from '../common/Select.vue'
 import { assetApi, runApi } from '../../lib/api'
 import { confirmDialog } from '../../lib/confirm'
 import { diffLines } from '../../lib/diff'
@@ -75,7 +76,7 @@ let diffKey = ''
 /** 基准版本下拉（排除当前产物） */
 const baseOptions = computed(() =>
   revisions.value.slice(1).map((it, i) => ({
-    idx: i + 1,
+    value: i + 1,
     label: `第 ${revisions.value.length - (i + 1)} 版 · ${fmtTime(it.createdAt)} · ${it.name}`,
   })),
 )
@@ -227,11 +228,11 @@ async function abort() {
       </div>
       <div v-else-if="tab === 'diff'" class="doc">
         <div class="diff-bar">
-          <select v-model.number="baseIdx" aria-label="对比基准版本">
-            <option v-for="o in baseOptions" :key="o.idx" :value="o.idx">
-              {{ o.label }}
-            </option>
-          </select>
+          <Select
+            v-model="baseIdx"
+            :options="baseOptions"
+            aria-label="对比基准版本"
+          />
           <span class="muted">→ 当前产物</span>
           <span v-if="diffRows.length" class="stat mono">
             <span class="addn">+{{ diffStat.add }}</span>
@@ -537,7 +538,7 @@ async function abort() {
   font-size: 12px;
 }
 
-.diff-bar select {
+.diff-bar .u-select {
   width: min(300px, 55%);
 }
 

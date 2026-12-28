@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import Modal from '../../components/common/Modal.vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import ViewModeToggle from '../../components/common/ViewModeToggle.vue'
 import { memoryApi, projectApi } from '../../lib/api'
 import { ApiError } from '../../lib/api'
@@ -37,6 +38,24 @@ const form = reactive({
 const formErr = ref('')
 
 const searching = computed(() => q.value.trim().length > 0)
+const filterOptions = computed(() => [
+  { value: '', label: '全部归属' },
+  { value: 'global', label: '仅全局' },
+  ...projects.value.map((p) => ({
+    value: String(p.id),
+    label: `项目#${p.id} ${p.name}`,
+  })),
+])
+const SCOPE_OPTIONS: Array<{ value: 'project' | 'global'; label: string }> = [
+  { value: 'project', label: '项目域' },
+  { value: 'global', label: '全局（跨项目）' },
+]
+const projectOptions = computed(() =>
+  projects.value.map((p) => ({
+    value: p.id,
+    label: `项目#${p.id} ${p.name}`,
+  })),
+)
 
 function buildParams(): string {
   const sp = new URLSearchParams()
@@ -233,13 +252,12 @@ function scopeText(it: MemoryItem): string {
 
     <!-- 筛选行 -->
     <div class="filters">
-      <select v-model="projectFilter" aria-label="按归属筛选" @change="load()">
-        <option value="">全部归属</option>
-        <option value="global">仅全局</option>
-        <option v-for="p in projects" :key="p.id" :value="String(p.id)">
-          项目#{{ p.id }} {{ p.name }}
-        </option>
-      </select>
+      <Select
+        v-model="projectFilter"
+        :options="filterOptions"
+        aria-label="按归属筛选"
+        @change="load()"
+      />
       <input
         v-model="typeFilter"
         type="text"
@@ -391,18 +409,11 @@ function scopeText(it: MemoryItem): string {
       <div v-if="!form.id" class="frow">
         <label class="fld">
           归属
-          <select v-model="form.scope">
-            <option value="project">项目域</option>
-            <option value="global">全局（跨项目）</option>
-          </select>
+          <Select v-model="form.scope" :options="SCOPE_OPTIONS" />
         </label>
         <label v-if="form.scope === 'project'" class="fld">
           项目
-          <select v-model.number="form.projectId">
-            <option v-for="p in projects" :key="p.id" :value="p.id">
-              项目#{{ p.id }} {{ p.name }}
-            </option>
-          </select>
+          <Select v-model="form.projectId" :options="projectOptions" />
         </label>
       </div>
       <div v-else class="muted" style="font-size: 12px">
@@ -481,7 +492,7 @@ function scopeText(it: MemoryItem): string {
   margin-bottom: 14px;
 }
 
-.filters select {
+.filters .u-select {
   width: 170px;
 }
 

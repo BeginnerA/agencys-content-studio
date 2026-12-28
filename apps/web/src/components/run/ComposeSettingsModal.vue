@@ -36,6 +36,7 @@ import type {
 import BrandSettings from '../brand/BrandSettings.vue'
 import Icon from '../common/Icon.vue'
 import Modal from '../common/Modal.vue'
+import Select from '../common/Select.vue'
 import SubtitleStyleSection from './SubtitleStyleSection.vue'
 import { pickLiveAudio } from './compose-live-audio'
 import ComposeLiveAudioSection from './ComposeLiveAudioSection.vue'
@@ -486,19 +487,12 @@ function fmtDur(sec: number | null): string {
           </div>
           <div class="bg-row">
             <span class="st-lb">策略</span>
-            <select
+            <Select
               v-model="maStrategy"
               class="st-sel"
+              :options="ASPECT_STRATEGY_OPTIONS"
               :disabled="busy || !maOn"
-            >
-              <option
-                v-for="o in ASPECT_STRATEGY_OPTIONS"
-                :key="o.value"
-                :value="o.value"
-              >
-                {{ o.label }}
-              </option>
-            </select>
+            />
             <span class="muted bg-lb-tip">{{
               ASPECT_STRATEGY_OPTIONS.find((o) => o.value === maStrategy)?.hint
             }}</span>
@@ -709,11 +703,14 @@ function fmtDur(sec: number | null): string {
 }
 
 .st-sel {
-  /* 覆盖全局 select width:100%：按内容宽收缩 */
+  /* 覆盖全局下拉 width:100%：按内容宽收缩 */
   width: auto;
   max-width: 140px;
-  padding: 3px 8px;
   font-size: 12.5px;
+}
+
+.st-sel :deep(.u-select-trigger) {
+  padding: 3px 8px;
 }
 
 /* ===== 多画幅勾选 chips ===== */

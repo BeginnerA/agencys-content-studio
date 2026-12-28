@@ -5,6 +5,7 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import Select from '../../components/common/Select.vue'
 import { projectApi, publicationApi } from '../../lib/api'
 import type {
   AbGroupItem,
@@ -64,6 +65,42 @@ const {
   confirmImport,
   sampleRowText,
 } = usePublicationImport({ projectId, onImported: load })
+
+const projectOptions = computed<Array<{ value: number | ''; label: string }>>(
+  () => [
+    { value: '', label: '全部项目' },
+    ...projects.value.map((p) => ({ value: p.id, label: p.name })),
+  ],
+)
+const DAY_OPTIONS = [
+  { value: 7, label: '7 天' },
+  { value: 30, label: '30 天' },
+  { value: 90, label: '90 天' },
+]
+const IMPORT_PLATFORM_OPTIONS = [
+  { value: 'douyin', label: '抖音' },
+  { value: 'wechat_channels', label: '视频号' },
+  { value: 'kuaishou', label: '快手' },
+  { value: 'xiaohongshu', label: '小红书' },
+  { value: 'bilibili', label: 'B站' },
+  { value: 'other', label: '其他' },
+]
+const mappingOptions = computed<Array<{ value: number | ''; label: string }>>(
+  () => [
+    { value: '', label: '（不导入）' },
+    ...importColumns.value.map((col) => ({
+      value: col.index,
+      label: col.name,
+    })),
+  ],
+)
+const presetOptions = computed(() => [
+  { value: '', label: '套用预设…' },
+  ...Object.keys(importPresets.value).map((name) => ({
+    value: name,
+    label: name,
+  })),
+])
 
 async function load() {
   loading.value = true
@@ -214,12 +251,12 @@ function projName(id: number) {
           {{ t.label }}
         </button>
       </div>
-      <select v-model="projectId" aria-label="按项目筛选" @change="load()">
-        <option value="">全部项目</option>
-        <option v-for="p in projects" :key="p.id" :value="p.id">
-          {{ p.name }}
-        </option>
-      </select>
+      <Select
+        v-model="projectId"
+        :options="projectOptions"
+        aria-label="按项目筛选"
+        @change="load()"
+      />
       <button
         v-if="subTab === 'list'"
         class="btn sm primary"
@@ -230,11 +267,13 @@ function projName(id: number) {
       <button v-if="subTab === 'list'" class="btn sm" @click="openImport">
         <Icon name="upload" :size="12" /> 导入平台数据
       </button>
-      <select v-if="subTab === 'trend'" v-model="days" @change="loadTrend()">
-        <option :value="7">7 天</option>
-        <option :value="30">30 天</option>
-        <option :value="90">90 天</option>
-      </select>
+      <Select
+        v-if="subTab === 'trend'"
+        v-model="days"
+        :options="DAY_OPTIONS"
+        aria-label="时间窗口"
+        @change="loadTrend()"
+      />
     </div>
 
     <!-- 批量导入弹窗 -->
@@ -277,14 +316,11 @@ function projName(id: number) {
         <div v-if="importErr" class="batch-result">{{ importErr }}</div>
         <div class="import-row">
           <input type="file" accept=".xlsx,.csv,.xls" @change="onFilePick" />
-          <select v-model="importPlatform" aria-label="平台">
-            <option value="douyin">抖音</option>
-            <option value="wechat_channels">视频号</option>
-            <option value="kuaishou">快手</option>
-            <option value="xiaohongshu">小红书</option>
-            <option value="bilibili">B站</option>
-            <option value="other">其他</option>
-          </select>
+          <Select
+            v-model="importPlatform"
+            :options="IMPORT_PLATFORM_OPTIONS"
+            aria-label="平台"
+          />
           <button
             class="btn sm"
             :disabled="!importFile || importBusy"
@@ -298,32 +334,20 @@ function projName(id: number) {
           <div class="import-mapping">
             <label v-for="f in MAPPING_FIELDS" :key="f.key">
               {{ f.label }}
-              <select v-model="importMapping[f.key]">
-                <option value="">（不导入）</option>
-                <option
-                  v-for="col in importColumns"
-                  :key="col.index"
-                  :value="col.index"
-                >
-                  {{ col.name }}
-                </option>
-              </select>
+              <Select
+                :model-value="importMapping[f.key] ?? ''"
+                :options="mappingOptions"
+                @change="importMapping[f.key] = $event"
+              />
             </label>
           </div>
           <div class="import-row">
-            <select
+            <Select
+              :model-value="''"
+              :options="presetOptions"
               aria-label="套用预设"
-              @change="applyPreset(($event.target as HTMLSelectElement).value)"
-            >
-              <option value="">套用预设…</option>
-              <option
-                v-for="(_, name) in importPresets"
-                :key="name"
-                :value="name"
-              >
-                {{ name }}
-              </option>
-            </select>
+              @change="applyPreset($event)"
+            />
             <input v-model="presetName" placeholder="预设名（保存当前映射）" />
             <button
               class="btn sm"
@@ -545,7 +569,7 @@ function projName(id: number) {
   gap: 10px;
   flex-wrap: wrap;
 }
-.pub-toolbar select {
+.pub-toolbar .u-select {
   width: 150px;
 }
 .seg {

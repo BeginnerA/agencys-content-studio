@@ -13,6 +13,7 @@ import { computed, ref, watch } from 'vue'
 import { composeApi } from '../../lib/api'
 import type { SubtitleStyleConfig } from '../../lib/types'
 import Icon from '../common/Icon.vue'
+import Select from '../common/Select.vue'
 import {
   SUB_DEFAULTS,
   fontOptionsWith,
@@ -42,6 +43,14 @@ const subBold = ref(SUB_DEFAULTS.bold)
 const subPersisted = ref(false)
 /** 字体下拉的可选面：内置常用表 + 当前值不在表内时的原样保留项 */
 const fontOpts = computed(() => fontOptionsWith(subFont.value))
+const fontSelectOptions = computed(() =>
+  fontOpts.value.map((o) => ({ value: o.v, label: o.t })),
+)
+const SUB_ALIGN_OPTIONS: Array<{ value: 2 | 5 | 8; label: string }> = [
+  { value: 2, label: '底部居中' },
+  { value: 5, label: '中部居中' },
+  { value: 8, label: '顶部居中' },
+]
 
 /** run 级配置回填（缺省字段走 subEffective；null/undefined → 开关关） */
 function fillSubForm(s: SubtitleStyleConfig | null | undefined) {
@@ -124,15 +133,12 @@ function resetSubForm() {
     <div class="st-grid" :class="{ off: !subOn }">
       <div class="st-row">
         <span class="st-lb">字体</span>
-        <select
+        <Select
           v-model="subFont"
           class="st-sel st-sel-font"
+          :options="fontSelectOptions"
           :disabled="busy || !subOn"
-        >
-          <option v-for="o in fontOpts" :key="o.v" :value="o.v">
-            {{ o.t }}
-          </option>
-        </select>
+        />
       </div>
       <div class="st-row">
         <span class="st-lb">字号</span>
@@ -199,15 +205,12 @@ function resetSubForm() {
         />
         <span class="muted">%</span>
         <span class="st-lb st-lb-2">对齐</span>
-        <select
-          v-model.number="subAlign"
+        <Select
+          v-model="subAlign"
           class="st-sel"
+          :options="SUB_ALIGN_OPTIONS"
           :disabled="busy || !subOn"
-        >
-          <option :value="2">底部居中</option>
-          <option :value="5">中部居中</option>
-          <option :value="8">顶部居中</option>
-        </select>
+        />
       </div>
       <div class="st-row">
         <label class="bg-ck">
@@ -316,11 +319,14 @@ function resetSubForm() {
 }
 
 .st-sel {
-  /* 覆盖全局 select width:100%：按内容宽收缩 */
+  /* 覆盖全局下拉 width:100%：按内容宽收缩 */
   width: auto;
   max-width: 140px;
-  padding: 3px 8px;
   font-size: 12.5px;
+}
+
+.st-sel :deep(.u-select-trigger) {
+  padding: 3px 8px;
 }
 
 .st-sel-font {
