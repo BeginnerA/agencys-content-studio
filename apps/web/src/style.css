@@ -98,6 +98,18 @@ a:hover {
   text-decoration: underline;
 }
 
+/* 控件形态的链接不跟随 a:hover 下划线：同一枚按钮可能由 <button> 也可能由 <a> /
+   RouterLink 渲染（下载成片、卡片「打开」、返回），两种载体必须同形；
+   下划线只留给行内文本链接，各页面不再逐处补这条 */
+a.btn,
+a.back,
+a.chip,
+a.btn:hover,
+a.back:hover,
+a.chip:hover {
+  text-decoration: none;
+}
+
 /* 键盘可达焦点环（通用） */
 :focus {
   outline: none;

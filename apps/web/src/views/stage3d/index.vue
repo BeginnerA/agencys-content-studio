@@ -348,6 +348,11 @@ watch(projectId, () => void load())
   aspect-ratio: 16 / 9;
   background: var(--bg-2, #111827);
   overflow: hidden;
+  text-decoration: none;
+}
+
+.cover:hover {
+  text-decoration: none;
 }
 
 .cover img {
@@ -390,6 +395,11 @@ watch(projectId, () => void load())
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-decoration: none;
+}
+
+.card-title .name:hover {
+  text-decoration: none;
 }
 
 .meta {

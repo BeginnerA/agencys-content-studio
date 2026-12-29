@@ -581,11 +581,6 @@ async function refresh(): Promise<void> {
   flex-wrap: wrap;
 }
 
-.stage-card-actions .btn,
-.stage-inline-empty .btn {
-  text-decoration: none;
-}
-
 .stage-inline-empty {
   display: flex;
   align-items: flex-start;

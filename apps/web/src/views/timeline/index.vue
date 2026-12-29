@@ -659,6 +659,11 @@ watch(episodeFilter, () => void load())
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-decoration: none;
+}
+
+.doc-name:hover {
+  text-decoration: none;
 }
 
 .doc-status {
