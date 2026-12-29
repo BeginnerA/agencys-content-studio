@@ -13,8 +13,10 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import Modal from '../../components/common/Modal.vue'
 import Icon from '../../components/common/Icon.vue'
+import DatePicker from '../../components/common/DatePicker.vue'
 import Select from '../../components/common/Select.vue'
 import { bgmLibraryApi } from '../../lib/api'
+import { bgmExpiryOf, type BgmExpiry } from '../../lib/bgm-expiry'
 import { confirmDialog } from '../../lib/confirm'
 import { fmtDur, fmtSize, fmtTimeShort } from '../../lib/format'
 import type { BgmLibraryList, BgmLibraryTrack } from '../../lib/types'
@@ -34,7 +36,16 @@ const dirErr = ref('')
 /** 试听：一次只挂一个播放器，src 变了浏览器自动重新装载 */
 const audition = ref('')
 
-const tracks = computed(() => data.value?.tracks ?? [])
+/** 到期判定按取数时刻定格：重新扫描时刷新，不挂定时器（跨零点后重扫一次即准） */
+const nowMs = ref(Date.now())
+type BgmRow = BgmLibraryTrack & { expiry: BgmExpiry | null }
+const tracks = computed<BgmRow[]>(() => {
+  const now = nowMs.value
+  return (data.value?.tracks ?? []).map((t) => ({
+    ...t,
+    expiry: bgmExpiryOf(t.licenseExpires, now),
+  }))
+})
 const stats = computed(() => data.value?.stats ?? null)
 const vocab = computed(
   () => data.value?.vocab ?? { moods: [], styles: [], stems: [], exts: [] },
@@ -117,6 +128,7 @@ async function load() {
   err.value = ''
   try {
     const d = await bgmLibraryApi.list()
+    nowMs.value = Date.now()
     data.value = d
     dirInput.value = d.dir ?? ''
     if (audition.value && !d.tracks.some((t) => t.name === audition.value))
@@ -235,6 +247,7 @@ function openForm(t: BgmLibraryTrack) {
   form.bpm = t.bpm ? String(t.bpm) : ''
   form.desc = t.desc ?? ''
   form.licSource = t.licenseSource ?? ''
+  form.licOrder = t.licenseOrderId ?? ''
   formErr.value = ''
   form.licScope = t.licenseScope ?? ''
   form.licExpires = t.licenseExpires ?? ''
@@ -287,15 +300,22 @@ async function saveForm() {
   if ((form.bpm.trim() || '') !== (t.bpm ? String(t.bpm) : ''))
     body.bpm = form.bpm.trim() ? Number(form.bpm.trim()) : null
   if (form.desc !== (t.desc ?? '')) body.desc = form.desc
+  // 授权块是整块替换（不是逐键合并）：四个键全带上，漏一个就等于保存一次抹掉一次
   const license = {
     source: form.licSource.trim(),
+    order_id: form.licOrder.trim(),
     scope: form.licScope.trim(),
     expires: form.licExpires.trim(),
   }
-  const prevLicense = `${t.licenseSource ?? ''}|${t.licenseScope ?? ''}|${t.licenseExpires ?? ''}`
-  if (`${license.source}|${license.scope}|${license.expires}` !== prevLicense) {
+  const prevLicense = `${t.licenseSource ?? ''}|${t.licenseOrderId ?? ''}|${t.licenseScope ?? ''}|${t.licenseExpires ?? ''}`
+  if (
+    `${license.source}|${license.order_id}|${license.scope}|${license.expires}` !==
+    prevLicense
+  ) {
     body.license =
-      license.source || license.scope || license.expires ? license : null
+      license.source || license.order_id || license.scope || license.expires
+        ? license
+        : null
   }
   if (!Object.keys(body).length) {
     showForm.value = false
@@ -427,6 +447,16 @@ onMounted(load)
             <span class="mono">{{ fmtSize(t.size) }}</span>
             <span class="dot">·</span>
             <span>{{ fmtTimeShort(t.modifiedAt) }}</span>
+            <template v-if="t.expiry">
+              <span v-if="t.expiry.tone === 'plain'" class="dot">·</span>
+              <span
+                :class="
+                  t.expiry.tone === 'plain' ? 'mono' : 'badge ' + t.expiry.tone
+                "
+                :title="t.expiry.hint"
+                >{{ t.expiry.text }}</span
+              >
+            </template>
             <span
               v-if="!t.hasSidecar"
               class="badge skip"
@@ -601,20 +631,31 @@ onMounted(load)
         </div>
         <div class="fld">
           <label>授权溯源</label>
-          <input
-            v-model="form.licSource"
-            placeholder="出处（曲多多 / Mureka / 自购单号…）"
-            spellcheck="false"
-          />
+          <div class="fld-row">
+            <div class="fld">
+              <input
+                v-model="form.licSource"
+                placeholder="出处（曲多多 / Mureka / 自购）"
+                spellcheck="false"
+              />
+            </div>
+            <div class="fld">
+              <input
+                v-model="form.licOrder"
+                placeholder="单号 / ISRC（选填）"
+                spellcheck="false"
+              />
+            </div>
+          </div>
           <div class="fld-row">
             <div class="fld">
               <Select v-model="form.licScope" :options="licScopeOptions" />
             </div>
             <div class="fld">
-              <input
+              <DatePicker
                 v-model="form.licExpires"
-                placeholder="到期日（如 2027-06-30）"
-                spellcheck="false"
+                placeholder="到期日（选填）"
+                aria-label="授权到期日"
               />
             </div>
           </div>

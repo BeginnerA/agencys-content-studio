@@ -247,6 +247,12 @@
   color: var(--warn);
 }
 
+/* 到期三档：远日只是 meta 里的一行弱色文本，临期与过期才升成徽标——按后果分档，别让 13 张卡片一起喊 */
+.badge.bad {
+  background: var(--bad-weak);
+  color: var(--bad);
+}
+
 .msg {
   font-size: 12.5px;
   margin-bottom: 8px;

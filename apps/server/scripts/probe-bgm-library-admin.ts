@@ -1,6 +1,6 @@
 /**
- * 音乐库维护面探针（曲库目录真源 + 维护路由 + 跨文件字面量契约）——手动执行：
- *   cd apps/server && npx tsx scripts/probe-bgm-library-admin.ts [--section=dir|tracks|contracts]
+ * 音乐库维护面探针（曲库目录真源 + 维护路由 + 授权到期判定 + 跨文件字面量契约）——手动执行：
+ *   cd apps/server && npx tsx scripts/probe-bgm-library-admin.ts [--section=dir|tracks|expiry|contracts]
  *
  * 判据取向：断言一律走 app.request 的真实 HTTP 入口，不直调 service 函数——维护页点的就是这些路由，
  *   服务层自己绿不代表路由把 404/409 与稳定 code 带了出来（漏包 wb() 时错误会整体塌成 400 bad_request）。
@@ -15,7 +15,7 @@ import { eq } from 'drizzle-orm'
 import { isolatedEnv, makeChecker, REPO_ROOT, runSections, type Checker } from './probe-lib'
 
 const { tmp, cleanup } = isolatedEnv('bgmlibadm')
-const SECTIONS = ['dir', 'tracks', 'contracts'] as const
+const SECTIONS = ['dir', 'tracks', 'expiry', 'contracts'] as const
 const srv = (...parts: string[]): string => join(REPO_ROOT, 'apps', 'server', 'src', ...parts)
 const web = (...parts: string[]): string => join(REPO_ROOT, 'apps', 'web', 'src', ...parts)
 
@@ -213,6 +213,7 @@ await runSections({
       check(sidecar().custom_note === '手写批注别丢', '只合并出现的字段：人工手写的额外键原样保留')
       check(sidecar().bpm === 93 && sidecar().desc === '追逐戏', 'BPM 取整、备注去首尾空白后落盘')
       check(sidecar().license?.source === '曲多多' && sidecar().license?.scope === 'commercial', '授权溯源整块落盘')
+      check((await trackOf(first))?.licenseOrderId === 'o-1', '清单读侧带出授权单号（写侧整块替换，页面拿不到就回传不了）')
       check(typeof saved.body.sidecarHash === 'string' && String(saved.body.sidecarHash).length >= 8, '回执带侧车哈希（首用复制入库的幂等刷新靠它）')
 
       const untouched = await call('PUT', `/bgm-library/tracks?name=${encodeURIComponent(first)}`, { bpm: 120 })
@@ -273,6 +274,31 @@ await runSections({
       check((await trackOf('追逐[mood=紧张]-2.wav')) !== undefined, '删一支不牵连其余曲目')
     },
 
+    // ================= expiry：授权到期判定的档位、边界与文案 =================
+    expiry: async () => {
+      const { bgmExpiryOf, BGM_EXPIRY_WARN_DAYS } = await import('../../web/src/lib/bgm-expiry')
+      // 固定时钟：本地 2026-12-29 23:59——按日历天算，跨零点不该差出一天
+      const now = new Date(2026, 11, 29, 23, 59, 0).getTime()
+      const of = (raw: string | null): Record<string, any> | null => bgmExpiryOf(raw, now)
+      check(of(null) === null && of('  ') === null, '没填到期日 → 卡片不出这一行（空值不等于已过期）')
+      const far = of('2027-06-30')
+      check(far?.tone === 'plain' && far?.days === 183 && far?.text === '至 2027-06-30', '离到期还远的日子按弱色文本出「至 …」，不占徽标')
+      const cross = of('2027-01-15')
+      check(cross?.tone === 'warn' && cross?.days === 17, `跨年日历差算得出（${cross?.days} 天，非字符串比较）`)
+      const edge = of('2027-01-28')
+      const past = of('2027-01-29')
+      check(edge?.days === BGM_EXPIRY_WARN_DAYS && edge?.tone === 'warn' && past?.tone === 'plain', `临期档收在 ${BGM_EXPIRY_WARN_DAYS} 天：多一天即降回弱色（阈值改一处两针同动）`)
+      const zero = of('2026-12-29')
+      check(zero?.tone === 'warn' && zero?.days === 0 && zero?.text.startsWith('今天到期'), '当天到期算临期不算过期')
+      const late = of('2026-12-28')
+      check(late?.tone === 'bad' && late?.days === -1 && late?.text === '已过期 · 2026-12-28', '过期一天即红档')
+      const free = of('长期')
+      check(free?.days === null && free?.tone === 'plain' && !!free?.hint, '自由文本（长期/买断）判不了：显形成「到期 长期」并带解释，既不红也不当没填')
+      check(of('2027-02-31')?.days === null, '不存在的日期按判不了处理（Date.UTC 会顺延，回读对不上即拒）')
+      const viewSrc = readFileSync(web('views', 'bgm-library', 'index.vue'), 'utf8')
+      check(viewSrc.includes('bgmExpiryOf(') && viewSrc.includes("'badge ' + t.expiry.tone"), '卡片按档位挂徽标（判定不接进视图就是死函数）')
+    },
+
     // ================= contracts：跨文件字面量与目录真源单点 =================
     contracts: async () => {
       const routeSrc = readFileSync(srv('routes', 'bgm-library.ts'), 'utf8')
@@ -304,6 +330,12 @@ await runSections({
       check(montageSrc.includes('isBgmTrackName('), '混音侧曲目判定复用同一把扩展名刀')
       const adminSrc = readFileSync(srv('services', 'bgm-library-admin.ts'), 'utf8')
       check(adminSrc.includes('tokenizeBgmTags(') && !/function\s+tokenize/.test(adminSrc), '写侧复用读侧切词函数（不出现第二份实现）')
+      // 授权块整块替换：编辑弹窗少带一个键，保存一次就抹掉一次曲库里手写的单号
+      check(adminSrc.includes('license?.order_id'), '读侧把 order_id 投影成清单字段（页面才有原值可回传）')
+      const viewSrc = readFileSync(web('views', 'bgm-library', 'index.vue'), 'utf8')
+      const licenseBlock = /const license = \{([\s\S]*?)\n  \}/.exec(viewSrc)?.[1] ?? ''
+      const dropped = ['source:', 'order_id:', 'scope:', 'expires:'].filter((k) => !licenseBlock.includes(k))
+      check(dropped.length === 0, `保存时回传完整授权块（缺：${dropped.join(' / ') || '无'}）`)
       check(readFileSync(srv('app.ts'), 'utf8').includes("api.route('/', bgmLibraryRoutes)"), '曲库路由挂进 api（漏挂整页 404）')
     },
   },

@@ -151,6 +151,8 @@ export interface BgmLibraryTrack {
   bpm: number | null
   desc: string | null
   licenseSource: string | null
+  /** 侧车的 license.order_id：写侧整块替换授权，读侧不吐出来页面就没法原样回传 */
+  licenseOrderId: string | null
   licenseScope: string | null
   licenseExpires: string | null
   licensed: boolean
@@ -228,6 +230,7 @@ export async function listBgmLibrary(): Promise<BgmLibraryList> {
       bpm: meta?.bpm ?? null,
       desc: meta?.desc ?? null,
       licenseSource: meta?.license?.source ?? null,
+      licenseOrderId: meta?.license?.order_id ?? null,
       licenseScope: meta?.license?.scope ?? null,
       licenseExpires: meta?.license?.expires ?? null,
       licensed: !!meta?.license?.source,

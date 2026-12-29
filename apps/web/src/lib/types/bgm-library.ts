@@ -18,6 +18,7 @@ export interface BgmLibraryTrack {
   bpm: number | null
   desc: string | null
   licenseSource: string | null
+  licenseOrderId: string | null
   licenseScope: string | null
   licenseExpires: string | null
   licensed: boolean
