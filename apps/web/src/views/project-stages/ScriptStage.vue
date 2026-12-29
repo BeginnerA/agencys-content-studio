@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
 import ProjectStageNav from '../../components/project/ProjectStageNav.vue'
+import { assetApi } from '../../lib/api'
+import { confirmDialog } from '../../lib/confirm'
 import { episodeStatus, errMsg, useStageData } from './use-stage-data'
 import StageEpisodeBar from './StageEpisodeBar.vue'
 
@@ -71,9 +74,109 @@ async function loadText(): Promise<void> {
 watch(contentId, () => void loadText(), { immediate: true })
 
 async function refresh(): Promise<void> {
+  if (!(await leaveEdit())) return
   await load()
   await loadText()
 }
+
+// ===== 正文编辑 =====
+// 写面复用文本资产内容覆写（服务端按 purpose 白名单放行 script，并留 content_edits 痕迹）。
+const editing = ref(false)
+const draft = ref('')
+const saving = ref(false)
+const editErr = ref('')
+const savedTip = ref('')
+
+const dirty = computed(() => editing.value && draft.value !== text.value)
+const canEdit = computed(
+  () => contentId.value != null && !textLoading.value && !textErr.value,
+)
+const canSave = computed(
+  () => dirty.value && draft.value.trim() !== '' && !saving.value,
+)
+
+function startEdit(): void {
+  if (!canEdit.value) return
+  editErr.value = ''
+  savedTip.value = ''
+  draft.value = text.value
+  editing.value = true
+}
+
+/** 退出编辑态；脏草稿先确认。返回 false 表示用户选择留下继续写 */
+async function leaveEdit(): Promise<boolean> {
+  if (dirty.value) {
+    const ok = await confirmDialog({
+      title: '放弃编辑',
+      message: '剧本正文有未保存的修改，确定放弃？',
+      confirmText: '放弃修改',
+      danger: true,
+    })
+    if (!ok) return false
+  }
+  editing.value = false
+  draft.value = ''
+  editErr.value = ''
+  return true
+}
+
+async function saveEdit(): Promise<void> {
+  const id = contentId.value
+  if (id == null || !canSave.value) return
+  saving.value = true
+  editErr.value = ''
+  try {
+    await assetApi.updateContent(id, draft.value)
+    // 就地同步只读文本，避免整篇重读；正文读取通道已是 no-store，无陈旧缓存可言
+    text.value = draft.value
+    editing.value = false
+    draft.value = ''
+    savedTip.value = new Date().toLocaleTimeString('zh-CN', {
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  } catch (e) {
+    editErr.value = errMsg(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+function onEditorKey(e: KeyboardEvent): void {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault()
+    void saveEdit()
+    return
+  }
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    void leaveEdit()
+  }
+}
+
+/** 换集与切阶段都会换掉正文资产，先把编辑态收干净 */
+async function pickEpisode(id: number | null): Promise<void> {
+  if (!(await leaveEdit())) return
+  selectEpisode(id)
+}
+
+onBeforeRouteLeave(async () => await leaveEdit())
+
+// 正文资产换了就是一篇新文稿：草稿与保存回执一起清掉，避免把上一集的文本误存进新资产
+watch(contentId, () => {
+  editing.value = false
+  draft.value = ''
+  editErr.value = ''
+  savedTip.value = ''
+})
+
+function warnOnUnload(e: BeforeUnloadEvent): void {
+  if (!dirty.value) return
+  e.preventDefault()
+  e.returnValue = ''
+}
+window.addEventListener('beforeunload', warnOnUnload)
+onBeforeUnmount(() => window.removeEventListener('beforeunload', warnOnUnload))
 </script>
 
 <template>
@@ -152,7 +255,7 @@ async function refresh(): Promise<void> {
       <StageEpisodeBar
         :episodes="episodes"
         :selected-id="episodeId"
-        @select="selectEpisode"
+        @select="pickEpisode"
       />
 
       <div v-if="missingEpisode" class="panel stage-state empty">
@@ -161,7 +264,7 @@ async function refresh(): Promise<void> {
           <h3>找不到所选剧集</h3>
           <p class="muted">链接中的剧集可能已删除，或不属于当前项目。</p>
         </div>
-        <button type="button" class="btn sm" @click="selectEpisode(null)">
+        <button type="button" class="btn sm" @click="pickEpisode(null)">
           查看剧集总览
         </button>
       </div>
@@ -188,6 +291,36 @@ async function refresh(): Promise<void> {
               <span v-else class="badge">{{ episodes.length }} 集</span>
             </div>
             <div class="stage-card-actions">
+              <span v-if="savedTip && !editing" class="saved-tip">
+                已保存 {{ savedTip }}
+              </span>
+              <template v-if="editing">
+                <button
+                  type="button"
+                  class="btn sm quiet"
+                  :disabled="saving"
+                  @click="leaveEdit"
+                >
+                  <Icon name="x" :size="14" /> 取消
+                </button>
+                <button
+                  type="button"
+                  class="btn sm primary"
+                  :disabled="!canSave"
+                  @click="saveEdit"
+                >
+                  <Icon name="check" :size="14" />
+                  {{ saving ? '保存中…' : '保存' }}
+                </button>
+              </template>
+              <button
+                v-else-if="canEdit"
+                type="button"
+                class="btn sm quiet"
+                @click="startEdit"
+              >
+                <Icon name="edit" :size="14" /> 编辑
+              </button>
               <span v-if="contentId != null" class="muted mono">
                 正文资产 #{{ contentId }}
               </span>
@@ -214,11 +347,35 @@ async function refresh(): Promise<void> {
               重试
             </button>
           </div>
+          <div v-else-if="editing" class="script-edit">
+            <textarea
+              v-model="draft"
+              class="script-editbox"
+              spellcheck="false"
+              aria-label="编辑剧本正文"
+              :disabled="saving"
+              @keydown="onEditorKey"
+            />
+            <div class="script-edit-foot">
+              <span class="muted">{{ draft.length }} 字符</span>
+              <span v-if="dirty" class="draft-dirty">未保存</span>
+              <span class="muted edit-kbd">Ctrl / ⌘ + S 保存 · Esc 取消</span>
+            </div>
+            <div v-if="editErr" class="stage-inline-state bad" role="alert">
+              <Icon name="alert" :size="16" />
+              <span class="err-text">{{ editErr }}</span>
+              <button type="button" class="btn sm quiet" @click="saveEdit">
+                重试保存
+              </button>
+            </div>
+          </div>
           <div v-else-if="text.trim() === ''" class="stage-inline-empty">
             <Icon name="doc" :size="18" />
             <div>
               <strong>正文文件为空</strong>
-              <p class="muted">已绑定正文资产，但文件内容为空。</p>
+              <p class="muted">
+                已绑定正文资产，但文件内容为空。可点击编辑直接写入。
+              </p>
             </div>
           </div>
           <template v-else>
@@ -251,7 +408,7 @@ async function refresh(): Promise<void> {
               :key="ep.id"
               type="button"
               class="ov-ep"
-              @click="selectEpisode(ep.id)"
+              @click="pickEpisode(ep.id)"
             >
               <span class="ov-ep-no">第 {{ ep.number }} 集</span>
               <span class="ov-ep-title">{{ ep.title || '未命名' }}</span>
@@ -475,6 +632,63 @@ async function refresh(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.script-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.script-editbox {
+  width: 100%;
+  min-height: 320px;
+  padding: 14px 16px;
+  background: var(--code-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.85;
+  resize: vertical;
+}
+
+.script-editbox:focus {
+  outline: none;
+  border-color: rgb(99 102 241 / 60%);
+}
+
+.script-editbox:disabled {
+  opacity: 0.7;
+}
+
+.script-edit-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.draft-dirty {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.edit-kbd {
+  margin-left: auto;
+}
+
+.saved-tip {
+  font-size: 11.5px;
+  color: var(--ok);
 }
 
 .ov-ep {
