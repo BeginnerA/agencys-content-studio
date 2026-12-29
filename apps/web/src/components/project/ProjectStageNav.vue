@@ -58,8 +58,8 @@ const STAGES: Array<{
   },
 ]
 
-// 不在这条产物链上、但同属本项目的工作台。配置面不放进来：它只从项目总览的「管理」菜单进，
-// 轨道上再挂一枚会让同一页有两个同级入口。
+// 不在这条产物链上、但同属本项目的工作台：挂在阶段序列尾部、不编步号，读起来是「同轨的旁路」而非第 5、6 步。
+// 配置面不放进来：它只从项目总览的「管理」菜单进，轨道上再挂一枚会让同一页有两个同级入口。
 const TOOLS: Array<{
   key: string
   label: string
@@ -102,40 +102,44 @@ function stageLink(stage: (typeof STAGES)[number]) {
         <Icon name="arrow-left" :size="14" /> {{ home.label }}
       </RouterLink>
     </div>
-    <ol class="stage-steps">
-      <li v-for="(s, i) in STAGES" :key="s.key" class="stage-step-item">
-        <span v-if="i > 0" class="stage-sep" aria-hidden="true">
-          <Icon name="chevron-right" :size="12" />
-        </span>
+    <div class="stage-chain">
+      <ol class="stage-steps">
+        <li v-for="(s, i) in STAGES" :key="s.key" class="stage-step-item">
+          <span v-if="i > 0" class="stage-sep" aria-hidden="true">
+            <Icon name="chevron-right" :size="12" />
+          </span>
+          <RouterLink
+            class="stage-step"
+            :class="{ active: stage === s.key }"
+            :to="stageLink(s)"
+            :aria-current="stage === s.key ? 'page' : undefined"
+          >
+            <span class="stage-no">{{ i + 1 }}</span>
+            <Icon :name="s.icon" :size="14" />
+            {{ s.label }}
+          </RouterLink>
+        </li>
+      </ol>
+      <div class="stage-extras" role="group" aria-label="项目工作台">
+        <span class="stage-div" aria-hidden="true" />
         <RouterLink
-          class="stage-step"
-          :class="{ active: stage === s.key }"
-          :to="stageLink(s)"
-          :aria-current="stage === s.key ? 'page' : undefined"
+          v-for="t in TOOLS"
+          :key="t.key"
+          class="stage-tool"
+          :to="t.path(projectId)"
+          :title="t.title"
         >
-          <span class="stage-no">{{ i + 1 }}</span>
-          <Icon :name="s.icon" :size="14" />
-          {{ s.label }}
+          <Icon :name="t.icon" :size="14" />
+          {{ t.label }}
         </RouterLink>
-      </li>
-    </ol>
-    <div class="stage-tools" role="group" aria-label="项目工作台">
-      <RouterLink
-        v-for="t in TOOLS"
-        :key="t.key"
-        class="stage-tool"
-        :to="t.path(projectId)"
-        :title="t.title"
-      >
-        <Icon :name="t.icon" :size="13" />
-        {{ t.label }}
-      </RouterLink>
+      </div>
     </div>
   </nav>
 </template>
 
 <style scoped>
 .stage-nav {
+  /* 第三列留空只为与左列等宽：少了它，胶囊会被左列挤向右侧而不是落在整行正中 */
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
@@ -169,19 +173,29 @@ function stageLink(stage: (typeof STAGES)[number]) {
   text-decoration: none;
 }
 
-.stage-steps {
+/* 阶段序列与工作台共用的胶囊外壳：装不下时整枚胶囊自己折行 */
+.stage-chain {
   display: flex;
   align-items: center;
   justify-self: center;
   gap: 2px;
   flex-wrap: wrap;
   min-width: 0;
-  margin: 0;
   padding: 4px 6px;
-  list-style: none;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 12px;
+}
+
+.stage-steps {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .stage-step-item {
@@ -190,7 +204,8 @@ function stageLink(stage: (typeof STAGES)[number]) {
   gap: 2px;
 }
 
-.stage-step {
+.stage-step,
+.stage-tool {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -206,7 +221,8 @@ function stageLink(stage: (typeof STAGES)[number]) {
     border-color 0.15s;
 }
 
-.stage-step:hover {
+.stage-step:hover,
+.stage-tool:hover {
   background: var(--hover);
   color: var(--text);
   text-decoration: none;
@@ -242,43 +258,21 @@ function stageLink(stage: (typeof STAGES)[number]) {
   color: var(--text-3);
 }
 
-.stage-tools {
-  display: flex;
-  align-items: center;
-  justify-self: end;
-  gap: 8px;
-  flex-wrap: wrap;
+/* 分隔线把「有次序的产物链」和「无次序的工作台」切开，不靠编号也不靠描边。
+   它放在工作台组内部：作为胶囊的直接子项时，窄屏折行会把它单独留在上一行末尾。 */
+.stage-div {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--border-strong);
 }
 
-.stage-tool {
+.stage-extras {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 6px 11px;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: var(--panel);
-  color: var(--text-2);
-  font-size: 12px;
-  white-space: nowrap;
-  transition:
-    background 0.16s,
-    color 0.16s,
-    border-color 0.16s;
-}
-
-.stage-tool:hover {
-  background: var(--hover);
-  color: var(--text);
-  border-color: rgb(99 102 241 / 45%);
-  text-decoration: none;
-}
-
-/* 工作台页自身不带阶段高亮，靠这一档说明「你现在在这个工具面上」 */
-.stage-tool.router-link-exact-active {
-  background: var(--accent-weak);
-  border-color: rgb(99 102 241 / 45%);
-  color: var(--text);
+  gap: 2px;
+  flex-wrap: wrap;
 }
 
 @media (max-width: 1150px) {
@@ -287,14 +281,10 @@ function stageLink(stage: (typeof STAGES)[number]) {
     flex-wrap: wrap;
   }
 
-  .stage-steps {
-    order: 3;
+  /* 窄屏没有三列可居中：胶囊整行铺开，装不下的项在胶囊内部自己折 */
+  .stage-chain {
     width: 100%;
     justify-content: flex-start;
-  }
-
-  .stage-tools {
-    margin-left: auto;
   }
 }
 
