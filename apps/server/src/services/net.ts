@@ -44,6 +44,8 @@ export async function saveGeneratedMedia(opts: {
   runId?: number | null
   kind: 'image' | 'video'
   purpose: string
+  /** 可读显示名（不带扩展名）；缺省回落实时文件名 */
+  name?: string
   prompt: string
   params: Record<string, unknown>
   source: { kind: 'url'; url: string } | { kind: 'base64'; data: string; mime: string }
@@ -84,7 +86,7 @@ export async function saveGeneratedMedia(opts: {
     kind: opts.kind,
     purpose: opts.purpose,
     relPath,
-    name: fileName,
+    name: opts.name ? `${opts.name}.${ext}` : fileName,
     mime,
     ext,
     fileSize: labeledBuf.byteLength,

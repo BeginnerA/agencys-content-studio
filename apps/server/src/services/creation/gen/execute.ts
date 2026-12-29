@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { db } from '../../../db'
-import { assets, genTasks } from '../../../db/schema'
+import { assets, characters, genTasks } from '../../../db/schema'
 import type { Canvas, CanvasNode, GenTask } from '../../../db/schema'
 import { buildImageRequest, getImageAdapter, resolveImageRoute } from '../../../adapters/provider'
 import { buildVideoRequest } from '../../../adapters/video'
@@ -13,6 +13,7 @@ import type { InputPlan, NodeSpec } from '../spec'
 import { assertNotTruncated, chatCompleteDetailed, LLM_SAFE_MAX_TOKENS, resolveLlmEndpoint, type ChatContentPart } from '../../llm'
 import { scheduleImageCheck } from '../../image-check'
 import { saveGeneratedMedia } from '../../net'
+import { generatedAssetName } from '../../asset-naming'
 import { reconcileVideoTiers, tierAdjustmentNote, type VideoTierReconcile } from '../../video-tier'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sha256Hex, writeTextAsset } from '../../storage'
 import { labelGeneratedFile } from '../../compliance-label'
@@ -29,6 +30,17 @@ import { guardTaskEndpointFingerprintForResume } from '../../task-endpoint-finge
 import { executeComposeOnce } from './compose-execute'
 
 const log = createLogger('creation-gen')
+
+/** 按实体 id 取名称（保序去空；产物显示名优先用引用实体名） */
+async function entityNamesOf(ids: number[]): Promise<string[]> {
+  if (ids.length === 0) return []
+  const rows = await db
+    .select({ id: characters.id, name: characters.name })
+    .from(characters)
+    .where(inArray(characters.id, ids))
+  const byId = new Map(rows.map((r) => [r.id, r.name]))
+  return ids.map((id) => byId.get(id) ?? '').filter(Boolean)
+}
 
 /**
  * 单次执行：按调用方解算好的输入（入队快照优先）分派（audio/compose/llm 独立径；编辑/图片/视频主径）
@@ -50,6 +62,7 @@ export async function executeOnce(taskId: number, task: GenTask, node: CanvasNod
 
   const styleSnippet = spec.genKind === 'image' && spec.useStylePreset !== false ? combineStyleSnippets((await resolveProjectStyleSnippets(canvas.projectId)).map((s) => s.snippet)) : null
   let finalPrompt = (plan.promptText ?? spec.prompt).trim()
+  const rawPrompt = finalPrompt
   let providerKey = ''
   let usedModel: string | null = null
   let source: { kind: 'url'; url: string } | { kind: 'base64'; data: string; mime: string } | null = null
@@ -233,12 +246,21 @@ export async function executeOnce(taskId: number, task: GenTask, node: CanvasNod
 
   // 实发时长：视频轨按下发档登记（供应商会静默归一），图片/编辑轨回落声明值
   const billedDuration = tier?.duration ?? spec.duration ?? null
+  const kindLabel = spec.edit ? '编辑图' : spec.genKind === 'video' ? '视频' : '图片'
+  const assetName = generatedAssetName({
+    kindLabel,
+    fallbackId: node.id,
+    title: node.title,
+    entityNames: await entityNamesOf(plan.entitySources),
+    text: rawPrompt,
+  })
   const asset = await saveGeneratedMedia({
     projectId: canvas.projectId,
     taskId,
     runId,
     kind: spec.genKind,
     purpose: spec.genKind === 'video' ? 'creation_video' : 'creation',
+    name: assetName,
     prompt: finalPrompt || spec.prompt,
     params: {
       canvasId: canvas.id,
@@ -341,13 +363,20 @@ async function executeAudioOnce(taskId: number, canvas: Canvas, node: CanvasNode
   const label = await labelGeneratedFile(abs, 'mp3')
   const labeledBuf = readFileSync(abs)
   const aigc = label.ok && label.produceId ? { produceId: label.produceId, produceAt: Date.now() } : null
+  const assetName = generatedAssetName({
+    kindLabel: '配音',
+    fallbackId: node.id,
+    title: node.title,
+    entityNames: await entityNamesOf(plan.entitySources),
+    text,
+  })
   const asset = await registerAsset(canvas.projectId, {
     taskId,
     runId,
     kind: 'audio',
     purpose: 'creation_audio',
     relPath,
-    name: fileName,
+    name: `${assetName}.mp3`,
     mime: 'audio/mpeg',
     ext: 'mp3',
     fileSize: labeledBuf.byteLength,
@@ -444,8 +473,9 @@ async function executeLlmOnce(taskId: number, canvas: Canvas, node: CanvasNode, 
   assertNotTruncated(res, maxTokens, `画布 LLM 节点 #${node.id}`)
   const text = res.content.trim()
   if (!text) throw new Error('LLM 返回为空')
+  const assetName = generatedAssetName({ kindLabel: '文本', fallbackId: node.id, title: node.title, text: instruction })
   const asset = await writeTextAsset(canvas.projectId, {
-    name: `LLM 文本 #${node.id}.md`,
+    name: `${assetName}.md`,
     content: text,
     purpose: 'creation_llm',
     taskId,

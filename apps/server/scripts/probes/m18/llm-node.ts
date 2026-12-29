@@ -149,7 +149,7 @@ export async function run(ctx: M18Ctx): Promise<void> {
   const outs = await db.select().from(assets).where(and(eq(assets.projectId, PID), eq(assets.purpose, 'creation_llm')))
   const outT = outs[0]
   check(!!outT && outT.kind === 'text' && outT.mime === 'text/markdown' && outT.ext === 'md', '产物：text 资产（text/markdown；md）')
-  check(outT?.name === `LLM 文本 #${NL1}.md`, '产物命名：LLM 文本 #<nodeId>.md')
+  check(outT?.name === '请总结资料-文本.md', '产物命名：按指令片段生成可读名（请总结资料-文本.md）')
   if (outT?.relPath) {
     const content = readFileSync(absPathOf(outT.relPath), 'utf8')
     check(content === LLM_REPLY, '产物文件内容 = 模型返回')

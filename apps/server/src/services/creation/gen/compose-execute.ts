@@ -12,6 +12,7 @@ import { parsePixelSize } from '../../../adapters/video-capabilities'
 import { createLogger } from '../../../logger'
 import { probeMediaDuration, resolveFfmpeg, resolveFfprobe } from '../../ffmpeg'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, writeTextAsset } from '../../storage'
+import { generatedAssetName } from '../../asset-naming'
 import { assetInput, safeRecordExecSnapshot, type ExecInputSpec } from '../../provenance'
 import { planAlignedSegments } from './compose-args'
 import { buildComposeArgs } from '../../../pipeline/actions/ffmpeg-merge/args'
@@ -273,7 +274,12 @@ export async function executeComposeOnce(taskId: number, canvas: Canvas, node: C
     kind: 'video',
     purpose: 'creation_compose',
     relPath,
-    name: fileName,
+    name: `${generatedAssetName({
+      kindLabel: '成片',
+      fallbackId: node.id,
+      title: node.title,
+      canvasName: canvas.name.trim() && canvas.name.trim() !== '未命名画布' ? canvas.name : null,
+    })}.mp4`,
     mime: 'video/mp4',
     ext: 'mp4',
     fileSize: stat.size,

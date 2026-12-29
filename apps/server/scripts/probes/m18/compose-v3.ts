@@ -152,6 +152,7 @@ export async function run(ctx: M18Ctx): Promise<void> {
   const outs = await db.select().from(assets).where(and(eq(assets.projectId, PID), eq(assets.purpose, 'creation_compose')))
   const outA = outs[0]
   check(!!outA && outA.kind === 'video', 'compose 产物：video 资产落库')
+  check(outA?.name === '合成画布-成片.mp4', `compose 产物显示名取画布名（实得 ${outA?.name}）`)
   if (outA?.relPath) {
     const oAbs = absPathOf(outA.relPath)
     check(existsSync(oAbs) && statSync(oAbs).size > 1000, 'compose 产物文件存在（>1KB）')

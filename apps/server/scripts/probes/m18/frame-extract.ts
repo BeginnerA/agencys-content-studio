@@ -25,6 +25,13 @@ export async function run(ctx: M18Ctx): Promise<void> {
     'buildFrameExtractArgs 快照（-ss 前置 / 全尺寸 jpg / -q:v 2）',
   )
 
+  // ---- 产物显示名派生（纯函数） ----
+  const { generatedAssetName } = await import('../../../src/services/asset-naming')
+  check(generatedAssetName({ kindLabel: '图片', fallbackId: 7, title: '主角定妆', entityNames: ['小明'] }) === '主角定妆', '产物命名：显式标题优先')
+  check(generatedAssetName({ kindLabel: '图片', fallbackId: 7, entityNames: ['小明', '长剑'] }) === '小明、长剑-图片', '产物命名：引用实体名 + 类型')
+  check(generatedAssetName({ kindLabel: '配音', fallbackId: 7, text: '今天  天气\n真好' }) === '今天 天气 真好-配音', '产物命名：文本片段折叠空白 + 类型')
+  check(generatedAssetName({ kindLabel: '成片', fallbackId: 7 }) === '成片 #7', '产物命名：无上下文回落「类型 #编号」')
+
   // ---- 端点全链（真实 ffmpeg） ----
   const PID = await mkProject('M18 抽帧')
   const C = (await jreq('POST', `/api/v1/projects/${PID}/canvases`, { name: '抽帧画布' })).body.canvas.id
@@ -55,6 +62,7 @@ export async function run(ctx: M18Ctx): Promise<void> {
   const p1 = JSON.parse(String(r1.body?.asset?.params ?? '{}'))
   check(r1.status === 201 && r1.body?.node?.kind === 'asset' && r1.body?.asset?.kind === 'image', 'asset 源抽帧 → 201（asset 节点 + image 资产）')
   check(r1.body?.asset?.purpose === 'creation_frame' && r1.body?.asset?.mime === 'image/jpeg', 'purpose=creation_frame / mime=image/jpeg')
+  check(r1.body?.asset?.name === '视频-抽帧 0.1s.jpg', `抽帧产物可读显示名（实得 ${r1.body?.asset?.name}）`)
   check(p1.timeSec === 0.1 && p1.sourceAssetId === VID && p1.mode === 'first', 'params：timeSec=0.1 / sourceAssetId / mode')
   check(r1.body?.node?.x === 460 && r1.body?.node?.y === 440, '缺省位置 = 源节点右下偏移（+60/+140）')
   check(String(r1.body?.node?.title ?? '') === '抽帧 0.1s', '节点 title=抽帧 0.1s')

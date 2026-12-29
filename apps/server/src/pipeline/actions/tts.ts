@@ -1,6 +1,7 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { loadCharacterIndex } from '../../services/character'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sha256Hex } from '../../services/storage'
+import { generatedAssetName } from '../../services/asset-naming'
 import { labelGeneratedFile } from '../../services/compliance-label'
 import { cloneEndpoint, loadCloneIndex, parseCloneRef, validCloneRef } from '../../services/tts-clone'
 import { and, eq, inArray, like } from 'drizzle-orm'
@@ -360,7 +361,7 @@ async function ttsCore(ctx: StepContext): Promise<StepResult & { extra?: Record<
         kind: 'audio',
         purpose: 'voice',
         relPath,
-        name: fileName,
+        name: `${generatedAssetName({ kindLabel: '配音', fallbackId: line.id, text: line.text })}.mp3`,
         mime: 'audio/mpeg',
         ext: 'mp3',
         fileSize: labeledBuf.byteLength,

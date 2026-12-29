@@ -12,6 +12,7 @@ import { WorkbenchError } from './shot'
 import { emitStudioEvent } from './events'
 import { scheduleImageCheck } from './image-check'
 import { saveGeneratedMedia } from './net'
+import { generatedAssetName } from './asset-naming'
 import { combineStyleSnippets, resolveProjectStyleSnippets } from './style-preset'
 import { recordUsage } from './usage'
 import { isRetryableProviderError, extractAcceptedTaskId } from './provider-error'
@@ -439,12 +440,19 @@ async function executeOnce(
   const source = img.kind === 'url' ? { kind: 'url' as const, url: img.url } : { kind: 'base64' as const, data: img.data, mime: img.mime }
   // 全局实体产物落全局素材池（而非宿主项目）；项目实体照旧落本项目
   const ownerProjectId = entity.projectId ?? GLOBAL_POOL_ID
+  const kindLabel = entity.kind === 'scene' ? '场景' : entity.kind === 'prop' ? '道具' : '角色'
+  const assetName = generatedAssetName({
+    kindLabel: `${kindLabel}参考图${variantIndex + 1}`,
+    fallbackId: entity.id,
+    entityNames: [entity.name],
+  })
   const asset = await saveGeneratedMedia({
     projectId: ownerProjectId,
     taskId,
     runId: null,
     kind: 'image',
     purpose: refGenPurpose(entity.kind),
+    name: assetName,
     prompt,
     params: {
       source: REFGEN_SOURCE,

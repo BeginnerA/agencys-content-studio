@@ -10,6 +10,7 @@ import { pickDisplayTask } from '../inputs'
 import { addAssetNode, canvasOfNode, findNode } from '../nodes'
 import { safeParseSpec } from '../spec'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf } from '../../storage'
+import { nameSnippet } from '../../asset-naming'
 import { emitCanvasChanged } from './video'
 
 const log = createLogger('creation-gen')
@@ -122,6 +123,7 @@ export async function extractNodeFrame(
 
   const duration = (typeof a.duration === 'number' && a.duration > 0 ? a.duration : null) ?? probeMediaDuration(srcAbs)
   const times = frameTimesOf(mode, timeRaw, countRaw, duration)
+  const frameBase = src.title?.trim() || nameSnippet(a.prompt) || '视频'
 
   // 单帧路径（first/last/custom 逐字不变）
   if (times.length === 1) {
@@ -136,7 +138,7 @@ export async function extractNodeFrame(
       kind: 'image',
       purpose: 'creation_frame',
       relPath,
-      name: fileName,
+      name: `${frameBase}-抽帧 ${timeSec}s.jpg`,
       mime: 'image/jpeg',
       ext: 'jpg',
       fileSize: stat?.size,
@@ -181,7 +183,7 @@ export async function extractNodeFrame(
       kind: 'image',
       purpose: 'creation_frame',
       relPath,
-      name: fileName,
+      name: `${frameBase}-抽帧 ${t}s.jpg`,
       mime: 'image/jpeg',
       ext: 'jpg',
       fileSize: stat?.size,

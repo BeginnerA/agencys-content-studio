@@ -10,6 +10,7 @@ import { loadEntityIndex } from '../../services/character'
 import { probeMediaDuration } from '../../services/ffmpeg'
 import { absPathOf } from '../../services/storage'
 import { saveGeneratedMedia } from '../../services/net'
+import { generatedAssetName } from '../../services/asset-naming'
 import { emitStudioEvent } from '../../services/events'
 import { shotDurationSec } from '../../services/shot/helpers'
 import { parseShotLines, planAudioDrivenShotDurations } from './ffmpeg-merge/align'
@@ -538,6 +539,7 @@ async function runOneTask(
         runId: ctx.run.id,
         kind: 'video',
         purpose: 'shot_video',
+        name: generatedAssetName({ kindLabel: '视频', fallbackId: shotId, text: task.prompt }),
         prompt: task.prompt ?? '',
         params: {
           shotId,

@@ -13,6 +13,7 @@ import { assetToDataUri } from '../../services/asset-ref'
 import { loadEntityIndex } from '../../services/character'
 import { combineStyleSnippets, resolveProjectStyleSnippets } from '../../services/style-preset'
 import { saveGeneratedMedia } from '../../services/net'
+import { generatedAssetName } from '../../services/asset-naming'
 import { scheduleImageCheck } from '../../services/image-check'
 import { emitStudioEvent } from '../../services/events'
 import { shotDurationSec, reviewNoteOf } from '../../services/shot/helpers'
@@ -528,6 +529,12 @@ async function runOneTask(
         runId: ctx.run.id,
         kind: 'image',
         purpose: parsed.output_purpose ?? 'shot_image',
+        name: generatedAssetName({
+          kindLabel: '图片',
+          fallbackId: shotId,
+          entityNames: (parsed.refSelection ?? []).map((ent) => ent.name),
+          text: task.prompt,
+        }),
         prompt: task.prompt ?? '',
         params: { shotId, size: parsed.size, provider: adapter.provider },
         source: img.kind === 'url' ? { kind: 'url', url: img.url } : { kind: 'base64', data: img.data, mime: img.mime },
