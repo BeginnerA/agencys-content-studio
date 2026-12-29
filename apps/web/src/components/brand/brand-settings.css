@@ -16,10 +16,17 @@
 
 .bs-h {
   display: flex;
-  align-items: center;
+  /* 说明折行时标题跟着漂到中段，按基线贴住说明首行 */
+  align-items: baseline;
   gap: 6px;
   font-weight: 600;
   font-size: 12.5px;
+}
+
+/* 标题占住自身整词宽度不参与收缩：窄屏由后面的长说明自行折行 */
+.bs-h > span:first-of-type {
+  flex: none;
+  white-space: nowrap;
 }
 
 .bs-tip {
