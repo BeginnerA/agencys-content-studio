@@ -8,6 +8,29 @@
   min-height: 0;
 }
 
+/* 把剪辑器收进一屏：预览列与属性列各自内部滚动，轨道区固定在下方。
+   不锁定时轨道面板会被顶到首屏之外（笔记本 620px 视口实测整页多滚 222px，
+   可见的是预览而非时间轴），剪辑页就没有可用的工作区了。
+   定高加下限、不设视口闸门：闸门一断就从「面板内滚」整页退回「滚动条在全局」，
+   而下限以下只溢出那段差值，预览列照旧内滚、轨道区靠 min-height 保住四行。
+   480 = 顶栏约 50 + 轨道区下限 140 + 预览列至少还能露出货
+   44 = 布局层 .main 的上下 padding，页面滚动真源仍是它 */
+.tl-page {
+  height: calc(100dvh - 44px);
+  min-height: 480px;
+  padding-bottom: 12px;
+}
+
+.tl-main {
+  flex: 1;
+  min-height: 0;
+}
+
+.tl-preview-col {
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .tl-topbar {
   display: flex;
   align-items: center;
@@ -428,6 +451,9 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  /* 轨道区底部的横向滚动条按全局 ::-webkit-scrollbar 占掉 10px 可视高度，
+     左列不减掉同宽就比轨道少滚 10px、滚到底时轨道名与轨道行错开一行距 */
+  padding-bottom: 10px;
 }
 
 .tl-heads-top {
@@ -439,6 +465,11 @@
   padding: 0 6px;
   border-bottom: 1px solid var(--border);
   overflow: hidden;
+  /* 与右侧时间标尺同档吸顶：轨道多到需要在面板内竖滚时，两列的首行一起钉住，
+     否则滚到底部的轨道行看得到、标签看不到 */
+  position: sticky;
+  top: 0;
+  z-index: 4;
 }
 
 .tl-count {
@@ -712,5 +743,24 @@
 
   .inspector {
     max-height: none;
+  }
+}
+
+/* 矮屏档：vh 上限是按大屏定的（预览 44vh + 轨道 52vh ≈ 96vh），加上顶栏与内边距
+   必然超出可用高度。这里把两块各自封顶，让轨道区至少露出四行、预览列在面板内部滚 */
+@media (max-height: 700px) {
+  .tl-page {
+    gap: 8px;
+    padding: 8px 12px;
+  }
+  .tl-topbar {
+    padding: 6px 10px;
+  }
+  .pv-frame {
+    max-height: 30vh;
+  }
+  .tl-wrap {
+    min-height: 140px;
+    max-height: 34vh;
   }
 }

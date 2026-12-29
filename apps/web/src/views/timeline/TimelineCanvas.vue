@@ -49,6 +49,19 @@ const emit = defineEmits<{
 
 const scrollEl = ref<HTMLDivElement | null>(null)
 const rulerEl = ref<HTMLDivElement | null>(null)
+const headsEl = ref<HTMLDivElement | null>(null)
+
+/**
+ * 轨道竖滚时同步左侧标签列的偏移。
+ * 两列是同一条 flex 行的兄弟盒子，只有 .tl-scroll 带滚动条（.tl-heads 是 overflow: hidden，
+ * 仍可被脚本滚），不同步就会出现「下面的轨道行看得见、轨道名看不见」。
+ */
+function onLanesScroll() {
+  const from = scrollEl.value
+  const to = headsEl.value
+  if (from && to && to.scrollTop !== from.scrollTop)
+    to.scrollTop = from.scrollTop
+}
 
 const totalSec = computed(() => docTotalSec(props.doc))
 const spanSec = computed(() => Math.max(10, totalSec.value + 4))
@@ -183,7 +196,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="tl-wrap">
-    <div class="tl-heads">
+    <div ref="headsEl" class="tl-heads">
       <div class="tl-heads-top">
         <div class="tl-count">
           {{ doc.tracks.length }} 轨 · {{ totalSec.toFixed(2) }}s
@@ -294,7 +307,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div ref="scrollEl" class="tl-scroll">
+    <div ref="scrollEl" class="tl-scroll" @scroll.passive="onLanesScroll">
       <div class="tl-content" :style="{ width: timelineWidth + 'px' }">
         <div ref="rulerEl" class="tl-ruler" @pointerdown="onRulerDown">
           <div
