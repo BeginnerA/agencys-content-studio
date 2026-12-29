@@ -186,8 +186,8 @@ onBeforeUnmount(() => {
         <Icon :name="collapsed ? 'chevron-right' : 'chevron-left'" :size="16" />
       </button>
       <div class="foot">
-        agencys · 本地单机<br />
-        模板 · 资产 · 闸门
+        数据与成片都存在这台电脑<br />
+        调用云端模型、检查更新时才出网
         <span class="ver" title="当前安装版本，与发布版本号同源"
           >v{{ appVersion }}</span
         >

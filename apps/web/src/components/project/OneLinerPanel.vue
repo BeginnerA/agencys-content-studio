@@ -32,8 +32,10 @@ const emit = defineEmits<{
 
 /** 输入字数上限与服务端 one-liner 的 ONE_LINER_TEXT_MAX 同值；跨包无常量共享，改一处必须同步另一处 */
 const TEXT_MAX = 500
+/** 示例句要各自只命中一枚模板、且只带句式层确定性抽得到的字段（集号 / 秒数）：
+ *  画质档没有声明输入、「长文 + 口播」同时命中两套模板，写进占位符就是教用户说一句解析不开的话 */
 const EXAMPLE_HINT =
-  '例：做一条萌宝短剧成片，第 3 集，720p；或：把这条长文改成口播' // tier-literal-ok 示例句是用户输入形态的演示，档名属句子数据而非前端抄写的档位值域
+  '例：做一条短剧成片，第 3 集\n或：把「雨天修伞」做成口播视频，45 秒'
 const text = ref('')
 const res = ref<OneLinerResult | null>(null)
 const busy = ref(false)
@@ -202,7 +204,8 @@ watch(
       <span class="ol-ico"><Icon name="sparkles" :size="13" /></span>
       <span class="ol-t">一句话任务</span>
       <span class="ol-hint muted"
-        >说清「做什么成品」即可带出启动输入，只解析不启动</span
+        >说清要做什么片子 →
+        认出模板、填好能定的字段；这里只解析，启动仍要你确认</span
       >
     </div>
 
