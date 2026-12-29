@@ -6,9 +6,12 @@
  * live 节设 MONTAGE_BGM_DIR 为临时曲库目录（ffmpeg 生成的真实 mp3），经 resolveAutoBgm 触发入库，断言：
  * 选曲只物化被选中的一支（不再整库前置复制）、不可解码文件被候选准入拒绝且预检候选数同口径不计、
  * 侧车字段落 tags/params、缺侧车向后兼容、文件名正则兜底、授权溯源可见、幂等哈希，以及红线：
+ * 授权已到期的曲目一律不进候选（选曲与预检同口径，剔出数单独带出、全库过期时日志点名到期），
  * 情绪向量落 params.moodEmbedding（模型就绪时）而 assets.embedding 列恒 null（防污染文本召回）。零网络（禁网桩）。
  * pure 节还静态扫服务端全部 .ts 的 relPathOf 调用点：第二参传归档目录名（audio/video/images…）时会被
  * purposeSubDir 当作未登记 purpose 静默落到 source/，落点与行归属不符且无人报错——带目录集与扫描面两道哨兵防零命中假绿。
+ * pure 节的到期判定另有一枚跨应用一致性针：服务端选曲闸与维护页卡片各写一份（工作区无共享包），
+ * 两侧必须对同一批取值给出同样的过期结论与剩余天数，阈值常量同值——改一侧不改另一侧即红。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
@@ -93,6 +96,41 @@ await runSections({
       // —— hasLicense ——
       check(hasLicense(full) === true && hasLicense(null) === false, 'license.source 存在与否决定授权溯源可见')
       check(hasLicense({ mood: [], raw_moods: [], style: [], raw_styles: [], stems: null, bpm: null, desc: null, license: { source: '', order_id: null, scope: null, expires: null } }) === false, 'license.source 空串视为无溯源')
+
+      // —— 授权到期判定（选曲闸的唯一口径；固定时钟 2026-12-29 23:59 本地）——
+      const { licenseExpiryOf, BGM_LICENSE_WARN_DAYS } = lib
+      const CLK = new Date(2026, 11, 29, 23, 59, 0).getTime()
+      const none = licenseExpiryOf(null, CLK)
+      const blank = licenseExpiryOf('   ', CLK)
+      check(none.expired === false && none.days === null && blank.days === null, '未填到期日 → 不过期、无可算天数（缺溯源只是看不见，不是不能用）')
+      const far = licenseExpiryOf('2027-06-30', CLK)
+      check(far.expired === false && far.days === 183, `远日到期按日历天算出剩余天数（实际 ${far.days}）`)
+      const today = licenseExpiryOf('2026-12-29', CLK)
+      check(today.expired === false && today.days === 0, '当天到期算临期不算过期（授权窗口按自然日收）')
+      const past = licenseExpiryOf('2026-12-28', CLK)
+      check(past.expired === true && past.days === -1, `昨天到期即已过期（实际 expired=${past.expired} days=${past.days}）`)
+      const leap = licenseExpiryOf('2028-02-29', CLK)
+      check(leap.expired === false && leap.days !== null && leap.days > 0, `闰日仍认得（days=${leap.days}）`)
+      const freeText = licenseExpiryOf('长期', CLK)
+      check(freeText.expired === false && freeText.days === null, '「长期」这类自由文本判不了 → 当未声明放行，不当过期')
+      const bogus = licenseExpiryOf('2027-02-31', CLK)
+      const badMonth = licenseExpiryOf('2026-13-01', CLK)
+      check(bogus.expired === false && bogus.days === null && badMonth.days === null, '不存在的日期（2 月 31 日 / 13 月）判不了 → 不误剔（Date.UTC 会顺延，靠回读拦住）')
+      const dayStart = new Date(2026, 11, 29, 0, 5, 0).getTime()
+      check(licenseExpiryOf('2026-12-29', dayStart).days === 0, '同一天内不同时刻判定一致（按日历天不按毫秒差）')
+      check(BGM_LICENSE_WARN_DAYS === 30, `临期阈值在册（${BGM_LICENSE_WARN_DAYS} 天）`)
+      // 服务端选曲闸与维护页卡片是两份实现（无共享包），逐档对钉：两侧对同一批取值必须给出同一结论
+      const webExpiry = await import('../../web/src/lib/bgm-expiry')
+      check(webExpiry.BGM_EXPIRY_WARN_DAYS === BGM_LICENSE_WARN_DAYS, `临期阈值两侧同值（服务端 ${BGM_LICENSE_WARN_DAYS} / 卡片 ${webExpiry.BGM_EXPIRY_WARN_DAYS}）`)
+      const agreeTable = ['2027-06-30', '2026-12-29', '2026-12-28', '2026-01-01', '长期', '2027-02-31', '', null] as const
+      const disagree: string[] = []
+      for (const raw of agreeTable) {
+        const srv = licenseExpiryOf(raw, CLK)
+        const card = webExpiry.bgmExpiryOf(raw, CLK)
+        if (srv.expired !== (card?.tone === 'bad')) disagree.push(`${raw ?? 'null'} 过期判定不一致`)
+        if (srv.days !== (card?.days ?? null)) disagree.push(`${raw ?? 'null'} 剩余天数不一致（${srv.days} vs ${card?.days ?? null}）`)
+      }
+      check(disagree.length === 0, `到期判定两侧逐档一致（9 个取值）：${disagree.join(' | ') || '无分歧'}`)
 
       // —— 写入路径参数契约：relPathOf 第二参是 purpose，传目录名会被静默归到 source/ ——
       const storageSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/storage.ts'), 'utf8')
@@ -191,6 +229,65 @@ await runSections({
         check(cntFresh.total === 3, `预检候选数与可解码曲库一致（3 首有效、坏文件不计，实际 ${cntFresh.total}）`)
         const cntAfter = await countBgmCandidates(pidMulti, multiRunId)
         check(cntAfter.total === 3, `同名库曲已被项目行代表时不重复计数（本 run 视角 1 项目行 + 2 库曲 = 3，实际 ${cntAfter.total}）`)
+
+        // —— 授权到期闸（选曲与预检同一装配口径）：过期曲不进候选、不被物化，判不了的仍可用 ——
+        const capture = async (pid: number) => {
+          const c = await mkCtx(pid)
+          const lines: string[] = []
+          ;(c.ctx as unknown as { log: (m: string) => void }).log = (m: string) => {
+            lines.push(String(m))
+          }
+          return { ctx: c.ctx, lines }
+        }
+        const dstr = (offsetDays: number): string => new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10)
+        const expiryDir = join(libScratch.dir, 'expiry')
+        // 夹具顺序有讲究：先写可用那支、后写过期的那支——两支时长/情绪全同，排序末位按 updated_at desc，
+        // 到期闸一撤，被选中的就会是后写的 gone.mp3（这条断言才有牙，不是靠夹具碰巧选错）
+        writeTrack(expiryDir, 'kept.mp3', JSON.stringify({ mood: '紧张', license: { source: '曲多多', scope: 'commercial', expires: dstr(120) } }))
+        writeTrack(expiryDir, 'gone.mp3', JSON.stringify({ mood: '紧张', license: { source: '曲多多', scope: 'commercial', expires: dstr(-3) } }))
+        process.env.MONTAGE_BGM_DIR = expiryDir
+        const pidExp = await mkProject('bgmlib-expiry')
+        const cntExp = await countBgmCandidates(pidExp)
+        check(cntExp.total === 1 && cntExp.expired === 1, `已到期那支被剔出候选并单独计数（候选 ${cntExp.total}、到期剔出 ${cntExp.expired}，期望 1/1）`)
+        const { ctx: ctxExp, lines: expLines } = await capture(pidExp)
+        const pickedExp = await resolveAutoBgm(ctxExp, 20)
+        check(!!pickedExp && pickedExp.asset.name === 'kept.mp3', `两支同分时选中未过期那支（实际 ${pickedExp?.asset.name ?? '无'}）`)
+        check(!(await findByName(pidExp, 'gone.mp3')), '已到期曲目未被物化入项目（不复制、不建资产行）')
+        check(expLines.length > 0 && !expLines.some((m) => m.includes('gone.mp3')), '整条选曲日志都没提过过期那支（不入库也不留痕）')
+
+        // 全库只剩过期曲：报「无可用候选」要说清是到期不是空库
+        const allGoneDir = join(libScratch.dir, 'all-gone')
+        writeTrack(allGoneDir, 'gone-only.mp3', JSON.stringify({ license: { source: '曲多多', expires: dstr(-1) } }))
+        process.env.MONTAGE_BGM_DIR = allGoneDir
+        const pidGone = await mkProject('bgmlib-all-gone')
+        const { ctx: ctxGone, lines: goneLines } = await capture(pidGone)
+        const goneRes = await resolveAutoBgm(ctxGone, 20)
+        check(goneRes === null, '全库仅一支已到期 → 不选曲（按无 BGM 继续）')
+        check(
+          goneLines.some((m) => m.includes('到期') && m.includes('无可用乐曲')),
+          `日志点名到期而非只报无候选：${goneLines.join(' / ') || '无日志'}`,
+        )
+
+        // 临期不阻断，但选中那行要带剩余天数（换曲窗口在这条线上）
+        const soonDir = join(libScratch.dir, 'soon')
+        writeTrack(soonDir, 'soon.mp3', JSON.stringify({ license: { source: '曲多多', expires: dstr(5) } }))
+        process.env.MONTAGE_BGM_DIR = soonDir
+        const pidSoon = await mkProject('bgmlib-soon')
+        const { ctx: ctxSoon, lines: soonLines } = await capture(pidSoon)
+        const soonRes = await resolveAutoBgm(ctxSoon, 20)
+        check(!!soonRes && soonRes.asset.name === 'soon.mp3', '临期（还剩几天）仍在授权期内，照常可选')
+        check(
+          soonLines.some((m) => /授权剩 \d+ 天/.test(m)),
+          `选中临期曲时日志带剩余天数：${soonLines.join(' / ') || '无日志'}`,
+        )
+
+        // 「长期」这类判不了的取值绝不误剔（误剔等于替用户删曲库，且全程无报错）
+        const openDir = join(libScratch.dir, 'open-ended')
+        writeTrack(openDir, 'open-ended.mp3', JSON.stringify({ license: { source: '自购', expires: '长期' } }))
+        process.env.MONTAGE_BGM_DIR = openDir
+        const pidOpen = await mkProject('bgmlib-open')
+        const cntOpen = await countBgmCandidates(pidOpen)
+        check(cntOpen.total === 1 && cntOpen.expired === 0, `到期日写成「长期」仍计入候选（候选 ${cntOpen.total}、剔出 ${cntOpen.expired}）`)
 
         // —— 单曲库逐形状：经 resolveAutoBgm 触发入库（只此一支，必被选中）——
         const libTense = join(libScratch.dir, 'one-tense')

@@ -5,7 +5,8 @@
  * - 模块零依赖 DB / embedding / HTTP——只做「文件名 → 结构化元数据」的纯解析；
  *   情绪向量（embedding）由 smart-bgm.importLibraryTrack 落 params.moodEmbedding（pickBgm 消费）。
  * - 向后兼容：侧车缺失 → 返回 null（调用方按「无情绪标签的纯时长候选」入库，逐字节 = 现行为）。
- * - 授权溯源（license）缺失仅告警不阻断（合规可见，不改变可播性）。
+ * - 授权溯源（license）缺失仅告警不阻断（合规可见，不改变可播性）；
+ *   但「填了到期日且已过」是阻断项——缺溯源只是看不出来源，过期是确定不能再商用，两件事不同档。
  */
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
@@ -180,6 +181,44 @@ export function buildTrackMoodText(meta: BgmMeta | null): string | null {
 /** 授权溯源是否缺失（合规可见性判定，纯函数） */
 export function hasLicense(meta: BgmMeta | null): boolean {
   return !!meta?.license?.source
+}
+
+/** 临期阈值（天）：与音乐库维护页卡片同值，两处各写一份由探针逐档钉齐 */
+export const BGM_LICENSE_WARN_DAYS = 30
+
+const LICENSE_EXPIRE_ISO = /^(\d{4})-(\d{2})-(\d{2})$/
+const LICENSE_DAY_MS = 86400000
+
+/** 授权到期窗口判定产物 */
+export interface LicenseExpiry {
+  /** 授权窗口确已关闭（日期成立且早于今天）——唯一被选曲闸剔出候选的形态 */
+  expired: boolean
+  /** 距到期的日历天数（负数＝已过期）；未填或值不是真日期时为 null，此时按「判不了」放行 */
+  days: number | null
+}
+
+/**
+ * license.expires 是人手填的自由文本（服务端只去空白与截断，不校验格式），所以三种形态必须分开：
+ * 没填（窗口未声明）、填了但认不出（「长期」/笔误——判不了就当没到期，误剔等于替用户删曲库）、
+ * 填了且真的过了。只有最后一种构成阻断。
+ * 按日历天而不是毫秒差：避免 23:59 打开页面差出一天。
+ */
+export function licenseExpiryOf(expires: string | null | undefined, nowMs: number): LicenseExpiry {
+  const v = (expires ?? '').trim()
+  if (!v) return { expired: false, days: null }
+  const m = LICENSE_EXPIRE_ISO.exec(v)
+  if (!m) return { expired: false, days: null }
+  const y = Number(m[1])
+  const mo = Number(m[2])
+  const d = Number(m[3])
+  const target = Date.UTC(y, mo - 1, d)
+  const back = new Date(target)
+  // Date.UTC 会把 2027-02-31 顺延成 3 月 3 日，回读对不上即原值不是真日期
+  if (Number.isNaN(target) || back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d)
+    return { expired: false, days: null }
+  const n = new Date(nowMs)
+  const days = Math.round((target - Date.UTC(n.getFullYear(), n.getMonth(), n.getDate())) / LICENSE_DAY_MS)
+  return { expired: days < 0, days }
 }
 
 /**

@@ -1,6 +1,8 @@
 /**
  * 智能 BGM：混剪合成期「未手绑 BGM」时的自动补乐。
  * - auto：候选 = 项目内未删音频资产 ∪ 曲库目录（见 resolveBgmLibraryDir；只读扫描，选中才复制入项目）；
+ *   授权到期是候选准入项而非排序项：填了到期日且已过的曲目一律剔出候选（过期商用是法务风险），
+ *   未填与填了认不出的值（如「长期」）仍按原样可用；重合成走已绑定行的复用链，不经候选、不受影响；
  *   选曲规则收敛在 montage.pickBgm 纯函数（时长 ≥ 片长优先分档 → 档内情绪 cosine 降序 → 最近片长 → updated_at desc）；
  *   情绪来自 bgm-mood.aggregateRunMood（台词 emotionHint 聚合优先，无台词枚举命中时取显式 bgm_prompt 描述；bge-small-zh 向量），
  *   无情绪/无模型 → 退化纯时长（零 diff）。
@@ -25,7 +27,7 @@ import { pickBgm, scanBgmLibrary, type BgmCandidate } from '../pipeline/actions/
 import type { StepContext } from '../pipeline/context'
 import { generateMusicAsset } from './music-gen'
 import { embed, embeddingStatus, resolveModelName } from './embedding'
-import { buildTrackMoodText, hasLicense, readBgmMeta, type BgmMeta } from './bgm-library'
+import { buildTrackMoodText, hasLicense, readBgmMeta, licenseExpiryOf, BGM_LICENSE_WARN_DAYS, type BgmMeta } from './bgm-library'
 import { resolveBgmLibraryDir } from './bgm-library-admin'
 import { aggregateRunMood, type RunMood } from './bgm-mood'
 import { parseJsonColumn } from './json-column'
@@ -140,12 +142,21 @@ function moodVecOfAsset(a: Asset): number[] | null {
   return Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'number') ? (v as number[]) : null
 }
 
-/** 候选来源描述：选曲先对来源无关的候选排序；库内曲目选中后才物化（复制入项目 + 建资产行），不把整库搬进项目 */
+/** 候选来源描述：选曲先对来源无关的候选排序；库内曲目选中后才物化（复制入项目 + 建资产行），不把整库搬进项目。
+ *  expiresDays 随候选带出（到期日距今天数，判不了为 null）：仅供选中后那行日志提示临期，不参与排序。 */
 type BgmCandidateRef =
-  | { origin: 'project'; asset: Asset; candidate: BgmCandidate }
-  | { origin: 'library'; name: string; abs: string; candidate: BgmCandidate }
+  | { origin: 'project'; asset: Asset; candidate: BgmCandidate; expiresDays: number | null }
+  | { origin: 'library'; name: string; abs: string; candidate: BgmCandidate; expiresDays: number | null }
 
-interface BgmCandidateSet { refs: BgmCandidateRef[]; unlicensed: number }
+interface BgmCandidateSet { refs: BgmCandidateRef[]; unlicensed: number; expired: number }
+
+/** 项目行的授权到期日：曲库复制件入库时把侧车 license 整块落进 params，用户上传行没这个键（视为未声明） */
+function projectLicenseExpires(a: Asset): string | null {
+  const lic = parseJsonColumn<Record<string, unknown>>(a.params, {})['license']
+  if (!lic || typeof lic !== 'object') return null
+  const v = (lic as Record<string, unknown>)['expires']
+  return typeof v === 'string' ? v : null
+}
 
 /** 曲库侧候选的情绪向量：仅选曲需要（run 情绪向量存在）且 embedding 就绪时现编；缺文本/失败 → null（退化纯时长） */
 async function libraryTrackMoodVec(meta: BgmMeta | null, embReady: boolean): Promise<number[] | null> {
@@ -161,9 +172,10 @@ async function libraryTrackMoodVec(meta: BgmMeta | null, embReady: boolean): Pro
 
 /**
  * 曲库候选集合唯一装配口径（选曲与预检共用；只读，不复制、不落库）：
- * - 项目内未删、文件在盘、可解码、未被他 run 占用的音频资产；
- * - 曲库目录内可解码、且项目里尚无同名行的曲目（同名即同一身份：项目行含被占用/损坏的，库文件也不重复成候选）。
+ * - 项目内未删、文件在盘、可解码、未被他 run 占用、授权未过期的音频资产；
+ * - 曲库目录内可解码、授权未过期、且项目里尚无同名行的曲目（同名即同一身份：项目行含被占用/损坏的，库文件也不重复成候选）。
  * 库候选带负数虚拟 id（项目资产 id 恒正）；withMoodVectors=true 时现编曲库候选情绪向量（选曲路径），预检统计传 false。
+ * 到期判定按同一次装配取的时刻定格，免得一轮候选跨零点算出两套结论；被剔出的过期数随集合带出（预检与日志要说清为什么变少）。
  */
 async function listBgmCandidates(projectId: number, runId: number | undefined, opts: { withMoodVectors: boolean }): Promise<BgmCandidateSet> {
   const rows = await db
@@ -171,17 +183,25 @@ async function listBgmCandidates(projectId: number, runId: number | undefined, o
     .from(assets)
     .where(and(eq(assets.projectId, projectId), eq(assets.kind, 'audio'), isNull(assets.deletedAt)))
   const occupied = await occupiedBgmSourceIds(projectId, runId)
+  const now = Date.now()
   const refs: BgmCandidateRef[] = []
   let unlicensed = 0
+  let expired = 0
   for (const a of rows) {
     if (a.purpose === 'bgm' || occupied.has(a.id) || !(a.runId === null || a.runId === runId) || !a.relPath) continue
     const abs = absPathOf(a.relPath)
     if (!existsSync(abs)) continue
     const dur = candidateDuration(abs, a.duration)
     if (dur === null) continue // 不可解码成员不进候选（交 ffmpeg 会在合成期打崩整步）
+    const exp = licenseExpiryOf(projectLicenseExpires(a), now)
+    if (exp.expired) {
+      expired += 1
+      continue // 授权窗口已关：不进候选，也不计入授权缺失（它是压根不能用，不是看不出来源）
+    }
     refs.push({
       origin: 'project',
       asset: a,
+      expiresDays: exp.days,
       candidate: { id: a.id, path: abs, durationSec: dur ?? null, updatedAt: a.updatedAt ?? a.createdAt ?? 0, moodVec: moodVecOfAsset(a) },
     })
     if (parseJsonColumn<Record<string, unknown>>(a.params, {})['has_license'] === false) unlicensed += 1
@@ -201,6 +221,11 @@ async function listBgmCandidates(projectId: number, runId: number | undefined, o
     const dur = candidateDuration(f.abs)
     if (dur === null) continue
     const { meta } = readBgmMeta(f.abs, f.name)
+    const exp = licenseExpiryOf(meta?.license?.expires, now)
+    if (exp.expired) {
+      expired += 1
+      continue
+    }
     if (!hasLicense(meta)) unlicensed += 1
     let updatedAt = 0
     try {
@@ -212,20 +237,22 @@ async function listBgmCandidates(projectId: number, runId: number | undefined, o
       origin: 'library',
       name: f.name,
       abs: f.abs,
+      expiresDays: exp.days,
       candidate: { id: -(++virtualId), path: f.abs, durationSec: dur ?? null, updatedAt, moodVec: await libraryTrackMoodVec(meta, embReady) },
     })
   }
-  return { refs, unlicensed }
+  return { refs, unlicensed, expired }
 }
 
 /**
  * 曲库候选只读统计（预检用）：与 resolveAutoBgm 同一装配口径（listBgmCandidates）——
  * 项目内可解码音频资产 + 曲库目录可解码且项目尚无同名行的曲目。绝不落盘、不复制入库、不计费。
  * unlicensed 按 has_license 判据统计，仅用于确认卡授权透明度提示，不阻断（入库授权本就不是系统能代用户保证的事）。
+ * expired 是已被到期闸剔出候选的曲数：候选数为 0 时预检要说清是库空还是全过期，别让用户对着满库看「曲库为空」。
  */
-export async function countBgmCandidates(projectId: number, runId?: number): Promise<{ total: number; unlicensed: number }> {
-  const { refs, unlicensed } = await listBgmCandidates(projectId, runId, { withMoodVectors: false })
-  return { total: refs.length, unlicensed }
+export async function countBgmCandidates(projectId: number, runId?: number): Promise<{ total: number; unlicensed: number; expired: number }> {
+  const { refs, unlicensed, expired } = await listBgmCandidates(projectId, runId, { withMoodVectors: false })
+  return { total: refs.length, unlicensed, expired }
 }
 
 /** 库内自动选曲（G4a）：0 候选/均未命中 → null（调用方 log 后按无 BGM 继续，不抛错）。
@@ -234,10 +261,15 @@ export async function countBgmCandidates(projectId: number, runId?: number): Pro
 export async function resolveAutoBgm(ctx: StepContext, totalSec: number, mood?: RunMood | null): Promise<SmartBgmResult | null> {
   const projectId = ctx.run.projectId
   const runMood = mood ?? await aggregateRunMood(ctx)
-  const { refs } = await listBgmCandidates(projectId, ctx.run.id, { withMoodVectors: runMood.vec !== null })
+  const { refs, expired } = await listBgmCandidates(projectId, ctx.run.id, { withMoodVectors: runMood.vec !== null })
   const picked = pickBgm(refs.map((r) => r.candidate), totalSec, { moodVec: runMood.vec })
   if (!picked) {
-    ctx.log(`智能 BGM（auto）：无可用候选乐曲（候选 ${refs.length} 条），按无 BGM 继续`)
+    // 全库只剩过期曲目时，「候选 0 条」会被读成库是空的——把剔出原因写在同一行
+    ctx.log(
+      expired > 0 && refs.length === 0
+        ? `智能 BGM（auto）：${expired} 条曲目授权已到期，剔出候选后无可用乐曲，按无 BGM 继续`
+        : `智能 BGM（auto）：无可用候选乐曲（候选 ${refs.length} 条${expired > 0 ? `，另有 ${expired} 条已到期剔出` : ''}），按无 BGM 继续`,
+    )
     return null
   }
   const ref = refs.find((r) => r.candidate.id === picked.id)!
@@ -253,7 +285,9 @@ export async function resolveAutoBgm(ctx: StepContext, totalSec: number, mood?: 
     row = imported
   }
   const bound = await bindBgmSlotFromAsset(ctx.run, row)
-  ctx.log(`智能 BGM（auto）：选中 asset#${bound.id}（${bound.name}，${picked.durationSec ?? '?'}s / 片长 ${totalSec}s${runMood.text ? `，情绪「${runMood.text}」` : ''}）已绑定本 run`)
+  // 临期不阻断（还在授权期内），但把剩几天写进选曲日志：换曲的窗口就在这条线上，别到成片上线后才发现
+  const soon = ref.expiresDays !== null && ref.expiresDays <= BGM_LICENSE_WARN_DAYS ? `，授权剩 ${ref.expiresDays} 天` : ''
+  ctx.log(`智能 BGM（auto）：选中 asset#${bound.id}（${bound.name}，${picked.durationSec ?? '?'}s / 片长 ${totalSec}s${runMood.text ? `，情绪「${runMood.text}」` : ''}${soon}）已绑定本 run`)
   let inLibrary = false
   try {
     inLibrary = (JSON.parse(row.tags ?? '[]') as unknown[]).includes('bgm_library')

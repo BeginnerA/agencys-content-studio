@@ -151,7 +151,7 @@ export interface CreationPreflight {
    *  plan.music 缺省（存量方案）时为 null，不打扰；choices 恒为三档全集（改档是用户权利）。 */
   musicPreview: {
     mode: 'library' | 'generated' | 'off'
-    library: { count: number; unlicensed: number }
+    library: { count: number; unlicensed: number; expired: number }
     generated: { available: boolean; provider: string | null; model: string | null; unitPrice: number | null } | null
     choices: Array<'library' | 'generated' | 'off'>
   } | null
@@ -256,7 +256,9 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
     // plan.music 缺省（存量方案）不进任何分支：逐字节现状。
     if (plan.music === 'library') {
       const lib = await countBgmCandidates(projectId)
-      if (lib.total === 0) throw new CreationError('bgm_library_empty', '当前没有可用背景音乐：曲库为空。可在对话里挂一段音频作为参考、改用 AI 生成配乐，或选择不配乐', 422)
+      // 满库却全过期时报「曲库为空」是假信息——空与全过期是两种处置（前者去放曲，后者去改到期日）
+      const reason = lib.expired > 0 ? `曲库里 ${lib.expired} 首授权已到期` : '曲库为空'
+      if (lib.total === 0) throw new CreationError('bgm_library_empty', `当前没有可用背景音乐：${reason}。可在对话里挂一段音频作为参考、改用 AI 生成配乐，或选择不配乐`, 422)
     }
     if (plan.music === 'generated') {
       let musicEp
@@ -311,7 +313,7 @@ export async function preflightPlan(projectId: number, plan: CreationPlan): Prom
           generated = { available: false, provider: null, model: null, unitPrice: null }
         }
       }
-      result.musicPreview = { mode: plan.music, library: { count: lib.total, unlicensed: lib.unlicensed }, generated, choices: ['library', 'generated', 'off'] }
+      result.musicPreview = { mode: plan.music, library: { count: lib.total, unlicensed: lib.unlicensed, expired: lib.expired }, generated, choices: ['library', 'generated', 'off'] }
     } catch { /* 配乐摘要仅信息透出，失败不影响预检结论 */ }
   }
   return result

@@ -9,6 +9,8 @@
  * 合成期的严格分支（批准档位直读、批准参考优先、批准端点快照钉住出乐）随之退场，补乐只剩「已绑定复用」与「模板映射 bgm_mode」两条活路；
  * 已退场面：旧版规划的方案落库链（默认档 / 空曲库 / 键序三类落库案例）随批准链下线，无运行时触发者，整节摘除；
  * 配乐档位仍按直接落库的历史 easy run 夹具与预检纯函数断言。
+ * 授权到期只作用于「自动补乐的候选装配」这一处（选曲与预检共用同一口径）：已绑定本 run 的复用链与用户手绑
+ * 都不设闸——那是用户的显式选择，系统只在候选侧排除授权窗口确实已关的曲目。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
@@ -315,9 +317,27 @@ async function main(): Promise<void> {
       await countBgmCandidates(projectId)
       const rowsAfter = await assetRows(projectId)
       check(rowsAfter === rowsBefore, '重复统计不新增资产行（预检是只读面）')
-      void assetId
       const filled = await preflightPlan(projectId, plan)
       check(filled.ready === true && filled.musicPreview?.library.count === 1, '曲库放 1 支后同方案预检通过')
+
+      // —— 授权到期闸（与自动选曲同一装配口径）：预检是外部可观察面，报「曲库为空」前得先排除「全过期」——
+      const licParams = (expires: string | null): string => JSON.stringify({ license: { source: '曲多多', scope: 'commercial', expires }, has_license: true })
+      await db.update(assets).set({ params: licParams(new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10)) }).where(eq(assets.id, assetId))
+      const expiredCnt = await countBgmCandidates(projectId)
+      check(expiredCnt.total === 0 && expiredCnt.expired === 1, `项目行授权已到期被候选闸剔出并单独计数（${expiredCnt.total}/${expiredCnt.expired}，期望 0/1）`)
+      const expiredPf = await preflightPlan(projectId, plan)
+      const expiredMsg = expiredPf.issues.find((i) => i.code === 'bgm_library_empty')?.message ?? ''
+      check(expiredPf.ready === false && expiredMsg.includes('到期') && !expiredMsg.includes('曲库为空'), `唯一一支已到期时报「到期」而非谎报「曲库为空」：${expiredMsg || '无文案'}`)
+      // 误剔是静默故障（候选变少而全程无报错），故「判不了」与「临期」两形都必须留在候选内
+      await db.update(assets).set({ params: licParams('长期') }).where(eq(assets.id, assetId))
+      const openCnt = await countBgmCandidates(projectId)
+      check(openCnt.total === 1 && openCnt.expired === 0, `到期日写成「长期」判不了 → 仍计入候选（${openCnt.total}/${openCnt.expired}）`)
+      await db.update(assets).set({ params: licParams(new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10)) }).where(eq(assets.id, assetId))
+      const soonCnt = await countBgmCandidates(projectId)
+      check(soonCnt.total === 1 && soonCnt.expired === 0, '临期（仍在授权期内）照常计入候选：闸只挡已过期，不挡快到期')
+      await db.update(assets).set({ params: '{}' }).where(eq(assets.id, assetId))
+      const restoredCnt = await countBgmCandidates(projectId)
+      check(restoredCnt.total === 1 && restoredCnt.expired === 0, '抹掉到期日后候选照常可用（未声明到期日不受该闸影响）')
 
       const legacy = creationPlanSchema.parse(makePlan('slideshow'))
       const legacyPf = await preflightPlan(projectId, legacy)
