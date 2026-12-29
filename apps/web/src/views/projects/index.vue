@@ -5,22 +5,28 @@ import Icon from '../../components/common/Icon.vue'
 import ViewModeToggle from '../../components/common/ViewModeToggle.vue'
 import ProjectDangerModal from '../../components/project/ProjectDangerModal.vue'
 import ProjectFormModal from '../../components/project/ProjectFormModal.vue'
+import ProjectGridCard from '../../components/project/ProjectGridCard.vue'
+import ProjectListRow from '../../components/project/ProjectListRow.vue'
 import { projectApi, templateApi } from '../../lib/api'
 import { pendingOf } from '../../lib/pending'
-import type { Project, TemplateMeta } from '../../lib/types'
-import { runStatus, fmtTime } from '../../lib/format'
-import { projectGenreText } from '../../lib/scene'
+import type { Project, ProjectListSummary, TemplateMeta } from '../../lib/types'
+import {
+  projectGenreText,
+  normalizeGenre,
+  PROJECT_GENRES,
+} from '../../lib/scene'
 import { templateDisplayName } from '../../lib/run-kind-labels'
 import { useViewMode } from '../../lib/view-mode'
 
-const projects = ref<Project[]>([])
+const activeProjects = ref<Project[]>([])
+const archivedProjects = ref<Project[]>([])
 const templates = ref<TemplateMeta[]>([])
+const summary = ref<ProjectListSummary | null>(null)
 const loading = ref(true)
 const err = ref('')
 const route = useRoute()
 const router = useRouter()
 
-// 新建项目弹窗
 const showNew = ref(false)
 
 // ?new=1 深链接（命令面板「新建项目」直达）；消费后清 query（防刷新重复弹）
@@ -48,39 +54,95 @@ const dangerProject = ref<Project | null>(null)
 // 恢复中的项目 id（按卡片禁用）
 const restoringId = ref(0)
 
-// ===== 标签筛选（客户端聚合去重） =====
-const tagFilter = ref('all')
+// ===== 搜索与载体筛选（客户端） =====
+const search = ref('')
+const genreFilter = ref('all')
 
-const allTags = computed(() => {
-  const set = new Set<string>()
-  for (const p of projects.value) for (const t of p.tags ?? []) set.add(t)
-  return [...set].sort((x, y) => x.localeCompare(y, 'zh'))
+const projects = computed(() =>
+  statusTab.value === 'active' ? activeProjects.value : archivedProjects.value,
+)
+
+const activeCount = computed(
+  () => summary.value?.active ?? activeProjects.value.length,
+)
+const archivedCount = computed(
+  () => summary.value?.archived ?? archivedProjects.value.length,
+)
+const waitingCount = computed(() => {
+  if (summary.value) return summary.value.waiting
+  return activeProjects.value.reduce((n, p) => n + pendingOf(p.id), 0)
 })
 
-const filteredProjects = computed(() =>
-  tagFilter.value === 'all'
-    ? projects.value
-    : projects.value.filter((p) => (p.tags ?? []).includes(tagFilter.value)),
-)
+/** 当前列表里出现过的载体：字典序在前，存量未知值按拼音附尾、原值展示（不静默吞掉历史数据） */
+const genreOptions = computed(() => {
+  const present = new Set<string>()
+  for (const p of projects.value) {
+    const g = normalizeGenre(p.genre ?? '')
+    if (g) present.add(g)
+  }
+  const known = PROJECT_GENRES.map((x) => x.value).filter((v) => present.has(v))
+  const unknown = [...present]
+    .filter((g) => !known.includes(g))
+    .sort((a, b) => a.localeCompare(b, 'zh'))
+  return [...known, ...unknown].map((value) => ({
+    value,
+    label: projectGenreText(value),
+  }))
+})
+
+watch(genreOptions, (opts) => {
+  if (
+    genreFilter.value !== 'all' &&
+    !opts.some((o) => o.value === genreFilter.value)
+  )
+    genreFilter.value = 'all'
+})
+
+const filteredProjects = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return projects.value.filter((p) => {
+    if (
+      genreFilter.value !== 'all' &&
+      normalizeGenre(p.genre ?? '') !== genreFilter.value
+    )
+      return false
+    if (!q) return true
+    const haystack = [
+      p.name,
+      p.brief,
+      ...(p.tags ?? []),
+      p.templateKey ? tplName(p.templateKey) : '',
+    ]
+    return haystack.some((x) => (x ?? '').toLowerCase().includes(q))
+  })
+})
 
 /** 模板 key → 短名（列表未载/未知 key 回退原 key） */
 function tplName(key: string): string {
   return templateDisplayName(key, templates.value)
 }
 
+function templateLabel(p: Project): string {
+  return p.templateKey ? tplName(p.templateKey) : '未绑定模板'
+}
+
 async function load() {
   loading.value = true
   err.value = ''
-  // 项目列表为主数据；模板列表独立静默加载（仅用于短名展示，失败不阻塞）
-  const [p, tpls] = await Promise.allSettled([
-    projectApi.list(`?status=${statusTab.value}`),
+  // 两侧状态并行拉取（状态 Tab 要同时显示两枚计数，切 Tab 不重复发包）；
+  // 模板列表独立静默加载（仅用于短名展示，失败不阻塞）。
+  const [a, b, tpls] = await Promise.allSettled([
+    projectApi.list('?status=active'),
+    projectApi.list('?status=archived'),
     templateApi.list(),
   ])
-  if (p.status === 'fulfilled') {
-    projects.value = p.value.items
+  if (a.status === 'fulfilled') {
+    activeProjects.value = a.value.items
+    if (a.value.summary) summary.value = a.value.summary
   } else {
-    err.value = p.reason instanceof Error ? p.reason.message : String(p.reason)
+    err.value = a.reason instanceof Error ? a.reason.message : String(a.reason)
   }
+  if (b.status === 'fulfilled') archivedProjects.value = b.value.items
   if (tpls.status === 'fulfilled') templates.value = tpls.value.items
   loading.value = false
 }
@@ -91,11 +153,9 @@ function onCreated() {
   void load()
 }
 
-function switchStatus(s: 'active' | 'archived') {
-  if (statusTab.value === s) return
-  statusTab.value = s
-  projects.value = []
-  void load()
+function clearFilters() {
+  search.value = ''
+  genreFilter.value = 'all'
 }
 
 /** 归档 / 彻底删除完成：关弹窗并刷新列表 */
@@ -116,55 +176,101 @@ async function restore(p: Project) {
     restoringId.value = 0
   }
 }
-
-/** 有待审阅时直达运行区待审阅筛选（ProjectDetailView 读取 ?tab=&filter=） */
-function cardTo(p: Project) {
-  return pendingOf(p.id) > 0
-    ? { path: `/projects/${p.id}`, query: { tab: 'runs', filter: 'waiting' } }
-    : `/projects/${p.id}`
-}
 </script>
 
 <template>
-  <div>
-    <div class="page-h">
-      <h1>项目</h1>
-      <div class="tabs" role="tablist" aria-label="项目筛选">
-        <button
-          class="tab"
-          role="tab"
-          :aria-selected="statusTab === 'active'"
-          :class="{ on: statusTab === 'active' }"
-          @click="switchStatus('active')"
-        >
-          进行中
-        </button>
-        <button
-          class="tab"
-          role="tab"
-          :aria-selected="statusTab === 'archived'"
-          :class="{ on: statusTab === 'archived' }"
-          @click="switchStatus('archived')"
-        >
-          已归档
-        </button>
+  <div class="projects-page">
+    <div class="pl-head">
+      <div class="pl-head-l">
+        <div class="pl-title-line">
+          <h1>项目</h1>
+          <span class="pl-info" title="一个项目聚合模板运行、资产与发布记录">
+            <Icon name="info" :size="13" />
+          </span>
+        </div>
+        <div class="pl-tabs" role="tablist" aria-label="项目状态筛选">
+          <button
+            class="pl-tab"
+            role="tab"
+            :aria-selected="statusTab === 'active'"
+            :class="{ on: statusTab === 'active' }"
+            @click="statusTab = 'active'"
+          >
+            进行中 <span class="cnt">{{ activeCount }}</span>
+          </button>
+          <button
+            class="pl-tab"
+            role="tab"
+            :aria-selected="statusTab === 'archived'"
+            :class="{ on: statusTab === 'archived' }"
+            @click="statusTab = 'archived'"
+          >
+            已归档 <span class="cnt">{{ archivedCount }}</span>
+          </button>
+        </div>
       </div>
-      <select
-        v-if="allTags.length"
-        v-model="tagFilter"
-        style="width: 140px"
-        aria-label="按标签筛选项目"
-      >
-        <option value="all">全部标签</option>
-        <option v-for="t in allTags" :key="t" :value="t">{{ t }}</option>
-      </select>
-      <span class="sub">{{ filteredProjects.length }} 个</span>
-      <div class="page-h-actions">
-        <ViewModeToggle v-model="viewMode" />
-        <button class="btn primary" @click="showNew = true">
+
+      <div class="pl-tools">
+        <label class="pl-search">
+          <Icon name="search" :size="14" />
+          <input
+            v-model="search"
+            type="search"
+            placeholder="搜索项目…"
+            aria-label="搜索项目"
+          />
+        </label>
+        <div
+          v-if="genreOptions.length"
+          class="genre-pills"
+          role="group"
+          aria-label="按载体筛选"
+        >
+          <button
+            type="button"
+            class="pill"
+            :class="{ on: genreFilter === 'all' }"
+            :aria-pressed="genreFilter === 'all'"
+            @click="genreFilter = 'all'"
+          >
+            全部
+          </button>
+          <button
+            v-for="g in genreOptions"
+            :key="g.value"
+            type="button"
+            class="pill"
+            :class="{ on: genreFilter === g.value }"
+            :aria-pressed="genreFilter === g.value"
+            @click="genreFilter = g.value"
+          >
+            {{ g.label }}
+          </button>
+        </div>
+        <ViewModeToggle v-model="viewMode" compact />
+        <button class="btn primary new-btn" @click="showNew = true">
           <Icon name="plus" :size="14" :stroke-width="2.2" /> 新建项目
         </button>
       </div>
+    </div>
+
+    <div class="pl-summary">
+      <span
+        >进行中 <b>{{ activeCount }}</b></span
+      >
+      <span class="dotsep" aria-hidden="true">·</span>
+      <span
+        >待审阅
+        <b :class="{ warn: waitingCount > 0 }">{{ waitingCount }}</b></span
+      >
+      <span class="dotsep" aria-hidden="true">·</span>
+      <span
+        >本月运行 <b>{{ summary?.runsThisMonth ?? 0 }}</b></span
+      >
+      <span class="dotsep" aria-hidden="true">·</span>
+      <span
+        >成片 <b>{{ summary?.films ?? 0 }}</b></span
+      >
     </div>
 
     <div v-if="err" class="err-text">{{ err }}</div>
@@ -180,139 +286,34 @@ function cardTo(p: Project) {
     </div>
 
     <div v-else-if="!filteredProjects.length" class="empty">
-      无标签「{{ tagFilter }}」的项目
+      <div>没有匹配的项目</div>
+      <button class="btn sm clear-btn" @click="clearFilters">清空筛选</button>
     </div>
 
     <div v-else-if="viewMode === 'list'" class="plist">
-      <RouterLink
+      <ProjectListRow
         v-for="p in filteredProjects"
         :key="p.id"
-        class="prow panel"
-        :to="cardTo(p)"
-      >
-        <div class="pmain">
-          <div class="ptop">
-            <span class="nm">{{ p.name }}</span>
-            <span
-              v-if="pendingOf(p.id)"
-              class="badge waiting_input"
-              :title="`${pendingOf(p.id)} 项待审阅（点击直达）`"
-              >待审阅 {{ pendingOf(p.id) }}</span
-            >
-            <span
-              v-if="statusTab === 'active' && p.status !== 'active'"
-              class="badge cancelled"
-              >{{ p.status }}</span
-            >
-          </div>
-          <div class="pbrief">{{ p.brief || '—' }}</div>
-          <div class="meta">
-            <span class="chip">{{ projectGenreText(p.genre) }}</span>
-            <span class="chip">{{
-              p.templateKey ? tplName(p.templateKey) : '未绑定模板'
-            }}</span>
-            <span class="chip">{{ p.assetCount }} 资产</span>
-            <span v-for="t in p.tags ?? []" :key="t" class="chip tag">{{
-              t
-            }}</span>
-          </div>
-        </div>
-        <div class="prun">
-          <template v-if="p.recentRuns.length">
-            <template v-for="r in p.recentRuns.slice(0, 1)" :key="r.id">
-              <span class="badge" :class="r.status">{{
-                runStatus(r.status).text
-              }}</span>
-              <span class="muted mono">#{{ r.id }}</span>
-              <span class="muted">{{ fmtTime(r.updatedAt) }}</span>
-            </template>
-          </template>
-          <span v-else class="muted">尚未运行</span>
-        </div>
-        <div class="pops">
-          <button
-            v-if="statusTab === 'archived'"
-            class="op always"
-            title="恢复为进行中"
-            :disabled="restoringId === p.id"
-            @click.stop.prevent="restore(p)"
-          >
-            <Icon name="refresh" :size="13" />
-          </button>
-          <button
-            class="op danger"
-            title="归档 / 彻底删除"
-            @click.stop.prevent="dangerProject = p"
-          >
-            <Icon name="trash" :size="13" />
-          </button>
-        </div>
-      </RouterLink>
+        :project="p"
+        :archived="statusTab === 'archived'"
+        :restoring="restoringId === p.id"
+        :template-label="templateLabel(p)"
+        @restore="restore"
+        @danger="dangerProject = $event"
+      />
     </div>
 
     <div v-else class="grid">
-      <RouterLink
+      <ProjectGridCard
         v-for="p in filteredProjects"
         :key="p.id"
-        class="card panel"
-        :to="cardTo(p)"
-      >
-        <div class="body">
-          <div class="top">
-            <span class="nm">{{ p.name }}</span>
-            <span class="tops">
-              <span
-                v-if="pendingOf(p.id)"
-                class="badge waiting_input"
-                :title="`${pendingOf(p.id)} 项待审阅（点击直达）`"
-                >待审阅 {{ pendingOf(p.id) }}</span
-              >
-              <span
-                v-if="statusTab === 'active' && p.status !== 'active'"
-                class="badge cancelled"
-                >{{ p.status }}</span
-              >
-              <button
-                v-if="statusTab === 'archived'"
-                class="op always"
-                title="恢复为进行中"
-                :disabled="restoringId === p.id"
-                @click.stop.prevent="restore(p)"
-              >
-                <Icon name="refresh" :size="13" />
-              </button>
-              <button
-                class="op danger"
-                title="归档 / 彻底删除"
-                @click.stop.prevent="dangerProject = p"
-              >
-                <Icon name="trash" :size="13" />
-              </button>
-            </span>
-          </div>
-          <div class="brief">{{ p.brief || '—' }}</div>
-          <div class="meta">
-            <span class="chip">{{ projectGenreText(p.genre) }}</span>
-            <span class="chip">{{
-              p.templateKey ? tplName(p.templateKey) : '未绑定模板'
-            }}</span>
-            <span class="chip">{{ p.assetCount }} 资产</span>
-          </div>
-          <div v-if="p.tags?.length" class="meta tags">
-            <span v-for="t in p.tags" :key="t" class="chip tag">{{ t }}</span>
-          </div>
-        </div>
-        <div v-if="p.recentRuns.length" class="runs">
-          <div v-for="r in p.recentRuns.slice(0, 1)" :key="r.id" class="run">
-            <span class="badge" :class="r.status">{{
-              runStatus(r.status).text
-            }}</span>
-            <span class="muted mono">#{{ r.id }}</span>
-            <span class="muted">{{ fmtTime(r.updatedAt) }}</span>
-          </div>
-        </div>
-        <div v-else class="muted" style="padding: 6px 0">尚未运行</div>
-      </RouterLink>
+        :project="p"
+        :archived="statusTab === 'archived'"
+        :restoring="restoringId === p.id"
+        :template-label="templateLabel(p)"
+        @restore="restore"
+        @danger="dangerProject = $event"
+      />
     </div>
 
     <ProjectFormModal
@@ -333,9 +334,207 @@ function cardTo(p: Project) {
 </template>
 
 <style scoped>
+.projects-page {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- 页头 ---------- */
+.pl-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+
+.pl-head-l {
+  min-width: 0;
+}
+
+.pl-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pl-title-line h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.2px;
+}
+
+.pl-info {
+  display: inline-flex;
+  color: var(--text-3);
+}
+
+.pl-tabs {
+  display: flex;
+  gap: 18px;
+  margin-top: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pl-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 0 9px;
+  border: none;
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.pl-tab:hover {
+  color: var(--text-2);
+}
+
+.pl-tab.on {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pl-tab.on::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--grad-brand);
+}
+
+.pl-tab .cnt {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.pl-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 210px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text-3);
+  transition: border-color 0.15s;
+}
+
+.pl-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgb(99 102 241 / 22%);
+}
+
+.pl-search input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  border: none;
+  padding: 0;
+  background: transparent;
+  font-size: 12.5px;
+  box-shadow: none;
+}
+
+.pl-search input:focus {
+  box-shadow: none;
+}
+
+.genre-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pill {
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    color 0.15s,
+    background 0.15s;
+}
+
+.pill:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.pill.on {
+  color: #fff;
+  border-color: rgb(99 102 241 / 65%);
+  background: var(--accent-weak);
+  box-shadow: inset 0 0 0 1px rgb(99 102 241 / 30%);
+}
+
+.new-btn {
+  padding: 8px 16px;
+  border-radius: 10px;
+  font-weight: 600;
+}
+
+.pl-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 14px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.pl-summary b {
+  margin-left: 2px;
+  color: var(--text-2);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-summary b.warn {
+  color: var(--warn);
+}
+
+.dotsep {
+  color: var(--text-3);
+  opacity: 0.7;
+}
+
+.clear-btn {
+  margin-top: 10px;
+}
+
+/* ---------- 列表容器 ---------- */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
   gap: 16px;
 }
 
@@ -345,224 +544,23 @@ function cardTo(p: Project) {
   gap: 8px;
 }
 
-.prow {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 11px 14px;
-  color: inherit;
-  text-decoration: none;
-  transition:
-    border-color 0.12s,
-    background 0.12s;
-}
-
-.prow:hover {
-  border-color: rgb(99 102 241 / 45%);
-  background: var(--hover);
-  text-decoration: none;
-}
-
-.pmain {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.ptop {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.pbrief {
-  color: var(--text-2);
-  font-size: 12.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.prun {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.pops {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.prow .op {
-  opacity: 0.72;
-}
-
-.prow:hover .op,
-.prow .op:focus-visible {
-  opacity: 1;
-}
-
-@media (max-width: 720px) {
-  .prow {
-    flex-wrap: wrap;
-    row-gap: 8px;
-  }
-
-  .prun {
-    order: 3;
+@media (max-width: 900px) {
+  .pl-tools {
     width: 100%;
+    margin-left: 0;
+  }
+
+  .pl-search {
+    flex: 1;
+    min-width: 180px;
   }
 }
 
-.card {
-  display: flex;
-  flex-direction: column;
-  padding: 16px;
-  color: inherit;
-  text-decoration: none;
-  transition:
-    transform 0.12s,
-    box-shadow 0.12s;
-}
-
-.card:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-lg);
-  text-decoration: none;
-  border-color: rgb(99 102 241 / 45%);
-}
-
-/* 说明区吃掉卡片剩余高度，运行行（含「尚未运行」占位）才能贴到卡片底边对齐 */
-.body {
-  flex: 1;
-}
-
-.top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.nm {
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.tops {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.op {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--panel);
-  color: var(--text-3);
-  cursor: pointer;
-  opacity: 0;
-  transition:
-    opacity 0.15s,
-    color 0.15s,
-    border-color 0.15s,
-    background 0.15s;
-}
-
-.card:hover .op,
-.op:focus-visible {
-  opacity: 1;
-}
-
-.op:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.op:hover:not(:disabled) {
-  color: var(--text);
-  background: var(--hover);
-}
-
-.op.always {
-  opacity: 0.7;
-}
-
-.card:hover .op.always,
-.op.always:hover:not(:disabled) {
-  opacity: 1;
-}
-
-.op.danger:hover:not(:disabled) {
-  color: var(--bad);
-  border-color: rgb(248 113 113 / 40%);
-  background: var(--bad-weak);
-}
-
-.brief {
-  color: var(--text-2);
-  font-size: 13px;
-  margin: 8px 0 10px;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  min-height: 38px;
-}
-
-.meta {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.chip {
-  font-size: 11.5px;
-  background: var(--chip-bg);
-  color: var(--text-2);
-  padding: 2px 9px;
-  border-radius: 999px;
-}
-
-/* 标签 chips 与筛选色 */
-.tags {
-  margin-top: 6px;
-}
-
-.chip.tag {
-  color: var(--accent-h);
-  background: var(--accent-weak);
-}
-
-.runs {
-  margin-top: 12px;
-  border-top: 1px dashed var(--border-strong);
-  padding-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.run {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
+@media (prefers-reduced-motion: reduce) {
+  .pill,
+  .pl-tab,
+  .pl-search {
+    transition: none;
+  }
 }
 </style>

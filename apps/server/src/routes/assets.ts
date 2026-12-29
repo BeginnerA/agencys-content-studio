@@ -324,6 +324,7 @@ export function toAssetView(a: typeof assets.$inferSelect): Record<string, unkno
   return {
     id: a.id,
     projectId: a.projectId,
+    runId: a.runId ?? null,
     stepId: a.stepId,
     taskId: a.taskId,
     kind: a.kind,

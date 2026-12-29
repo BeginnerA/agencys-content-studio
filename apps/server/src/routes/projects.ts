@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { and, count, desc, eq, inArray, isNull } from 'drizzle-orm'
+import { and, count, desc, eq, gte, inArray, isNull } from 'drizzle-orm'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { db } from '../db'
@@ -20,6 +20,7 @@ import { LlmNotConfiguredError } from '../services/llm'
 import { projectAbsDir } from '../services/storage'
 import { HttpError, h, idParam, notFound } from './helpers'
 import { parseJsonColumn } from '../services/json-column'
+import { stepProgressByRun } from '../services/run-progress'
 
 const log = createLogger('projects')
 
@@ -35,7 +36,24 @@ projectsRoutes.get('/projects', h(async (c) => {
     .where(and(eq(projects.status, status), isNull(projects.deletedAt)))
     .orderBy(desc(projects.updatedAt))
   const ids = rows.map((r) => r.id)
-  if (ids.length === 0) return c.json({ items: [] })
+  const monthStart = new Date()
+  monthStart.setDate(1)
+  monthStart.setHours(0, 0, 0, 0)
+  const [activeCnt, archivedCnt, waitingCnt, monthCnt, filmCnt] = await Promise.all([
+    db.select({ n: count() }).from(projects).where(and(eq(projects.status, 'active'), isNull(projects.deletedAt))),
+    db.select({ n: count() }).from(projects).where(and(eq(projects.status, 'archived'), isNull(projects.deletedAt))),
+    db.select({ n: count() }).from(pipelineRuns).where(eq(pipelineRuns.status, 'waiting_input')),
+    db.select({ n: count() }).from(pipelineRuns).where(gte(pipelineRuns.createdAt, monthStart.getTime())),
+    db.select({ n: count() }).from(assets).where(and(eq(assets.purpose, 'final_video'), isNull(assets.deletedAt))),
+  ])
+  const summary = {
+    active: Number(activeCnt[0]?.n ?? 0),
+    archived: Number(archivedCnt[0]?.n ?? 0),
+    waiting: Number(waitingCnt[0]?.n ?? 0),
+    runsThisMonth: Number(monthCnt[0]?.n ?? 0),
+    films: Number(filmCnt[0]?.n ?? 0),
+  }
+  if (ids.length === 0) return c.json({ items: [], summary })
 
   const runs = await db
     .select({ id: pipelineRuns.id, projectId: pipelineRuns.projectId, status: pipelineRuns.status, templateKey: pipelineRuns.templateKey, createdAt: pipelineRuns.createdAt, updatedAt: pipelineRuns.updatedAt })
@@ -49,12 +67,26 @@ projectsRoutes.get('/projects', h(async (c) => {
     if (list.length < 1) list.push(r)
     runsByProject.set(r.projectId, list)
   }
+  const latestRunIds = [...runsByProject.values()].map((list) => list[0]!.id)
+  const progress = await stepProgressByRun(latestRunIds)
   const counts = await db
     .select({ projectId: assets.projectId, cnt: count() })
     .from(assets)
     .where(and(inArray(assets.projectId, ids), isNull(assets.deletedAt)))
     .groupBy(assets.projectId)
   const countByProject = new Map(counts.map((r) => [r.projectId, r.cnt]))
+  // 未显式设置封面的项目回落到最近一张缩略图/成片海报，避免列表卡整排空白占位
+  const coverRows = await db
+    .select({ projectId: assets.projectId, id: assets.id })
+    .from(assets)
+    .where(and(
+      inArray(assets.projectId, ids),
+      isNull(assets.deletedAt),
+      inArray(assets.purpose, ['thumbnail', 'final_video']),
+    ))
+    .orderBy(desc(assets.createdAt))
+  const coverByProject = new Map<number, number>()
+  for (const c of coverRows) if (!coverByProject.has(c.projectId)) coverByProject.set(c.projectId, c.id)
   return c.json({
     items: rows.map((p) => ({
       id: p.id,
@@ -63,17 +95,22 @@ projectsRoutes.get('/projects', h(async (c) => {
       brief: p.brief,
       templateKey: p.templateKey,
       status: p.status,
-      coverAssetId: p.coverAssetId,
+      coverAssetId: p.coverAssetId ?? coverByProject.get(p.id) ?? null,
       tags: parseJsonColumn(p.tags, []),
       assetCount: countByProject.get(p.id) ?? 0,
-      recentRuns: (runsByProject.get(p.id) ?? []).map((r) => ({
-        id: r.id,
-        status: r.status,
-        templateKey: r.templateKey,
-        updatedAt: r.updatedAt,
-      })),
+      recentRuns: (runsByProject.get(p.id) ?? []).map((r) => {
+        const prog = progress.get(r.id)
+        return {
+          id: r.id,
+          status: r.status,
+          templateKey: r.templateKey,
+          updatedAt: r.updatedAt,
+          ...(prog ? { stepTotal: prog.total, stepDone: prog.done, stepFailed: prog.failed } : {}),
+        }
+      }),
       updatedAt: p.updatedAt,
     })),
+    summary,
   })
 }))
 
@@ -137,12 +174,20 @@ projectsRoutes.get('/projects/:id', h(async (c) => {
   const assetCount = Number(
     (await db.select({ n: count() }).from(assets).where(and(eq(assets.projectId, id), isNull(assets.deletedAt))))[0]?.n ?? 0,
   )
+  const kindRows = await db
+    .select({ kind: assets.kind, n: count() })
+    .from(assets)
+    .where(and(eq(assets.projectId, id), isNull(assets.deletedAt)))
+    .groupBy(assets.kind)
+  const assetKinds: Record<string, number> = {}
+  for (const k of kindRows) assetKinds[k.kind] = Number(k.n)
   return c.json({
     // 只读预算态：批量创建等确认面据此提示是否受熔断保护（不改变 checkBudget 判定）
     budgetGuard: await budgetGuard(id),
     project: {
       ...p,
       assetCount,
+      assetKinds,
       settings: parseJsonColumn(p.settings, {}),
       tags: parseJsonColumn(p.tags, []),
       recentRuns: runs.map((r) => ({

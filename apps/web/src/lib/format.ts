@@ -15,6 +15,22 @@ export function fmtTime(ms: number | null | undefined): string {
   return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
+/** 分精度时间（列表/卡片紧凑展示：MM-DD HH:mm） */
+export function fmtTimeShort(ms: number | null | undefined): string {
+  if (!ms) return '—'
+  const d = new Date(ms)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+/** 项目状态中文标签与徽标类（active/archived/draft 三态；未知值原样透出） */
+export function projectStatusMeta(status: string): StatusMeta {
+  if (status === 'active') return { text: '进行中', cls: 'completed' }
+  if (status === 'archived') return { text: '已归档', cls: 'cancelled' }
+  if (status === 'draft') return { text: '草稿', cls: 'skip' }
+  return { text: status, cls: '' }
+}
+
 export function fmtSize(bytes: number | null | undefined): string {
   if (!bytes) return '—'
   if (bytes < 1024) return `${bytes} B`
@@ -301,6 +317,16 @@ export const KIND_TEXT: Record<string, string> = {
   file: '文件',
   archive: '归档',
   link: '网址',
+}
+
+/** 用量计费类型的中文标签（stats usage 的 kind 维度；llm / 图片 / 视频 / 语音 / 转写 / 音乐） */
+export const COST_KIND_TEXT: Record<string, string> = {
+  llm: 'LLM',
+  image: '图片',
+  video: '视频',
+  tts: '语音',
+  asr: '转写',
+  music: '音乐',
 }
 
 export const PLATFORM_TEXT: Record<string, string> = {

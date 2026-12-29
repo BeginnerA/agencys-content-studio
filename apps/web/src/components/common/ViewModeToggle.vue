@@ -2,7 +2,7 @@
 import Icon from './Icon.vue'
 import type { ViewMode } from '../../lib/view-mode'
 
-const props = defineProps<{ modelValue: ViewMode }>()
+const props = defineProps<{ modelValue: ViewMode; compact?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: ViewMode] }>()
 
 const OPTIONS: { value: ViewMode; label: string; icon: string }[] = [
@@ -23,13 +23,14 @@ function pick(v: ViewMode) {
       :key="opt.value"
       type="button"
       class="vm-btn"
-      :class="{ on: modelValue === opt.value }"
+      :class="{ on: modelValue === opt.value, compact }"
       :aria-pressed="modelValue === opt.value"
+      :aria-label="`${opt.label}显示`"
       :title="`${opt.label}显示`"
       @click="pick(opt.value)"
     >
       <Icon :name="opt.icon" :size="13" />
-      {{ opt.label }}
+      <span v-if="!compact">{{ opt.label }}</span>
     </button>
   </div>
 </template>
@@ -71,5 +72,11 @@ function pick(v: ViewMode) {
 .vm-btn.on {
   color: var(--accent-h);
   background: var(--accent-weak);
+}
+
+.vm-btn.compact {
+  width: 30px;
+  padding: 0;
+  justify-content: center;
 }
 </style>

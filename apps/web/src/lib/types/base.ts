@@ -19,6 +19,23 @@ export interface RecentRun {
   status: RunStatus
   templateKey: string
   updatedAt: number
+  /** 最新运行的步骤总数/已完成数/失败数（服务端按 pipeline_steps 实际状态聚合） */
+  stepTotal?: number
+  stepDone?: number
+  stepFailed?: number
+}
+
+export interface ProjectListSummary {
+  active: number
+  archived: number
+  waiting: number
+  runsThisMonth: number
+  films: number
+}
+
+export interface ProjectListResult {
+  items: Project[]
+  summary?: ProjectListSummary
 }
 
 export interface Project {
@@ -37,6 +54,17 @@ export interface Project {
 
 export interface ProjectDetail extends Project {
   settings: Record<string, unknown>
+  /** 按 kind 聚合的资产计数（未删除；详情接口直出，不受列表加载上限影响） */
+  assetKinds?: Record<string, number>
+}
+
+export interface StepProgress {
+  total: number
+  done: number
+  succeeded: number
+  failed: number
+  skipped: number
+  cancelled: number
 }
 
 export interface AgentStepHealth {
@@ -76,6 +104,8 @@ export interface Run {
   completedAt: number | null
   createdAt: number
   updatedAt: number
+  /** 步骤进度聚合（运行列表接口附带；未派生时为 null/缺省） */
+  stepProgress?: StepProgress | null
 }
 
 export interface RunStep {
@@ -198,6 +228,8 @@ export interface AssetUrls {
 export interface Asset {
   id: number
   projectId: number
+  /** 所属运行 id（非运行产物为 null/缺省；用于成片导出入口定位 run） */
+  runId?: number | null
   stepId: number | null
   taskId: number | null
   kind: string

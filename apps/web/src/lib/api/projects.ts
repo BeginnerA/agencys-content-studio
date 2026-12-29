@@ -10,6 +10,7 @@ import type {
   OneLinerResult,
   Project,
   ProjectDetail,
+  ProjectListResult,
   PromptItem,
   PromptOrigin,
   PrefillResult,
@@ -23,8 +24,9 @@ import type {
 } from '../types'
 
 export const projectApi = {
-  /** 项目列表（?status=active|archived，默认 active） */
-  list: (params = '') => api.get<Items<Project>>(`/api/v1/projects${params}`),
+  /** 项目列表（?status=active|archived，默认 active；summary 为全量计数） */
+  list: (params = '') =>
+    api.get<ProjectListResult>(`/api/v1/projects${params}`),
   create: (body: {
     name: string
     genre: string

@@ -46,6 +46,7 @@ import { parseJsonColumnOrText } from '../services/json-column'
 import { formatChainIssues, pendingStepKeysOf, preflightExistingRun } from '../services/chain-preflight'
 import { withRunStepHealth } from '../services/creation-chat/diagnosis'
 import { stepDisplayTitle } from '../services/creation-chat/agent-tool-schemas'
+import { stepProgressByRun } from '../services/run-progress'
 export const runsRoutes = new Hono()
 
 // GET /runs —— 运行列表（?project_id=&status=）
@@ -61,7 +62,14 @@ runsRoutes.get('/runs', h(async (c) => {
     .where(conds.length ? and(...conds) : undefined)
     .orderBy(desc(pipelineRuns.createdAt))
     .limit(100)
-  return c.json({ items: rows.map(toRunView) })
+  const views = rows.map(toRunView)
+  const progress = await stepProgressByRun(rows.map((r) => r.id))
+  return c.json({
+    items: views.map((v) => ({
+      ...v,
+      stepProgress: progress.get(Number(v.id)) ?? null,
+    })),
+  })
 }))
 
 // POST /projects/:id/runs —— 启动 run（校验模板输入 → 快照 → engine 异步执行）
