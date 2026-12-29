@@ -7,6 +7,7 @@
  */
 import { computed, onMounted, reactive, ref, toRef, watch } from 'vue'
 import Icon from '../../common/Icon.vue'
+import VideoPlayer from '../../common/VideoPlayer.vue'
 import { findingsApi } from '../../../lib/api/findings'
 import type { FindingView } from '../../../lib/types/findings'
 import FindingForm from './FindingForm.vue'
@@ -50,7 +51,8 @@ const {
   allowedScopes,
 } = useRunFindings(toRef(props, 'runId'), props.stepKey ?? 'compose')
 
-const videoEl = ref<HTMLVideoElement | null>(null)
+/** 播放器实例：定位仍按元素 currentTime 写，控件读数由播放器自己同步 */
+const player = ref<InstanceType<typeof VideoPlayer> | null>(null)
 /** 返修前/后对照：null = 当前成片；否则播放基准成片（base_final_asset_id） */
 const compareId = ref<number | null>(null)
 const srcUrl = computed(() => {
@@ -77,11 +79,12 @@ function backToCurrent(): void {
   setMs(at)
 }
 
-function onLoadedMetadata(): void {
+function onMediaReady(): void {
   if (pendingSeekMs.value === null) return
   const at = pendingSeekMs.value
   pendingSeekMs.value = null
-  if (videoEl.value) videoEl.value.currentTime = Math.max(0, at / 1000)
+  const v = player.value?.getEl()
+  if (v) v.currentTime = Math.max(0, at / 1000)
 }
 
 function onVideoError(): void {
@@ -114,7 +117,7 @@ type SegmentView = FindingSegment
 
 /** 镜头条点击：seek + 预选该镜范围（类别不允许 shot 时只 seek） */
 function pickSegment(s: SegmentView): void {
-  seekTo(s.startMs, videoEl.value)
+  seekTo(s.startMs, player.value?.getEl() ?? null)
   if (!s.shotId) return
   form.startMs = s.startMs
   form.endMs = s.endMs
@@ -172,19 +175,14 @@ function locate(f: FindingView): void {
     // 锚点不存在（该镜不在当前页/已删）：明确告知，不静默失败，同时仍在播放器定位
     notice.value = '未找到镜头卡锚点，请在分镜阶段手动定位'
   }
-  seekTo(f.currentLocation.startMs, videoEl.value)
-}
-
-function onTimeUpdate(e: Event): void {
-  const el = e.target as HTMLVideoElement | null
-  if (el) setMs(el.currentTime * 1000)
+  seekTo(f.currentLocation.startMs, player.value?.getEl() ?? null)
 }
 
 function jumpToMark(): void {
   const loc = sortedFindings.value.find(
     (f) => f.currentLocation,
   )?.currentLocation
-  if (loc) seekTo(loc.startMs, videoEl.value)
+  if (loc) seekTo(loc.startMs, player.value?.getEl() ?? null)
 }
 
 function verify(f: FindingView, result: 'verified' | 'reopened'): void {
@@ -258,14 +256,15 @@ watch(
     <template v-if="data">
       <!-- 播放器 -->
       <div v-if="finalAssetId !== null" class="player">
-        <video
-          ref="videoEl"
+        <VideoPlayer
+          ref="player"
+          class="vid"
+          compact
           :src="srcUrl"
-          controls
-          preload="metadata"
-          @timeupdate="onTimeUpdate"
-          @loadedmetadata="onLoadedMetadata"
-          @error="onVideoError"
+          label="审片播放"
+          @tick="setMs"
+          @ready="onMediaReady"
+          @fail="onVideoError"
         />
         <div class="ptime mono">
           {{ formatMs(currentMs) }} / {{ formatMs(totalMs) }}
@@ -507,11 +506,11 @@ watch(
   font-size: 11px;
   margin: 4px 0 8px;
 }
-.player video {
+/* 播放器内部元素宿主规则够不到，能落地的只有它的根节点：宽度、圆角、底色归这里 */
+.player .vid {
   width: 100%;
   border-radius: 6px;
   background: #000;
-  display: block;
 }
 .ptime {
   display: flex;

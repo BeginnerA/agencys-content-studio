@@ -13,6 +13,7 @@ import { computed, ref, watch } from 'vue'
 import { brandAssetApi } from '../../lib/api'
 import type { BrandConfig } from '../../lib/types'
 import Icon from '../common/Icon.vue'
+import VideoPlayer from '../common/VideoPlayer.vue'
 import Select from '../common/Select.vue'
 import { SUB_DEFAULTS, WM_POSITIONS, layerSummary } from './brand-form-helpers'
 import type { LayerKind } from './brand-form-helpers'
@@ -556,16 +557,16 @@ const {
         <!-- 来源：平台上传 -->
         <template v-if="scope === 'platform'">
           <div class="bs-row">
-            <video
+            <VideoPlayer
               v-if="
                 (slot === 'intro' ? introFile : outroFile) &&
                 !previewBroken[slot]
               "
               class="bs-video"
+              compact
               :src="brandAssetApi.fileUrl(slot, previewTs[slot])"
-              controls
-              preload="metadata"
-              @error="onPreviewErr(slot)"
+              :label="`预览${slot === 'intro' ? '片头' : '片尾'}`"
+              @fail="onPreviewErr(slot)"
             />
             <span
               v-if="slot === 'intro' ? introFile : outroFile"

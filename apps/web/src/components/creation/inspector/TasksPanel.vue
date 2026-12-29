@@ -3,6 +3,7 @@ import type { CanvasDocNode } from '../../../lib/types'
 import { KIND_TEXT, fmtMs, fmtTime } from '../../../lib/format'
 import { TASK_TEXT, assetThumb, stCls } from './internals'
 import AudioPlayer from '../../common/AudioPlayer.vue'
+import VideoPlayer from '../../common/VideoPlayer.vue'
 import type { InspectorApi, InspectorForm } from './use-inspector-form'
 
 const props = defineProps<{
@@ -88,10 +89,12 @@ const form = props.form
         :src="node.displayTask.asset.urls.file"
         :label="`试听产物 #${node.displayTaskId ?? ''}`"
       />
-      <video
+      <VideoPlayer
         v-else-if="node.displayTask.asset.kind === 'video'"
-        controls
+        class="res-media"
+        compact
         :src="node.displayTask.asset.urls.file"
+        :label="`播放产物 #${node.displayTaskId ?? ''}`"
       />
       <button
         v-else
@@ -308,11 +311,7 @@ const form = props.form
   cursor: default;
 }
 
-.resbox video {
-  width: 100%;
-}
-
-/* 试听条不铺满整块（两侧留白，避免药丸贴边被裁） */
+/* 播放条不铺满整块（两侧留白，避免胶囊贴边被裁）；min-width:0 让窄栏里也收得下 */
 .resbox .res-media {
   flex: 1 1 auto;
   min-width: 0;

@@ -107,7 +107,8 @@
 
 .bs-video {
   width: 150px;
-  height: 84px;
+  /* 画面 84 + 下方一条播放胶囊（compact 档位不压住画面） */
+  height: 130px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: #000;

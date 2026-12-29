@@ -1,10 +1,11 @@
 <script setup lang="ts">
 /**
- * 剪辑阶段成片预览：已成片直接可播（原生 controls），多份成片 / 派生画幅可切换；
+ * 剪辑阶段成片预览：已成片用站内主题化播放器直接可播，多份成片 / 派生画幅可切换；
  * 未成片时显示当前运行进度，不放假播放器。
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import VideoPlayer from '../../components/common/VideoPlayer.vue'
 import { fmtSize, fmtTime, runStatus } from '../../lib/format'
 import type { Run, RunAssetLite, RunStep } from '../../lib/types'
 
@@ -139,13 +140,12 @@ function variantLabel(a: RunAssetLite): string {
 
     <template v-if="finalVideo">
       <div class="stage">
-        <video
+        <VideoPlayer
           class="player"
           :src="fileUrl"
           :poster="thumbUrl"
           :style="{ aspectRatio: aspect }"
-          controls
-          preload="metadata"
+          :label="`播放成片 ${finalVideo.name}`"
         />
         <div class="smeta">
           <div class="sm-t"><Icon name="film" :size="13" /> 成片</div>

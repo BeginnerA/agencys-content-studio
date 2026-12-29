@@ -1,0 +1,117 @@
+/**
+ * 播放控制件（试听条与视频舞台共用）：强调色圆形播放键、主题化进度轨、等宽时钟。
+ * 以 <style scoped src> 挂进各播放器组件——「同一套形状」靠同一份规则成立，
+ * 不靠两处各自抄一遍再等着漂移。
+ */
+
+.pbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 50%;
+  background: var(--grad-brand);
+  color: var(--text);
+  cursor: pointer;
+  transition:
+    transform 0.12s ease,
+    filter 0.12s ease;
+}
+
+.pbtn:hover {
+  filter: brightness(1.12);
+}
+
+.pbtn:active {
+  transform: scale(0.93);
+}
+
+/* 在途与禁用分档：缓冲只降一点亮度，真放不出来才压到 0.35 */
+.pbtn.busy {
+  opacity: 0.8;
+}
+
+.pbtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.prange {
+  --pl-p: 0%;
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 40px;
+  height: 4px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--accent) var(--pl-p),
+    var(--chip-bg) var(--pl-p)
+  );
+  cursor: pointer;
+}
+
+.prange:disabled {
+  cursor: not-allowed;
+}
+
+.prange::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  border: none;
+  border-radius: 50%;
+  background: var(--text);
+  box-shadow: 0 0 0 3px var(--accent-weak);
+}
+
+.prange::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border: none;
+  border-radius: 50%;
+  background: var(--text);
+  box-shadow: 0 0 0 3px var(--accent-weak);
+}
+
+.prange:hover:not(:disabled)::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px var(--accent-weak);
+}
+
+.ptime {
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  color: var(--text-3);
+}
+
+.ptime b {
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+.ptime i {
+  font-style: normal;
+  padding: 0 2px;
+}
+
+.ptime.bad {
+  color: var(--bad);
+}
+
+.ptime.warn {
+  color: var(--warn);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pbtn {
+    transition: none;
+  }
+}

@@ -9,6 +9,7 @@ import type { Asset, AssetLinkInfo } from '../../../lib/types'
 import { fmtSize } from '../../../lib/format'
 import Icon from '../../common/Icon.vue'
 import AudioPlayer from '../../common/AudioPlayer.vue'
+import VideoPlayer from '../../common/VideoPlayer.vue'
 import MarkdownPreview from '../../common/MarkdownPreview.vue'
 
 defineProps<{
@@ -116,15 +117,13 @@ const imgErr = defineModel<boolean>('imgErr', { required: true })
     </div>
   </template>
 
-  <!-- 视频 -->
-  <video
+  <!-- 视频：站内主题化播放器铺满舞台，画面按原比例完整可见 -->
+  <VideoPlayer
     v-else-if="vkind === 'video'"
     :key="cur.id"
     class="vid"
     :src="cur.urls.file"
-    controls
-    playsinline
-    preload="metadata"
+    :label="`播放 ${cur.name}`"
   />
 
   <!-- 音频：总时长由试听条自己从元数据读出，不再重复一行服务端时长 -->
@@ -289,8 +288,8 @@ const imgErr = defineModel<boolean>('imgErr', { required: true })
 }
 
 .vid {
-  max-width: 100%;
-  max-height: 100%;
+  width: 100%;
+  height: 100%;
   border-radius: 6px;
   background: #000;
 }
@@ -317,8 +316,9 @@ const imgErr = defineModel<boolean>('imgErr', { required: true })
   max-width: min(560px, 80%);
 }
 
+/* 铺满中栏：试听条的进度轨要留出能拖准的宽度，缩成一截短槽就没法定位 */
 .audio {
-  width: min(420px, 70%);
+  width: min(420px, 100%);
   margin-top: 6px;
 }
 

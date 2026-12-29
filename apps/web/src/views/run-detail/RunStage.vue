@@ -5,6 +5,7 @@
  */
 import { computed } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import VideoPlayer from '../../components/common/VideoPlayer.vue'
 import { fmtCost, fmtSize, fmtTime, runStatus } from '../../lib/format'
 import { fmtSpan, fmtHm } from './internals'
 import type { RunDetailApi } from './use-run-detail'
@@ -83,15 +84,14 @@ const elapsed = computed(() => {
 
 <template>
   <div class="stage">
-    <!-- 已成片：直接可播（原生 controls，不新造播放器交互） -->
+    <!-- 已成片：站内主题化播放器，控制面与音频试听条同一形状 -->
     <template v-if="finalVideo">
-      <video
+      <VideoPlayer
         class="player"
         :src="fileUrl"
         :poster="thumbUrl"
         :style="{ aspectRatio: aspect }"
-        controls
-        preload="metadata"
+        :label="`播放成片 ${finalVideo.name}`"
       />
       <div class="smeta">
         <div class="sm-t"><Icon name="film" :size="13" /> 成片</div>
