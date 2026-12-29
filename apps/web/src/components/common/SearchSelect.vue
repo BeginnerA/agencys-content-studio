@@ -5,6 +5,8 @@
 // - creatable：输入不在候选内的值可直接提交（列表顶部出现「使用「xxx」」行）
 // - 超大目录保护：仅渲染前 maxRender 条并提示继续输入
 // - 失焦收尾：精确匹配则提交，否则回退到已提交值（防半截输入误提交）
+// - 候选面板传送到 body 后按视口坐标定位：就地绝对定位会被祖先滚动容器
+//   （运行详情页参数面板、卡片列表窗）裁掉，与统一下拉选择同一做法
 import {
   computed,
   nextTick,
@@ -50,10 +52,10 @@ const inputEl = ref<HTMLInputElement | null>(null)
 const dropEl = ref<HTMLElement | null>(null)
 
 const open = ref(false)
-/** 空间不足时向上展开 */
-const up = ref(false)
-/** 下拉最大高度（按展开侧可视空间自适应，避免被弹窗裁剪） */
+/** 下拉最大高度（按展开侧可视空间自适应，避免顶出视口） */
 const dropMax = ref(248)
+/** 传送后由视口坐标定位（向上展开时锚 bottom，面板变高仍贴着输入框） */
+const dropStyle = ref<Record<string, string>>({})
 /** 本次聚焦后是否输入过（未输入展示完整列表） */
 const dirty = ref(false)
 /** 输入框草稿（未提交） */
@@ -138,22 +140,35 @@ watch(
   },
 )
 
-/** 最近的纵向滚动祖先（用于判断展开方向；找不到时退化为视口） */
-function scrollParent(el: HTMLElement | null): HTMLElement | null {
-  let n = el?.parentElement ?? null
-  while (n) {
-    if (/(auto|scroll)/.test(getComputedStyle(n).overflowY)) return n
-    n = n.parentElement
-  }
-  return null
-}
-
 function scrollHi() {
   void nextTick(() => {
     dropEl.value
       ?.querySelector<HTMLElement>(`[data-idx="${hi.value}"]`)
       ?.scrollIntoView({ block: 'nearest' })
   })
+}
+
+/** 按输入框的视口矩形定位面板：取空间更大的一侧展开，高度只给该侧剩余空间 */
+function place() {
+  const box = inputEl.value?.getBoundingClientRect()
+  if (!box) return
+  const gap = 4
+  const margin = 8
+  const below = window.innerHeight - box.bottom - gap - margin
+  const above = box.top - gap - margin
+  const up = above > below
+  dropMax.value = Math.min(248, up ? above : below)
+  dropStyle.value = up
+    ? {
+        left: `${box.left}px`,
+        width: `${box.width}px`,
+        bottom: `${window.innerHeight - box.top + gap}px`,
+      }
+    : {
+        left: `${box.left}px`,
+        width: `${box.width}px`,
+        top: `${box.bottom + gap}px`,
+      }
 }
 
 function openList() {
@@ -165,19 +180,8 @@ function openList() {
     (r) => r.kind === 'option' && r.value === props.modelValue,
   )
   hi.value = i >= 0 ? i : rows.value.length ? 0 : -1
-  void nextTick(() => {
-    const box = inputEl.value?.getBoundingClientRect()
-    if (box) {
-      // 按最近滚动容器的可视空间选择展开方向，并自适应高度
-      const sp = scrollParent(rootEl.value)
-      const sb = sp?.getBoundingClientRect()
-      const below = (sb ? sb.bottom : window.innerHeight) - box.bottom - 8
-      const above = box.top - (sb ? sb.top : 0) - 8
-      up.value = above > below && below < 248
-      dropMax.value = Math.max(160, Math.min(248, up.value ? above : below))
-    }
-    scrollHi()
-  })
+  place()
+  scrollHi()
 }
 
 function close() {
@@ -210,7 +214,10 @@ function settle() {
 function onInput(e: Event) {
   query.value = (e.target as HTMLInputElement).value
   dirty.value = true
-  if (!open.value) open.value = true
+  if (!open.value) {
+    open.value = true
+    place()
+  }
   const blankIdx = rows.value.findIndex((r) => r.kind === 'blank')
   const exact = rows.value.findIndex(
     (r) =>
@@ -269,15 +276,33 @@ function onKeydown(e: KeyboardEvent) {
 
 function onDocPointerDown(e: PointerEvent) {
   if (!open.value) return
-  if (rootEl.value && !rootEl.value.contains(e.target as Node)) settle()
+  const t = e.target as Node
+  // 面板传送到 body 后不在 rootEl 内：按选项点击若被当成外部按下，
+  // settle() 会先收起并移除面板，选项的 click 就再也跑不到
+  if (rootEl.value?.contains(t) || dropEl.value?.contains(t)) return
+  settle()
 }
 
-onMounted(() =>
-  document.addEventListener('pointerdown', onDocPointerDown, true),
-)
-onBeforeUnmount(() =>
-  document.removeEventListener('pointerdown', onDocPointerDown, true),
-)
+/** 外部滚动 / 视口变化：锚点已离开面板所在的坐标，收起比留着一块错位面板诚实 */
+function onScroll(event: Event) {
+  if (!(event.target instanceof Node) || !dropEl.value?.contains(event.target))
+    close()
+}
+
+function onResize() {
+  close()
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onDocPointerDown, true)
+  window.addEventListener('scroll', onScroll, true)
+  window.addEventListener('resize', onResize)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocPointerDown, true)
+  window.removeEventListener('scroll', onScroll, true)
+  window.removeEventListener('resize', onResize)
+})
 </script>
 
 <template>
@@ -307,64 +332,67 @@ onBeforeUnmount(() =>
       />
       <Icon name="chevron-down" :size="14" class="caret" />
     </div>
-    <div
-      v-if="open"
-      ref="dropEl"
-      class="drop"
-      :class="{ up }"
-      :style="{ maxHeight: dropMax + 'px' }"
-    >
-      <div :id="listId" role="listbox" :aria-label="ariaLabel || '候选列表'">
-        <div
-          v-for="(r, i) in rows"
-          :id="`${listId}-${i}`"
-          :key="r.key"
-          class="opt"
-          :class="{
-            hi: i === hi,
-            cur: r.kind === 'option' && r.value === modelValue,
-            blank: r.kind === 'blank',
-            custom: r.kind === 'custom',
-          }"
-          role="option"
-          :aria-selected="r.kind === 'option' && r.value === modelValue"
-          :data-idx="i"
-          :title="r.kind === 'option' ? r.value : undefined"
-          @mouseenter="hi = i"
-          @click="commit(r.value)"
-        >
-          <span class="ck">
-            <Icon
-              v-if="
-                (r.kind === 'option' && r.value === modelValue) ||
-                (r.kind === 'blank' && modelValue === '')
-              "
-              name="check"
-              :size="12"
-              :stroke-width="2.2"
-            />
-          </span>
-          <span class="lb">
-            <template v-if="r.kind === 'custom'"
-              >使用「<b>{{ r.value }}</b
-              >」</template
-            >
-            <template v-else-if="r.kind === 'blank'">{{ r.label }}</template>
-            <template v-else
-              >{{ r.value
-              }}<span v-if="r.value === modelValue" class="sfx"
-                >（当前）</span
-              ></template
-            >
-          </span>
+    <Teleport to="body">
+      <div
+        v-if="open"
+        ref="dropEl"
+        class="drop"
+        :style="{ ...dropStyle, maxHeight: dropMax + 'px' }"
+      >
+        <div :id="listId" role="listbox" :aria-label="ariaLabel || '候选列表'">
+          <div
+            v-for="(r, i) in rows"
+            :id="`${listId}-${i}`"
+            :key="r.key"
+            class="opt"
+            :class="{
+              hi: i === hi,
+              cur: r.kind === 'option' && r.value === modelValue,
+              blank: r.kind === 'blank',
+              custom: r.kind === 'custom',
+            }"
+            role="option"
+            :aria-selected="r.kind === 'option' && r.value === modelValue"
+            :data-idx="i"
+            :title="r.kind === 'option' ? r.value : undefined"
+            @mouseenter="hi = i"
+            @click="commit(r.value)"
+          >
+            <span class="ck">
+              <Icon
+                v-if="
+                  (r.kind === 'option' && r.value === modelValue) ||
+                  (r.kind === 'blank' && modelValue === '')
+                "
+                name="check"
+                :size="12"
+                :stroke-width="2.2"
+              />
+            </span>
+            <span class="lb">
+              <template v-if="r.kind === 'custom'"
+                >使用「<b>{{ r.value }}</b
+                >」</template
+              >
+              <template v-else-if="r.kind === 'blank'">{{ r.label }}</template>
+              <template v-else
+                >{{ r.value
+                }}<span v-if="r.value === modelValue" class="sfx"
+                  >（当前）</span
+                ></template
+              >
+            </span>
+          </div>
+        </div>
+        <div v-if="!rows.length" class="hint">
+          无匹配模型，可直接输入模型 ID
+        </div>
+        <div v-if="hiddenCount > 0" class="hint">
+          共 {{ matched.length }} 个匹配，仅显示前 {{ maxRender }} 个 —
+          继续输入以缩小范围
         </div>
       </div>
-      <div v-if="!rows.length" class="hint">无匹配模型，可直接输入模型 ID</div>
-      <div v-if="hiddenCount > 0" class="hint">
-        共 {{ matched.length }} 个匹配，仅显示前 {{ maxRender }} 个 —
-        继续输入以缩小范围
-      </div>
-    </div>
+    </Teleport>
   </div>
 </template>
 
@@ -415,13 +443,11 @@ onBeforeUnmount(() =>
   opacity: 1;
 }
 
+/* 传送到 body 后按视口定位：left / width / top|bottom / max-height 由 place() 写进行内样式。
+   z-index 取 130 而不是原来的 40——脱离宿主层叠上下文后，它要和弹窗（100）正面比大小 */
 .drop {
-  position: absolute;
-  z-index: 40;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
-  max-height: 248px;
+  position: fixed;
+  z-index: 130;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 4px;
@@ -430,11 +456,6 @@ onBeforeUnmount(() =>
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-lg);
   animation: ss-in 0.12s ease-out;
-}
-
-.drop.up {
-  top: auto;
-  bottom: calc(100% + 4px);
 }
 
 @keyframes ss-in {
