@@ -396,6 +396,23 @@ onMounted(() => {
           </div>
         </section>
 
+        <div class="flow-strip" aria-label="创作流程">
+          <ol>
+            <li
+              v-for="(step, i) in FLOW_STEPS"
+              :key="step"
+              :class="{ on: i === 0 }"
+            >
+              <span class="flow-step">{{ step }}</span>
+              <span
+                v-if="i < FLOW_STEPS.length - 1"
+                class="flow-arrow"
+                aria-hidden="true"
+              />
+            </li>
+          </ol>
+        </div>
+
         <section
           class="topic-sec"
           :aria-label="hasTopics ? '选题库推荐' : '试试'"
@@ -440,6 +457,15 @@ onMounted(() => {
             >
               <span class="topic-tag mono">{{ t.tag }}</span>
               <span class="topic-title">{{ t.title }}</span>
+              <!-- 静态示例的标题就是那句话本身，重复一遍只会把卡面填满没用的字 -->
+              <span v-if="t.sentence !== t.title" class="topic-sentence">
+                {{ t.sentence }}
+              </span>
+              <span class="topic-cta">
+                <Icon name="pencil" :size="12" />
+                <span>填入需求，改完再开始</span>
+                <Icon class="cta-x" name="chevron-right" :size="12" />
+              </span>
             </button>
           </div>
         </section>
@@ -548,6 +574,13 @@ onMounted(() => {
             </RouterLink>
           </div>
 
+          <div
+            v-if="!loadingList && items.length && total <= items.length"
+            class="rlist-end"
+          >
+            已显示全部 {{ total }} 条
+          </div>
+
           <div v-if="delNotice" class="del-notice" role="status">
             <Icon name="check" :size="13" /> {{ delNotice }}
           </div>
@@ -556,23 +589,6 @@ onMounted(() => {
           </div>
         </div>
       </aside>
-    </div>
-
-    <div class="flow-strip" aria-label="创作流程">
-      <ol>
-        <li
-          v-for="(step, i) in FLOW_STEPS"
-          :key="step"
-          :class="{ on: i === 0 }"
-        >
-          <span class="flow-step">{{ step }}</span>
-          <span
-            v-if="i < FLOW_STEPS.length - 1"
-            class="flow-arrow"
-            aria-hidden="true"
-          />
-        </li>
-      </ol>
     </div>
   </div>
 </template>

@@ -7,24 +7,35 @@
   white-space: nowrap;
 }
 
-/* 2240 以内由 width: 100% 直接铺满主区，只有超宽屏才重新出现两侧留白 */
+/* 主区多宽就铺多宽（侧栏折叠后 2552 屏可用 2436），3000 以上才重新出现两侧留白：
+   上限是为了不让超宽屏把选题卡拉成一条横幅，不是给常规大屏留边距 */
 .home {
   width: 100%;
-  max-width: 2240px;
+  max-width: 3000px;
   margin: 0 auto;
-  padding: 0 0 40px;
+  /* 整页锁在一屏内：滚动真源是 .main（上下内边距各 22），所以可用高度就是 100dvh - 44。
+     富余高度全部交给左栏末尾的选题网格吸收，页面自身不再产生滚动条。
+     下限 600 兜矮窗口：视口矮到算出来不足 600 时取 600，此时退回整页滚动——
+     再压下去主卡与选题卡会互相裁切，宁可留一条滚动条。 */
+  height: calc(100dvh - 44px);
+  min-height: 600px;
+  display: flex;
+  flex-direction: column;
 }
 
 /* 右栏与间距随屏增长；340px 下限即窄屏期望值，无需再单独写窄屏断点 */
 .desk {
+  flex: 1 1 auto;
+  min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(340px, 26vw, 470px);
+  grid-template-columns: minmax(0, 1fr) clamp(300px, 22vw, 420px);
   gap: clamp(20px, 1.5vw, 30px);
   align-items: stretch;
 }
 
 .stage {
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
@@ -349,14 +360,35 @@
 }
 
 /* ---------- 选题卡（选题库推荐 / 静态示例兜底） ---------- */
+/* 左栏末尾这一节吃掉全部富余高度：上面主卡与流程条都是固定高，只有这里能伸缩，
+   整页才谈得上「正好一屏、不出滚动条」 */
+/* container-type: inline-size 让这一节自己成为宽度容器——侧栏折叠与否会改变左栏宽度，
+   用视口断点判断该铺几列会算错（折叠后同一块屏多出 144px） */
 .topic-sec {
+  container-type: inline-size;
+  flex: 1 1 auto;
+  min-height: 0;
   margin-top: 18px;
+  display: flex;
+  flex-direction: column;
 }
 
 .topic-grid {
+  flex: 1 1 auto;
+  min-height: 0;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* 单行档的行轨按视口取高但封顶 240：再高就把卡面撑成中间一段空。
+     窗口矮到余量不足时轨道跟着收缩（min 为 0），整页仍锁在一屏内不出滚动条；
+     高屏档改按 1fr 铺行，见下方按视口高度分档的规则 */
+  grid-auto-rows: minmax(0, clamp(150px, 26vh, 240px));
+  align-content: center;
   gap: 12px;
+}
+
+/* 默认档只铺一行三张：矮窗口放不下第二行，多取的选题留着高屏档用 */
+.topic-card:nth-child(n + 4) {
+  display: none;
 }
 
 .topic-card {
@@ -364,6 +396,8 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
+  min-height: 0;
+  overflow: hidden;
   padding: 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -398,10 +432,45 @@
 }
 
 .topic-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
   font-size: 14.5px;
   line-height: 1.5;
   font-weight: 600;
   color: var(--text);
+}
+
+/* 点下去真正填进需求框的那句话——卡面写清它会变成什么，比只给一个标题更能替用户预演 */
+.topic-sentence {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+
+/* 动作行钉在卡底：卡面中间的留白是「一句钩子」的呼吸，底部这条才是它点下去会怎样 */
+.topic-cta {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  font-size: 11.5px;
+  color: var(--text-3);
+  transition: color 0.16s ease-out;
+}
+
+.topic-card:hover:not(:disabled) .topic-cta {
+  color: var(--accent-h);
+}
+
+.topic-cta .cta-x {
+  margin-left: auto;
 }
 
 /* ---------- 分区标题（选题行用） ---------- */
@@ -473,19 +542,30 @@
 }
 
 /* ---------- 流程条 ---------- */
+/*
+ * 紧贴在主卡下方，是左栏里固定高的一档：整页已经锁在一屏内，这一条本来就在首屏，
+ * 不再需要贴底常驻或滚动时钉住。背景保留 92% 不透明再叠一层模糊，
+ * 因为它压在带径向渐变的台面上，全透会让下面的渐变读成脏色。
+ */
 .flow-strip {
-  margin-top: 20px;
-  padding: 12px 20px;
+  flex: none;
+  margin-top: 18px;
+  padding: 10px 18px;
   border-radius: 14px;
   border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--panel) 62%, transparent);
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  backdrop-filter: blur(8px);
 }
 
 .flow-strip ol {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 0;
+  /* 箭头无上限地铺满整行会长成一条长线、箭头与下一枚胶囊之间留出断层；
+     这一行限在 1760 内居中——按最宽的左栏（折叠侧栏 + 2552 屏 ≈ 1986）取整，
+     窄屏（不足 1760）时取值逐位不变 */
+  max-width: 1760px;
+  margin: 0 auto;
   padding: 0;
   list-style: none;
 }
@@ -526,7 +606,6 @@
   display: block;
   flex: 1 1 32px;
   min-width: 24px;
-  max-width: 132px;
   height: 1px;
   background: color-mix(in srgb, var(--accent) 38%, var(--border-strong));
 }
@@ -559,14 +638,18 @@
 /* ---------- 右侧最近项目 ---------- */
 .recent {
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
 .recent-panel {
-  flex: 1;
-  min-height: 340px;
+  /* 外围这张卡吃掉右栏全部高度（自适应屏高）：记录少时下方由列表区留白，
+     记录多时由 .rlist 自己滚，卡片外框始终与左栏等高，不会在右下角留一块页面死白。
+     min-height: 0 取消「高度不小于内容」这条默认下限，否则收缩不动 */
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -667,10 +750,33 @@
   cursor: not-allowed;
 }
 
+/* 面板被右栏高度限住之后，多出的记录由列表区自己滚。
+   flex: 1 1 auto = 记录不满面板时按内容铺开（卡片下方留白属于面板，不属于页面），
+   记录超出时收缩成滚动窗；min-height: 0 取消「高度不小于内容」这条默认下限，否则收缩不动。
+   只写 overflow-y 时 overflow-x 会被提升为 auto，凭多出的横向余量凭空长出一条滚动条，故显式关掉。
+   滚动条槽宽 10px 且真占位（卡片会窄 10px），这里不外扩进面板内边距：
+   面板自带 14px 内边距，轨道落在其中即可，外扩反而把轨道顶到 18px 圆角边上。
+   overscroll-behavior: contain 让滚到底不再带动整页 */
 .rlist {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* 记录比面板矮时，底部那一大段空白会被读成「列表坏了 / 还能再滚」；钉一条收尾行到面板底，
+   既把「已经到底」说明白，也让右栏在高分屏上有收口，不至于一整列悬空 */
+.rlist-end {
+  flex: none;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  font-size: 11.5px;
+  color: var(--text-3);
+  text-align: center;
 }
 
 .rcard {
@@ -959,7 +1065,9 @@
 }
 
 .recent-empty {
+  /* 面板改成按内容长之后，空态自己撑一档高度，否则只剩贴着栏头的一条窄缝 */
   flex: 1;
+  min-height: 220px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -996,7 +1104,140 @@
   color: var(--text-3);
 }
 
+/* ---------- 矮视口压缩档（只在两栏档生效） ----------
+ * 整页锁一屏时左栏的固定段（面包屑 + 主卡 + 流程条 + 选题栏头）实测吃掉 605px：
+ * 1363×714 下选题网格只剩 65px，行轨虽然能收缩不被顶出滚动条，卡面也裁到读不出标题。
+ * 这一档只收间距、字号与输入框下限，不动版面结构。
+ * 单栏档已退回整页滚动，没有「锁一屏」要保住，所以用 min-width 排除掉。 */
+@media (min-width: 1001px) and (max-height: 820px) {
+  .crumb {
+    margin-bottom: 8px;
+  }
+
+  .hero-card {
+    padding: 14px 22px 12px;
+  }
+
+  .title {
+    margin-top: 8px;
+    font-size: clamp(23px, 1.8vw, 30px);
+  }
+
+  .lede {
+    margin-top: 6px;
+    line-height: 1.6;
+  }
+
+  .dock {
+    margin-top: 12px;
+  }
+
+  .dock-input {
+    min-height: 84px;
+    padding: 12px 16px 4px;
+  }
+
+  .params {
+    margin-top: 12px;
+  }
+
+  .flow-strip {
+    margin-top: 12px;
+    padding: 7px 16px;
+  }
+
+  .topic-sec {
+    margin-top: 10px;
+  }
+
+  .sec-head {
+    margin-bottom: 8px;
+  }
+
+  .topic-card {
+    padding: 12px;
+  }
+
+  /* 矮窗口卡面只够放标签与钩子两行，那句话在点进输入框后本来就看得见，不必常驻 */
+  .topic-sentence {
+    display: none;
+  }
+}
+
+/* ---------- 高屏档（选题按视口高铺两行 / 三行） ----------
+ * 左栏余量吃不满时，富余只会变成栏头与卡片之间的断层，或把一张卡拉成中间一段空。
+ * 所以这里用「多铺一行」吸收富余：行轨取 1fr 让行高恰好铺满，卡面高度落在 150～200，
+ * 而不是让三张卡越长越高。两档门槛按左栏固定段实测余量反算：
+ * 980 高起放得下两行（每行约 155～210），1120 高起放得下三行（每行约 146 起）。 */
+@media (min-width: 1001px) and (min-height: 980px) {
+  .topic-card:nth-child(n + 4) {
+    display: flex;
+  }
+
+  /* 写在后面才能盖住上一条：这一档只铺两行，第三行的选题留给更高屏 */
+  .topic-card:nth-child(n + 7) {
+    display: none;
+  }
+
+  .topic-grid {
+    grid-auto-rows: minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 1001px) and (min-height: 1120px) {
+  .topic-card:nth-child(n + 7) {
+    display: flex;
+  }
+}
+
+/* ---------- 宽栏档（选题改铺四列） ----------
+ * 折叠侧栏后左栏可到 1986，三列会把卡拉成 654 宽的扁条。这里按容器宽（不是视口宽）
+ * 改铺四列，行数门槛与高屏档一致，只是每行从三张变成四张（3/6/9 → 4/8/12）。
+ * 整块写在按视口的档位之后：特异度相同，靠顺序压过前面的张数规则。 */
+@container (min-width: 1500px) {
+  .topic-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  /* 四列的一行是四张：第 4 张要放出来，第 5 张起仍按行数收 */
+  .topic-card:nth-child(4) {
+    display: flex;
+  }
+
+  .topic-card:nth-child(n + 5) {
+    display: none;
+  }
+
+  @media (min-height: 980px) {
+    .topic-card:nth-child(n + 5) {
+      display: flex;
+    }
+
+    /* 同上：写在后面才能盖住上一条，这一档只铺两行 */
+    .topic-card:nth-child(n + 9) {
+      display: none;
+    }
+
+    .topic-grid {
+      grid-auto-rows: minmax(0, 1fr);
+    }
+  }
+
+  @media (min-height: 1120px) {
+    .topic-card:nth-child(n + 9) {
+      display: flex;
+    }
+  }
+}
+
 @media (max-width: 1000px) {
+  .home {
+    /* 单栏堆叠后选题卡已经落在首屏之外，「整页锁一屏」没有锚点可言；
+       退回自然文档流随 .main 整页滚动，触屏上也省掉「整页滚 + 列表内滚」两层滚动 */
+    height: auto;
+    min-height: 0;
+  }
+
   .desk {
     grid-template-columns: 1fr;
   }
@@ -1005,13 +1246,17 @@
     margin-top: 8px;
   }
 
-  .recent-panel {
-    min-height: 0;
+  /* 行轨改回按内容取高：单栏里卡宽只有两列，再按视口取高会把标题顶成一屏空 */
+  .topic-grid {
+    grid-auto-rows: auto;
+    align-content: start;
   }
 
+  /* align-content: start：列表被 flex 撑满面板余量时默认会拉高自定行轨，卡片凭空变长 */
   .rlist {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
   }
 }
 
@@ -1031,6 +1276,9 @@
 
   .flow-strip {
     overflow-x: auto;
+    /* 只写 overflow-x 时 overflow-y 会被提升为 auto，箭头两端那个画在轨道上方
+       （top: -2px / -3px）的绝对定位小三角会计入可滚动溢出，凭空长出一条竖向滚动条 */
+    overflow-y: hidden;
   }
 
   .flow-strip ol {
@@ -1056,6 +1304,7 @@
 
   .dock,
   .topic-card,
+  .topic-cta,
   .sec-more,
   .cta,
   .tool-btn,

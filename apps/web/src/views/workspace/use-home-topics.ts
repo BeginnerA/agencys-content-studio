@@ -14,19 +14,77 @@ export interface TopicChip {
   sentence: string
 }
 
-const EXAMPLES = [
-  '做一条 30 秒的咖啡科普短视频，轻松一点。',
-  '用 45 秒讲一个温暖的睡前小故事，竖屏。',
-  '介绍一款保温杯的卖点，30 秒，图文配音即可。',
+/**
+ * 兜底卡面：没有选题沉淀时显示，标签一律带「示例」——个性化推荐没有真源时不许冒充。
+ * title 是卡面上的钩子，sentence 是点下去真正填进需求框的那句话，两者刻意不同形，
+ * 这样高屏档那张被拉高的卡有第二段可读内容，而不是把一句长文居中悬在卡面中间。
+ */
+const FALLBACK_CHIPS: TopicChip[] = [
+  {
+    title: '一杯咖啡从豆子到入口',
+    tag: '示例 · 图文 · 30秒',
+    sentence: '做一条 30 秒的咖啡科普短视频，轻松一点。',
+  },
+  {
+    title: '一个温暖的睡前小故事',
+    tag: '示例 · 短剧 · 45秒',
+    sentence: '用 45 秒讲一个温暖的睡前小故事，竖屏。',
+  },
+  {
+    title: '一只保温杯凭什么值这个价',
+    tag: '示例 · 图文 · 30秒',
+    sentence: '介绍一款保温杯的卖点，30 秒，图文配音即可。',
+  },
+  {
+    title: '第一次理财到底该买什么',
+    tag: '示例 · 口播 · 30秒',
+    sentence: '用 30 秒讲清「第一次理财该买什么」，别堆术语。',
+  },
+  {
+    title: '夜里十点的城市跑道',
+    tag: '示例 · 视频 · 45秒',
+    sentence: '做一条 45 秒城市夜跑的旁白短片，节奏慢一点。',
+  },
+  {
+    title: '街角那家还在营业的旧书店',
+    tag: '示例 · 图文 · 30秒',
+    sentence: '介绍一家社区旧书店，30 秒，图文配音即可。',
+  },
+  {
+    title: '养不死的三盆绿植',
+    tag: '示例 · 口播 · 30秒',
+    sentence: '用 30 秒讲清「家里绿植总养不死」的三个要点。',
+  },
+  {
+    title: '手冲入门的第一壶',
+    tag: '示例 · 视频 · 45秒',
+    sentence: '做一条 45 秒的手冲入门记录，只留环境声和旁白。',
+  },
+  {
+    title: '老城区的一条早餐街',
+    tag: '示例 · 视频 · 30秒',
+    sentence: '介绍一条老城区的早餐街，30 秒，竖屏。',
+  },
+  {
+    title: '为什么你的周报没人看',
+    tag: '示例 · 口播 · 30秒',
+    sentence: '用 30 秒讲清「周报该怎么写才有人看」，别堆套话。',
+  },
+  {
+    title: '一次两小时的旧货市场闲逛',
+    tag: '示例 · 视频 · 45秒',
+    sentence: '做一条 45 秒的旧货市场闲逛记录，节奏慢一点。',
+  },
+  {
+    title: '把阳台改成一米菜园',
+    tag: '示例 · 图文 · 30秒',
+    sentence: '介绍怎么把阳台改成一米菜园，30 秒，图文配音即可。',
+  },
 ]
-const FALLBACK_CHIPS: TopicChip[] = EXAMPLES.map((e) => ({
-  title: e,
-  tag: '示例',
-  sentence: e,
-}))
 const TOPIC_PAGE = 3
 const TOPIC_POOL_MAX = 12
-const TOPIC_SHOWN = 3
+/** 一次取满十二张：宽栏高屏档铺四列三行吃满左栏，窄栏矮屏由样式收成一行三张（多取不影响小屏渲染） */
+const TOPIC_SHOWN = 12
 
 /** 选题条目的标题行格式即读写两端的契约：「## T01｜选题方向（content_format…，type）」（见 prompts/topic-radar.md） */
 function parseTopicLines(md: string): { title: string; format: string }[] {
