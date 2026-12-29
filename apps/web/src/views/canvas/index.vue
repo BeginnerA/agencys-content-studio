@@ -560,13 +560,13 @@ function onStarted(id: number): void {
   goRun(id)
 }
 
-/** 抽屉「送入创作画布」→ 跳转创作画布（带上项目与目标画布） */
+/** 抽屉「送入创作画布」→ 跳转该项目的制作资产库画布视图（带上项目与目标画布） */
 function onOpenCreationCanvas(canvasId: number): void {
   const pid = runCanvas.value?.run.projectId
   if (pid == null) return
   void router.push({
-    path: '/creation',
-    query: { project: String(pid), canvas: String(canvasId) },
+    path: `/projects/${pid}/library`,
+    query: { view: 'canvas', canvas: String(canvasId) },
   })
 }
 
