@@ -413,52 +413,54 @@ function projName(id: number) {
 
     <!-- 列表视图 -->
     <template v-if="subTab === 'list' && !loading">
-      <table v-if="publications.length" class="tbl">
-        <thead>
-          <tr>
-            <th>标题</th>
-            <th>平台</th>
-            <th>A/B</th>
-            <th>播放</th>
-            <th>互动</th>
-            <th>发布时间</th>
-            <th>项目</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="p in publications" :key="p.id">
-            <td>{{ p.title || '—' }}</td>
-            <td>
-              <span class="chip">{{
-                PLATFORM_LABELS[p.platform] ?? p.platform
-              }}</span>
-            </td>
-            <td>
-              <span v-if="p.abGroup" class="chip ab">{{ p.abGroup }}</span
-              ><span v-else class="muted">—</span>
-            </td>
-            <td class="mono">{{ fmtQty(p.metrics?.views ?? 0) }}</td>
-            <td class="mono">
-              {{
-                fmtQty(
-                  (p.metrics?.likes ?? 0) +
-                    (p.metrics?.comments ?? 0) +
-                    (p.metrics?.favorites ?? 0) +
-                    (p.metrics?.shares ?? 0),
-                )
-              }}
-            </td>
-            <td class="muted">
-              {{
-                p.publishedAt
-                  ? new Date(p.publishedAt).toLocaleDateString()
-                  : '—'
-              }}
-            </td>
-            <td class="muted">{{ projName(p.projectId) }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <div v-if="publications.length" class="tbl-scroll">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th>标题</th>
+              <th>平台</th>
+              <th>A/B</th>
+              <th>播放</th>
+              <th>互动</th>
+              <th>发布时间</th>
+              <th>项目</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="p in publications" :key="p.id">
+              <td>{{ p.title || '—' }}</td>
+              <td>
+                <span class="chip">{{
+                  PLATFORM_LABELS[p.platform] ?? p.platform
+                }}</span>
+              </td>
+              <td>
+                <span v-if="p.abGroup" class="chip ab">{{ p.abGroup }}</span
+                ><span v-else class="muted">—</span>
+              </td>
+              <td class="mono">{{ fmtQty(p.metrics?.views ?? 0) }}</td>
+              <td class="mono">
+                {{
+                  fmtQty(
+                    (p.metrics?.likes ?? 0) +
+                      (p.metrics?.comments ?? 0) +
+                      (p.metrics?.favorites ?? 0) +
+                      (p.metrics?.shares ?? 0),
+                  )
+                }}
+              </td>
+              <td class="muted">
+                {{
+                  p.publishedAt
+                    ? new Date(p.publishedAt).toLocaleDateString()
+                    : '—'
+                }}
+              </td>
+              <td class="muted">{{ projName(p.projectId) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <div v-else class="empty">暂无发布记录。点击「批量导入」添加数据。</div>
     </template>
 
@@ -521,34 +523,38 @@ function projName(id: number) {
     <!-- A/B 对比视图 -->
     <template v-if="subTab === 'ab'">
       <div v-if="abItems.length" class="ab-view">
-        <table class="tbl">
-          <thead>
-            <tr>
-              <th>分组</th>
-              <th>发布数</th>
-              <th>总播放</th>
-              <th>总互动</th>
-              <th>均播放</th>
-              <th>均互动</th>
-              <th>平台</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="g in abItems" :key="g.group">
-              <td>
-                <span class="chip ab">{{ g.group }}</span>
-              </td>
-              <td class="mono">{{ g.count }}</td>
-              <td class="mono">{{ fmtQty(g.views) }}</td>
-              <td class="mono">{{ fmtQty(g.interactions) }}</td>
-              <td class="mono">{{ fmtQty(g.avgViews) }}</td>
-              <td class="mono">{{ fmtQty(g.avgInteractions) }}</td>
-              <td class="muted">
-                {{ g.platforms.map((p) => PLATFORM_LABELS[p] ?? p).join(', ') }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="tbl-scroll">
+          <table class="tbl">
+            <thead>
+              <tr>
+                <th>分组</th>
+                <th>发布数</th>
+                <th>总播放</th>
+                <th>总互动</th>
+                <th>均播放</th>
+                <th>均互动</th>
+                <th>平台</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="g in abItems" :key="g.group">
+                <td>
+                  <span class="chip ab">{{ g.group }}</span>
+                </td>
+                <td class="mono">{{ g.count }}</td>
+                <td class="mono">{{ fmtQty(g.views) }}</td>
+                <td class="mono">{{ fmtQty(g.interactions) }}</td>
+                <td class="mono">{{ fmtQty(g.avgViews) }}</td>
+                <td class="mono">{{ fmtQty(g.avgInteractions) }}</td>
+                <td class="muted">
+                  {{
+                    g.platforms.map((p) => PLATFORM_LABELS[p] ?? p).join(', ')
+                  }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
       <div v-else class="empty">
         暂无 A/B 分组数据。发布时设置 ab_group 字段即可启用对比。
@@ -562,6 +568,28 @@ function projName(id: number) {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+/* 发布记录只多不少：列表钳成一条窗口，切子视图的工具栏才不会跟着滚出首屏。
+   这两张表直接铺在页面上、没有卡片右内边距可借，所以不做轨道外扩——外扩会把
+   滚动条推到内容盒之外，被页面那条内滚窗的 overflow-x 裁掉。
+   列表是本页主内容给到 56dvh／460px；A/B 分组行数量级小，收一档 */
+.tbl-scroll {
+  max-height: min(56dvh, 460px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+.ab-view .tbl-scroll {
+  max-height: min(44dvh, 360px);
+}
+/* 表头钉在窗口顶边；border-collapse 下吸顶表头的下沿边框不跟随，改用内阴影描边 */
+.tbl-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  border-bottom-color: transparent;
+  box-shadow: inset 0 -1px 0 var(--border);
 }
 .pub-toolbar {
   display: flex;

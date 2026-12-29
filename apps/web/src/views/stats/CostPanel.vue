@@ -126,40 +126,43 @@ const orphanHint = computed(() =>
             >{{ data.byProviderModel.items.length }} 个模型</span
           >
         </div>
-        <table class="tbl">
-          <thead>
-            <tr>
-              <th>provider:model</th>
-              <th>调用</th>
-              <th>成本</th>
-              <th>占比</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="it in data.byProviderModel.items" :key="it.key">
-              <td class="mono key">{{ it.key }}</td>
-              <td class="mono">{{ fmtQty(it.count) }}</td>
-              <td class="mono">{{ fmtCost(it.cost) }}</td>
-              <td>
-                <div class="mini-bar">
-                  <div
-                    class="mini-fill"
-                    :style="{
-                      width:
-                        (it.cost / maxCost(data.byProviderModel.items)) * 100 +
-                        '%',
-                    }"
-                  />
-                </div>
-              </td>
-            </tr>
-            <tr v-if="!data.byProviderModel.items.length">
-              <td colspan="4">
-                <div class="empty" style="padding: 12px 0">窗口内无用量</div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="tbl-scroll">
+          <table class="tbl">
+            <thead>
+              <tr>
+                <th>provider:model</th>
+                <th>调用</th>
+                <th>成本</th>
+                <th>占比</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="it in data.byProviderModel.items" :key="it.key">
+                <td class="mono key">{{ it.key }}</td>
+                <td class="mono">{{ fmtQty(it.count) }}</td>
+                <td class="mono">{{ fmtCost(it.cost) }}</td>
+                <td>
+                  <div class="mini-bar">
+                    <div
+                      class="mini-fill"
+                      :style="{
+                        width:
+                          (it.cost / maxCost(data.byProviderModel.items)) *
+                            100 +
+                          '%',
+                      }"
+                    />
+                  </div>
+                </td>
+              </tr>
+              <tr v-if="!data.byProviderModel.items.length">
+                <td colspan="4">
+                  <div class="empty" style="padding: 12px 0">窗口内无用量</div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <!-- 按项目 -->
@@ -168,33 +171,35 @@ const orphanHint = computed(() =>
           <span class="bt">按项目</span>
           <span class="muted">{{ projectCount }} 个项目{{ orphanHint }}</span>
         </div>
-        <table class="tbl">
-          <thead>
-            <tr>
-              <th>项目 / 归属</th>
-              <th>调用</th>
-              <th>成本</th>
-              <th>占比</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="it in projectRows" :key="it.key">
-              <td>{{ it.label }}</td>
-              <td class="mono">{{ fmtQty(it.count) }}</td>
-              <td class="mono">{{ fmtCost(it.cost) }}</td>
-              <td>
-                <div class="mini-bar">
-                  <div
-                    class="mini-fill"
-                    :style="{
-                      width: (it.cost / maxCost(projectRows)) * 100 + '%',
-                    }"
-                  />
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="tbl-scroll">
+          <table class="tbl">
+            <thead>
+              <tr>
+                <th>项目 / 归属</th>
+                <th>调用</th>
+                <th>成本</th>
+                <th>占比</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="it in projectRows" :key="it.key">
+                <td>{{ it.label }}</td>
+                <td class="mono">{{ fmtQty(it.count) }}</td>
+                <td class="mono">{{ fmtCost(it.cost) }}</td>
+                <td>
+                  <div class="mini-bar">
+                    <div
+                      class="mini-fill"
+                      :style="{
+                        width: (it.cost / maxCost(projectRows)) * 100 + '%',
+                      }"
+                    />
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <!-- 按 kind -->
@@ -276,6 +281,27 @@ const orphanHint = computed(() =>
 .bt {
   font-weight: 600;
   font-size: 14px;
+}
+/* 模型数与项目数都只多不少：两张表各钳一条卡内窗口，
+   合计行与下方卡片留在首屏，多余行在窗口里滚。
+   36dvh 让矮屏按比例收，320px 给高屏封顶，免得整屏只剩一张表在滚。
+   滚动条槽宽 10px 且真占位：滚动区外扩进卡片右内边距再补同宽右内边距，列宽逐位不变 */
+.tbl-scroll {
+  max-height: min(36dvh, 320px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  margin-right: -10px;
+  padding-right: 10px;
+}
+/* 表头钉在窗口顶边；border-collapse 下吸顶表头的下沿边框不跟随，改用内阴影描边 */
+.tbl-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  border-bottom-color: transparent;
+  box-shadow: inset 0 -1px 0 var(--border);
 }
 .key {
   font-size: 12px;

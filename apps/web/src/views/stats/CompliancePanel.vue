@@ -344,36 +344,38 @@ const projectOptions = computed<Array<{ value: number | ''; label: string }>>(
             {{ adopting ? '追加中…' : `采纳选中 ${selected.size} 条` }}
           </button>
         </div>
-        <table v-if="suggestions.length" class="tbl cp-sg">
-          <thead>
-            <tr>
-              <th style="width: 34px"></th>
-              <th>类别</th>
-              <th>候选词</th>
-              <th>级别</th>
-              <th>次数</th>
-              <th>依据</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in suggestions" :key="keyOf(r)">
-              <td>
-                <input
-                  type="checkbox"
-                  :checked="selected.has(keyOf(r))"
-                  @change="toggle(r)"
-                />
-              </td>
-              <td>{{ r.category }}</td>
-              <td>
-                <strong>{{ r.word }}</strong>
-              </td>
-              <td class="muted">{{ r.level }}</td>
-              <td class="mono">{{ r.times }}</td>
-              <td class="sm muted">{{ r.evidence }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div v-if="suggestions.length" class="cp-sg-scroll">
+          <table class="tbl cp-sg">
+            <thead>
+              <tr>
+                <th style="width: 34px"></th>
+                <th>类别</th>
+                <th>候选词</th>
+                <th>级别</th>
+                <th>次数</th>
+                <th>依据</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in suggestions" :key="keyOf(r)">
+                <td>
+                  <input
+                    type="checkbox"
+                    :checked="selected.has(keyOf(r))"
+                    @change="toggle(r)"
+                  />
+                </td>
+                <td>{{ r.category }}</td>
+                <td>
+                  <strong>{{ r.word }}</strong>
+                </td>
+                <td class="muted">{{ r.level }}</td>
+                <td class="mono">{{ r.times }}</td>
+                <td class="sm muted">{{ r.evidence }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <div
           v-else-if="!loadingSuggest"
           class="empty sm"
@@ -395,6 +397,26 @@ const projectOptions = computed<Array<{ value: number | ''; label: string }>>(
 .cp-view,
 .cp-suggest {
   padding: 14px 16px 16px;
+}
+/* 候选词由多个 run 的复审结论聚合而来，条数没有上限：钳成卡内窗口，
+   卡头与「全选／采纳」按钮行留在窗口之外，滚动只发生在候选表体 */
+.cp-sg-scroll {
+  max-height: min(36dvh, 300px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  /* 滚动条槽宽 10px 且真占位：外扩进卡片右内边距再补同宽右内边距，列宽逐位不变 */
+  margin-right: -10px;
+  padding-right: 10px;
+}
+/* 表头钉在窗口顶边；border-collapse 下吸顶表头的下沿边框不跟随，改用内阴影描边 */
+.cp-sg-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  border-bottom-color: transparent;
+  box-shadow: inset 0 -1px 0 var(--border);
 }
 .cp-header {
   display: flex;

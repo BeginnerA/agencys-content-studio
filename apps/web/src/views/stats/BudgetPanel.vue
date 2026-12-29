@@ -117,91 +117,93 @@ const {
             </button>
           </div>
 
-          <!-- 全局预算 -->
-          <div v-if="globalMonthly" class="bo-group">
-            <div class="bo-row">
-              <div class="bo-label">全局月度</div>
-              <div class="bo-bar">
+          <div class="bo-scroll">
+            <!-- 全局预算 -->
+            <div v-if="globalMonthly" class="bo-group">
+              <div class="bo-row">
+                <div class="bo-label">全局月度</div>
+                <div class="bo-bar">
+                  <div
+                    class="bo-fill"
+                    :style="{
+                      width: Math.min(100, globalMonthly.ratio * 100) + '%',
+                      background: ratioColor(globalMonthly.ratio),
+                    }"
+                  />
+                </div>
+                <div class="bo-text mono">
+                  {{ fmtCost(globalMonthly.spent) }} /
+                  {{ fmtCost(globalMonthly.budget) }}
+                </div>
                 <div
-                  class="bo-fill"
-                  :style="{
-                    width: Math.min(100, globalMonthly.ratio * 100) + '%',
-                    background: ratioColor(globalMonthly.ratio),
-                  }"
-                />
-              </div>
-              <div class="bo-text mono">
-                {{ fmtCost(globalMonthly.spent) }} /
-                {{ fmtCost(globalMonthly.budget) }}
-              </div>
-              <div
-                class="bo-pct mono"
-                :style="{ color: ratioColor(globalMonthly.ratio) }"
-              >
-                {{ Math.round(globalMonthly.ratio * 100) }}%
+                  class="bo-pct mono"
+                  :style="{ color: ratioColor(globalMonthly.ratio) }"
+                >
+                  {{ Math.round(globalMonthly.ratio * 100) }}%
+                </div>
               </div>
             </div>
-          </div>
 
-          <!-- 项目级预算 -->
-          <div
-            v-for="pb in projectsWithBudget"
-            :key="pb.projectId"
-            class="bo-section"
-          >
-            <div class="bo-proj-name">
-              <Icon name="folder" :size="12" /> {{ projName(pb.projectId) }}
-            </div>
-            <div v-if="pb.monthly.budget" class="bo-row">
-              <div class="bo-label">月度</div>
-              <div class="bo-bar">
+            <!-- 项目级预算 -->
+            <div
+              v-for="pb in projectsWithBudget"
+              :key="pb.projectId"
+              class="bo-section"
+            >
+              <div class="bo-proj-name">
+                <Icon name="folder" :size="12" /> {{ projName(pb.projectId) }}
+              </div>
+              <div v-if="pb.monthly.budget" class="bo-row">
+                <div class="bo-label">月度</div>
+                <div class="bo-bar">
+                  <div
+                    class="bo-fill"
+                    :style="{
+                      width: Math.min(100, pb.monthly.ratio * 100) + '%',
+                      background: ratioColor(pb.monthly.ratio),
+                    }"
+                  />
+                </div>
+                <div class="bo-text mono">
+                  {{ fmtCost(pb.monthly.spent) }} /
+                  {{ fmtCost(pb.monthly.budget) }}
+                </div>
                 <div
-                  class="bo-fill"
-                  :style="{
-                    width: Math.min(100, pb.monthly.ratio * 100) + '%',
-                    background: ratioColor(pb.monthly.ratio),
-                  }"
-                />
+                  class="bo-pct mono"
+                  :style="{ color: ratioColor(pb.monthly.ratio) }"
+                >
+                  {{ Math.round(pb.monthly.ratio * 100) }}%
+                </div>
               </div>
-              <div class="bo-text mono">
-                {{ fmtCost(pb.monthly.spent) }} /
-                {{ fmtCost(pb.monthly.budget) }}
-              </div>
-              <div
-                class="bo-pct mono"
-                :style="{ color: ratioColor(pb.monthly.ratio) }"
-              >
-                {{ Math.round(pb.monthly.ratio * 100) }}%
-              </div>
-            </div>
-            <div v-if="pb.total.budget" class="bo-row">
-              <div class="bo-label">总计</div>
-              <div class="bo-bar">
+              <div v-if="pb.total.budget" class="bo-row">
+                <div class="bo-label">总计</div>
+                <div class="bo-bar">
+                  <div
+                    class="bo-fill"
+                    :style="{
+                      width: Math.min(100, pb.total.ratio * 100) + '%',
+                      background: ratioColor(pb.total.ratio),
+                    }"
+                  />
+                </div>
+                <div class="bo-text mono">
+                  {{ fmtCost(pb.total.spent) }} / {{ fmtCost(pb.total.budget) }}
+                </div>
                 <div
-                  class="bo-fill"
-                  :style="{
-                    width: Math.min(100, pb.total.ratio * 100) + '%',
-                    background: ratioColor(pb.total.ratio),
-                  }"
-                />
-              </div>
-              <div class="bo-text mono">
-                {{ fmtCost(pb.total.spent) }} / {{ fmtCost(pb.total.budget) }}
-              </div>
-              <div
-                class="bo-pct mono"
-                :style="{ color: ratioColor(pb.total.ratio) }"
-              >
-                {{ Math.round(pb.total.ratio * 100) }}%
+                  class="bo-pct mono"
+                  :style="{ color: ratioColor(pb.total.ratio) }"
+                >
+                  {{ Math.round(pb.total.ratio * 100) }}%
+                </div>
               </div>
             </div>
-          </div>
 
-          <div
-            v-if="!globalMonthly && !projectsWithBudget.length"
-            class="bo-none muted"
-          >
-            已保存配置，但暂无生效的月度用量。
+            <div
+              v-if="!globalMonthly && !projectsWithBudget.length"
+              class="bo-none muted"
+            >
+              已保存配置，但暂无生效的月度用量。
+            </div>
           </div>
         </div>
 
@@ -407,6 +409,16 @@ const {
   justify-content: space-between;
   margin-bottom: 12px;
   gap: 12px;
+}
+/* 生效预算的项目数只多不少：进度条区钳成卡内窗口，卡头与「编辑预算」按钮不跟着滚走 */
+.bo-scroll {
+  max-height: min(38dvh, 320px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  /* 滚动条槽宽 10px 且真占位：外扩进卡片右内边距再补同宽右内边距，条宽与位置逐位不变 */
+  margin-right: -10px;
+  padding-right: 10px;
 }
 .bo-header h3 {
   margin: 0;

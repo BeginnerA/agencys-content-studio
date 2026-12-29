@@ -398,42 +398,45 @@ function pct(n: number): string {
                   >去配置定价</RouterLink
                 >
               </div>
-              <table class="tbl">
-                <thead>
-                  <tr>
-                    <th>
-                      {{
-                        usageGroup === 'provider_model'
-                          ? 'provider:model'
-                          : 'kind'
-                      }}
-                    </th>
-                    <th>调用</th>
-                    <th>用量</th>
-                    <th>成本</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="it in usage?.items ?? []" :key="it.key">
-                    <td class="mono key">{{ it.key }}</td>
-                    <td class="mono">{{ it.count }}</td>
-                    <td class="mono">{{ fmtQty(it.quantity) }}</td>
-                    <td class="mono">
-                      {{ fmtCost(it.cost) }}
-                      <span v-if="it.unpriced" class="unp"
-                        >未计价 {{ it.unpriced }}</span
-                      >
-                    </td>
-                  </tr>
-                  <tr v-if="!usage?.items.length">
-                    <td colspan="4">
-                      <div class="empty" style="padding: 18px 0">
-                        窗口内无用量记录
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+              <!-- 用量键数无上限：表格钳进卡内窗口，右栏与下方项目对比才不会被顶下去 -->
+              <div class="tbl-scroll">
+                <table class="tbl">
+                  <thead>
+                    <tr>
+                      <th>
+                        {{
+                          usageGroup === 'provider_model'
+                            ? 'provider:model'
+                            : 'kind'
+                        }}
+                      </th>
+                      <th>调用</th>
+                      <th>用量</th>
+                      <th>成本</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="it in usage?.items ?? []" :key="it.key">
+                      <td class="mono key">{{ it.key }}</td>
+                      <td class="mono">{{ it.count }}</td>
+                      <td class="mono">{{ fmtQty(it.quantity) }}</td>
+                      <td class="mono">
+                        {{ fmtCost(it.cost) }}
+                        <span v-if="it.unpriced" class="unp"
+                          >未计价 {{ it.unpriced }}</span
+                        >
+                      </td>
+                    </tr>
+                    <tr v-if="!usage?.items.length">
+                      <td colspan="4">
+                        <div class="empty" style="padding: 18px 0">
+                          窗口内无用量记录
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             <div class="panel block">
@@ -461,39 +464,42 @@ function pct(n: number): string {
               <span class="bt">项目对比</span>
               <span class="muted">{{ projRows.length }} 个项目 · 全时间</span>
             </div>
-            <table class="tbl">
-              <thead>
-                <tr>
-                  <th>项目</th>
-                  <th>体裁</th>
-                  <th>运行</th>
-                  <th>成功率</th>
-                  <th>成本</th>
-                  <th>资产</th>
-                  <th>发布</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="p in projRows" :key="p.id">
-                  <td>{{ p.name }}</td>
-                  <td class="muted">{{ projectGenreText(p.genre) }}</td>
-                  <td class="mono">{{ p.runs }}</td>
-                  <td class="mono">{{ pct(p.rate) }}</td>
-                  <td class="mono">{{ fmtCost(p.cost) }}</td>
-                  <td class="mono">{{ p.assets }}</td>
-                  <td class="mono">{{ p.pubs }}</td>
-                  <td>
-                    <RouterLink :to="`/projects/${p.id}`">查看 →</RouterLink>
-                  </td>
-                </tr>
-                <tr v-if="!projRows.length">
-                  <td colspan="8">
-                    <div class="empty" style="padding: 18px 0">暂无项目</div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+            <!-- 项目数无上限：同一套钳高窗口，表头随行数常驻 -->
+            <div class="tbl-scroll">
+              <table class="tbl">
+                <thead>
+                  <tr>
+                    <th>项目</th>
+                    <th>体裁</th>
+                    <th>运行</th>
+                    <th>成功率</th>
+                    <th>成本</th>
+                    <th>资产</th>
+                    <th>发布</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="p in projRows" :key="p.id">
+                    <td>{{ p.name }}</td>
+                    <td class="muted">{{ projectGenreText(p.genre) }}</td>
+                    <td class="mono">{{ p.runs }}</td>
+                    <td class="mono">{{ pct(p.rate) }}</td>
+                    <td class="mono">{{ fmtCost(p.cost) }}</td>
+                    <td class="mono">{{ p.assets }}</td>
+                    <td class="mono">{{ p.pubs }}</td>
+                    <td>
+                      <RouterLink :to="`/projects/${p.id}`">查看 →</RouterLink>
+                    </td>
+                  </tr>
+                  <tr v-if="!projRows.length">
+                    <td colspan="8">
+                      <div class="empty" style="padding: 18px 0">暂无项目</div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </template>
       </div>
@@ -658,6 +664,30 @@ function pct(n: number): string {
   .two {
     grid-template-columns: 1fr;
   }
+}
+
+/* 概览两张表的行数都没有上限（用量按 provider:model 分键、项目只多不少）：
+   表体钳进卡内窗口，卡头与右栏兄弟卡才留在首屏，多余行在窗口里滚而不是把整栏拉长。
+   36dvh 让矮屏按比例收，320px 给高屏封顶，免得滚一半只剩一张表。
+   滚动条槽宽 10px 且真占位：滚动区外扩进卡片右内边距再补同宽右内边距，列宽逐位不变 */
+.tbl-scroll {
+  max-height: min(36dvh, 320px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  margin-right: -10px;
+  padding-right: 10px;
+}
+
+/* 纵向滚动落进窗口后表头要钉在顶边，否则滚几行列名就没了。
+   border-collapse 下吸顶表头的下沿边框不跟随，改用内阴影描边、原边框只留占位 */
+.tbl-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  border-bottom-color: transparent;
+  box-shadow: inset 0 -1px 0 var(--border);
 }
 
 .unpriced {
