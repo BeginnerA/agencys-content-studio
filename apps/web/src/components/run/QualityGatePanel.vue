@@ -483,10 +483,7 @@ watch(
             <span
               v-if="issue.exempted"
               class="badge"
-              style="
-                background: var(--warn-weak, rgb(234 179 8 / 15%));
-                color: var(--warn);
-              "
+              style="background: var(--warn-weak); color: var(--warn)"
             >
               已豁免
             </span>
@@ -661,12 +658,12 @@ watch(
 
 .stage-node:hover {
   border-color: var(--accent);
-  background: var(--accent-weak, rgb(99 102 241 / 8%));
+  background: var(--accent-weak);
 }
 
 .stage-node.active {
   border-color: var(--accent);
-  background: var(--accent-weak, rgb(99 102 241 / 12%));
+  background: var(--accent-weak);
 }
 
 .stage-icon {

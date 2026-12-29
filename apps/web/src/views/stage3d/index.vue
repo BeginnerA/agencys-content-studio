@@ -314,7 +314,7 @@ watch(projectId, () => void load())
 }
 
 .banner.ok {
-  border-color: var(--ok, #16a34a);
+  border-color: var(--ok);
 }
 
 .banner-text {
@@ -346,7 +346,7 @@ watch(projectId, () => void load())
 .cover {
   display: block;
   aspect-ratio: 16 / 9;
-  background: var(--bg-2, #111827);
+  background: var(--img-ph);
   overflow: hidden;
   text-decoration: none;
 }
@@ -424,7 +424,7 @@ watch(projectId, () => void load())
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: var(--bg-2, #111827);
+  background: var(--code-bg);
   color: var(--text);
 }
 

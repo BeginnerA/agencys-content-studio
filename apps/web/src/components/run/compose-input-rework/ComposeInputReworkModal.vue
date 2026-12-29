@@ -652,7 +652,7 @@ load()
 .crw-clamp {
   margin-left: 6px;
   font-size: 11.5px;
-  color: var(--warn, #b45309);
+  color: var(--warn);
 }
 .crw-list {
   display: flex;

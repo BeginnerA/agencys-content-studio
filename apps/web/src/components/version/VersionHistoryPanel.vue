@@ -535,7 +535,7 @@ watch(
 }
 
 .irow.st-current {
-  border-left-color: var(--ok, #16a34a);
+  border-left-color: var(--ok);
 }
 
 .irow.st-no_history {
@@ -565,7 +565,7 @@ watch(
 }
 
 .st-current .istat {
-  color: var(--ok, #16a34a);
+  color: var(--ok);
 }
 
 .iexec {

@@ -747,8 +747,8 @@ function fmtDur(sec: number | null): string {
 
 .ma-chip.on {
   color: #fff;
-  background: var(--accent-h, #6366f1);
-  border-color: var(--accent-h, #6366f1);
+  background: var(--accent-h);
+  border-color: var(--accent-h);
 }
 
 .ma-chip:disabled {

@@ -700,7 +700,7 @@ const {
   width: min(400px, 62%);
   display: flex;
   flex-direction: column;
-  background: var(--panel, rgb(10 14 24 / 96%));
+  background: var(--panel);
   border-left: 1px solid var(--border-strong);
   box-shadow: -14px 0 30px rgb(0 0 0 / 34%);
   z-index: 3;

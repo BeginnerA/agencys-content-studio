@@ -439,7 +439,7 @@ const projectOptions = computed<Array<{ value: number | ''; label: string }>>(
   color: var(--text-3);
 }
 .mono {
-  font-family: var(--mono, monospace);
+  font-family: var(--mono);
 }
 .cp-total {
   font-size: 13px;
@@ -634,7 +634,7 @@ td.cp-op .btn + .btn {
 }
 .cp-msg.ok {
   font-size: 12px;
-  color: var(--ok, #16a34a);
+  color: var(--ok);
 }
 .err-text {
   color: var(--bad);

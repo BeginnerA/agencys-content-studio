@@ -179,7 +179,7 @@ function pick(a: Asset): void {
   place-items: center;
   overflow: hidden;
   border-radius: 7px;
-  background: var(--bg-2, #111827);
+  background: var(--img-ph);
   color: var(--text-2);
 }
 

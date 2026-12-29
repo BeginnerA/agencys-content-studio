@@ -171,7 +171,7 @@ function onInspectorRefresh(): void {
   left: 50%;
   bottom: 30px;
   transform: translateX(-50%);
-  background: var(--panel-2, var(--panel));
+  background: var(--panel-2);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   padding: 9px 18px;

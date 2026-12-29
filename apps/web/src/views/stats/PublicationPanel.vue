@@ -641,7 +641,7 @@ function projName(id: number) {
   border-radius: 6px;
   padding: 8px;
   color: var(--text);
-  font-family: var(--mono, monospace);
+  font-family: var(--mono);
   font-size: 12px;
   resize: vertical;
 }
@@ -679,7 +679,7 @@ function projName(id: number) {
   margin: 0;
 }
 .import-sample {
-  font-family: var(--mono, monospace);
+  font-family: var(--mono);
   font-size: 11px;
   color: var(--text-2);
   background: var(--code-bg);

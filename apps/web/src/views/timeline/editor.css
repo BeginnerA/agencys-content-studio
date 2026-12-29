@@ -105,11 +105,11 @@
 }
 
 .banner.ok {
-  border-color: var(--ok, #16a34a);
+  border-color: var(--ok);
 }
 
 .banner.bad {
-  border-color: var(--danger, #ef4444);
+  border-color: var(--bad);
 }
 
 .banner-text {
@@ -187,7 +187,7 @@
   width: 100%;
   display: flex;
   justify-content: center;
-  background: var(--bg-2, #0b1120);
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;

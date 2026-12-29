@@ -385,8 +385,8 @@ async function submit() {
 .rec-tag {
   padding: 1px 6px;
   border-radius: 999px;
-  background: var(--warn-weak, rgb(245 158 11 / 12%));
-  color: var(--warn, #b45309);
+  background: var(--warn-weak);
+  color: var(--warn);
   font-size: 10.5px;
 }
 .rec-chip {

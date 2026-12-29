@@ -520,7 +520,7 @@ watch(
 
 .chip.on {
   border-color: var(--accent);
-  background: var(--accent-weak, rgb(99 102 241 / 12%));
+  background: var(--accent-weak);
 }
 
 .chip .sc {

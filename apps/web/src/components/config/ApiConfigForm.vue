@@ -547,7 +547,7 @@ async function submit() {
 }
 
 .autos .auto-line.ok {
-  color: var(--ok, #2e7d32);
+  color: var(--ok);
 }
 
 .autos .auto-line.warn {

@@ -388,7 +388,7 @@ async function generate() {
   padding: 4px 12px;
   font-size: 12.5px;
   color: var(--text-2);
-  background: var(--panel-2, var(--panel));
+  background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 999px;
   cursor: pointer;
@@ -405,8 +405,8 @@ async function generate() {
 
 .ax-chip.on {
   color: #fff;
-  background: var(--accent-h, #6366f1);
-  border-color: var(--accent-h, #6366f1);
+  background: var(--accent-h);
+  border-color: var(--accent-h);
 }
 
 .ax-chip:disabled {

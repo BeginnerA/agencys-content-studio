@@ -240,7 +240,7 @@ const FETCH_DISCLAIMER =
   padding: 8px 10px;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--warn, #b45309);
+  color: var(--warn);
   background: rgb(245 158 11 / 10%);
   border: 1px solid rgb(245 158 11 / 28%);
   border-radius: 8px;

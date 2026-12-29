@@ -446,9 +446,9 @@ const outroOn = computed(() => slotOn(props.brand.outro, props.outroFile))
 }
 
 .bp-chip.on {
-  background: var(--ok-weak, #dcfce7);
-  color: var(--ok, #16a34a);
-  border-color: var(--ok, #16a34a);
+  background: var(--ok-weak);
+  color: var(--ok);
+  border-color: var(--ok);
 }
 
 .bp-note {

@@ -378,7 +378,7 @@ function toggleWeekday(v: number) {
   font-size: 12px;
 }
 .cp-msg.ok {
-  color: var(--ok, #16a34a);
+  color: var(--ok);
 }
 .cp-msg.bad {
   color: var(--bad);
@@ -395,7 +395,7 @@ function toggleWeekday(v: number) {
   overflow: auto;
 }
 .mono {
-  font-family: var(--mono, monospace);
+  font-family: var(--mono);
 }
 .err-text {
   margin-top: 10px;

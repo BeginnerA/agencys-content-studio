@@ -153,7 +153,7 @@ const KIND_TEXT: Record<CanvasAdviceKind, string> = {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 9px 12px;
-  background: var(--panel-2, var(--panel));
+  background: var(--panel-2);
 }
 
 .ad-kind {

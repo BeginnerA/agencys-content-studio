@@ -289,7 +289,7 @@ watch(
 }
 
 .note.ok {
-  color: var(--ok, #2e7d32);
+  color: var(--ok);
 }
 
 .note.warn {
