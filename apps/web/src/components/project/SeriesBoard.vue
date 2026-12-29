@@ -11,7 +11,7 @@ import ContinuityPanel from './continuity/ContinuityPanel.vue'
 
 /**
  * 剧集地图（一项目一剧：剧 → 集两级）。
- * - 数据：GET /projects/:id/series（集状态为服务端派生：最新 run 状态优先，回落行原值）。
+ * - 数据：GET /projects/:id/series（集状态展示只看最新 run 派生，无 run 即未起作）。
  * - 起作：emit startEpisode(集号) → 父页面打开 RunFormModal（预选模板 + 预填 episode_number）。
  * - 刷新：父组件经 defineExpose reload() 在 run 创建 / 终态 / 闸门事件后静默重载。
  */
@@ -146,11 +146,9 @@ async function guard(fn: () => Promise<void>): Promise<void> {
   }
 }
 
-/** 展示状态：run 派生优先（runStatus 非空），否则手工态映射 */
+/** 展示状态只认运行事实：有 run 取 run 状态，无 run 即未起作（不再有手工状态） */
 function epStatus(e: Episode): { text: string; cls: string } {
   if (e.runStatus) return runStatus(e.runStatus as RunStatus)
-  if (e.status === 'planning') return { text: '规划中', cls: 'running' }
-  if (e.status === 'done') return { text: '已完成', cls: 'succeeded' }
   return { text: '未起作', cls: '' }
 }
 
@@ -230,14 +228,6 @@ function saveEdit(e: Episode) {
   if (title === (e.title ?? '')) return
   void guard(async () => {
     const r = await seriesApi.updateEpisode(e.id, { title: title || null })
-    replaceEp(r.episode)
-  })
-}
-
-function setStatus(e: Episode, v: string) {
-  if (v === e.rowStatus) return
-  void guard(async () => {
-    const r = await seriesApi.updateEpisode(e.id, { status: v })
     replaceEp(r.episode)
   })
 }
@@ -422,17 +412,6 @@ async function doRemoveEpisode(e: Episode) {
               : (ctStatus[e.id]?.text ?? '未记录')
           }}</span
         >
-        <select
-          class="ep-st"
-          :value="e.rowStatus"
-          :disabled="busy"
-          :aria-label="`第 ${e.number} 集手工状态`"
-          @change="setStatus(e, ($event.target as HTMLSelectElement).value)"
-        >
-          <option value="locked">未起作</option>
-          <option value="planning">规划中</option>
-          <option value="done">已完成</option>
-        </select>
         <span class="ep-ops">
           <button class="btn sm" :disabled="busy" @click="startEpisode(e)">
             起作
@@ -471,7 +450,7 @@ async function doRemoveEpisode(e: Episode) {
 
     <!-- 空态提示 -->
     <div v-else class="muted sb-hint">
-      为本项目建立「剧 → 集」两级地图：按集起作 run，集状态与最新运行双向联动。
+      为本项目建立「剧 → 集」两级地图：按集起作 run，集状态跟随最新运行派生。
     </div>
   </div>
 </template>
@@ -565,11 +544,6 @@ async function doRemoveEpisode(e: Episode) {
 
 .ep-run a {
   color: var(--accent-h);
-}
-
-.ep-st {
-  width: 92px;
-  font-size: 12px;
 }
 
 .ep-ops {

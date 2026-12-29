@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
- * 项目详情页「下一步建议」条。
+ * 项目总控台右栏「下一步建议」卡。
  * - 数据源：GET /projects/:id/next-steps（服务端规则引擎，零 LLM、零计费，≤3 条）
  * - 实时：run.completed / run.failed 触发重拉；不猜测、不自动执行（用户点击才路由）
- * - auto 条目仅作进度提示（虚线 chip、无 hover）；action 条目 = 按钮 + cta
+ * - auto 条目仅作进度提示（虚线底、无按钮）；action 条目 = 文本 + cta 按钮
  * - 空态：不渲染（隐藏容器）
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -11,7 +11,6 @@ import { useRouter } from 'vue-router'
 import { projectApi } from '../../lib/api'
 import { studioOff, studioOn } from '../../lib/socket'
 import type { NextStep } from '../../lib/types'
-import Icon from '../common/Icon.vue'
 import ProvenanceBadge from '../common/ProvenanceBadge.vue'
 
 const props = defineProps<{ projectId: number }>()
@@ -36,6 +35,13 @@ function onClick(s: NextStep): void {
   if (s.route) router.push(s.route)
 }
 
+function toneOf(kind: string): string {
+  if (kind === 'progress') return 'muted'
+  if (kind === 'publish') return 'warn'
+  if (kind === 'workbench') return 'ok'
+  return 'accent'
+}
+
 watch(
   () => props.projectId,
   () => void reload(),
@@ -55,100 +61,131 @@ defineExpose({ reload })
 </script>
 
 <template>
-  <div
+  <section
     v-if="steps.length"
-    class="next-steps"
+    class="panel ns-card"
     role="complementary"
     aria-label="下一步建议"
   >
-    <span class="lead muted"><Icon name="sparkles" :size="12" /> 下一步</span>
-    <!-- 来源可追溯：规则引擎是本条唯一来源（前端静态标注即事实），强化「仅建议不执行」可见性 -->
-    <ProvenanceBadge
-      kind="suggest"
-      text="规则引擎"
-      title="由服务端规则引擎按项目状态推导（零 LLM、零计费）；仅提示不自动执行，点击才会跳转"
-    />
-    <template v-for="s in steps" :key="s.key">
-      <span v-if="s.auto" class="chip auto" :title="s.hint" aria-live="polite">
-        <span class="dot" aria-hidden="true"></span>
-        {{ s.title }}
-      </span>
-      <button
-        v-else
-        class="chip action"
-        type="button"
-        :title="s.hint"
-        @click="onClick(s)"
+    <div class="ns-head">
+      <span class="ns-title">下一步建议</span>
+      <!-- 来源可追溯：规则引擎是本条唯一来源（前端静态标注即事实），强化「仅建议不执行」可见性 -->
+      <ProvenanceBadge
+        kind="suggest"
+        text="规则引擎"
+        title="由服务端规则引擎按项目状态推导（零 LLM、零计费）；仅提示不自动执行，点击才会跳转"
+      />
+    </div>
+    <ul class="ns-list">
+      <li
+        v-for="s in steps"
+        :key="s.key"
+        class="ns-item"
+        :class="{ auto: s.auto }"
       >
-        {{ s.title }}
-        <span v-if="s.cta" class="cta">→ {{ s.cta }}</span>
-      </button>
-    </template>
-  </div>
+        <span class="ns-dot" :class="toneOf(s.kind)" aria-hidden="true" />
+        <div class="ns-text">
+          <div class="ns-t" :title="s.hint">{{ s.title }}</div>
+          <div v-if="s.hint && !s.auto" class="ns-h">{{ s.hint }}</div>
+        </div>
+        <button
+          v-if="!s.auto && s.route"
+          type="button"
+          class="btn sm ns-btn"
+          :title="s.hint"
+          @click="onClick(s)"
+        >
+          {{ s.cta || '查看' }}
+        </button>
+      </li>
+    </ul>
+  </section>
 </template>
 
 <style scoped>
-.next-steps {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 4px 0 14px;
+.ns-card {
+  margin: 0 0 14px;
+  padding: 14px 16px;
 }
 
-.next-steps .lead {
-  display: inline-flex;
+.ns-head {
+  display: flex;
   align-items: center;
-  gap: 4px;
-  font-size: 12px;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.ns-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.ns-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ns-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+
+.ns-item.auto {
+  border-style: dashed;
+  background: transparent;
+}
+
+.ns-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-h);
+}
+
+.ns-dot.warn {
+  background: var(--warn);
+}
+
+.ns-dot.ok {
+  background: var(--ok);
+}
+
+.ns-dot.muted {
+  background: var(--text-3);
+}
+
+.ns-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.ns-t {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ns-h {
+  margin-top: 2px;
+  font-size: 11.5px;
   color: var(--text-3);
 }
 
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  font: inherit;
-  font-size: 12.5px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--panel-2);
-  color: var(--text);
-  cursor: pointer;
-  transition:
-    border-color 0.15s,
-    background 0.15s;
-}
-
-.chip:hover {
-  border-color: rgb(99 102 241 / 45%);
-  background: var(--panel);
-}
-
-.chip.auto {
-  cursor: default;
-  background: transparent;
-  border-style: dashed;
-  color: var(--text-2);
-}
-
-.chip.auto:hover {
-  border-color: var(--border);
-  background: transparent;
-}
-
-.chip .dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px rgb(99 102 241 / 18%);
-}
-
-.chip .cta {
-  font-size: 11.5px;
-  color: var(--text-2);
-  font-variant-numeric: tabular-nums;
+.ns-btn {
+  flex: none;
+  padding: 4px 12px;
+  border-radius: 8px;
 }
 </style>

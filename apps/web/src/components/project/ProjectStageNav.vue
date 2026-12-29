@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import Icon from '../common/Icon.vue'
 
 export type ProjectStageKey = 'script' | 'library' | 'storyboard' | 'edit'
@@ -9,8 +10,20 @@ const props = withDefaults(
     stage: ProjectStageKey | null
     episode?: number | null
     showHome?: boolean
+    /** 总览页自身挂轨道时置真：返回入口指回项目列表，否则链接落在本页、点击无效果 */
+    homeToList?: boolean
   }>(),
-  { episode: null, showHome: true },
+  { episode: null, showHome: true, homeToList: false },
+)
+
+const home = computed(() =>
+  props.homeToList
+    ? { to: '/', label: '项目列表', title: '返回项目列表' }
+    : {
+        to: `/projects/${props.projectId}`,
+        label: '项目',
+        title: '返回项目总览',
+      },
 )
 
 const STAGES: Array<{
@@ -79,16 +92,16 @@ function stageLink(stage: (typeof STAGES)[number]) {
 
 <template>
   <nav class="stage-nav" aria-label="项目阶段导航">
-    <template v-if="showHome">
+    <div class="stage-left">
       <RouterLink
+        v-if="showHome"
         class="stage-home"
-        :to="`/projects/${projectId}`"
-        title="返回项目总览"
+        :to="home.to"
+        :title="home.title"
       >
-        <Icon name="arrow-left" :size="13" /> 项目总览
+        <Icon name="arrow-left" :size="14" /> {{ home.label }}
       </RouterLink>
-      <span class="stage-divider" aria-hidden="true" />
-    </template>
+    </div>
     <ol class="stage-steps">
       <li v-for="(s, i) in STAGES" :key="s.key" class="stage-step-item">
         <span v-if="i > 0" class="stage-sep" aria-hidden="true">
@@ -106,7 +119,6 @@ function stageLink(stage: (typeof STAGES)[number]) {
         </RouterLink>
       </li>
     </ol>
-    <span class="stage-divider" aria-hidden="true" />
     <div class="stage-tools" role="group" aria-label="项目工作台">
       <RouterLink
         v-for="t in TOOLS"
@@ -124,25 +136,27 @@ function stageLink(stage: (typeof STAGES)[number]) {
 
 <style scoped>
 .stage-nav {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  gap: 8px 10px;
-  flex-wrap: wrap;
-  padding: 7px 10px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  gap: 10px;
+  margin-bottom: 14px;
   font-size: 12.5px;
+}
+
+.stage-left {
+  justify-self: start;
+  min-width: 0;
 }
 
 .stage-home {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  flex: none;
-  padding: 4px 7px;
-  border-radius: 7px;
+  gap: 5px;
+  padding: 4px 8px 4px 4px;
+  border-radius: 8px;
   color: var(--text-2);
+  font-size: 13px;
   white-space: nowrap;
   transition:
     background 0.15s,
@@ -155,23 +169,19 @@ function stageLink(stage: (typeof STAGES)[number]) {
   text-decoration: none;
 }
 
-.stage-divider {
-  flex: none;
-  width: 1px;
-  height: 18px;
-  background: var(--border-strong);
-}
-
 .stage-steps {
   display: flex;
   align-items: center;
+  justify-self: center;
   gap: 2px;
   flex-wrap: wrap;
-  flex: 1;
   min-width: 0;
   margin: 0;
-  padding: 0;
+  padding: 4px 6px;
   list-style: none;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
 }
 
 .stage-step-item {
@@ -232,11 +242,11 @@ function stageLink(stage: (typeof STAGES)[number]) {
   color: var(--text-3);
 }
 
-/* 工作台不是产物链上的一步，弱一档：无编号、无描边、退到轨道尾端 */
 .stage-tools {
   display: flex;
   align-items: center;
-  gap: 2px;
+  justify-self: end;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -244,26 +254,48 @@ function stageLink(stage: (typeof STAGES)[number]) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 8px;
-  border-radius: 7px;
-  color: var(--text-3);
+  padding: 6px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text-2);
   font-size: 12px;
   white-space: nowrap;
   transition:
     background 0.16s,
-    color 0.16s;
+    color 0.16s,
+    border-color 0.16s;
 }
 
 .stage-tool:hover {
   background: var(--hover);
   color: var(--text);
+  border-color: rgb(99 102 241 / 45%);
   text-decoration: none;
 }
 
 /* 工作台页自身不带阶段高亮，靠这一档说明「你现在在这个工具面上」 */
 .stage-tool.router-link-exact-active {
   background: var(--accent-weak);
+  border-color: rgb(99 102 241 / 45%);
   color: var(--text);
+}
+
+@media (max-width: 1150px) {
+  .stage-nav {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .stage-steps {
+    order: 3;
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .stage-tools {
+    margin-left: auto;
+  }
 }
 
 @media (pointer: coarse), (max-width: 600px) {

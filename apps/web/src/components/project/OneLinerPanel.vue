@@ -199,16 +199,17 @@ watch(
 <template>
   <section class="panel ol">
     <div class="ol-h">
-      <span class="ol-t"><Icon name="sparkles" :size="13" /> 一句话任务</span>
+      <span class="ol-ico"><Icon name="sparkles" :size="13" /></span>
+      <span class="ol-t">一句话任务</span>
       <span class="ol-hint muted"
-        >说清「做什么成品」即可带出启动输入；只解析不启动，声线仍由你确认</span
+        >说清「做什么成品」即可带出启动输入，只解析不启动</span
       >
     </div>
 
     <textarea
       v-model="text"
       class="ol-input"
-      rows="2"
+      rows="3"
       :maxlength="TEXT_MAX"
       :placeholder="EXAMPLE_HINT"
       aria-label="一句话描述本期任务"
@@ -216,12 +217,12 @@ watch(
 
     <div class="ol-row">
       <button
-        class="btn primary"
+        class="btn primary ol-go"
         type="button"
         :disabled="busy || !text.trim()"
         @click="parse"
       >
-        <Icon name="bolt" :size="13" /> {{ busy ? '解析中…' : '解析这句话' }}
+        <Icon name="cog" :size="13" /> {{ busy ? '解析中…' : '解析这句话' }}
       </button>
       <button
         v-if="res || err"
@@ -232,7 +233,6 @@ watch(
       >
         清空
       </button>
-      <span class="cnt muted">{{ text.length }}/{{ TEXT_MAX }}</span>
       <span
         v-if="res?.llm?.used"
         class="badge"
@@ -240,6 +240,7 @@ watch(
       >
         {{ res.llm.error ? '模型补全未成功' : '用了一次模型补全' }}
       </span>
+      <span class="cnt muted">{{ text.length }}/{{ TEXT_MAX }}</span>
     </div>
 
     <p v-if="err" class="err-text">{{ err }}</p>
@@ -420,23 +421,32 @@ watch(
 <style scoped>
 .ol {
   margin: 0 0 14px;
-  padding: 12px 14px;
+  padding: 16px 18px;
 }
 
 .ol-h {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-  margin-bottom: 8px;
+  align-items: center;
+  gap: 8px 10px;
+  margin-bottom: 12px;
+}
+
+.ol-ico {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--accent-weak);
+  border: 1px solid rgb(139 92 246 / 30%);
+  color: var(--accent-h);
 }
 
 .ol-t {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .ol-hint {
@@ -445,8 +455,19 @@ watch(
 
 .ol-input {
   width: 100%;
-  resize: vertical;
+  min-height: 96px;
+  resize: none;
   font-size: 13px;
+  line-height: 1.6;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--code-bg);
+}
+
+.ol-go {
+  padding: 7px 16px;
+  border-radius: 10px;
+  font-weight: 600;
 }
 
 .ol-row {
@@ -454,11 +475,12 @@ watch(
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  margin: 8px 0 0;
+  margin: 10px 0 0;
 }
 
 .cnt {
-  font-size: 11.5px;
+  margin-left: auto;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 

@@ -9,16 +9,19 @@ import PublishModal from '../../components/run/PublishModal.vue'
 import BatchFormModal from '../../components/project/BatchFormModal.vue'
 import ProjectFormModal from '../../components/project/ProjectFormModal.vue'
 import ProjectDangerModal from '../../components/project/ProjectDangerModal.vue'
-import NextStepsBar from '../../components/project/NextStepsBar.vue'
 import OneLinerPanel from '../../components/project/OneLinerPanel.vue'
 import ProjectStageNav from '../../components/project/ProjectStageNav.vue'
-import { fmtQty } from '../../lib/format'
+import SeriesBoard from '../../components/project/SeriesBoard.vue'
+import { fmtQty, projectStatusMeta } from '../../lib/format'
+import { projectGenreText } from '../../lib/scene'
+import { version as appVersion } from '../../../../../package.json'
 import { useProjectDetailPage } from './use-project-detail'
 import RunsPanel from './RunsPanel.vue'
 import AssetsPanel from './AssetsPanel.vue'
 import PubsPanel from './PubsPanel.vue'
 import AddAssetModal from './AddAssetModal.vue'
 import AgentLoopDialog from './AgentLoopDialog.vue'
+import ProjectRail from './ProjectRail.vue'
 
 const s = useProjectDetailPage()
 // 自主循环弹窗开关（入口在发起区，与一句话任务、批量运行并列）
@@ -59,6 +62,7 @@ onBeforeUnmount(() => {
   briefRo?.disconnect()
   briefRo = null
 })
+
 const {
   projectId,
   TABS,
@@ -92,7 +96,31 @@ const {
   defaultTplKey,
   onEdited,
   onDeleted,
+  seriesRef,
+  onStartEpisode,
+  finalVideo,
 } = s
+
+const statusMeta = computed(() =>
+  projectStatusMeta(project.value?.status ?? ''),
+)
+
+/** 页头标签：体裁 + 前 2 个标签（长标签由 flex 折行，不截断信息） */
+const headerTags = computed(() => (project.value?.tags ?? []).slice(0, 2))
+
+/** 从最近成片反推的时长/画质档（无成片不显示，不按模板默认猜） */
+const videoChips = computed(() => {
+  const v = finalVideo.value
+  if (!v) return []
+  const out: string[] = []
+  if (v.duration) out.push(`${Math.round(v.duration)}s`)
+  if (v.width && v.height) {
+    const short = Math.min(v.width, v.height)
+    const tiers = [360, 480, 720, 1080, 1440, 2160]
+    out.push(tiers.includes(short) ? `${short}p` : `${v.width}×${v.height}`)
+  }
+  return out
+})
 
 // 页头只留一枚主动作；管理动作收进溢出菜单，避免把跳转/编辑/危险操作平铺成同级按钮
 const headerMenu = computed<ActionMenuItem[]>(() => [
@@ -100,7 +128,7 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
     id: 'edit',
     label: '编辑项目信息',
     icon: 'pencil',
-    detail: '名称、简介、默认模板与平台归属',
+    detail: '名称、简介、默认模板与标签',
     disabled: !project.value,
     action: () => {
       showEdit.value = true
@@ -130,99 +158,48 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
 </script>
 
 <template>
-  <div>
-    <ProjectStageNav
-      class="project-stage-nav"
-      :project-id="projectId"
-      :stage="null"
-      :show-home="false"
-    />
-    <div class="page-h">
-      <RouterLink to="/" class="back"
-        ><Icon name="arrow-left" :size="14" /> 项目</RouterLink
-      >
-      <h1>{{ project?.name ?? `项目 #${projectId}` }}</h1>
-      <span
-        v-if="project"
-        class="badge"
-        :class="project.status === 'active' ? 'completed' : 'cancelled'"
-      >
-        {{ project.status === 'active' ? '进行中' : '已归档' }}
-      </span>
-      <span v-if="project?.templateKey" class="sub"
-        >默认模板：{{ tplName(project.templateKey) }}</span
-      >
-      <div class="page-h-actions">
-        <button class="btn primary" @click="showRunForm = true">
-          <Icon name="bolt" :size="14" /> 启动流水线
-        </button>
-        <ActionMenu label="管理" icon="more" :items="headerMenu" align="end" />
-      </div>
-    </div>
+  <div class="pd-page">
+    <ProjectStageNav :project-id="projectId" :stage="null" home-to-list />
 
     <div v-if="coreErr && !project" class="err-text">{{ coreErr }}</div>
     <div v-if="coreLoading && !project" class="empty">加载中…</div>
 
     <template v-if="project">
-      <!-- 计数条：数字即入口，零值只降亮度不抢注意力（不做四张同形指标卡） -->
-      <div class="tally">
-        <button
-          class="tally-item"
-          type="button"
-          :class="{ live: runningCount > 0 }"
-          title="按「进行中」查看运行"
-          @click="gotoRuns('active')"
-        >
-          <span class="tv">{{ runningCount }}</span>
-          <span class="tk">运行中</span>
-        </button>
-        <span class="tally-sep" aria-hidden="true" />
-        <button
-          class="tally-item"
-          type="button"
-          :class="{
-            live: waitingRuns.length > 0,
-            warn: waitingRuns.length > 0,
-          }"
-          title="按「待审阅」查看运行"
-          @click="gotoRuns('waiting')"
-        >
-          <span class="tv">{{ waitingRuns.length }}</span>
-          <span class="tk">待审阅</span>
-        </button>
-        <span class="tally-sep" aria-hidden="true" />
-        <button
-          class="tally-item"
-          type="button"
-          :class="{ live: assetCount > 0 }"
-          title="查看资产"
-          @click="switchTab('assets')"
-        >
-          <span class="tv">{{ assetCount }}</span>
-          <span class="tk">资产</span>
-        </button>
-        <span class="tally-sep" aria-hidden="true" />
-        <button
-          class="tally-item"
-          type="button"
-          :class="{ live: pubs.length > 0 }"
-          title="查看发布记录"
-          @click="switchTab('pubs')"
-        >
-          <span class="tv">{{ pubs.length }}</span>
-          <span class="tk">已发布</span>
-          <span v-if="pubSummary.views || pubSummary.interactions" class="tk2">
-            播放 {{ fmtQty(pubSummary.views) }} · 互动
-            {{ fmtQty(pubSummary.interactions) }}</span
-          >
-        </button>
-      </div>
-
-      <!-- 待审阅是唯一需要打断的状态：有件才出现，没件不占行 -->
-      <div v-if="waitingRuns.length" class="attention" role="status">
-        <Icon name="clock" :size="14" />
-        <span> {{ waitingRuns.length }} 个运行等你审阅放行 </span>
-        <button class="btn sm" @click="gotoRuns('waiting')">去审阅</button>
+      <!-- 项目头：标题 + 状态 + 默认模板；右侧主动作与管理，其下标签胶囊 -->
+      <div class="pd-head">
+        <div class="pd-head-l">
+          <div class="pd-title-row">
+            <h1>{{ project.name }}</h1>
+            <span class="badge pd-status" :class="statusMeta.cls">
+              {{ statusMeta.text }}
+            </span>
+          </div>
+          <div class="pd-sub">
+            默认模板：<span>{{
+              defaultTplKey ? tplName(defaultTplKey) : '未绑定模板'
+            }}</span>
+          </div>
+        </div>
+        <div class="pd-head-r">
+          <div class="pd-actions">
+            <button class="btn primary pd-start" @click="showRunForm = true">
+              <Icon name="bolt" :size="14" /> 启动流水线
+            </button>
+            <ActionMenu
+              label="管理"
+              icon="sliders"
+              :items="headerMenu"
+              align="end"
+            />
+          </div>
+          <div class="pd-chips">
+            <span class="mchip">{{ projectGenreText(project.genre) }}</span>
+            <span v-for="t in headerTags" :key="t" class="mchip" :title="t">{{
+              t
+            }}</span>
+            <span v-for="c in videoChips" :key="c" class="mchip">{{ c }}</span>
+          </div>
+        </div>
       </div>
 
       <div
@@ -242,29 +219,88 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
         {{ briefExpanded ? '收起' : '展开全文' }}
       </button>
 
-      <!-- 下一步建议（服务端规则引擎，≤3 条；run 终态自动重拉） -->
-      <NextStepsBar :project-id="projectId" />
-
-      <!-- 一句话任务：自然语言 → 结构化 run 输入候选（只解析，启动仍走既有表单与闸） -->
-      <OneLinerPanel :project-id="projectId" @seed="onOneLinerSeed" />
-
-      <!-- 另两种发起方式：一次最多上百个 run / 交给自主循环，都比单条启动重一档，故不并进页头 -->
-      <div class="launch-more">
-        <span class="lm-k muted">批量发起</span>
-        <button class="btn sm" @click="showBatch = true">
-          <Icon name="bolt" :size="13" /> 批量运行
-        </button>
-        <button
-          class="btn sm"
-          title="一句话目标交给自主循环，由模型自行选工具并交付终态产物"
-          @click="showAgentLoop = true"
-        >
-          <Icon name="wand" :size="13" /> 自主循环
-        </button>
+      <!-- 计数条：数字即入口；右侧挂批量运行与自主循环（量级比单条启动重一档） -->
+      <div class="tally">
+        <div class="tally-items">
+          <button
+            class="tally-item"
+            type="button"
+            :class="{ live: runningCount > 0 }"
+            title="按「进行中」查看运行"
+            @click="gotoRuns('active')"
+          >
+            <span class="tdot ok" aria-hidden="true" />
+            <span class="tv">{{ runningCount }}</span>
+            <span class="tk">运行中</span>
+          </button>
+          <span class="tally-sep" aria-hidden="true" />
+          <button
+            class="tally-item"
+            type="button"
+            :class="{
+              live: waitingRuns.length > 0,
+              warn: waitingRuns.length > 0,
+            }"
+            title="按「待审阅」查看运行"
+            @click="gotoRuns('waiting')"
+          >
+            <span class="tdot warn" aria-hidden="true" />
+            <span class="tv">{{ waitingRuns.length }}</span>
+            <span class="tk">待审阅</span>
+          </button>
+          <span class="tally-sep" aria-hidden="true" />
+          <button
+            class="tally-item"
+            type="button"
+            :class="{ live: assetCount > 0 }"
+            title="查看项目资产"
+            @click="switchTab('assets')"
+          >
+            <Icon name="folder" :size="13" />
+            <span class="tv">{{ assetCount }}</span>
+            <span class="tk">资产</span>
+          </button>
+          <span class="tally-sep" aria-hidden="true" />
+          <button
+            class="tally-item"
+            type="button"
+            :class="{ live: pubs.length > 0 }"
+            title="查看发布记录"
+            @click="switchTab('pubs')"
+          >
+            <Icon name="send" :size="13" />
+            <span class="tv">{{ pubs.length }}</span>
+            <span class="tk">已发布</span>
+            <span
+              v-if="pubSummary.views || pubSummary.interactions"
+              class="tk2"
+            >
+              播放 {{ fmtQty(pubSummary.views) }} · 互动
+              {{ fmtQty(pubSummary.interactions) }}</span
+            >
+          </button>
+        </div>
+        <div class="tally-actions">
+          <button class="btn sm tally-btn" @click="showBatch = true">
+            <Icon name="layers" :size="13" /> 批量运行
+          </button>
+          <button
+            class="btn sm tally-btn"
+            title="一句话目标交给自主循环，由模型自行选工具并交付终态产物"
+            @click="showAgentLoop = true"
+          >
+            <Icon name="refresh" :size="13" /> 自主循环
+          </button>
+        </div>
       </div>
 
-      <!-- 页内 Tab（?tab= 深链接） -->
-      <div class="tabs" role="tablist" aria-label="项目分区">
+      <!-- 页内 Tab：默认运行总览不占行；进入资产/发布分区时露出返回入口 -->
+      <div
+        v-show="activeTab !== 'runs'"
+        class="tabs"
+        role="tablist"
+        aria-label="项目分区"
+      >
         <button
           v-for="t in TABS"
           :id="`ptab-${t.key}`"
@@ -281,14 +317,41 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
         </button>
       </div>
 
-      <!-- 运行 -->
-      <RunsPanel :s="s" />
+      <!-- 总控台双栏：左 = 一句话任务 + 批次与运行；右 = 最近成片 / 下一步建议 / 项目费用 -->
+      <div v-show="activeTab === 'runs'" class="pd-grid">
+        <div class="pd-main">
+          <!-- 一句话任务：自然语言 → 结构化 run 输入候选（只解析，启动仍走既有表单与闸） -->
+          <OneLinerPanel :project-id="projectId" @seed="onOneLinerSeed" />
+          <!-- 运行 -->
+          <RunsPanel :s="s" />
+          <!-- 剧集地图（一项目一剧；起作直达 run 表单并预填集号） -->
+          <SeriesBoard
+            ref="seriesRef"
+            :project-id="projectId"
+            @start-episode="onStartEpisode"
+          />
+        </div>
+        <ProjectRail :s="s" />
+      </div>
 
-      <!-- 资产 -->
+      <!-- 资产（全量管理面板） -->
       <AssetsPanel :s="s" />
 
       <!-- 发布 -->
       <PubsPanel :s="s" />
+
+      <!-- 页脚：项目归属与版本读数 -->
+      <footer class="pd-foot">
+        <div class="pf-l">
+          <span class="pf-name">{{ project.name }}</span>
+          <span class="pf-meta">{{
+            defaultTplKey ? tplName(defaultTplKey) : '未绑定模板'
+          }}</span>
+          <span class="pf-sep" aria-hidden="true" />
+          <span class="pf-meta">v{{ appVersion }}</span>
+          <span class="pf-meta">{{ assetCount }} 资产</span>
+        </div>
+      </footer>
     </template>
 
     <!-- 启动 run（剧集「起作」预选项目模板 + 预填 episode_number；一句话任务带模板与解析输入） -->
@@ -352,8 +415,123 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
 </template>
 
 <style scoped>
-.project-stage-nav {
-  margin-bottom: 14px;
+.pd-page {
+  display: flex;
+  flex-direction: column;
+  /* 44 = 滚动真源 .main 的上下内边距：内容不足一屏时页面也要占满可用高度，页脚才谈得上贴底 */
+  min-height: calc(100vh - 44px);
+}
+
+/* ---------- 项目头 ---------- */
+.pd-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 20px;
+}
+
+.pd-head-l {
+  min-width: 0;
+}
+
+.pd-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.pd-title-row h1 {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pd-status {
+  flex: none;
+}
+
+.pd-sub {
+  margin-top: 6px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.pd-sub span {
+  color: var(--text-2);
+}
+
+.pd-head-r {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.pd-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pd-start {
+  padding: 9px 18px;
+  border-radius: 10px;
+  font-weight: 600;
+}
+
+.pd-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.mchip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--text-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+/* ---------- 项目简介 ---------- */
+.brief {
+  margin: 8px 0 4px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  /* 简介长度服务端不设上限，不夹紧就会把首屏整段吃掉 */
+  overflow-wrap: anywhere;
+}
+
+.brief.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.brief-more {
+  margin: 0 0 8px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-h);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
 }
 
 /* ---------- 计数条 ---------- */
@@ -361,19 +539,39 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 4px;
-  margin: 0 0 12px;
-  padding: 7px 10px;
+  gap: 8px 12px;
+  margin: 10px 0 14px;
+  padding: 8px 12px;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 12px;
+}
+
+.tally-items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+}
+
+.tally-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.tally-btn {
+  padding: 5px 12px;
+  border-radius: 8px;
 }
 
 .tally-item {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
-  padding: 2px 9px;
+  padding: 4px 9px;
   border: none;
   border-radius: 7px;
   background: transparent;
@@ -388,8 +586,27 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
   background: var(--hover);
 }
 
+.tally-item .ic {
+  color: var(--text-3);
+}
+
+.tdot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.tdot.ok {
+  background: var(--ok);
+}
+
+.tdot.warn {
+  background: var(--warn);
+}
+
 .tv {
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 700;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
@@ -428,69 +645,80 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
   background: var(--border);
 }
 
-/* ---------- 待审阅提示条 ---------- */
-.attention {
+/* ---------- 页内 Tab（仅非总览分区可见） ---------- */
+.tabs {
+  margin: 0 0 14px;
+}
+
+/* ---------- 双栏总览 ---------- */
+.pd-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.pd-main {
+  min-width: 0;
+}
+
+/* ---------- 页脚 ---------- */
+/*
+ * 贴底常驻：内容不足一屏时由 margin-top: auto 顶到可用区底边，超过一屏时 sticky 钉住，
+ * 滚动过程中项目归属与版本读数不脱离视线。
+ * 负 bottom 抵消 .main 的 22px 下内边距（sticky 基准在内容框，留 0 会在条下方透出一条滚动内容）；
+ * 同宽的 padding-bottom 把文字抬回条内不被屏幕下缘裁掉，margin-bottom 再把这段多出的高度扣回文档流。
+ */
+.pd-foot {
+  position: sticky;
+  bottom: -22px;
+  z-index: 3;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  margin: 0 0 12px;
-  padding: 8px 12px;
-  border: 1px solid rgb(245 158 11 / 35%);
-  border-radius: 10px;
-  background: var(--warn-weak);
-  color: var(--warn);
-  font-size: 12.5px;
-}
-
-.attention .btn {
-  margin-left: auto;
-}
-
-/* ---------- 项目简介 ---------- */
-.brief {
-  margin: 0 0 4px;
-  font-size: 13px;
-  line-height: 1.6;
-  /* 简介长度服务端不设上限，不夹紧就会把首屏整段吃掉 */
-  overflow-wrap: anywhere;
-}
-
-.brief.clamped {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-}
-
-.brief-more {
-  margin: 0 0 12px;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--accent-h);
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: auto;
+  margin-bottom: -22px;
+  padding: 10px 2px 22px;
+  border-top: 1px solid var(--border);
+  background: rgb(10 14 25 / 94%);
+  backdrop-filter: blur(6px);
+  color: var(--text-3);
   font-size: 12px;
-  cursor: pointer;
 }
 
-/* ---------- 批量发起 ---------- */
-.launch-more {
+.pf-l {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin: -6px 0 14px;
-  padding-left: 2px;
 }
 
-.lm-k {
-  font-size: 12px;
+.pf-name {
+  color: var(--text);
+  font-weight: 600;
 }
 
-/* ---------- 页内 Tab（全局原语 .tabs / .tab / .cnt，此处仅补间距） ---------- */
-.tabs {
-  margin: 0 0 14px;
+.pf-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border-strong);
+}
+
+@media (max-width: 1080px) {
+  .pd-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pd-head-r {
+    align-items: flex-start;
+    margin-left: 0;
+  }
+
+  .pd-chips {
+    justify-content: flex-start;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

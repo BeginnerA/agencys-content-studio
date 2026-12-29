@@ -5,6 +5,7 @@ import {
   batchApi,
   projectApi,
   publicationApi,
+  statsApi,
   templateApi,
 } from '../../lib/api'
 import { confirmDialog } from '../../lib/confirm'
@@ -19,6 +20,7 @@ import type {
   Publication,
   Run,
   TemplateMeta,
+  UsageSummary,
 } from '../../lib/types'
 import { PLATFORM_TEXT, summarizeRunError } from '../../lib/format'
 import { templateDisplayName } from '../../lib/run-kind-labels'
@@ -67,6 +69,19 @@ export function useProjectDetailPage() {
   const assets = ref<Asset[]>([])
   const pubs = ref<Publication[]>([])
   const pubSummary = ref({ views: 0, interactions: 0 })
+  /** 单次运行成本（stats usage 按 run 聚合；缺失即视为未计价、界面不显示） */
+  const runCosts = ref<Record<number, number>>({})
+  /** 项目累计费用（stats usage 按 kind 聚合；总费用与分类型金额共用同一份读数） */
+  const projectCost = ref<UsageSummary | null>(null)
+  const projectCostErr = ref('')
+  /** 最近成片（purpose=final_video 的最新视频；无则 null，不拿其他视频冒充成片） */
+  const finalVideo = computed<Asset | null>(() => {
+    const list = assets.value
+      .filter((a) => a.purpose === 'final_video' && a.kind === 'video')
+      .slice()
+      .sort((a, b) => b.createdAt - a.createdAt)
+    return list[0] ?? null
+  })
 
   const coreLoading = ref(true)
   // 资产列表延迟到「资产」Tab 首次激活时加载（初始不进入加载态）
@@ -114,6 +129,34 @@ export function useProjectDetailPage() {
     }
   }
 
+  async function loadRunCosts() {
+    try {
+      const r = await statsApi.usage(`?project_id=${projectId}&group_by=run`)
+      const next: Record<number, number> = {}
+      for (const it of r.items) {
+        const id = Number(it.key)
+        if (Number.isFinite(id) && id > 0) next[id] = it.cost
+      }
+      runCosts.value = next
+    } catch {
+      // 静默：成本读数为增量信息，失败不影响运行/资产主流程
+    }
+  }
+
+  /** 项目累计费用：读失败只记错因；已有读数时保留旧值，不让一次抖动把卡片清空 */
+  async function loadProjectCost() {
+    try {
+      projectCost.value = await statsApi.usage(
+        `?project_id=${projectId}&group_by=kind`,
+      )
+      projectCostErr.value = ''
+    } catch (e) {
+      if (!projectCost.value) {
+        projectCostErr.value = e instanceof Error ? e.message : String(e)
+      }
+    }
+  }
+
   async function loadPubs(opts: { silent?: boolean } = {}) {
     if (!opts.silent) pubLoading.value = true
     pubErr.value = ''
@@ -130,10 +173,12 @@ export function useProjectDetailPage() {
 
   onMounted(() => {
     void loadCore()
-    // 资产列表延迟加载：默认「运行」Tab 用不到；深链接 ?tab=assets 时立即拉取
-    if (activeTab.value === 'assets') void loadAssets()
+    // 资产列表随页面挂载加载：最近成片取自已加载资产，资产页与深链接 ?tab=assets 共用这次结果
+    void loadAssets()
     void loadPubs()
     void loadTplMetas()
+    void loadRunCosts()
+    void loadProjectCost()
     const s = getSocket()
     s.emit('join', `project:${projectId}`)
     // 事件定向刷新：step 事件只刷运行区（高频）；run 终态追加刷资产区（可能新增产物）；
@@ -144,8 +189,10 @@ export function useProjectDetailPage() {
     }
     const onSettled = () => {
       void loadCore({ silent: true })
-      // 资产区仅在已加载过后才跟随刷新（未打开过则不触发无谓请求）
-      if (assetsLoaded) void loadAssets({ silent: true })
+      // 资产区与单次成本跟随 run 终态刷新（未打开过资产 Tab 也在总控台右栏展示）
+      void loadAssets({ silent: true })
+      void loadRunCosts()
+      void loadProjectCost()
       // 集状态派生自最新 run → 终态后静默重载剧集地图
       seriesRef.value?.reload(true)
       schedulePendingRefresh()
@@ -626,6 +673,12 @@ export function useProjectDetailPage() {
     loadCore,
     loadAssets,
     loadPubs,
+    loadRunCosts,
+    runCosts,
+    loadProjectCost,
+    projectCost,
+    projectCostErr,
+    finalVideo,
     RUN_FILTERS,
     RUN_LIMIT,
     BATCH_LIMIT,

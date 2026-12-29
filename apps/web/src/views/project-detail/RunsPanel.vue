@@ -1,22 +1,21 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import Select from '../../components/common/Select.vue'
-import SeriesBoard from '../../components/project/SeriesBoard.vue'
-import { templateApi } from '../../lib/api'
-import { actionText } from '../../lib/template-dict'
 import {
   runStatus,
-  fmtTime,
+  fmtTimeShort,
   fmtMs,
+  fmtCost,
   batchStatus,
   inputSummary,
 } from '../../lib/format'
+import type { Batch, Run } from '../../lib/types'
 import type { ProjectDetailApi } from './use-project-detail'
+import WaitingRunsBanner from './WaitingRunsBanner.vue'
+
 const props = defineProps<{ s: ProjectDetailApi }>()
 const {
   router,
-  projectId,
   activeTab,
   runs,
   batches,
@@ -37,10 +36,9 @@ const {
   isChainHead,
   chainHistory,
   toggleChain,
-  seriesRef,
-  onStartEpisode,
   tplName,
   errOf,
+  runCosts,
   runDeletable,
   deleteRunRow,
   deleteBatchRow,
@@ -51,81 +49,63 @@ const runFilterOptions = RUN_FILTERS.map((f) => ({
   label: f.t,
 }))
 
-const waitingStepTitles = ref<Record<string, Record<string, string>>>({})
-
-async function loadWaitingStepTitles(
-  rows: Array<{ templateKey: string; currentStepKey: string | null }>,
-): Promise<void> {
-  const missing = [...new Set(rows.map((r) => r.templateKey))].filter(
-    (key) => !waitingStepTitles.value[key],
-  )
-  if (!missing.length) return
-  const loaded = await Promise.all(
-    missing.map(async (key) => {
-      try {
-        const { template } = await templateApi.detail(key)
-        return [
-          key,
-          Object.fromEntries(template.steps.map((s) => [s.key, s.title])),
-        ] as const
-      } catch {
-        return null
-      }
-    }),
-  )
-  const next = { ...waitingStepTitles.value }
-  for (const item of loaded) if (item) next[item[0]] = item[1]
-  waitingStepTitles.value = next
+/** 步骤圆点：按真实步骤状态计数铺点（最多 16 枚，超出只保留文字摘要） */
+function dotsOf(run: Run): string[] {
+  const p = run.stepProgress
+  if (!p || p.total <= 0) return []
+  const out: string[] = []
+  for (let i = 0; i < p.succeeded; i++) out.push('ok')
+  for (let i = 0; i < p.skipped; i++) out.push('skip')
+  for (let i = 0; i < p.cancelled; i++) out.push('cancel')
+  for (let i = 0; i < p.failed; i++) out.push('bad')
+  const rest = Math.max(0, p.total - p.done)
+  for (let i = 0; i < rest; i++)
+    out.push(run.status === 'running' ? 'run' : 'pending')
+  return out.slice(0, 16)
 }
 
-watch(
-  waitingRuns,
-  (rows) => {
-    void loadWaitingStepTitles(rows)
-  },
-  { immediate: true },
-)
+function progressText(run: Run): string {
+  const parts: string[] = []
+  if (run.summary?.stepCount) parts.push(`共 ${run.summary.stepCount} 步`)
+  else if (run.stepProgress?.total && run.status !== 'running')
+    parts.push(`共 ${run.stepProgress.total} 步`)
+  if (run.status === 'running' && run.stepProgress?.total)
+    parts.push(`${run.stepProgress.done}/${run.stepProgress.total} 步`)
+  if (run.summary?.durationMs) parts.push(fmtMs(run.summary.durationMs))
+  const cost = runCosts.value[run.id]
+  if (cost !== undefined) parts.push(fmtCost(cost))
+  if (!parts.length && run.status === 'running') parts.push('执行中…')
+  return parts.join(' · ')
+}
 
-function waitingStepText(r: {
-  templateKey: string
-  currentStepKey: string | null
-}): string {
-  if (!r.currentStepKey) return '—'
-  const fromTpl = waitingStepTitles.value[r.templateKey]?.[r.currentStepKey]
-  if (fromTpl) return fromTpl
-  const mapped = actionText(r.currentStepKey)
-  return mapped !== r.currentStepKey ? mapped : '当前步骤'
+/** 时间列两行：起点 +（有终态时）终点；同一天只补 HH:mm */
+function timeStart(run: Run): string {
+  return fmtTimeShort(run.startedAt ?? run.createdAt)
+}
+
+function timeEnd(run: Run): string {
+  if (!run.completedAt) return ''
+  const s = timeStart(run)
+  const e = fmtTimeShort(run.completedAt)
+  return s.slice(0, 5) === e.slice(0, 5) ? e.slice(6) : e
+}
+
+function batchSummary(b: Batch): string {
+  const parts = [`${b.finished}/${b.total} 完成`]
+  if (b.failed) parts.push(`失败 ${b.failed}`)
+  else if (b.succeeded) parts.push(`成功 ${b.succeeded}`)
+  return parts.join(' · ')
 }
 </script>
 
 <template>
   <section
     v-show="activeTab === 'runs'"
+    class="runs-wrap"
     role="tabpanel"
     aria-labelledby="ptab-runs"
   >
-    <!-- 待审阅置顶：唯一阻塞项，直达 gate 处理 -->
-    <div v-if="waitingRuns.length" class="gate-banner panel">
-      <div class="gb-h">
-        <Icon name="clock" :size="14" />
-        有 {{ waitingRuns.length }} 个运行等待审阅
-      </div>
-      <div v-for="r in waitingRuns" :key="r.id" class="gb-row">
-        <span class="mono">Run #{{ r.id }}</span>
-        <span class="muted">{{ tplName(r.templateKey) }}</span>
-        <span class="muted" :title="r.currentStepKey ?? ''"
-          >停在 {{ waitingStepText(r) }}</span
-        >
-        <RouterLink class="gb-go" :to="`/runs/${r.id}`">去审阅 →</RouterLink>
-      </div>
-    </div>
-
-    <!-- 剧集地图（一项目一剧；起作直达 run 表单并预填集号） -->
-    <SeriesBoard
-      ref="seriesRef"
-      :project-id="projectId"
-      @start-episode="onStartEpisode"
-    />
+    <WaitingRunsBanner :runs="waitingRuns" :tpl-name="tplName" />
 
     <div v-if="coreErr" class="err-text">{{ coreErr }}</div>
 
@@ -141,269 +121,293 @@ function waitingStepText(r: {
           aria-label="按状态筛选运行"
         />
       </div>
-      <table class="tbl">
-        <thead>
-          <tr>
-            <th>批次 / 运行</th>
-            <th>状态</th>
-            <th>模板</th>
-            <th>摘要 / 进度</th>
-            <th>时间</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <template v-for="row in pagedRows" :key="row.key">
-            <!-- 批次行：点击展开/收起批内运行，「详情 →」进批次页 -->
-            <tr
-              v-if="row.kind === 'batch'"
-              class="rrow batch"
-              @click="toggleBatch(row.batch.id)"
-            >
-              <td>
-                <button
-                  class="bexp"
-                  type="button"
-                  :aria-expanded="expanded.has(row.batch.id)"
-                  :aria-label="`展开或收起批次「${row.batch.name}」的批内运行`"
-                  :title="
-                    expanded.has(row.batch.id) ? '收起批内运行' : '展开批内运行'
-                  "
-                >
-                  <Icon name="chevron-right" :size="12" :stroke-width="2.2" />
-                  <span class="bname">{{ row.batch.name }}</span>
-                </button>
-              </td>
-              <td>
-                <span
-                  class="badge"
-                  :class="batchStatus(row.batch.status).cls"
-                  >{{ batchStatus(row.batch.status).text }}</span
-                >
-              </td>
-              <td class="tkey">{{ tplName(row.batch.templateKey) }}</td>
-              <td class="mono muted">
-                {{ row.batch.finished }}/{{ row.batch.total }} 完成
-                <template v-if="row.batch.failed">
-                  ·
-                  <span class="em">失败 {{ row.batch.failed }}</span></template
-                >
-                <template v-else-if="row.batch.succeeded">
-                  · 成功 {{ row.batch.succeeded }}</template
-                >
-              </td>
-              <td class="muted" style="white-space: nowrap">
-                更新 {{ fmtTime(row.batch.updatedAt) }}
-              </td>
-              <td @click.stop>
-                <button
-                  v-if="row.batch.status !== 'running'"
-                  class="btn xs danger-ghost"
-                  title="删除批次及其批内全部运行记录（产物素材保留）"
-                  @click="deleteBatchRow(row.batch)"
-                >
-                  删除
-                </button>
-                <RouterLink class="muted" :to="`/batches/${row.batch.id}`"
-                  >详情 →</RouterLink
-                >
-              </td>
+      <div class="tbl-scroll">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th>批次 / 运行</th>
+              <th>状态</th>
+              <th>模板</th>
+              <th>进度 · 耗时 · 费用</th>
+              <th>时间</th>
+              <th>操作</th>
             </tr>
-
-            <!-- 批内子运行：缩进 + 批内序号，点击进运行详情 -->
-            <tr
-              v-else-if="row.kind === 'child'"
-              class="rrow child"
-              @click="router.push(`/runs/${row.run.id}`)"
-            >
-              <td class="mono cid">└ #{{ row.run.id }}</td>
-              <td>
-                <span class="badge" :class="row.run.status">{{
-                  runStatus(row.run.status).text
-                }}</span>
-              </td>
-              <td class="muted mono tkey">
-                批内 #{{ row.run.batchSeq ?? '—' }}
-              </td>
-              <td class="sum">
-                <span
-                  v-if="errOf(row.run)"
-                  class="em"
-                  :title="row.run.error ?? ''"
-                  >{{ errOf(row.run) }}</span
-                >
-                <span v-else class="muted">{{
-                  inputSummary(row.run.input)
-                }}</span>
-              </td>
-              <td class="muted" style="white-space: nowrap">
-                {{ fmtTime(row.run.startedAt ?? row.run.createdAt) }}
-                <template v-if="row.run.completedAt"
-                  >→ {{ fmtTime(row.run.completedAt) }}</template
-                >
-              </td>
-              <td @click.stop>
-                <button
-                  v-if="runDeletable(row.run)"
-                  class="btn xs danger-ghost"
-                  title="删除该运行记录（产物素材保留）"
-                  @click="deleteRunRow(row.run)"
-                >
-                  删除
-                </button>
-                <RouterLink class="muted" :to="`/runs/${row.run.id}`"
-                  >详情 →</RouterLink
-                >
-              </td>
-            </tr>
-
-            <!-- 续跑历史子行：被取代的旧 run（产物已按引用并入 head，删除仅清记录） -->
-            <tr
-              v-else-if="row.kind === 'resume-child'"
-              class="rrow child"
-              @click="router.push(`/runs/${row.run.id}`)"
-            >
-              <td class="mono cid">└ #{{ row.run.id }}</td>
-              <td>
-                <span class="badge" :class="row.run.status">{{
-                  runStatus(row.run.status).text
-                }}</span>
-              </td>
-              <td class="muted mono tkey">续跑记录</td>
-              <td class="sum">
-                <span
-                  v-if="errOf(row.run)"
-                  class="em"
-                  :title="row.run.error ?? ''"
-                  >{{ errOf(row.run) }}</span
-                >
-                <span v-else class="muted">{{
-                  inputSummary(row.run.input)
-                }}</span>
-              </td>
-              <td class="muted" style="white-space: nowrap">
-                {{ fmtTime(row.run.startedAt ?? row.run.createdAt) }}
-                <template v-if="row.run.completedAt"
-                  >→ {{ fmtTime(row.run.completedAt) }}</template
-                >
-              </td>
-              <td @click.stop>
-                <button
-                  v-if="runDeletable(row.run)"
-                  class="btn xs danger-ghost"
-                  title="删除该运行记录（产物素材保留）"
-                  @click="deleteRunRow(row.run)"
-                >
-                  删除
-                </button>
-                <RouterLink class="muted" :to="`/runs/${row.run.id}`"
-                  >详情 →</RouterLink
-                >
-              </td>
-            </tr>
-
-            <!-- 独立运行行（续跑链 head 可展开历史） -->
-            <tr
-              v-else-if="row.kind === 'run'"
-              class="rrow"
-              @click="router.push(`/runs/${row.run.id}`)"
-            >
-              <td class="mono">
-                <button
-                  v-if="isChainHead(row.run)"
-                  class="bexp cexp"
-                  type="button"
-                  :aria-expanded="expandedChains.has(row.run.id)"
-                  :aria-label="`展开或收起 #${row.run.id} 的历史续跑记录`"
-                  :title="
-                    expandedChains.has(row.run.id)
-                      ? '收起历史续跑'
-                      : '展开历史续跑'
-                  "
-                  @click.stop="toggleChain(row.run.id)"
-                >
-                  <Icon name="chevron-right" :size="12" :stroke-width="2.2" />
-                </button>
-                {{ row.run.id }}
-                <button
-                  v-if="isChainHead(row.run)"
-                  class="resume-badge"
-                  title="同一创作任务的断点续跑历史（已折叠，点击展开）"
-                  @click.stop="toggleChain(row.run.id)"
-                >
-                  已恢复 {{ chainHistory(row.run.id).length }} 次
-                </button>
-              </td>
-              <td>
-                <span class="badge" :class="row.run.status">{{
-                  runStatus(row.run.status).text
-                }}</span>
-              </td>
-              <td class="tkey">{{ tplName(row.run.templateKey) }}</td>
-              <td class="sum">
-                <span
-                  v-if="errOf(row.run)"
-                  class="em"
-                  :title="row.run.error ?? ''"
-                  >{{ errOf(row.run) }}</span
-                >
-                <span v-else-if="row.run.summary?.durationMs" class="muted"
-                  >共 {{ row.run.summary.stepCount }} 步 ·
-                  {{ fmtMs(row.run.summary.durationMs) }}</span
-                >
-                <span
-                  v-else-if="row.run.status === 'running'"
-                  class="muted run-flash"
-                  >执行中…</span
-                >
-                <span v-else class="muted">—</span>
-              </td>
-              <td class="muted" style="white-space: nowrap">
-                {{ fmtTime(row.run.startedAt ?? row.run.createdAt) }}
-                <template v-if="row.run.completedAt"
-                  >→ {{ fmtTime(row.run.completedAt) }}</template
-                >
-              </td>
-              <td @click.stop>
-                <button
-                  v-if="runDeletable(row.run)"
-                  class="btn xs danger-ghost"
-                  title="删除该运行记录（产物素材保留）"
-                  @click="deleteRunRow(row.run)"
-                >
-                  删除
-                </button>
-                <RouterLink class="muted" :to="`/runs/${row.run.id}`"
-                  >详情 →</RouterLink
-                >
-              </td>
-            </tr>
-
-            <!-- 加载窗口提示行 -->
-            <tr v-else-if="row.kind === 'note'">
-              <td colspan="6">
-                <div class="note">
-                  {{ row.text }}
-                  <RouterLink :to="`/batches/${row.batchId}`"
-                    >批次详情 →</RouterLink
+          </thead>
+          <tbody>
+            <template v-for="row in pagedRows" :key="row.key">
+              <!-- 批次行：点击展开/收起批内运行，「详情」进批次页 -->
+              <tr
+                v-if="row.kind === 'batch'"
+                class="rrow batch"
+                @click="toggleBatch(row.batch.id)"
+              >
+                <td>
+                  <button
+                    class="bexp"
+                    type="button"
+                    :aria-expanded="expanded.has(row.batch.id)"
+                    :aria-label="`展开或收起批次「${row.batch.name}」的批内运行`"
+                    :title="
+                      expanded.has(row.batch.id)
+                        ? '收起批内运行'
+                        : '展开批内运行'
+                    "
                   >
+                    <Icon name="chevron-right" :size="12" :stroke-width="2.2" />
+                    <span class="bname">{{ row.batch.name }}</span>
+                  </button>
+                </td>
+                <td>
+                  <span
+                    class="rstat"
+                    :class="batchStatus(row.batch.status).cls"
+                  >
+                    <span class="rdot" aria-hidden="true" />
+                    {{ batchStatus(row.batch.status).text }}
+                  </span>
+                </td>
+                <td>
+                  <span class="tpl-chip">{{
+                    tplName(row.batch.templateKey)
+                  }}</span>
+                </td>
+                <td class="sum">{{ batchSummary(row.batch) }}</td>
+                <td class="rtime">
+                  <span>更新 {{ fmtTimeShort(row.batch.updatedAt) }}</span>
+                </td>
+                <td @click.stop>
+                  <div class="ops">
+                    <button
+                      v-if="row.batch.status !== 'running'"
+                      class="btn xs danger-ghost"
+                      title="删除批次及其批内全部运行记录（产物素材保留）"
+                      @click="deleteBatchRow(row.batch)"
+                    >
+                      删除
+                    </button>
+                    <RouterLink class="go" :to="`/batches/${row.batch.id}`"
+                      >详情</RouterLink
+                    >
+                  </div>
+                </td>
+              </tr>
+
+              <!-- 批内子运行：缩进 + 批内序号，点击进运行详情 -->
+              <tr
+                v-else-if="row.kind === 'child'"
+                class="rrow child"
+                @click="router.push(`/runs/${row.run.id}`)"
+              >
+                <td class="mono cid">└ #{{ row.run.id }}</td>
+                <td>
+                  <span class="rstat" :class="runStatus(row.run.status).cls">
+                    <span class="rdot" aria-hidden="true" />
+                    {{ runStatus(row.run.status).text }}
+                  </span>
+                </td>
+                <td class="muted tpl-chip">
+                  批内 #{{ row.run.batchSeq ?? '—' }}
+                </td>
+                <td class="sum">
+                  <span
+                    v-if="errOf(row.run)"
+                    class="em"
+                    :title="row.run.error ?? ''"
+                    >{{ errOf(row.run) }}</span
+                  >
+                  <span v-else class="muted">{{
+                    inputSummary(row.run.input)
+                  }}</span>
+                </td>
+                <td class="rtime">
+                  <span>{{ timeStart(row.run) }}</span>
+                  <span v-if="timeEnd(row.run)" class="muted"
+                    >→ {{ timeEnd(row.run) }}</span
+                  >
+                </td>
+                <td @click.stop>
+                  <div class="ops">
+                    <button
+                      v-if="runDeletable(row.run)"
+                      class="btn xs danger-ghost"
+                      title="删除该运行记录（产物素材保留）"
+                      @click="deleteRunRow(row.run)"
+                    >
+                      删除
+                    </button>
+                    <RouterLink class="go" :to="`/runs/${row.run.id}`"
+                      >详情</RouterLink
+                    >
+                  </div>
+                </td>
+              </tr>
+
+              <!-- 续跑历史子行：被取代的旧 run（产物已按引用并入 head，删除仅清记录） -->
+              <tr
+                v-else-if="row.kind === 'resume-child'"
+                class="rrow child"
+                @click="router.push(`/runs/${row.run.id}`)"
+              >
+                <td class="mono cid">└ #{{ row.run.id }}</td>
+                <td>
+                  <span class="rstat" :class="runStatus(row.run.status).cls">
+                    <span class="rdot" aria-hidden="true" />
+                    {{ runStatus(row.run.status).text }}
+                  </span>
+                </td>
+                <td class="muted tpl-chip">续跑记录</td>
+                <td class="sum">
+                  <span
+                    v-if="errOf(row.run)"
+                    class="em"
+                    :title="row.run.error ?? ''"
+                    >{{ errOf(row.run) }}</span
+                  >
+                  <span v-else class="muted">{{
+                    inputSummary(row.run.input)
+                  }}</span>
+                </td>
+                <td class="rtime">
+                  <span>{{ timeStart(row.run) }}</span>
+                  <span v-if="timeEnd(row.run)" class="muted"
+                    >→ {{ timeEnd(row.run) }}</span
+                  >
+                </td>
+                <td @click.stop>
+                  <div class="ops">
+                    <button
+                      v-if="runDeletable(row.run)"
+                      class="btn xs danger-ghost"
+                      title="删除该运行记录（产物素材保留）"
+                      @click="deleteRunRow(row.run)"
+                    >
+                      删除
+                    </button>
+                    <RouterLink class="go" :to="`/runs/${row.run.id}`"
+                      >详情</RouterLink
+                    >
+                  </div>
+                </td>
+              </tr>
+
+              <!-- 独立运行行（续跑链 head 可展开历史） -->
+              <tr
+                v-else-if="row.kind === 'run'"
+                class="rrow run"
+                @click="router.push(`/runs/${row.run.id}`)"
+              >
+                <td class="mono rid-cell">
+                  <button
+                    v-if="isChainHead(row.run)"
+                    class="bexp cexp"
+                    type="button"
+                    :aria-expanded="expandedChains.has(row.run.id)"
+                    :aria-label="`展开或收起 #${row.run.id} 的历史续跑记录`"
+                    :title="
+                      expandedChains.has(row.run.id)
+                        ? '收起历史续跑'
+                        : '展开历史续跑'
+                    "
+                    @click.stop="toggleChain(row.run.id)"
+                  >
+                    <Icon name="chevron-right" :size="12" :stroke-width="2.2" />
+                  </button>
+                  <span class="rid">#{{ row.run.id }}</span>
+                </td>
+                <td>
+                  <div class="st-col">
+                    <span class="rstat" :class="runStatus(row.run.status).cls">
+                      <span class="rdot" aria-hidden="true" />
+                      {{ runStatus(row.run.status).text }}
+                    </span>
+                    <button
+                      v-if="isChainHead(row.run)"
+                      class="resume-note"
+                      type="button"
+                      title="同一创作任务的断点续跑历史（已折叠，点击展开）"
+                      @click.stop="toggleChain(row.run.id)"
+                    >
+                      已重跑 {{ chainHistory(row.run.id).length }} 次
+                    </button>
+                  </div>
+                </td>
+                <td>
+                  <span class="tpl-chip">{{
+                    tplName(row.run.templateKey)
+                  }}</span>
+                </td>
+                <td class="sum-cell">
+                  <span
+                    v-if="errOf(row.run)"
+                    class="em"
+                    :title="row.run.error ?? ''"
+                    >{{ errOf(row.run) }}</span
+                  >
+                  <template v-else>
+                    <div
+                      v-if="dotsOf(row.run).length"
+                      class="dots"
+                      aria-hidden="true"
+                    >
+                      <span
+                        v-for="(d, i) in dotsOf(row.run)"
+                        :key="i"
+                        class="sdot"
+                        :class="d"
+                      />
+                    </div>
+                    <div class="sum">{{ progressText(row.run) }}</div>
+                  </template>
+                </td>
+                <td class="rtime">
+                  <span>{{ timeStart(row.run) }}</span>
+                  <span v-if="timeEnd(row.run)" class="muted"
+                    >→ {{ timeEnd(row.run) }}</span
+                  >
+                </td>
+                <td @click.stop>
+                  <div class="ops">
+                    <button
+                      v-if="runDeletable(row.run)"
+                      class="btn xs danger-ghost"
+                      title="删除该运行记录（产物素材保留）"
+                      @click="deleteRunRow(row.run)"
+                    >
+                      删除
+                    </button>
+                    <RouterLink class="go" :to="`/runs/${row.run.id}`"
+                      >详情</RouterLink
+                    >
+                  </div>
+                </td>
+              </tr>
+
+              <!-- 加载窗口提示行 -->
+              <tr v-else-if="row.kind === 'note'">
+                <td colspan="6">
+                  <div class="note">
+                    {{ row.text }}
+                    <RouterLink :to="`/batches/${row.batchId}`"
+                      >批次详情 →</RouterLink
+                    >
+                  </div>
+                </td>
+              </tr>
+            </template>
+            <tr v-if="!pagedRows.length">
+              <td colspan="6">
+                <div class="empty" style="padding: 24px 0">
+                  {{
+                    runs.length || batches.length
+                      ? '该筛选条件下暂无记录'
+                      : '尚未运行——点右上「启动流水线」开始'
+                  }}
                 </div>
               </td>
             </tr>
-          </template>
-          <tr v-if="!pagedRows.length">
-            <td colspan="6">
-              <div class="empty" style="padding: 18px 0">
-                {{
-                  runs.length || batches.length
-                    ? '该筛选条件下暂无记录'
-                    : '尚未运行——点右上「启动流水线」开始'
-                }}
-              </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+          </tbody>
+        </table>
+      </div>
       <div v-if="topRows.length > PAGE_SIZE" class="pager">
         <button class="btn sm" :disabled="rowPage <= 1" @click="rowPage--">
           上一页
@@ -428,61 +432,47 @@ function waitingStepText(r: {
 </template>
 
 <style scoped>
-/* ---------- 待审阅置顶 ---------- */
-.gate-banner {
-  margin-bottom: 14px;
-  padding: 10px 14px 8px;
-  border-color: rgb(245 158 11 / 40%);
-  background:
-    linear-gradient(180deg, var(--warn-weak), transparent 82%), var(--panel);
+.runs-wrap {
+  min-width: 0;
 }
 
-.gb-h {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--warn);
-}
-
-.gb-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 12.5px;
-  padding: 3px 0 0 21px;
-}
-
-.gb-go {
-  margin-left: auto;
-  font-size: 12.5px;
-}
 /* ---------- 区块 ---------- */
 .block {
-  padding: 12px 16px 16px;
-  margin-bottom: 18px;
+  padding: 14px 16px 14px;
+  margin-bottom: 14px;
 }
+
 .bh {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 
 .bt {
-  font-weight: 600;
-  font-size: 14px;
+  font-weight: 700;
+  font-size: 15px;
 }
+
 .filter {
   margin-left: auto;
-  width: 122px;
+  width: 110px;
   font-size: 12px;
 }
 
 .filter :deep(.u-select-trigger) {
-  padding: 3px 8px;
+  padding: 4px 8px;
+  border-radius: 8px;
 }
+
+.tbl-scroll {
+  overflow-x: auto;
+}
+
+.tbl th {
+  white-space: nowrap;
+}
+
 .rrow {
   cursor: pointer;
 }
@@ -525,33 +515,180 @@ function waitingStepText(r: {
   padding-left: 26px;
 }
 
-/* ---------- 续跑链 head：展开箭头与「已恢复 N 次」徽标 ---------- */
+.rid-cell {
+  white-space: nowrap;
+}
+
+.rid {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--text);
+}
+
 .cexp {
   vertical-align: middle;
   margin-right: 2px;
 }
 
-.resume-badge {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 0 7px;
+.st-col {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.rstat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.rdot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.rstat.completed {
+  color: var(--ok);
+}
+
+.rstat.completed .rdot {
+  background: var(--ok);
+}
+
+.rstat.running {
+  color: var(--run);
+}
+
+.rstat.running .rdot {
+  background: var(--run);
+}
+
+.rstat.failed {
+  color: var(--bad);
+}
+
+.rstat.failed .rdot {
+  background: var(--bad);
+}
+
+.rstat.waiting_input,
+.rstat.queued,
+.rstat.partial_failed {
+  color: var(--warn);
+}
+
+.rstat.waiting_input .rdot,
+.rstat.queued .rdot,
+.rstat.partial_failed .rdot {
+  background: var(--warn);
+}
+
+.resume-note {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
   font-size: 11px;
-  line-height: 16px;
   color: var(--text-3);
-  background: rgb(148 163 184 / 12%);
-  border: 1px solid var(--border);
-  border-radius: 999px;
   cursor: pointer;
-  vertical-align: middle;
+  text-align: left;
 }
 
-.resume-badge:hover {
-  color: var(--text);
-  background: var(--hover);
+.resume-note:hover {
+  color: var(--accent-h);
 }
 
-.tkey {
+.tpl-chip {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--text-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.sum-cell {
+  max-width: 300px;
+}
+
+.sum {
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.dots {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+}
+
+.sdot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+  opacity: 0.55;
+}
+
+.sdot.ok {
+  background: var(--ok);
+  opacity: 1;
+}
+
+.sdot.bad {
+  background: var(--bad);
+  opacity: 1;
+}
+
+.sdot.run {
+  background: var(--run);
+  opacity: 1;
+}
+
+.sdot.skip,
+.sdot.cancel {
+  background: var(--text-3);
+  opacity: 0.8;
+}
+
+.rtime {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+.ops {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.go {
+  font-size: 12px;
+  color: var(--accent-h);
+  white-space: nowrap;
+}
+
+.go:hover {
+  text-decoration: underline;
 }
 
 .note {
@@ -563,27 +700,16 @@ function waitingStepText(r: {
   color: var(--text-3);
 }
 
+.em {
+  color: var(--bad);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .bexp .ic {
     transition: none;
   }
 }
 
-.sum {
-  max-width: 340px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-}
-
-.em {
-  color: var(--bad);
-}
-
-.run-flash {
-  animation: blink 1.2s infinite;
-}
 .pager {
   display: flex;
   align-items: center;
@@ -598,23 +724,37 @@ function waitingStepText(r: {
   border-top: 1px dashed var(--border);
 }
 
-/* 行内删除（弱呈现 danger，避免整表唛头） */
+/* 行内删除（弱呈现 danger，避免整表唛头）：默认藏，悬停/聚焦行才出现 */
 .danger-ghost {
-  margin-right: 8px;
   padding: 1px 7px;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--bad);
   border: 1px solid rgb(239 68 68 / 35%);
   background: none;
   border-radius: 6px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.rrow:hover .danger-ghost,
+.rrow:focus-within .danger-ghost,
+.danger-ghost:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .danger-ghost {
+    opacity: 1;
+  }
 }
 
 .danger-ghost:hover {
   background: rgb(239 68 68 / 8%);
 }
-@keyframes blink {
-  50% {
-    opacity: 0.4;
+
+@media (prefers-reduced-motion: reduce) {
+  .danger-ghost {
+    transition: none;
   }
 }
 </style>
