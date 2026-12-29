@@ -471,6 +471,11 @@ export const TAG_COLLECTION_EXEMPTIONS: Array<{ file: string; code: string; reas
     code: 'project-tags-are-human-edited-labels',
     reason: 'project-tags-are-human-edited-labels：项目标签不承载 step/action 键——真库只读副本 13 个项目的 projects.tags 全为中文人话标签（如「轻松创作」「赛事」「预测」，其中「轻松创作」是批准链时期写入的存量值）；系统侧生产者只剩对话工作区建影子项目时写的一枚「智能创作」（services/creation-workspace/turn-engine.ts）；用户侧入口 components/project/ProjectFormModal.vue:293 自由文本 tagsInput；属「键本身就是被编辑的对象」，原样显示合法',
   },
+  {
+    file: 'apps/web/src/views/project-detail/index.vue',
+    code: 'project-tags-are-human-edited-labels',
+    reason: 'project-tags-are-human-edited-labels：项目总览页页头是同一批数据的第二个渲染面——headerTags 取自 projects.tags（该文件内 computed(() => (project.value?.tags ?? []).slice(0, 2))），生产者同样是 components/project/ProjectFormModal.vue 的自由文本 tagsInput，不承载 step/action 键；套 tagText 只会原样返回，却把「这是字典键」的假信号写进调用侧，故与项目列表页同码豁免',
+  },
 ]
 
 /** 运行失败原因摘要档位 ledger：三载体各自 cap，档位只许在此单点声明 */

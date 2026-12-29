@@ -8,7 +8,8 @@
  *     断言向量与 probe-arch 的 provider-error-ownership 节不重叠：那节测 402 路由与 Bearer 剥离，
  *     本探针补「未钉即恒等」这条决定补点收益的前提，以及限速/审核类不得误判成充值。
  *   - ledger：归类面台账——mediaFailure 的调用点数与消费文件数、原始错误文本直写 genTasks.errorMsg
- *     的未归类余量清单（逐字钉死）、同族第二套 HTTP 文案拼装点余量数。新增漏挂或再写一套脱敏即判红。
+ *     的未归类余量清单（逐字钉死）、同族第二套 HTTP 文案拼装点余量数。新增漏挂或再写一套脱敏即判红；
+ *     确属旁族（既无供应商计费语义也无凭证脱敏面）的点位逐枚登记豁免理由，豁免项失配同样判红。
  *
  * 纯静态读源 + 纯函数调用：不建库、不起服务、不发网络，因此不走 isolatedEnv（无临时目录可清）。
  * 退出码：0 = 全绿；1 = 有失败断言。断言文案内不嵌三态词元。
@@ -30,6 +31,15 @@ const CALL_SITE_BASELINE = 5
 const CALL_FILE_BASELINE = 3
 /** 同族第二套 HTTP 文案拼装点余量（net.ts / tts.ts / tts-clone.ts）——收敛后应下降 */
 const SECOND_IMPL_BASELINE = 3
+/**
+ * 不计入本余量的点位：逐枚给理由，基线仍钉 3，供应商侧那三处的收敛要求不受影响。
+ * updater.ts 拼的是 GitHub 公开发布接口与更新包下载的失败文案——没有供应商计费语义
+ * （并进归类器会把「请充值」引到「软件更新失败」上，把人往错误的处置方向带），
+ * 文案里也不含需要脱敏的端点查询串或令牌。
+ */
+const SECOND_IMPL_EXEMPT: Array<{ file: string; reason: string }> = [
+  { file: 'services/updater.ts', reason: '软件自更新拉公开发布接口，非供应商媒体调用，无计费与凭证脱敏面' },
+]
 /** 原始错误文本直写用户可见错误字段的未归类清单（相对 src，正斜杠） */
 const UNCLASSIFIED_BASELINE = [
   'pipeline/actions/ai-text.ts',
@@ -155,14 +165,18 @@ const main = async (): Promise<void> => {
     )
     check(!rawErrorWriteHits('// errorMsg: (err as Error).message\nconst plain = "x"'), '行为判据：注释行同形串不误计')
 
-    const secondImpl = files
+    const secondImplAll = files
       .filter((f) => f.rel !== DEFINITION_FILE)
       .filter((f) => matchingLines(f.abs, HTTP_TEMPLATE_RE).length > 0)
       .map((f) => f.rel)
       .sort()
+    // 豁免必须仍在命中面里：点位已收敛或改了形态就判红，免得留一条谁都能塞文件的空位
+    const exemptMisses = SECOND_IMPL_EXEMPT.filter((x) => !secondImplAll.includes(x.file)).map((x) => x.file)
+    check(exemptMisses.length === 0, `同族余量豁免项仍真实命中（未命中：${exemptMisses.join(' ') || '无'}）`)
+    const secondImpl = secondImplAll.filter((rel) => !SECOND_IMPL_EXEMPT.some((x) => x.file === rel))
     check(
       secondImpl.length === SECOND_IMPL_BASELINE,
-      `同族第二套 HTTP 文案拼装点余量钉死（期望 ${SECOND_IMPL_BASELINE}，实得 ${secondImpl.length}：${secondImpl.join(' ')}）`,
+      `同族第二套 HTTP 文案拼装点余量钉死（期望 ${SECOND_IMPL_BASELINE}，实得 ${secondImpl.length}：${secondImpl.join(' ')}；豁免：${SECOND_IMPL_EXEMPT.map((x) => `${x.file}/${x.reason}`).join(' ') || '无'}）`,
     )
 
     log.info(`归类面：调用点 ${callSites.length} / 消费文件 ${callFiles.size} / 未归类余量 ${unclassified.length} / 同族第二实现 ${secondImpl.length}`)

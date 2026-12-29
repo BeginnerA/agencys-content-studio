@@ -352,13 +352,18 @@ export function makeAgentLoopSection(check: Checker['check'], load: WebModuleLoa
     /* ---------------- 入口可达与弹窗接线（模板原文静态钉住） ---------------- */
     const pdRaw = readWeb('views/project-detail/index.vue')
     const pdCode = lexSource(pdRaw).code
-    const actionBlock = /<div style="margin-left: auto; display: flex; gap: 8px">([\s\S]*?)<\/div>/.exec(pdRaw)?.[1] ?? ''
-    check(actionBlock.includes('showRunForm = true') && actionBlock.includes('showAgentLoop = true'), '页头动作区同时挂启动流水线按钮与自主循环入口按钮')
+    // 页头两枚入口分属两个动作组（启动流水线在 .pd-actions、自主循环在 .tally-actions），按类名取块而非按内联样式串
+    const startBlock = /<div class="pd-actions">([\s\S]*?)<\/div>/.exec(pdRaw)?.[1] ?? ''
+    const actionBlock = /<div class="tally-actions">([\s\S]*?)<\/div>/.exec(pdRaw)?.[1] ?? ''
+    const headOpen = pdRaw.indexOf('<template v-if="project">')
+    check(headOpen >= 0 && headOpen < pdRaw.indexOf('<div class="pd-actions">') && headOpen < pdRaw.indexOf('<div class="tally-actions">'), '两枚入口都在项目数据加载完成的分支内（不是藏在页签切换或选中态之后）')
+    check(startBlock.includes('showRunForm = true') && actionBlock.includes('showAgentLoop = true'), '页头同时挂启动流水线按钮与自主循环入口按钮')
     const clickAt = actionBlock.indexOf('showAgentLoop = true')
     const btnStart = actionBlock.lastIndexOf('<button', clickAt)
     const btnEnd = actionBlock.indexOf('</button>', clickAt)
     const agentBtn = clickAt >= 0 && btnStart >= 0 && btnEnd > btnStart ? actionBlock.slice(btnStart, btnEnd + '</button>'.length) : ''
-    check(!!agentBtn && agentBtn.includes('自主循环'), '自主循环按钮文案明确且绑定点击打开弹窗')
+    // 文案钉在图标之后的可见文本节点上：只写在 title 里等于按钮上看不见入口名
+    check(!!agentBtn && /\/>\s*自主循环/.test(agentBtn), '自主循环按钮文案明确且绑定点击打开弹窗')
     check(!!agentBtn && !/v-if|v-show|:disabled|stepKey/.test(agentBtn), '入口按钮无条件可点（不按 stepKey 门控，避免入口消失或误触中止）')
     check(pdCode.includes("import AgentLoopDialog from './AgentLoopDialog.vue'") && /const showAgentLoop = ref\(false\)/.test(pdCode), '项目详情页真实引入自主循环弹窗并维护独立开关')
     const dialogMount = /<AgentLoopDialog[\s\S]*?\/>/.exec(pdRaw)?.[0] ?? ''

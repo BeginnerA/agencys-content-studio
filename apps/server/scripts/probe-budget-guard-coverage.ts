@@ -316,6 +316,7 @@ function main(): void {
   const FREE_EGRESS = [
     { file: 'services/net.ts', anchor: 'fetch(', verdict: '下载已计费产物，不产生新付费承诺——耗尽态放行是有意裁定' },
     { file: 'services/fetch-source.ts', anchor: 'fetch(', verdict: '抓取调用方指定地址，不经供应商计费——耗尽态放行是有意裁定' },
+    { file: 'services/updater.ts', anchor: 'fetch(', verdict: '拉 GitHub 公开发布清单与更新包附件，不产生任何供应商调用——耗尽态放行是有意裁定' },
   ]
   // 自身不调 checkBudget，但只在已过闸入口的下游执行（upstream 必须真的含调用前闸）
   const COVERED_UPSTREAM = [

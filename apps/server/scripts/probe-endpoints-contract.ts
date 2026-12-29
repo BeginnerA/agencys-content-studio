@@ -140,8 +140,12 @@ const GAP_BASELINE = 76
  * + 8（已提交的 3D 导演台端点随提交落盘时未带台账，其一枚仍在余量）；余量 77 = 83 + 1 − 7。
  * 372 = 369 + 3（自动更新三枚端点：GET /system/update、POST /system/update/check、
  * POST /system/update/apply，均由 probe-updater 的 routes 分节以真实 HTTP 请求覆盖，余量不变）。
+ * 378 = 372 + 6（音乐库维护页六枚端点：GET /bgm-library、PUT /bgm-library/dir、
+ * POST /bgm-library/tracks、PUT /bgm-library/tracks、DELETE /bgm-library/tracks、
+ * GET /bgm-library/tracks/file，均由 probe-bgm-library-admin 以 app.request 的真实 HTTP 入口覆盖，
+ * 余量仍 76——总数升到 378 而余量基线未动，即六枚全部落在覆盖侧）。
  */
-const DECLARED_BASELINE = 372
+const DECLARED_BASELINE = 378
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const
 

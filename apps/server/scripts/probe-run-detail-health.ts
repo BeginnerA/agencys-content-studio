@@ -250,10 +250,13 @@ await runSections({
       const canvasSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/canvas.ts'), 'utf8')
       const canvasReasonOk = /others\.map\(\(s\)\s*=>\s*stepDisplayTitle\(s\.title,\s*s\.stepKey\)\)/.test(canvasSrc) && !canvasSrc.includes("others.map((s) => s.stepKey).join('、')") && canvasSrc.includes('keys: others.map((s) => s.stepKey)')
       check(canvasReasonOk, 'canvas.ts 的 computeRerun reason 逐点：可见名单经 stepDisplayTitle、原始键集合保留在 keys')
+      // 等待中的运行行随设置页拆分抽进了 WaitingRunsBanner，判据跟着搬到真实渲染面，并补一条 RunsPanel 确实渲染它的接线针
+      const waitingBannerSrc = webRead('views/project-detail/WaitingRunsBanner.vue')
+      const waitingBannerTpl = templateOf(waitingBannerSrc)
       const runsPanelSrc = webRead('views/project-detail/RunsPanel.vue')
       const runsPanelTpl = templateOf(runsPanelSrc)
-      const runsPanelOk = /:title="r\.currentStepKey/.test(runsPanelTpl) && /停在\s*\{\{\s*waitingStepText\(r\)\s*\}\}/.test(runsPanelTpl) && !/停在\s*\{\{\s*r\.currentStepKey/.test(runsPanelTpl) && runsPanelSrc.includes("from '../../lib/template-dict'") && runsPanelSrc.includes('actionText')
-      check(runsPanelOk, 'RunsPanel 停在文案逐点：可见文本走人话映射、currentStepKey 只在 :title')
+      const runsPanelOk = /:title="r\.currentStepKey \?\? ''"/.test(waitingBannerTpl) && /停在\s*\{\{\s*waitingStepText\(r\)\s*\}\}/.test(waitingBannerTpl) && !/停在\s*\{\{\s*r\.currentStepKey/.test(waitingBannerTpl) && waitingBannerSrc.includes("from '../../lib/template-dict'") && waitingBannerSrc.includes('actionText') && waitingBannerSrc.includes('waitingStepTitles') && runsPanelSrc.includes("import WaitingRunsBanner from './WaitingRunsBanner.vue'") && /<WaitingRunsBanner\b[^>]*:runs="waitingRuns"/.test(runsPanelTpl)
+      check(runsPanelOk, '停在文案逐点（载体 WaitingRunsBanner）：可见文本走人话映射、currentStepKey 只在 :title、RunsPanel 真实渲染该横幅')
       const assetGridSrc = webRead('components/asset/AssetGrid.vue')
       const assetGridTpl = templateOf(assetGridSrc)
       const assetGridOk = assetGridSrc.includes("from '../../lib/format'") && assetGridSrc.includes('tagText') && !/\{\{\s*a\.tags\[0\]\s*\}\}/.test(assetGridTpl) && !/\{\{\s*a\.tags\[1\]\s*\}\}/.test(assetGridTpl) && /tagText\(\s*a\.tags\[0\]\s*\)/.test(assetGridTpl) && /tagText\(\s*a\.tags\[1\]\s*\)/.test(assetGridTpl) && /:title="a\.tags\.join\('、'\)"/.test(assetGridTpl)
@@ -381,17 +384,29 @@ await runSections({
       const reworkCapabilityOk = reworkCapabilitySrc.includes('下游步骤「${stepDisplayTitle(s.title, s.stepKey)}」不在本地安全链路白名单内，本切片不接管') && reworkCapabilitySrc.includes("cap('downstream_unsupported'") && !parentheticalActionKeyRe.test(reworkCapabilitySrc) && parentheticalActionKeyOff.length === 0
       check(reworkCapabilityOk, `rework/capability 下游步骤白名单句逐点：可见人话名不含括注裸键、downstream_unsupported 保留（违规：${parentheticalActionKeyOff.join('、') || '无'}）`)
 
+      // 全站下拉随自绘 Select 组件收口：筛选项改由 options 数组承载，可见文本落在 label、原键留在 value。
+      // 「:title 留原键」这条子判据交还给共用组件（它把 label 写成 title），不在调用侧逐点要求——
+      // 但必须证明组件确实渲染 label 而不是 value，否则调用侧写对也会被组件咽掉。
       const assetsPanelSrc = webRead('views/project-detail/AssetsPanel.vue')
       const assetsPanelTpl = templateOf(assetsPanelSrc)
-      const assetsPanelTagSelectOk = assetsPanelSrc.includes("from '../../lib/format'") && assetsPanelSrc.includes('tagText') && assetsPanelTpl.includes('tagText(t)') && assetsPanelTpl.includes('tagText(p)') && /<option\b[^>]*v-for="t in allTags"[^>]*:key="t"[^>]*:value="t"[^>]*:title="t"[^>]*>\s*\{\{\s*tagText\(t\)\s*\}\}\s*<\/option>/.test(assetsPanelTpl) && /<option\b[^>]*:value="p"[^>]*>\s*\{\{\s*tagText\(p\)\s*\}\}\s*<\/option>/.test(assetsPanelTpl)
-      check(assetsPanelTagSelectOk, `AssetsPanel 标签/用途筛选下拉逐点：可见 tagText(t)/tagText(p)、:key/:value 仍原键、:title 留原键（文件：${assetsPanelTagSelectOk ? 'apps/web/src/views/project-detail/AssetsPanel.vue 命中' : 'apps/web/src/views/project-detail/AssetsPanel.vue'}）`)
+      const selectComponentSrc = webRead('components/common/Select.vue')
+      const assetsPanelTagSelectOk = assetsPanelSrc.includes("from '../../lib/format'") && /label:\s*tagText\(\s*t\s*\)/.test(assetsPanelSrc) && /label:\s*tagText\(\s*p\s*\)/.test(assetsPanelSrc) && /value:\s*t\b/.test(assetsPanelSrc) && /value:\s*p\b/.test(assetsPanelSrc) && /<Select\b[^>]*:options="tagOptions"/.test(assetsPanelTpl) && /<Select\b[^>]*:options="purposeOptions"/.test(assetsPanelTpl) && /\{\{\s*option\.label\s*\}\}/.test(selectComponentSrc) && !/<select\b/.test(assetsPanelTpl)
+      check(assetsPanelTagSelectOk, `AssetsPanel 标签/用途筛选下拉逐点：Select options 的 label 经 tagText(t)/tagText(p)、value 仍原键、共用组件渲染的是 label、原生 select 已退场（文件：apps/web/src/views/project-detail/AssetsPanel.vue）`)
 
       const exemptTagFiles = new Set(TAG_COLLECTION_EXEMPTIONS.map((item) => item.file))
       const tagCollectionSites = collectTagCollectionSites(vueFiles)
       const tagSiteViolations = tagCollectionSites.filter((site) => !site.throughDict && !exemptTagFiles.has(site.rel))
       const tagSiteViolationSummary = tagSiteViolations.map((site) => `${site.rel}:${site.line}`).join('、')
       const tagSiteSummary = tagCollectionSites.map((site) => `${site.rel}:${site.line}[${site.domain}/${site.coll}]`).join('、')
-      const exemptionOk = TAG_COLLECTION_EXEMPTIONS.length === 1 && TAG_COLLECTION_EXEMPTIONS[0]?.file === 'apps/web/src/views/projects/index.vue' && TAG_COLLECTION_EXEMPTIONS[0]?.code === 'project-tags-are-human-edited-labels'
+      // 豁免名单逐枚点名：只认「项目标签是人手编辑的标签」这一个理由码，且每枚都得把数据源写进理由，
+      // 防止后来者塞一条无理由豁免把判据掏空
+      const exemptionOk =
+        TAG_COLLECTION_EXEMPTIONS.length === 2 &&
+        TAG_COLLECTION_EXEMPTIONS.every((item) => item.code === 'project-tags-are-human-edited-labels') &&
+        TAG_COLLECTION_EXEMPTIONS.every((item) => item.reason.includes('projects.tags') && item.reason.includes('tagsInput')) &&
+        TAG_COLLECTION_EXEMPTIONS.map((item) => item.file)
+          .sort()
+          .join(' ') === 'apps/web/src/views/project-detail/index.vue apps/web/src/views/projects/index.vue'
       check(tagCollectionSites.length >= 1 && tagSiteViolations.length === 0 && exemptionOk, `标签集合站点可见文本经真源（v-for <v> in *Tags，递归 ${vueFiles.length} 枚 .vue）：命中 ${tagCollectionSites.length} 站点（${tagSiteSummary}）；非豁免未走真源违规：${tagSiteViolationSummary || '零命中'}；豁免：${TAG_COLLECTION_EXEMPTIONS.map((item) => `${item.file}（${item.code}）`).join('、')}`)
 
       const previewerSrc = webRead('components/asset/previewer/index.vue')

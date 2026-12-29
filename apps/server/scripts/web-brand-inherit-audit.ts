@@ -186,9 +186,13 @@ export function makeBrandInheritSection(check: Checker['check'], load: WebModule
     check(custom.length === fonts.length + 1 && top.v === 'Custom Font' && /自定义/.test(top.t), '表外的存量手填值清洗后置顶保留（换成下拉框不改掉已出片的字形）')
     check(m.fontOptionsWith('').length === fonts.length && m.fontOptionsWith('   ').length === fonts.length, '空值不造自定义项（回落默认名，而不是选出一个空字族）')
     check(/const fontOpts = computed\(\(\) => fontOptionsWith\(subFont\.value\)\)/.test(formMod), 'BrandSettings 的可选面在 form 里算一次（三 scope 共用，不在界面各写一份）')
-    check(/<select[\s\S]{0,120}v-model="subFont"/.test(ui) && /v-for="o in fontOpts"[\s\S]{0,60}:value="o\.v"/.test(ui), '品牌设置的字体项已是下拉框并逐条渲染字族表')
+    // 字体项随全局下拉组件改造换掉原生 select：判据搬到共享组件的真实契约上，并钉住组件侧渲染标签，
+    // 免得调用侧写了 :options 而组件不显示，判据仍在绿
+    const selectComp = readWeb(join('components', 'common', 'Select.vue'))
+    const fontSelectOk = (src: string): boolean => /<Select[\s\S]{0,180}v-model="subFont"[\s\S]{0,180}:options="fontSelectOptions"/.test(src) && /const fontSelectOptions = computed\(\(\) =>\s*fontOpts\.value\.map\(\(o\) => \(\{ value: o\.v, label: o\.t \}\)\)/.test(src) && !/<select\b/.test(src)
+    check(fontSelectOk(ui) && /\{\{\s*option\.label\s*\}\}/.test(selectComp), '品牌设置的字体项走共享下拉组件并逐条渲染字族表')
     check(!/v-model="subFont"[\s\S]{0,120}type="text"/.test(ui) && !/v-model="subFont"[\s\S]{0,120}type="text"/.test(section), '两处字体输入框都没有留下文本框（手填错一个族名会静默回落）')
-    check(/<select[\s\S]{0,120}v-model="subFont"/.test(section) && section.includes("from '../brand/brand-form-helpers'") && /fontOptionsWith/.test(section), '合成设置的字幕节用同一张表换下拉（不再自带输入框）')
+    check(fontSelectOk(section) && section.includes("from '../brand/brand-form-helpers'") && /fontOptionsWith\(subFont\.value\)/.test(section), '合成设置的字幕节用同一张表换共享下拉（不再自带输入框）')
     const css = readWeb(join(BRAND_DIR, 'brand-settings.css'))
     check(!/\.bs-txt\b/.test(css), '字体项换下拉后 .bs-txt 不再残留（样式里留着等于给旧输入框留后门）')
   }

@@ -285,6 +285,10 @@ export function checkForUpdate(): Promise<UpdateStatus> {
   return checkInFlight
 }
 
+/**
+ * 拉一次 GitHub 公开发布清单。
+ * 预算口径（有意裁定）：出网对象是公开发布接口，不产生任何供应商调用与计费承诺，不设调用前熔断闸——耗尽态放行是有意裁定。
+ */
 async function doCheck(): Promise<UpdateStatus> {
   const s = getState()
   if (s.phase === 'downloading' || (s.phase === 'ready' && stagedPackageLooksValid(s.latestVersion ?? ''))) {
@@ -372,6 +376,10 @@ function extractZip(zipFile: string, destDir: string): void {
   throw new Error(`更新包解压失败（tar 退出码 ${r.status}）`)
 }
 
+/**
+ * 下载便携包附件到暂存目录。
+ * 预算口径（有意裁定）：附件取自公开发布页、不走供应商通道，与供应商额度无关，熔断闸不拦自更新——耗尽态放行是有意裁定。
+ */
 async function doDownload(): Promise<UpdateStatus> {
   const s = getState()
   if (!isPortableInstall()) throw new UpdateError(409, 'update_not_supported', '仅便携版支持自动更新')

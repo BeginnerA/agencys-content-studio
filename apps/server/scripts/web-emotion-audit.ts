@@ -80,8 +80,8 @@ export function makeEmotionSection(check: Checker['check'], load: WebModuleLoade
     const a3 = fresh['audio'] as Record<string, unknown>
     check(!!a3 && JSON.stringify(a3['emotion_map']) === JSON.stringify({ 难过: 'sad' }), '无 audio 块时新建 audio.emotion_map')
 
-    // 面板接线：入口在项目详情「创作」分区，面板不碰裸键、保存走共用出口
-    const panelRaw = readWeb(join('views', 'project-detail', 'CreationPanel.vue'))
+    // 面板接线：创作面板随「配置项迁到独立设置页」搬进项目设置页，判据跟着搬到真实载体上
+    const panelRaw = readWeb(join('views', 'project-settings', 'CreationPanel.vue'))
     const panel = lexSource(panelRaw).code
     check(panel.includes("from '../../lib/emotion-map'"), '创作面板从共用模块取情绪映射读写（不在组件里另写一份）')
     check(!panel.includes('emotion_map'), '创作面板不出现裸键名（键名只在共用模块声明）')

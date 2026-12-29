@@ -86,7 +86,7 @@ export function makeMemorySection(check: Checker['check'], load: WebModuleLoader
     check(!sw.AUTO_HEAL_GLOBAL_KEY.startsWith('_') && !sw.MEMORY_CONTEXT_GLOBAL_KEY.startsWith('_'), '全局键名不带下划线前缀（前缀是项目内部键专用记号）')
     check(/export const AUTO_HEAL_HARD_DEFAULT = false/.test(serverSwitch) && /export const MEMORY_CONTEXT_HARD_DEFAULT = true/.test(serverSwitch), '服务端策略模块单点声明两枚内置默认')
 
-    const panelRaw = readWeb(join('views', 'project-detail', 'CreationPanel.vue'))
+    const panelRaw = readWeb(join('views', 'project-settings', 'CreationPanel.vue'))
     const panel = lexSource(panelRaw).code
     check(panel.includes("from '../../lib/memory-context'"), '创作面板从共用模块取键名与判定（不在组件里另写一份）')
     check(panel.includes("from '../../lib/switch-defaults'"), '创作面板的两级判定取自共用模块（不在组件里另写优先级）')
@@ -120,17 +120,23 @@ export function makeMemorySection(check: Checker['check'], load: WebModuleLoader
     check(sysIndex.includes("import CreationDefaults from './CreationDefaults.vue'"), '系统设置页真实引入全局卡组件')
     check(/v-if="activeTab === 'creation'"[\s\S]{0,4000}<CreationDefaults\s*\/>/.test(sysIndex), '全局卡渲染在「创作」标签的 v-if 容器内（激活即挂载，非 display:none 死分支）')
     check(/key: 'creation'/.test(sysIndex) && /@click="activeTab = t\.key"/.test(sysIndex), '「创作」标签在标签清单里且点击即切换（入口真实可达）')
-    const projIndex = lexSource(readWeb(join('views', 'project-detail', 'index.vue'))).code
+    // 创作面板随「配置项迁到独立设置页」搬出项目详情页，可达性判据跟着搬到新载体上，强度不降
+    const projSettingsRaw = readWeb(join('views', 'project-settings', 'index.vue'))
+    const projSettings = lexSource(projSettingsRaw).code
+    check(projSettings.includes("import CreationPanel from './CreationPanel.vue'"), '项目设置页真实引入创作面板')
+    check(/<template v-else>[\s\S]{0,1600}<CreationPanel :project-id="projectId" \/>/.test(projSettingsRaw), '创作面板随项目数据加载完成即渲染（挂在 loading 的 else 分支，无额外隐藏门）')
+    check(/<h2>创作开关<\/h2>[\s\S]{0,400}<CreationPanel :project-id="projectId" \/>/.test(projSettingsRaw), '创作面板落在「创作开关」小节标题下（页内定位可达）')
+    const routerSrc = readWeb('router.ts')
+    check(/name: 'project-settings'/.test(routerSrc) && routerSrc.includes('./views/project-settings/index.vue'), '设置页有真实路由且组件指向该页（面板挂在可直达的地址上）')
     const projIndexRaw = readWeb(join('views', 'project-detail', 'index.vue'))
-    check(projIndex.includes("import CreationPanel from './CreationPanel.vue'"), '项目详情页真实引入创作面板')
-    check(/<template v-if="project">/.test(projIndexRaw) && /<CreationPanel :s="s" \/>/.test(projIndexRaw), '创作面板随项目数据加载即渲染（无额外隐藏门）')
-    check(/key: 'creation', label: '创作'/.test(readWeb(join('views', 'project-detail', 'use-project-detail.ts'))), '项目详情存在「创作」分区标签（页内导航可达）')
+    check(projIndexRaw.includes("id: 'settings'") && projIndexRaw.includes('/projects/${projectId}/settings'), '项目总览页留了进设置页的真实入口（不是只挂路由等人手输地址）')
 
     // 真出口对账：界面写的键最终落到哪个端点（判据必须与 lib/api 与服务端路由同值）
     const apiInsights = lexSource(readWeb(join('lib', 'api', 'insights.ts'))).code
     check(/settingsApi[\s\S]{0,400}`\/api\/v1\/settings\/\$\{encodeURIComponent\(key\)\}`/.test(apiInsights), 'settingsApi.put 真实出口是 PUT /api/v1/settings/:key（全局卡写的就是它）')
     const apiProjects = lexSource(readWeb(join('lib', 'api', 'projects.ts'))).code
     check(/update:[\s\S]{0,600}`\/api\/v1\/projects\/\$\{id\}`/.test(apiProjects), 'projectApi.update 真实出口是 PATCH /api/v1/projects/:id（项目三态写的就是它）')
-    check(/if \(busy\.value\) return[\s\S]{0,500}await projectApi\.detail\(projectId\)[\s\S]{0,500}await projectApi\.update\(projectId, \{ settings \}\)/.test(panel), '创作面板保存链完整：读回→合并→PATCH（不是本地自嗨）')
+    // 面板内项目编号取自 props，判据接受 projectId 与 props.projectId 两种写法（改名不改链路）
+    check(/if \(busy\.value\) return[\s\S]{0,500}await projectApi\.detail\((?:props\.)?projectId\)[\s\S]{0,500}await projectApi\.update\((?:props\.)?projectId, \{ settings \}\)/.test(panel), '创作面板保存链完整：读回→合并→PATCH（不是本地自嗨）')
   }
 }
