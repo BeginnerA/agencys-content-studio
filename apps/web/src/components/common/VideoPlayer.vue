@@ -1,8 +1,12 @@
 <script setup lang="ts">
 /**
  * 主题化视频播放器：把浏览器自带的 <video controls>（浅色系统控件，贴在暗色站上突兀）
- * 换成站内控件——画面底部浮一枚与试听条同形状的胶囊（同一播放键 + 同一条进度轨 + 同一等宽
- * 时钟），另加静音与全屏两枚弱化的圆形副键；窄盒用 compact 把胶囊排到画面下方。
+ * 换成站内控件——画面底部浮一排与试听条同款的控件（同一播放键 + 同一条进度轨 + 同一等宽
+ * 时钟），另加静音 / 倍速 / 画中画 / 全屏四枚副键；控件不带底色，平时收着，鼠标移入或键盘
+ * 聚焦到任一枚键才出现。窄盒用 compact 把控件排到画面下方并只留播控三件（几十到一百多像素宽
+ * 的盒面上，多两枚键就会把进度轨挤没），且常驻不藏——它没压住画面，藏起来只剩一行空位。
+ * 倍速与画中画是原生控件菜单里的能力，换掉控件不等于换掉能力面，所以这两枚在站内自己给出；
+ * 浏览器不提供该 API 时整枚键不渲染，而不是留一枚点了没反应的键。
  * 播放本体仍是原生 <video>，这里只做控制面。
  * 尺寸由宿主给：画面按 object-fit 完整可见（多出来的空间留黑边，不裁切）。
  */
@@ -20,7 +24,7 @@ const props = withDefaults(
     /** 元数据就绪后自动开播；被浏览器拦下时退化为「等一次点击」并说明原因 */
     autoplay?: boolean
     preload?: 'none' | 'metadata' | 'auto'
-    /** 窄盒档位：胶囊排到画面下方，并省掉时钟与静音，只留播放键 + 进度轨 + 全屏 */
+    /** 窄盒档位：控件排到画面下方并常驻，且省掉时钟、静音、倍速与画中画，只留播放键 + 进度轨 + 全屏 */
     compact?: boolean
   }>(),
   {
@@ -96,12 +100,79 @@ async function toggleFullscreen() {
   await b.requestFullscreen().catch(() => {})
 }
 
-onMounted(() =>
-  document.addEventListener('fullscreenchange', onFullscreenChange),
+/** 倍速档位循环：元素上的 playbackRate 才是真源，键上读数靠 ratechange 镜像回来 */
+const RATE_STEPS: number[] = [1, 1.25, 1.5, 2, 0.75]
+const rate = ref(1)
+
+function onRateChange() {
+  const v = el.value
+  if (v) rate.value = v.playbackRate
+}
+
+function cycleRate() {
+  const v = el.value
+  if (!v) return
+  const at = RATE_STEPS.indexOf(v.playbackRate)
+  // 档位不在册（有人直接写过元素）就退回常速，不猜它在循环里的位置
+  v.playbackRate = RATE_STEPS[at < 0 ? 0 : (at + 1) % RATE_STEPS.length] ?? 1
+}
+
+/** 浏览器不暴露这个 API 时整枚键不渲染，而不是留一枚点了没反应的键 */
+const canPip = computed(
+  () =>
+    typeof document !== 'undefined' &&
+    document.pictureInPictureEnabled === true &&
+    typeof HTMLVideoElement.prototype.requestPictureInPicture === 'function',
 )
-onBeforeUnmount(() =>
-  document.removeEventListener('fullscreenchange', onFullscreenChange),
-)
+const pipOn = ref(false)
+/** 请求被拒（源未就绪 / 浏览器不让开）时的一次可见回执：咽掉点击只会让人反复点同一枚键 */
+const pipErr = ref('')
+let pipErrTimer: number | undefined
+
+/** 画中画同全屏一样是全局单例：按「当前那枚是不是我这台」定态，别相信事件顺序 */
+function onPipChange() {
+  pipOn.value = document.pictureInPictureElement === el.value
+}
+
+async function togglePip() {
+  const v = el.value
+  if (!v) return
+  if (document.pictureInPictureElement) {
+    await document.exitPictureInPicture().catch(() => {})
+    return
+  }
+  window.clearTimeout(pipErrTimer)
+  pipErr.value = ''
+  try {
+    await v.requestPictureInPicture()
+  } catch {
+    pipErr.value = '这个画面开不了画中画'
+    pipErrTimer = window.setTimeout(() => {
+      pipErr.value = ''
+      pipErrTimer = undefined
+    }, 2400)
+  }
+}
+
+const pipTitle = computed(() => {
+  if (pipErr.value) return pipErr.value
+  if (pipOn.value) return '退出画中画'
+  return seekable.value
+    ? '画中画：把画面浮到窗口最前'
+    : '画中画：等画面信息读出来才能开'
+})
+
+onMounted(() => {
+  document.addEventListener('fullscreenchange', onFullscreenChange)
+  document.addEventListener('enterpictureinpicture', onPipChange)
+  document.addEventListener('leavepictureinpicture', onPipChange)
+})
+onBeforeUnmount(() => {
+  window.clearTimeout(pipErrTimer)
+  document.removeEventListener('fullscreenchange', onFullscreenChange)
+  document.removeEventListener('enterpictureinpicture', onPipChange)
+  document.removeEventListener('leavepictureinpicture', onPipChange)
+})
 
 /** 宿主按毫秒定位（审片面板的镜头条 / 问题定位）；元素本身仍是时间真源 */
 function getEl(): HTMLVideoElement | null {
@@ -123,6 +194,7 @@ defineExpose({ getEl })
       playsinline
       v-on="handlers"
       @click="toggle"
+      @ratechange="onRateChange"
     />
     <!-- 未开播时的中央提示：纯装饰，可聚焦的那枚键在底部胶囊里 -->
     <span v-if="!playing && !failed" class="vp-cue" aria-hidden="true">
@@ -178,6 +250,30 @@ defineExpose({ getEl })
         <Icon :name="muted ? 'speaker-x' : 'speaker-wave'" :size="14" />
       </button>
       <button
+        v-if="!compact"
+        type="button"
+        class="pghost prate"
+        :class="{ on: rate !== 1 }"
+        :title="`播放倍速（当前 ${rate}x，点击换档）`"
+        :aria-label="`播放倍速，当前 ${rate} 倍`"
+        :disabled="failed"
+        @click="cycleRate"
+      >
+        {{ rate }}x
+      </button>
+      <button
+        v-if="canPip && !compact"
+        type="button"
+        class="pghost"
+        :class="{ on: pipOn, warn: !!pipErr }"
+        :title="pipTitle"
+        :aria-label="pipOn ? '退出画中画' : '画中画'"
+        :disabled="failed || !seekable"
+        @click="togglePip"
+      >
+        <Icon name="pip" :size="14" />
+      </button>
+      <button
         v-if="canFullscreen"
         type="button"
         class="pghost"
@@ -226,7 +322,8 @@ defineExpose({ getEl })
   text-shadow: 0 2px 12px rgb(0 0 0 / 55%);
 }
 
-/* 与试听条同一形状：同一枚承接口、同一高度、同一圆角 */
+/* 与试听条同一套控件（播放键 / 进度轨 / 时钟），但不带承接口：底与描边都撤掉，
+   画面是这块区域唯一的底，任何胶囊色都只会糊在内容上 */
 .vbar {
   position: absolute;
   left: 8px;
@@ -237,14 +334,40 @@ defineExpose({ getEl })
   gap: 8px;
   height: 34px;
   padding: 0 8px 0 4px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--code-bg);
-  box-shadow: 0 6px 18px -8px rgb(0 0 0 / 70%);
+  border: none;
+  background: none;
 }
 
 .vbar.bad {
   opacity: 0.62;
+}
+
+/* 浮在画面上的档位平时收着，移入（或键盘聚焦到任一枚键）才出现；
+   compact 档的胶囊排在画面下方而不是压住画面，藏起来只剩一行空位，所以照旧常驻。
+   放不出来时那句说明也不藏——否则画面只剩一格暗掉的帧，回执咽在悬停里。 */
+.vp:not(.compact):not(.bad) .vbar {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.vp:not(.compact):not(.bad):hover .vbar,
+.vp:not(.compact):not(.bad):focus-within .vbar {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 触屏没有「移入」这回事：不给 hover 机会等于控件永远点不到 */
+@media (hover: none) {
+  .vp:not(.compact):not(.bad) .vbar {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* 控件直接压在像素上，整条加一圈暗投影；逐枚改色会跟主题态撞特异性 */
+.vp:not(.compact) .vbar {
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 55%));
 }
 
 .pghost {
@@ -272,6 +395,29 @@ defineExpose({ getEl })
 .pghost:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+/* 接管态（画中画开着 / 非倍速）用强调色标出来，否则看不出这枚键已经生效 */
+.pghost.on {
+  color: var(--accent);
+  background: var(--accent-weak);
+}
+
+/* 请求被拒的那一会儿：换成警示色，配合 title 给出「刚才没成」的回执 */
+.pghost.warn {
+  color: var(--warn);
+}
+
+/* 倍速键是文字不是图标：按内容宽收缩，等宽数字免得换档时胶囊里跳动 */
+.prate {
+  width: auto;
+  min-width: 30px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
 }
 
 .vp.full {

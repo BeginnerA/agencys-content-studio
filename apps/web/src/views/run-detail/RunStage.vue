@@ -84,7 +84,7 @@ const elapsed = computed(() => {
 
 <template>
   <div class="stage">
-    <!-- 已成片：站内主题化播放器，控制面与音频试听条同一形状 -->
+    <!-- 已成片：站内主题化播放器，控件与音频试听条同源，浮在画面底部且移入才出现 -->
     <template v-if="finalVideo">
       <VideoPlayer
         class="player"
