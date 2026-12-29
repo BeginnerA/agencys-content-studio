@@ -155,7 +155,12 @@ export async function executeComposeOnce(taskId: number, canvas: Canvas, node: C
     }
     if (srtText) {
       const subAsset = await writeTextAsset(canvas.projectId, {
-        name: `合成字幕 #${node.id}.srt`,
+        name: `${generatedAssetName({
+          kindLabel: '合成字幕',
+          fallbackId: node.id,
+          title: node.title,
+          canvasName: canvas.name.trim() && canvas.name.trim() !== '未命名画布' ? canvas.name : null,
+        })}.srt`,
         content: srtText,
         purpose: 'creation_subtitle',
         format: 'srt',

@@ -31,6 +31,9 @@ export async function run(ctx: M18Ctx): Promise<void> {
   check(generatedAssetName({ kindLabel: '图片', fallbackId: 7, entityNames: ['小明', '长剑'] }) === '小明、长剑-图片', '产物命名：引用实体名 + 类型')
   check(generatedAssetName({ kindLabel: '配音', fallbackId: 7, text: '今天  天气\n真好' }) === '今天 天气 真好-配音', '产物命名：文本片段折叠空白 + 类型')
   check(generatedAssetName({ kindLabel: '成片', fallbackId: 7 }) === '成片 #7', '产物命名：无上下文回落「类型 #编号」')
+  check(generatedAssetName({ kindLabel: '字幕', fallbackId: 1043, title: '按真实旁白生成字幕' }) === '按真实旁白生成字幕', '产物命名：字幕取步标题（.srt 后缀由字幕动作拼接）')
+  check(generatedAssetName({ kindLabel: '字幕', fallbackId: 1043, text: '深更半夜的烘焙对决开始了' }) === '深更半夜的烘焙对决开始了-字幕', '产物命名：字幕无标题取台词片段')
+  check(generatedAssetName({ kindLabel: '字幕', fallbackId: 1043 }) === '字幕 #1043', '产物命名：字幕无上下文回落「字幕 #步编号」')
 
   // ---- 端点全链（真实 ffmpeg） ----
   const PID = await mkProject('M18 抽帧')

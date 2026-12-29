@@ -3,6 +3,7 @@ import { parsePixelSize } from '../../adapters/video-capabilities'
 import { probeMediaDuration } from '../../services/ffmpeg'
 import { loadPromptTemplate, chatCompleteDetailed, resolveLlmEndpoint } from '../../services/llm'
 import { absPathOf, ensureProjectDirs, registerAsset, relPathOf } from '../../services/storage'
+import { generatedAssetName } from '../../services/asset-naming'
 import { recordLlmUsage } from '../../services/usage'
 import { buildBilingualSrt } from '../../services/subtitle/srt'
 import { estimateMaxCharsPerLine } from './ffmpeg-merge/subtitle-wrap'
@@ -34,7 +35,8 @@ export interface TimingLine {
  *  两开关 off/缺省（存量模板无这些 inputs 键）→ 资产 params 零增键、行为逐字节不变。
  * 双语扩展：params.target_lang（ISO 639-1，非空启用）定时完成后台词逐句翻译（translate-lines.md），
  *  params.bilingual='both'（缺省：双语 + 纯目标语两条）| 'merged'（仅双语）；缺失句回退原文 + log；
- *  产物命名 subtitle.zh-{lang}.srt / subtitle.{lang}.srt，params.lang 标注；不传 target_lang 现行为逐字不变。
+ *  产物磁盘名 subtitle.zh-{lang}.srt / subtitle.{lang}.srt，params.lang 标注；不传 target_lang 现行为逐字不变。
+ *  显示名走统一派生（步标题 > 台词片段 > 「字幕 #步编号」），磁盘文件名仍带时间戳保唯一。
  * 输入（二选一，同时提供以 script 优先）：
  *  - script: 对白全文资产（口播文案 md/剧本）
  *  - lines:  台词 JSON 资产（{lines:[{id,text,est_ms?}]}，est_ms 作 LLM/回退参考时长）
@@ -170,6 +172,9 @@ export async function subtitle(ctx: StepContext): Promise<StepResult> {
   const srt = toSrt(timed)
   assertSrt(srt, timed)
 
+  // 显示名词干（原文与双语分支共用）：步标题 > 台词片段 > 「字幕 #步编号」；磁盘文件名仍带时间戳保唯一
+  const nameStem = generatedAssetName({ kindLabel: '字幕', fallbackId: ctx.step.id, title: ctx.step.title, text: source.text })
+
   // 双语分支：target_lang 非空 → 台词逐句翻译 → 双语（+纯目标语）SRT 产物；否则走下方原文单产物现状
   const targetLang = typeof params['target_lang'] === 'string' && params['target_lang'].trim() ? params['target_lang'].trim().toLowerCase() : ''
   if (targetLang) {
@@ -184,7 +189,7 @@ export async function subtitle(ctx: StepContext): Promise<StepResult> {
     const ts = Date.now()
     const outIds: number[] = []
     outIds.push(
-      (await registerSrtAsset(ctx, `${ts}-subtitle.zh-${targetLang}.srt`, bilingual, promptSnapshot, {
+      (await registerSrtAsset(ctx, `${ts}-subtitle.zh-${targetLang}.srt`, `${nameStem}-zh-${targetLang}.srt`, bilingual, promptSnapshot, {
         ...assetParams,
         lang: `zh-${targetLang}`,
         targetLang,
@@ -194,7 +199,7 @@ export async function subtitle(ctx: StepContext): Promise<StepResult> {
     )
     if (target) {
       outIds.push(
-        (await registerSrtAsset(ctx, `${ts}-subtitle.${targetLang}.srt`, target, promptSnapshot, {
+        (await registerSrtAsset(ctx, `${ts}-subtitle.${targetLang}.srt`, `${nameStem}-${targetLang}.srt`, target, promptSnapshot, {
           ...assetParams,
           lang: targetLang,
           targetLang,
@@ -216,7 +221,7 @@ export async function subtitle(ctx: StepContext): Promise<StepResult> {
     kind: 'text',
     purpose: 'subtitle',
     relPath,
-    name: fileName,
+    name: `${nameStem}.srt`,
     mime: 'text/plain',
     ext: 'srt',
     fileSize: Buffer.byteLength(srt, 'utf8'),
@@ -232,6 +237,7 @@ export async function subtitle(ctx: StepContext): Promise<StepResult> {
 async function registerSrtAsset(
   ctx: StepContext,
   fileName: string,
+  displayName: string,
   content: string,
   promptSnapshot: string,
   assetParams: Record<string, unknown>,
@@ -245,7 +251,7 @@ async function registerSrtAsset(
     kind: 'text',
     purpose: 'subtitle',
     relPath,
-    name: fileName,
+    name: displayName,
     mime: 'text/plain',
     ext: 'srt',
     fileSize: Buffer.byteLength(content, 'utf8'),
