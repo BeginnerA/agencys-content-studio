@@ -12,7 +12,8 @@
    不锁定时轨道面板会被顶到首屏之外（笔记本 620px 视口实测整页多滚 222px，
    可见的是预览而非时间轴），剪辑页就没有可用的工作区了。
    定高加下限、不设视口闸门：闸门一断就从「面板内滚」整页退回「滚动条在全局」，
-   而下限以下只溢出那段差值，预览列照旧内滚、轨道区靠 min-height 保住四行。
+   而下限以下只溢出那段差值，预览列照旧内滚、轨道区靠 min-height 保住一条可操作的面板
+   （下限 140/180 只够标尺加一行车道，能看到几行由视口决定，多出来的行面板内竖滚）。
    480 = 顶栏约 50 + 轨道区下限 140 + 预览列至少还能露出货
    44 = 布局层 .main 的上下 padding，页面滚动真源仍是它 */
 .tl-page {
@@ -21,8 +22,11 @@
   padding-bottom: 12px;
 }
 
+/* 竖向余量交给轨道面板，不给预览列：预览是定比例画面，硬撑只会多出黑边；
+   轨道区多出来的高度是「往下加轨、拖播放头」的工作面，播放头竖线一路到底，读起来是画布。
+   轨道多到顶过上限时，预览列与轨道区各自内滚。 */
 .tl-main {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
 }
 
@@ -48,34 +52,34 @@
   white-space: nowrap;
 }
 
-.tl-title-block {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 180px;
+/* 文档名是标题，不是表单字段。全局字段原语写作 `input[type='text']`（特异度 0,1,1），
+   会压过裸类名 `.tl-doc-name`（0,1,0），把标题撑成一只满宽、带卯槽底的大输入框；
+   这里用 `input.tl-doc-name`（0,2,1）夺回控制权。 */
+input.tl-doc-name {
   flex: 1;
-}
-
-.tl-doc-name {
-  width: min(340px, 100%);
-  padding: 3px 6px;
+  min-width: 120px;
+  max-width: 46ch;
+  width: auto;
+  padding: 2px 7px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: var(--text);
-  font-size: 15px;
-  font-weight: 650;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
 }
 
-.tl-doc-name:hover,
-.tl-doc-name:focus {
-  border-color: var(--border-strong);
+input.tl-doc-name:hover {
+  border-color: var(--border);
   background: var(--panel-2);
-  outline: none;
 }
 
-.tl-meta {
-  font-size: 11.5px;
+/* 编辑态只描一道细边，不吃全局那圈 3px 强调色光晕——顶栏里一发光晕标题就变成待填字段 */
+input.tl-doc-name:focus {
+  border-color: var(--accent);
+  background: var(--panel-2);
+  box-shadow: none;
 }
 
 .tl-tools {
@@ -84,6 +88,43 @@
   gap: 6px;
   flex-wrap: wrap;
   margin-left: auto;
+}
+
+/* 顶栏控件同高，否则 19px 的图标钮配 32px 的主按钮看着像三层 */
+.tl-tools .btn {
+  min-height: 30px;
+  padding: 4px 11px;
+  font-size: 12.5px;
+}
+
+/* 纯图标钮取方盒，命中区不小于 30×30 */
+.tl-tools .btn.tl-tool {
+  width: 30px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* 删除钮不带全局 `.btn.danger`：那条规则常驻红边，未选片段时它仍红着（禁用只压到
+   0.45 不透明度），等于让一枚点不动的图标钮占住顶栏第二响的位置。
+   静止态与撤销/重做同形，悬停才亮红——与列表页卡片上的删除钮一致。 */
+.tl-tools .btn.tl-del:hover:not(:disabled) {
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 45%, transparent);
+  background: var(--bad-weak);
+}
+
+/* 没有未保存改动时，保存退成一行读数，把响亮位让给「渲染成片」 */
+.tl-saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--ok-weak);
+  color: var(--ok);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .tl-sep {
@@ -267,6 +308,9 @@
 
 /* ---------- 属性面板 ---------- */
 
+/* 不另设视口高度上限：属性列与预览列同处一条 grid 行，`align-items: stretch` 会把两栏
+   拉到同一底边；一旦这里写死 vh，两栏就各按各的算法收尾，实测差出 107px 的参差边。
+   内容超出时靠本条 overflow 内滚。 */
 .inspector {
   border-radius: 12px;
   padding: 10px 12px;
@@ -274,7 +318,6 @@
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  max-height: 62vh;
   overflow: auto;
 }
 
@@ -438,8 +481,10 @@
 
 .tl-wrap {
   display: flex;
+  flex: 1 1 auto;
   min-height: 180px;
-  max-height: 52vh;
+  /* 上限只给轨道数爆多的文档兜底，正常四轨远够不到它 */
+  max-height: 62vh;
   overflow: hidden;
 }
 
@@ -490,8 +535,11 @@
 }
 
 .tl-head {
-  height: 60px;
-  flex: none;
+  /* 行高与右侧轨道行同算法摊开（见 `.tl-row`），两列共用同一条可用高度：
+     左列 34 表头 + 10 滚动条留白，右列 34 标尺 + 10 内容留白，缺一侧就整体错行 */
+  flex: 1 1 60px;
+  min-height: 60px;
+  max-height: 110px;
   border-bottom: 1px solid var(--border);
   padding: 5px 6px;
   display: flex;
@@ -511,7 +559,11 @@
   gap: 4px;
 }
 
-.tl-name {
+/* 轨道名同样被全局字段原语压过：那个 input 没写 type，命中原语的 `input:not([type])`
+   （0,1,1），裸类名 `.tl-name`（0,1,0）压不住，于是轨道名带着 7px 内边距和槽底渲染成
+   一只表单输入框，两行内容 71px 塞进 60px 的格子上溢下溢各 5.5px——轨道标签与右侧
+   轨道行的分隔线就是这么错开的。加元素名夺回特异度。 */
+input.tl-name {
   flex: 1;
   min-width: 0;
   padding: 2px 4px;
@@ -523,8 +575,8 @@
   font-weight: 600;
 }
 
-.tl-name:focus,
-.tl-name:hover {
+input.tl-name:focus,
+input.tl-name:hover {
   border-color: var(--border-strong);
   background: var(--panel-2);
   outline: none;
@@ -562,13 +614,18 @@
 
 .tl-content {
   position: relative;
+  display: flex;
+  flex-direction: column;
   min-height: 100%;
+  /* 与左列 `.tl-heads` 的 10px 滚动条留白同宽，两侧摊行高时可用高度才相等 */
+  padding-bottom: 10px;
 }
 
 .tl-ruler {
   position: sticky;
   top: 0;
   z-index: 4;
+  flex: none;
   height: 34px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
@@ -603,11 +660,18 @@
 
 .tl-rows {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
 }
 
 .tl-row {
   position: relative;
-  height: 60px;
+  /* 车道摊满面板余量，下限 60 保可读、上限 110 防单轨文档被拉成一屏高；
+     轨道多到下限之和超过面板时自然溢出，由 `.tl-scroll` 内滚 */
+  flex: 1 1 60px;
+  min-height: 60px;
+  max-height: 110px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -626,7 +690,9 @@
 .tl-clip {
   position: absolute;
   top: 6px;
-  height: 48px;
+  /* 上下各留 6px，片段盒随车道高度伸缩；车道在下限 60px 时结果与定高 48px 完全一致 */
+  bottom: 6px;
+  height: auto;
   border-radius: 8px;
   border: 1px solid var(--border-strong);
   padding: 5px 8px;
@@ -747,7 +813,9 @@
 }
 
 /* 矮屏档：vh 上限是按大屏定的（预览 44vh + 轨道 52vh ≈ 96vh），加上顶栏与内边距
-   必然超出可用高度。这里把两块各自封顶，让轨道区至少露出四行、预览列在面板内部滚 */
+   必然超出可用高度。这里把两块各自封顶，谁也不把谁挤出首屏。封顶后轨道区装不满四行：
+   620px 视口下 34vh 只有 211px，标尺 34 + 滚动条留白 10 之后剩 167px，四行下限之和 240px
+   超出，能露几行由视口决定，其余靠面板内竖滚 */
 @media (max-height: 700px) {
   .tl-page {
     gap: 8px;

@@ -19,7 +19,6 @@ import './editor.css'
 const ed = useTimelineEditor()
 const {
   projectId,
-  projectName,
   docName,
   loading,
   err,
@@ -46,7 +45,6 @@ const {
   fps,
   width,
   height,
-  rev,
   dirty,
   totalSec,
   canUndo,
@@ -230,41 +228,34 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown))
       <RouterLink :to="`/projects/${projectId}/timeline`" class="back tl-back">
         <Icon name="arrow-left" :size="14" /> 多轨剪辑
       </RouterLink>
-      <div class="tl-title-block">
-        <input
-          class="tl-doc-name"
-          :value="docName"
-          maxlength="100"
-          aria-label="文档名称"
-          placeholder="未命名剪辑"
-          @change="onNameChange"
-        />
-        <span class="muted tl-meta">
-          {{ projectName || `项目 #${projectId}` }} · {{ width }}×{{
-            height
-          }}
-          @{{ fps }}fps · rev {{ rev }}
-          <template v-if="dirty"> · 未保存</template>
-        </span>
-      </div>
+      <input
+        class="tl-doc-name"
+        :value="docName"
+        maxlength="100"
+        aria-label="文档名称"
+        placeholder="未命名剪辑"
+        @change="onNameChange"
+      />
       <div class="tl-tools">
         <button
           type="button"
-          class="btn sm"
+          class="btn sm tl-tool"
           :disabled="!canUndo"
           title="撤销（Ctrl+Z）"
+          aria-label="撤销"
           @click="undo"
         >
-          <Icon name="undo" :size="13" />
+          <Icon name="undo" :size="14" />
         </button>
         <button
           type="button"
-          class="btn sm"
+          class="btn sm tl-tool"
           :disabled="!canRedo"
           title="重做（Ctrl+Shift+Z）"
+          aria-label="重做"
           @click="redo"
         >
-          <Icon name="redo" :size="13" />
+          <Icon name="redo" :size="14" />
         </button>
         <button
           type="button"
@@ -273,31 +264,37 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown))
           title="在播放头拆分所选片段（S）"
           @click="splitAtPlayhead"
         >
-          <Icon name="crop" :size="13" /> 拆分
+          <Icon name="crop" :size="14" /> 拆分
         </button>
         <button
           type="button"
-          class="btn sm"
+          class="btn sm tl-tool tl-del"
           :disabled="!selection || selectedTrack?.locked"
           title="删除所选片段（Delete）"
+          aria-label="删除所选片段"
           @click="deleteSelected"
         >
-          <Icon name="trash" :size="13" />
+          <Icon name="trash" :size="14" />
         </button>
         <span class="tl-sep" />
+        <!-- 响亮位跟着「下一步该做什么」走：有未保存改动时是保存，否则是渲染成片 -->
         <button
+          v-if="dirty"
           type="button"
-          class="btn primary"
-          :disabled="!dirty || saving"
+          class="btn primary sm"
+          :disabled="saving"
           title="保存文档（Ctrl+S）"
           @click="save"
         >
           <Icon name="check" :size="14" />
-          {{ saving ? '保存中…' : dirty ? '保存' : '已保存' }}
+          {{ saving ? '保存中…' : '保存' }}
         </button>
+        <span v-else class="tl-saved" role="status">
+          <Icon name="check" :size="12" /> 已保存
+        </span>
         <button
           type="button"
-          class="btn"
+          :class="dirty ? 'btn sm' : 'btn primary sm'"
           :disabled="renderBusy || renderStatus === 'rendering'"
           title="按当前文档渲染多轨成片"
           @click="startRender"

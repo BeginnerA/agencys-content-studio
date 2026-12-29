@@ -1,0 +1,471 @@
+/* 多轨剪辑列表页台面。
+   页头只留主动作，读侧筛选与次级动作收进一条发丝线工具条；
+   文档卡以「画幅轮廓」作视觉锚点——形状由 width/height 真实比例算出，不伪造缩略图。 */
+
+/* ---------- 页头：标题 + 唯一主动作 ---------- */
+.tl-new {
+  margin-left: auto;
+}
+
+/* ---------- 工具条：筛选与读数在左，次级动作在右 ---------- */
+.tl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tl-bar-l,
+.tl-bar-r {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.tl-bar-r {
+  margin-left: auto;
+}
+
+/* 工具条里三枚控件同高，否则下拉 32px 配按钮 24px 看着像两层 */
+.tl-bar-r .btn {
+  min-height: 32px;
+  padding: 4px 12px;
+  font-size: 12.5px;
+}
+
+/* 下拉原语默认撑满父级，工具条里按内容收窄，否则一枚筛选吃掉整行 */
+.tl-ep {
+  width: 172px;
+  flex: none;
+}
+
+.tl-ep :deep(.u-select-trigger) {
+  min-height: 32px;
+  padding: 4px 9px;
+  font-size: 12.5px;
+}
+
+.tl-tally {
+  font-size: 12px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tl-tally b {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.tl-tally .sep {
+  margin: 0 5px;
+}
+
+.tl-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition:
+    color 0.16s,
+    border-color 0.16s,
+    background 0.16s;
+}
+
+.tl-icon:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+
+.tl-icon:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.tl-icon.spinning :deep(.ic) {
+  animation: tl-spin 0.9s linear infinite;
+}
+
+@keyframes tl-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------- 回执条 ---------- */
+/* 类名不叫 banner：剪辑器页以 `import './editor.css'` 全局引入样式（子组件自带零样式，
+   改成 scoped 会整片失效），其中的 `.banner.ok` 特异度与本文件的 scoped `.banner[data-v-x]`
+   打平，谁生效取决于路由块的注入顺序。换个名字把这层运气从判据里去掉。 */
+.tl-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ok) 38%, transparent);
+  background: var(--ok-weak);
+  font-size: 13px;
+}
+
+.tl-note-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------- 空态 ---------- */
+.tl-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 48px 16px;
+  text-align: center;
+}
+
+.tl-empty p {
+  max-width: 46ch;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
+.empty-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* ---------- 文档卡 ---------- */
+.doc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(292px, 1fr));
+  gap: 12px;
+}
+
+.doc-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  transition:
+    border-color 0.16s,
+    background 0.16s;
+}
+
+.doc-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+
+.doc-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+/* 封面槽：形状仍按文档真实画幅反算，竖屏/横屏/方屏一眼分得出；有封面时装真图，
+   取不到图（无画面素材、封面生成失败、源资产已进回收站）时留轮廓加占位图标——
+   轮廓是几何派生，不用假图冒充内容 */
+.doc-frame {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: var(--img-ph);
+  color: var(--text-3);
+  overflow: hidden;
+}
+
+/* 真图铺满后描边多余：全局 border-box 下留着它，绝对定位的图只能填进内容盒，
+   封面四周就会露出一圈 1px 占位底色。直接撤掉描边，圆角由 overflow 自己成形 */
+.doc-frame.has-cover {
+  border: none;
+}
+
+.doc-cover {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.doc-id {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.doc-name {
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.doc-name:hover {
+  color: var(--accent-h);
+  text-decoration: none;
+}
+
+/* 标题链拉满整卡热区，次级按钮浮在热区之上保持各自可点 */
+.doc-name::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.doc-tools {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+  flex: none;
+  margin: -4px -4px 0 0;
+}
+
+.doc-quiet {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition:
+    color 0.16s,
+    border-color 0.16s,
+    background 0.16s;
+}
+
+.doc-quiet:hover {
+  color: var(--text);
+  border-color: var(--border);
+  background: var(--hover);
+}
+
+.doc-quiet.danger:hover {
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 45%, transparent);
+  background: var(--bad-weak);
+}
+
+/* ---------- 状态：圆点 + 状态词，不套描边胶囊 ---------- */
+.doc-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.doc-state::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+  flex: none;
+}
+
+.doc-state.rendering {
+  color: var(--run);
+}
+
+.doc-state.rendering::before {
+  background: var(--run);
+  animation: tl-blink 1.1s ease-in-out infinite;
+}
+
+.doc-state.ready {
+  color: var(--ok);
+}
+
+.doc-state.ready::before {
+  background: var(--ok);
+}
+
+.doc-state.failed {
+  color: var(--bad);
+}
+
+.doc-state.failed::before {
+  background: var(--bad);
+}
+
+@keyframes tl-blink {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+/* ---------- 规格行：等宽 + 表格数字，读的是参数不是散文 ---------- */
+.doc-spec {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  letter-spacing: 0.01em;
+}
+
+.doc-spec.dim {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.doc-err {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bad-weak);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--bad);
+  overflow-wrap: anywhere;
+}
+
+.doc-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.doc-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.doc-time {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
+/* ---------- 弹窗表单 ---------- */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.form input,
+.form :deep(.u-select-trigger) {
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.form .u-select {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.form-row {
+  display: flex;
+  gap: 10px;
+}
+
+.form-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.form-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.form-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* ---------- 窄屏与降级 ---------- */
+@media (max-width: 720px) {
+  .tl-bar-r {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .tl-ep {
+    flex: 1;
+    width: auto;
+    min-width: 140px;
+  }
+}
+
+@media (pointer: coarse) {
+  .tl-icon,
+  .doc-quiet {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tl-icon,
+  .doc-card,
+  .doc-quiet {
+    transition: none;
+  }
+
+  .tl-icon.spinning :deep(.ic),
+  .doc-state.rendering::before {
+    animation: none;
+  }
+}

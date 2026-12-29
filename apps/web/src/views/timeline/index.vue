@@ -23,6 +23,8 @@ const projectId = computed(() => Number(route.params.id))
 
 const projectName = ref('')
 const docs = ref<EditDocumentSummary[]>([])
+/** 取不到缩略图的资产 id（封面生成失败/资产已进回收站）：命中即回落画幅轮廓 */
+const brokenCovers = ref<Record<number, boolean>>({})
 const episodes = ref<Episode[]>([])
 const runs = ref<Run[]>([])
 const loading = ref(false)
@@ -96,6 +98,31 @@ const runOptions = computed<Array<{ value: number | ''; label: string }>>(() =>
     ? runs.value.map((r) => ({ value: r.id, label: runLabel(r) }))
     : [{ value: '' as number | '', label: '该项目暂无可导入的运行' }],
 )
+
+const renderedCount = computed(
+  () => docs.value.filter((d) => d.renderStatus === 'ready').length,
+)
+
+/** 封面槽尺寸：长边定尺 96px，短边按文档真实宽高比反算，画幅形状本身就是信息 */
+function frameStyle(d: EditDocumentSummary): Record<string, string> {
+  const w = d.width > 0 ? d.width : 1
+  const h = d.height > 0 ? d.height : 1
+  const scale = 96 / Math.max(w, h)
+  return {
+    width: `${Math.max(16, Math.round(w * scale))}px`,
+    height: `${Math.max(16, Math.round(h * scale))}px`,
+  }
+}
+
+/** 封面地址沿用全站同一条通道（服务端 ffmpeg WebP，坏图由 @error 记进 brokenCovers 回落轮廓） */
+function coverOf(d: EditDocumentSummary): string | null {
+  const id = d.coverAssetId
+  return id && !brokenCovers.value[id] ? `/api/v1/assets/${id}/thumb?v=2` : null
+}
+
+function onCoverError(id: number): void {
+  brokenCovers.value[id] = true
+}
 
 function statusLabel(s: EditRenderStatus): string {
   if (s === 'rendering') return '渲染中'
@@ -310,21 +337,29 @@ watch(episodeFilter, () => void load())
         <Icon name="arrow-left" :size="14" /> 项目
       </RouterLink>
       <h1>多轨剪辑</h1>
-      <span class="sub"
-        >{{ projectName || `项目 #${projectId}` }} ·
-        自由时间轴（视频/叠加/字幕/多轨音频）</span
-      >
-      <div class="head-actions">
+      <span class="sub">{{ projectName || `项目 #${projectId}` }}</span>
+      <button type="button" class="btn primary tl-new" @click="openCreate">
+        <Icon name="plus" :size="14" /> 新建剪辑文档
+      </button>
+    </div>
+
+    <div class="tl-bar">
+      <div class="tl-bar-l">
         <Select
           v-if="episodes.length > 0"
           v-model="episodeFilter"
-          class="ep-filter"
+          class="tl-ep"
           :options="episodeOptions"
           aria-label="按集筛选"
         />
-        <button type="button" class="btn sm" :disabled="loading" @click="load">
-          <Icon name="refresh" :size="14" /> 刷新
-        </button>
+        <span class="tl-tally">
+          <b>{{ docs.length }}</b> 个剪辑文档<template v-if="renderedCount">
+            <span class="sep">·</span>
+            <b>{{ renderedCount }}</b> 已渲染</template
+          >
+        </span>
+      </div>
+      <div class="tl-bar-r">
         <button
           type="button"
           class="btn"
@@ -333,15 +368,23 @@ watch(episodeFilter, () => void load())
         >
           <Icon name="download" :size="14" /> 从成片导入
         </button>
-        <button type="button" class="btn primary" @click="openCreate">
-          <Icon name="plus" :size="14" /> 新建剪辑文档
+        <button
+          type="button"
+          class="tl-icon"
+          :class="{ spinning: loading }"
+          :disabled="loading"
+          title="刷新列表"
+          aria-label="刷新列表"
+          @click="load"
+        >
+          <Icon name="refresh" :size="14" />
         </button>
       </div>
     </div>
 
-    <div v-if="notice" class="banner ok" role="status">
+    <div v-if="notice" class="tl-note" role="status">
       <Icon name="check" :size="14" />
-      <span class="banner-text">{{ notice }}</span>
+      <span class="tl-note-text">{{ notice }}</span>
       <button type="button" class="btn sm" @click="notice = ''">
         <Icon name="x" :size="12" /> 关闭
       </button>
@@ -371,26 +414,60 @@ watch(episodeFilter, () => void load())
 
     <div v-else class="doc-grid">
       <article v-for="d in docs" :key="d.id" class="doc-card panel">
-        <div class="doc-head">
-          <RouterLink
-            class="doc-name"
-            :to="`/projects/${projectId}/timeline/${d.id}`"
-            >{{ d.name }}</RouterLink
+        <div class="doc-top">
+          <span
+            class="doc-frame"
+            :class="{ 'has-cover': !!coverOf(d) }"
+            :style="frameStyle(d)"
+            aria-hidden="true"
           >
-          <span class="doc-status" :class="d.renderStatus">{{
-            statusLabel(d.renderStatus)
-          }}</span>
+            <img
+              v-if="coverOf(d)"
+              class="doc-cover"
+              :src="coverOf(d)!"
+              alt=""
+              loading="lazy"
+              decoding="async"
+              @error="onCoverError(d.coverAssetId!)"
+            />
+            <Icon v-else name="film" :size="18" />
+          </span>
+          <div class="doc-id">
+            <RouterLink
+              class="doc-name"
+              :to="`/projects/${projectId}/timeline/${d.id}`"
+              >{{ d.name }}</RouterLink
+            >
+            <span class="doc-state" :class="d.renderStatus">{{
+              statusLabel(d.renderStatus)
+            }}</span>
+          </div>
+          <div class="doc-tools">
+            <button
+              type="button"
+              class="doc-quiet"
+              :title="`重命名「${d.name}」`"
+              :aria-label="`重命名 ${d.name}`"
+              @click="openRename(d)"
+            >
+              <Icon name="pencil" :size="14" />
+            </button>
+            <button
+              type="button"
+              class="doc-quiet danger"
+              :title="`删除「${d.name}」`"
+              :aria-label="`删除 ${d.name}`"
+              @click="removeDoc(d)"
+            >
+              <Icon name="trash" :size="14" />
+            </button>
+          </div>
         </div>
-        <div class="muted doc-meta">
-          {{ d.width }}×{{ d.height }} @{{ d.fps }}fps · {{ d.trackCount }} 轨 /
-          {{ d.clipCount }} 片段 · {{ d.totalSec }}s
+        <div class="doc-spec">
+          {{ d.width }}×{{ d.height }} · {{ d.fps }} fps
         </div>
-        <div class="doc-tags">
-          <span v-if="episodeLabel(d)" class="doc-tag">{{
-            episodeLabel(d)
-          }}</span>
-          <span v-if="d.runId" class="doc-tag">来源 run #{{ d.runId }}</span>
-          <span class="muted">更新于 {{ fmtTime(d.updatedAt) }}</span>
+        <div class="doc-spec dim">
+          {{ d.trackCount }} 轨 · {{ d.clipCount }} 片段 · {{ d.totalSec }}s
         </div>
         <div
           v-if="d.renderStatus === 'failed' && d.renderError"
@@ -398,19 +475,12 @@ watch(episodeFilter, () => void load())
         >
           {{ d.renderError }}
         </div>
-        <div class="doc-actions">
-          <RouterLink
-            class="btn sm primary"
-            :to="`/projects/${projectId}/timeline/${d.id}`"
-          >
-            <Icon name="edit" :size="13" /> 打开
-          </RouterLink>
-          <button type="button" class="btn sm" @click="openRename(d)">
-            <Icon name="pencil" :size="13" /> 重命名
-          </button>
-          <button type="button" class="btn sm danger" @click="removeDoc(d)">
-            <Icon name="trash" :size="13" /> 删除
-          </button>
+        <div class="doc-foot">
+          <span v-if="episodeLabel(d)" class="doc-tag">{{
+            episodeLabel(d)
+          }}</span>
+          <span v-if="d.runId" class="doc-tag">来自 run #{{ d.runId }}</span>
+          <span class="doc-time">更新于 {{ fmtTime(d.updatedAt) }}</span>
         </div>
       </article>
     </div>
@@ -576,206 +646,4 @@ watch(episodeFilter, () => void load())
   </div>
 </template>
 
-<style scoped>
-.head-actions {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.ep-filter {
-  font-size: 12.5px;
-  color: var(--text);
-}
-
-.ep-filter :deep(.u-select-trigger) {
-  padding: 5px 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel-2);
-  font-size: 12.5px;
-}
-
-.banner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  margin-bottom: 12px;
-  border-radius: 10px;
-  border: 1px solid var(--ok, #16a34a);
-  background: var(--panel);
-  font-size: 13px;
-}
-
-.banner-text {
-  flex: 1;
-}
-
-.tl-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  padding: 48px 16px;
-  text-align: center;
-}
-
-.empty-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  justify-content: center;
-}
-
-.doc-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 14px;
-}
-
-.doc-card {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 12px 14px;
-  border-radius: 12px;
-}
-
-.doc-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.doc-name {
-  flex: 1;
-  min-width: 0;
-  font-size: 14.5px;
-  font-weight: 650;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-decoration: none;
-}
-
-.doc-name:hover {
-  text-decoration: none;
-}
-
-.doc-status {
-  flex: none;
-  padding: 1px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  font-size: 11px;
-  color: var(--text-2);
-}
-
-.doc-status.rendering {
-  border-color: var(--accent, #6366f1);
-  color: var(--text);
-}
-
-.doc-status.ready {
-  border-color: var(--ok, #16a34a);
-  color: var(--ok, #16a34a);
-}
-
-.doc-status.failed {
-  border-color: var(--danger, #ef4444);
-  color: var(--danger, #ef4444);
-}
-
-.doc-meta {
-  font-size: 12px;
-}
-
-.doc-tags {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
-}
-
-.doc-tag {
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  color: var(--text-2);
-}
-
-.doc-err {
-  font-size: 11.5px;
-  color: var(--danger, #ef4444);
-  overflow-wrap: anywhere;
-}
-
-.doc-actions {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-top: 4px;
-}
-
-.form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.form input,
-.form :deep(.u-select-trigger) {
-  padding: 7px 9px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--bg-2, #111827);
-  color: var(--text);
-  font-size: 13px;
-}
-
-.form .u-select {
-  font-size: 13px;
-  color: var(--text);
-}
-
-.form-row {
-  display: flex;
-  gap: 10px;
-}
-
-.form-col {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.form-hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.check-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--text-2);
-}
-
-.form-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 8px;
-}
-</style>
+<style scoped src="./list.css"></style>
