@@ -150,10 +150,22 @@ function iconOf(it: AssetLibraryItem): string {
 </template>
 
 <style scoped>
+/* 卡片列表是面板里唯一会拉长的区域：限高后它自己滚，搜索条/批量条/分页保持原位。
+   页面未定高时（矮视口、窄屏堆叠）这里没有高度上限，退回整页滚动 */
 .lib-rows {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* 只写 overflow-y 时 overflow-x 会被提升为 auto，卡片内的换行余量会凭空多出一条横向滚动条 */
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  /* 滚动条槽宽由全局 ::-webkit-scrollbar 定为 10px 且真占位：滚动区外扩进面板内边距再补同宽右内边距，
+     卡片宽度与不外扩时一致，轨道挪进内边距区、不再紧贴卡片右缘 */
+  margin-right: -10px;
+  padding-right: 10px;
 }
 .lib-row {
   display: flex;

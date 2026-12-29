@@ -184,4 +184,12 @@ function onCanvasChange(value: number | null): void {
   font-size: 12px;
   color: var(--bad);
 }
+/* 矮屏档：工具条锁定在页面顶部不参与滚动，它的行高直接从列表窗里扣，
+   所以内边距与组间距随视口一起收 */
+@media (max-height: 720px) {
+  .top-bar {
+    padding: 7px 12px;
+    gap: 8px 18px;
+  }
+}
 </style>

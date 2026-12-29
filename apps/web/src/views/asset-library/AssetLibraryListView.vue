@@ -380,7 +380,9 @@ function closePinErr(): void {
       <span v-else-if="!episodeButtons.length" class="muted ep-hint">
         项目尚未建立剧集，全部条目标记为未归集。
       </span>
-      <span v-else class="muted ep-hint ep-note"> 集计数随当前分类与搜索变化 </span>
+      <span v-else class="muted ep-hint ep-note">
+        集计数随当前分类与搜索变化
+      </span>
     </footer>
 
     <StylePresetModal
@@ -713,21 +715,18 @@ function closePinErr(): void {
   margin-left: auto;
   font-size: 12px;
 }
-/* 视口够高时把整页收进一屏：页头/工具条/剧集栏常驻，只有卡片列表在面板内滚。
-   闸门 560 的依据：常驻区块实测约 340px（阶段导航 41 + 页头 30 + 工具条 58 + 搜索行 34
-   + 批量条 41 + 分页 25 + 剧集栏 51 + 间距与内边距），560 视口下列表窗还剩约 165px；
-   再矮就退回整页滚——列表被挤成一行不如直接滚页面。笔记本缩放 125%～150% 时
-   CSS 视口常在 520～640px，阈值必须落在它之下，否则内部滚动根本不生效。
-   44 = 布局层 .main 的上下 padding，页面滚动真源仍是它 */
-@media (min-height: 560px) {
-  .lib-body {
-    flex: 1;
-    min-height: 0;
-    align-items: stretch;
-  }
-  .lib-side {
-    align-self: flex-start;
-  }
+/* 整页由页面壳定高收进一屏后，主体按交叉轴拉满，卡片列表在面板内滚，分类栏只占自身高度。
+   这三条不设视口闸门：页面壳用「定高 + 下限」兜住矮屏（视口不够高时只溢出那段差值，
+   由 .main 承接），闸门本身只会让内部滚动在临界高度上整片消失。
+   常驻区块实测约 340px（阶段导航 41 + 页头 30 + 工具条 58 + 搜索行 34 + 批量条 41
+   + 分页 25 + 剧集栏 51 + 间距与内边距），所以列表窗全靠下面的矮屏档从这 340px 里省 */
+.lib-body {
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+}
+.lib-side {
+  align-self: flex-start;
 }
 /* 矮屏档：把常驻区块的间距与内边距压到最小，省下的每一像素都给列表窗。
    剧集栏改单行横向滚动——集数一多，换行会把整条栏撑到两三行高，列表窗跟着被吃掉 */
