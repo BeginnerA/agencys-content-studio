@@ -124,6 +124,8 @@ export function absPathOf(relPath: string): string {
   return join(PROJECTS_DIR, relPath)
 }
 
+/** 项目内相对路径 = `<projectId>/<归档子目录>/<净化文件名>`；第二参取资产的 purpose（不是目录名，
+ *  传目录名会被 purposeSubDir 当作未登记 purpose 静默落到 source/，与行自身归属不符） */
 export function relPathOf(projectId: number, purpose: string | null | undefined, fileName: string): string {
   return join(String(projectId), purposeSubDir(purpose), sanitizeName(fileName))
 }

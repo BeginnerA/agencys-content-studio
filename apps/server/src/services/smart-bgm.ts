@@ -101,7 +101,8 @@ async function importLibraryTrack(projectId: number, abs: string, name: string):
     const duration = candidateDuration(abs)
     if (duration === null) return null // 读不出正时长 → 不可解码文件：不复制、不建资产行，免得进候选后把合成打崩
     const ext = name.split('.').pop()!
-    const rel = relPathOf(projectId, 'audio', `bgm-lib-${name}`)
+    // 库内复制件与用户上传同为 source 音频（同落 source/），不为选曲另开目录
+    const rel = relPathOf(projectId, 'source', `bgm-lib-${name}`)
     copyFileSync(abs, absPathOf(rel))
     const emb = await computeMoodEmbedding(meta)
     const { tags, params } = bgmTagsAndParams(meta, name, sidecarHash, emb)

@@ -7,17 +7,29 @@
  * 选曲只物化被选中的一支（不再整库前置复制）、不可解码文件被候选准入拒绝且预检候选数同口径不计、
  * 侧车字段落 tags/params、缺侧车向后兼容、文件名正则兜底、授权溯源可见、幂等哈希，以及红线：
  * 情绪向量落 params.moodEmbedding（模型就绪时）而 assets.embedding 列恒 null（防污染文本召回）。零网络（禁网桩）。
+ * pure 节还静态扫服务端全部 .ts 的 relPathOf 调用点：第二参传归档目录名（audio/video/images…）时会被
+ * purposeSubDir 当作未登记 purpose 静默落到 source/，落点与行归属不符且无人报错——带目录集与扫描面两道哨兵防零命中假绿。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { createProbeScratchDir, isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
+import { createProbeScratchDir, isolatedEnv, makeChecker, REPO_ROOT, runSections, type Checker } from './probe-lib'
 
 const { cleanup } = isolatedEnv('bgmlib')
 
 const SECTIONS = ['pure', 'live'] as const
+
+/** 服务端 .ts 源码清单（写入路径参数契约静态扫的扫描面） */
+function serverSources(dir: string, out: string[] = []): string[] {
+  for (const f of readdirSync(dir)) {
+    const p = join(dir, f)
+    if (statSync(p).isDirectory()) serverSources(p, out)
+    else if (p.endsWith('.ts')) out.push(p)
+  }
+  return out
+}
 
 const { createLogger } = await import('../src/logger')
 const log = createLogger('probe-bgm-library')
@@ -81,6 +93,26 @@ await runSections({
       // —— hasLicense ——
       check(hasLicense(full) === true && hasLicense(null) === false, 'license.source 存在与否决定授权溯源可见')
       check(hasLicense({ mood: [], raw_moods: [], style: [], raw_styles: [], stems: null, bpm: null, desc: null, license: { source: '', order_id: null, scope: null, expires: null } }) === false, 'license.source 空串视为无溯源')
+
+      // —— 写入路径参数契约：relPathOf 第二参是 purpose，传目录名会被静默归到 source/ ——
+      const storageSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/services/storage.ts'), 'utf8')
+      const subDirBody = storageSrc.match(/export function purposeSubDir[\s\S]*?\n\}/)?.[0] ?? ''
+      const dirs = [...new Set([...subDirBody.matchAll(/return '([^']+)'/g)].map((m) => m[1]!))]
+      check(dirs.length >= 5, `purposeSubDir 归档目录集已读到（${dirs.length} 个：${dirs.join('/') || '空'}）`)
+      // 'source' 既是目录名也是合法 purpose 取值（用户上传即此值），其余目录名一律不得出现在参数位
+      const dirNamesNotPurposes = new Set(dirs.filter((d) => d !== 'source'))
+      const srcFiles = serverSources(join(REPO_ROOT, 'apps/server/src'))
+      check(srcFiles.length > 300, `静态扫扫描面非空（服务端 ${srcFiles.length} 枚 .ts）`)
+      const misplaced: string[] = []
+      for (const f of srcFiles) {
+        const lines = readFileSync(f, 'utf8').split(/\r?\n/)
+        lines.forEach((ln, i) => {
+          for (const m of ln.matchAll(/relPathOf\(\s*[^,)]+,\s*(['"])([^'"]+)\1/g)) {
+            if (dirNamesNotPurposes.has(m[2]!)) misplaced.push(`${f.slice(REPO_ROOT.length + 1)}:${i + 1} 传了 ${m[2]}`)
+          }
+        })
+      }
+      check(misplaced.length === 0, `无调用点把目录名当 purpose 传给 relPathOf（否则文件静默落 source/）：${misplaced.join(' | ') || '零命中'}`)
     },
 
     // ================= live：importLibraryTrack 落库（经 resolveAutoBgm 触发，零网络） =================
@@ -88,7 +120,7 @@ await runSections({
       const { db } = await import('../src/db')
       const { projects, pipelineRuns, assets } = await import('../src/db/schema')
       const { eq, and, isNull } = await import('drizzle-orm')
-      const { ensureProjectDirs } = await import('../src/services/storage')
+      const { ensureProjectDirs, purposeSubDir } = await import('../src/services/storage')
       const { resolveAutoBgm, countBgmCandidates } = await import('../src/services/smart-bgm')
       const { resolveFfmpeg } = await import('../src/services/ffmpeg')
       const { readBgmMeta } = await import('../src/services/bgm-library')
@@ -97,7 +129,9 @@ await runSections({
       // 禁网桩：入库/选曲链绝不经外网（embedding 未就绪时 computeMoodEmbedding 直接返回 null）
       const fetchBak = globalThis.fetch
       const libScratch = createProbeScratchDir('bgmlib-dir')
-      globalThis.fetch = (async () => { throw new Error('BGM 入库链禁网（零付费红线）') }) as typeof fetch
+      globalThis.fetch = (async () => {
+        throw new Error('BGM 入库链禁网（零付费红线）')
+      }) as typeof fetch
       try {
         const ffmpeg = resolveFfmpeg()
         if (!ffmpeg) throw new Error('探针需要可用 ffmpeg 生成真实可解码测试曲')
@@ -116,11 +150,24 @@ await runSections({
           return p!.id
         }
         const mkCtx = async (pid: number): Promise<{ ctx: never; runId: number }> => {
-          const [run] = await db.insert(pipelineRuns).values({ chainKind: 'route', projectId: pid, templateKey: 'photo-montage', templateSnapshot: '{}', status: 'running', input: '{}', createdAt: Date.now(), updatedAt: Date.now() } as never).returning()
+          const [run] = await db
+            .insert(pipelineRuns)
+            .values({ chainKind: 'route', projectId: pid, templateKey: 'photo-montage', templateSnapshot: '{}', status: 'running', input: '{}', createdAt: Date.now(), updatedAt: Date.now() } as never)
+            .returning()
           return { ctx: { run: { id: run!.id, projectId: pid }, log: () => {} } as never, runId: run!.id }
         }
-        const audioRows = async (pid: number) => db.select().from(assets).where(and(eq(assets.projectId, pid), eq(assets.kind, 'audio')))
-        const findByName = async (pid: number, name: string) => (await db.select().from(assets).where(and(eq(assets.projectId, pid), eq(assets.name, name))))[0]
+        const audioRows = async (pid: number) =>
+          db
+            .select()
+            .from(assets)
+            .where(and(eq(assets.projectId, pid), eq(assets.kind, 'audio')))
+        const findByName = async (pid: number, name: string) =>
+          (
+            await db
+              .select()
+              .from(assets)
+              .where(and(eq(assets.projectId, pid), eq(assets.name, name)))
+          )[0]
 
         // —— 多曲库：选曲只物化被选中的那一支（不再整库前置复制）；坏文件不计数不入库 ——
         const multiDir = join(libScratch.dir, 'multi')
@@ -154,13 +201,19 @@ await runSections({
         await resolveAutoBgm(ctxTense, 20)
         const tense = await findByName(pidTense, 'tense.mp3')
         check(!!tense, '带侧车曲已入库（copyFileSync + registerAsset）')
+        // 落点归档目录由行自身 purpose 推导：曲库复制件是 source 音频，与用户上传同处 source/，不为选曲另开目录
+        const tenseDirSeg = (tense!.relPath ?? '').split(/[\\/]/).filter(Boolean)[1] ?? ''
+        check(tenseDirSeg === purposeSubDir(tense!.purpose), `库内复制件落点目录 = 该行 purpose 的归档目录（${tenseDirSeg || '空'} ← ${tense!.purpose}）`)
         const tenseTags = JSON.parse(tense!.tags ?? '[]') as string[]
         check(tenseTags.includes('bgm_library') && tenseTags.includes('紧张') && tenseTags.includes('管弦'), 'tags：bgm_library + 情绪 + 风格')
         const tp = JSON.parse(tense!.params ?? '{}') as Record<string, any>
         check(JSON.stringify(tp.mood) === JSON.stringify(['紧张']) && tp.stems === 'instrumental' && tp.license?.source === '曲多多', 'params：mood/stems/license 溯源落位')
         check(tp.has_license === true && typeof tp.bgm_sidecar_hash === 'string' && tp.bgm_sidecar_hash.length === 16, 'params：has_license 可见 + 侧车哈希（幂等重算锚点）')
         // —— 绑定不变量：本 run 有效 bgm 行 ≤1 ——
-        const bound = await db.select().from(assets).where(and(eq(assets.runId, runTense), eq(assets.purpose, 'bgm'), isNull(assets.deletedAt)))
+        const bound = await db
+          .select()
+          .from(assets)
+          .where(and(eq(assets.runId, runTense), eq(assets.purpose, 'bgm'), isNull(assets.deletedAt)))
         check(bound.length <= 1, `每 run 有效 bgm 行至多 1 条（实际 ${bound.length}）`)
 
         const libPlain = join(libScratch.dir, 'one-plain')

@@ -218,7 +218,7 @@ export async function generateMusicAsset(ctx: StepContext, prompt: string): Prom
           : baseOpts,
     )
     const name = `bgm-ai-${Date.now()}.mp3`
-    const rel = relPathOf(ctx.run.projectId, 'audio', name)
+    const rel = relPathOf(ctx.run.projectId, 'source', name)
     const abs = absPathOf(rel)
     writeFileSync(abs, Buffer.from(music.audio))
     // AI 生成音乐恒打标（不可关；失败旁路 warn + tags，不阻断登记）

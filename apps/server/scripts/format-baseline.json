@@ -17,7 +17,6 @@
     "apps/server/scripts/probe-action-dispatch.ts",
     "apps/server/scripts/probe-asset-link.ts",
     "apps/server/scripts/probe-asset-origin.ts",
-    "apps/server/scripts/probe-bgm-library.ts",
     "apps/server/scripts/probe-bgm-mood.ts",
     "apps/server/scripts/probe-budget-alerts.ts",
     "apps/server/scripts/probe-compliance-quota.ts",
