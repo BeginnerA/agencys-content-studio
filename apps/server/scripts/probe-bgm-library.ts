@@ -11,6 +11,7 @@
  */
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { createProbeScratchDir, isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 
 const { cleanup } = isolatedEnv('bgmlib')
@@ -87,7 +88,8 @@ await runSections({
       const { projects, pipelineRuns, assets } = await import('../src/db/schema')
       const { eq, and, isNull } = await import('drizzle-orm')
       const { ensureProjectDirs } = await import('../src/services/storage')
-      const { resolveAutoBgm } = await import('../src/services/smart-bgm')
+      const { resolveAutoBgm, countBgmCandidates } = await import('../src/services/smart-bgm')
+      const { resolveFfmpeg } = await import('../src/services/ffmpeg')
       const { readBgmMeta } = await import('../src/services/bgm-library')
       const { embeddingStatus } = await import('../src/services/embedding')
 
@@ -98,16 +100,22 @@ await runSections({
       try {
         // 临时曲库目录 + MONTAGE_BGM_DIR
         const libDir = libScratch.dir
+        const ffmpeg = resolveFfmpeg()
+        if (!ffmpeg) throw new Error('探针需要可用 ffmpeg 生成真实可解码测试曲')
         const writeTrack = (fileName: string, sidecar?: string): string => {
           const abs = join(libDir, fileName)
-          writeFileSync(abs, Buffer.from([0x49, 0x44, 0x33, 0x00])) // 伪 mp3 头（时长探测失败 → null，宽容）
+          // 用真可解码音频（可读出正时长）做夹具：不可解码文件会被候选准入直接拒绝，测不到侧车/入库链
+          const r = spawnSync(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.6', '-c:a', 'libmp3lame', '-b:a', '48k', abs], { encoding: 'utf8', timeout: 60_000, windowsHide: true })
+          if (r.status !== 0) throw new Error(`生成探针曲失败：${(r.stderr ?? '').slice(-200)}`)
           if (sidecar) writeFileSync(abs.replace(/\.mp3$/, '.bgm.json'), sidecar, 'utf8')
           return abs
         }
         writeTrack('tense.mp3', JSON.stringify({ mood: '紧张', style: ['管弦'], stems: 'instrumental', license: { source: '曲多多', order_id: 'o-9', scope: 'commercial' } }))
         writeTrack('plain.mp3') // 无侧车无提示 → 纯时长候选（向后兼容）
         // 文件名内联提示兜底（无侧车文件）：Windows 文件名禁用 `|`，用无管道形式仍触发 metaFromFilename 的 mood= 解析
-        writeFileSync(join(libDir, 'epic[mood=燃].mp3'), Buffer.from([0x49, 0x44, 0x33]))
+        writeTrack('epic[mood=燃].mp3')
+        // 不可解码的坏文件：候选准入必须拒绝（不复制/不建资产行/不计入预检候选数）
+        writeFileSync(join(libDir, 'broken.mp3'), Buffer.from([0x49, 0x44, 0x33, 0x00, 0x00]))
         process.env.MONTAGE_BGM_DIR = libDir
 
         // 项目 + run
@@ -124,6 +132,12 @@ await runSections({
         const tense = await findByName('tense.mp3')
         const plain = await findByName('plain.mp3')
         const epic = await findByName('epic[mood=燃].mp3')
+        const broken = await findByName('broken.mp3')
+        check(!broken, '不可解码文件被候选准入拒绝：不复制、不建资产行')
+        // 预检统计与选曲共用同一可解码口径：坏文件不计数（否则预检说有候选、合成期却打崩）
+        const [countProj] = await db.insert(projects).values({ name: 'bgmlib-count', genre: 'other', templateKey: 'photo-montage', status: 'active', settings: '{}', tags: '[]', createdAt: now, updatedAt: now }).returning()
+        const cnt = await countBgmCandidates(countProj!.id)
+        check(cnt.total === 3, `预检候选数与可解码曲库一致（3 首有效、坏文件不计，实际 ${cnt.total}）`)
 
         // —— 侧车字段落 tags/params ——
         check(!!tense, '带侧车曲已入库（copyFileSync + registerAsset）')

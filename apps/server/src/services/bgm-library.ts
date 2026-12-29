@@ -20,6 +20,18 @@ export const BGM_STEMS = ['full', 'instrumental', 'vocal'] as const
 
 export type BgmStem = (typeof BGM_STEMS)[number]
 
+/**
+ * 曲库认可的音频扩展名（扫描与上传共用同名单）：曲库目录扫描、上传校验、维护页计数
+ * 三处若各写一份正则，就会出现「页面显示 12 支、选曲只认 9 支」的分叉。
+ */
+export const BGM_TRACK_EXTS = ['.mp3', '.m4a', '.wav', '.flac'] as const
+
+/** 是否曲库曲目文件名（大小写不敏感、按扩展名判定） */
+export function isBgmTrackName(name: string): boolean {
+  const lower = (name || '').toLowerCase()
+  return BGM_TRACK_EXTS.some((ext) => lower.endsWith(ext))
+}
+
 export interface BgmLicense {
   source: string | null // 曲多多 / Mureka / 自购 / 存量库存 ...
   order_id: string | null
@@ -61,8 +73,9 @@ export function canonicalizeMood(token: string): string | null {
   return MOOD_SYNONYMS[t] ?? MOOD_SYNONYMS[lower] ?? null
 }
 
-/** 词表归一（纯函数）：接受 string | string[] | null，逗号/顿号/分号切分，去空去重 */
-function toTokenList(value: unknown): string[] {
+/** 标签词表切分（纯函数）：接受 string | string[] | null，逗号/顿号/分号/斜杠/竖线切分，去空去重。
+ *  读取侧（侧车解析）与写入侧（维护页保存侧车）共用同一把刀，两侧对「一条标签」的定义不会分叉。 */
+export function tokenizeBgmTags(value: unknown): string[] {
   const raw: string[] = []
   if (typeof value === 'string') raw.push(...value.split(/[,，、;；/|]/))
   else if (Array.isArray(value)) for (const v of value) if (typeof v === 'string') raw.push(...v.split(/[,，、;；/|]/))
@@ -87,8 +100,8 @@ export function parseBgmSidecarJson(raw: string | null | undefined): BgmMeta | n
     return null
   }
   if (!obj || typeof obj !== 'object') return null
-  const rawMoods = toTokenList(obj['mood'])
-  const rawStyles = toTokenList(obj['style'])
+  const rawMoods = tokenizeBgmTags(obj['mood'])
+  const rawStyles = tokenizeBgmTags(obj['style'])
   const moods = rawMoods.map((m) => canonicalizeMood(m)).filter((m): m is string => m !== null)
   const stemsRaw = typeof obj['stems'] === 'string' ? obj['stems'].trim().toLowerCase() : ''
   const stems = (BGM_STEMS as readonly string[]).includes(stemsRaw) ? (stemsRaw as BgmStem) : null
@@ -128,8 +141,8 @@ export function metaFromFilename(name: string): BgmMeta | null {
   const moodSeg = /mood=([^|]*)/i.exec(body)
   const styleSeg = /style=([^|]*)/i.exec(body)
   if (!moodSeg && !styleSeg) return null
-  const rawMoods = toTokenList(moodSeg?.[1] ?? '')
-  const rawStyles = toTokenList(styleSeg?.[1] ?? '')
+  const rawMoods = tokenizeBgmTags(moodSeg?.[1] ?? '')
+  const rawStyles = tokenizeBgmTags(styleSeg?.[1] ?? '')
   const moods = rawMoods.map((x) => canonicalizeMood(x)).filter((x): x is string => x !== null)
   return {
     mood: [...new Set(moods)],

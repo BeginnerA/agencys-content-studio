@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process'
 import { readdirSync, statSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { parsePixelSize } from '../../../adapters/video-capabilities'
+import { isBgmTrackName } from '../../../services/bgm-library'
 import { resolveFfprobe } from '../../../services/ffmpeg'
 import { round3 } from './util'
 import type { Segment } from './segments'
@@ -157,7 +158,8 @@ export function pickBgm(candidates: BgmCandidate[], totalSec: number, opts?: { m
   return scored[0]!.c
 }
 
-/** MONTAGE_BGM_DIR 曲库目录扫描（mp3/m4a/wav/flac 普通文件）；env 未设/目录不存在 → []（不抛错） */
+/** 曲库目录扫描（见 resolveBgmLibraryDir 的落点真源）；扩展名单点取 bgm-library 的曲目白名单；
+ *  目录未设/不存在 → []（不抛错） */
 export function scanBgmLibrary(dir: unknown): Array<{ name: string; abs: string }> {
   if (typeof dir !== 'string' || !dir.trim()) return []
   let entries: string[]
@@ -168,7 +170,7 @@ export function scanBgmLibrary(dir: unknown): Array<{ name: string; abs: string 
   }
   const out: Array<{ name: string; abs: string }> = []
   for (const name of entries.sort()) {
-    if (!/\.(mp3|m4a|wav|flac)$/i.test(name)) continue
+    if (!isBgmTrackName(name)) continue
     const abs = join(dir, name)
     try {
       if (!statSync(abs).isFile()) continue
@@ -223,7 +225,7 @@ export function buildNormalizeArgs(seg: Segment, opts: {
             + `zoompan=z='${z}':d=${frames}:${xExpr}:${yExpr}:s=${width}x${height},`
             + `crop=${width}:${height},setsar=1,fps=${fps},format=yuv420p`
         })()
-      : `${geometry},setsar=1,format=yuv420p` // 定帧单输出不带 fps 滤镜：单帧输入经 fps 会被吐成 0 帧（实测 ffmpeg 6.1.1/9.0.1 一致），帧率由 phase-2 tpad+fps 归一
+      : `${geometry},setsar=1,fps=${fps},format=yuv420p` // 无 kb 也必须产出满 dur：循环输入铺帧（不能靠 -frames:v 1，那会把整份输出截在 1 帧，音轨只剩约 20ms，phase-2 的 tpad 只能补视频，后续镜头原声会整体前移）
     const members = seg.paths && seg.paths.length > 1 ? seg.paths : null
     if (members) {
       // collage 拼贴段：N 路 -i → 各路等分 cell 裁切 → xstack 整屏 → 接既有 zoompan/定帧链
@@ -240,7 +242,7 @@ export function buildNormalizeArgs(seg: Segment, opts: {
           + `;${Array.from({ length: n }, (_, i) => `[c${i}]`).join('')}vstack=inputs=${n}[tile]`
         : Array.from({ length: n }, (_, i) => `[${i}:v]${cellGeo}[c${i}]`).join(';')
           + `;${Array.from({ length: n }, (_, i) => `[c${i}]`).join('')}xstack=inputs=${n}:layout=${layoutStr}[tile]`
-      const fullChain = `[tile]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1${kb ? '' : `,format=yuv420p`}` // 同单图定帧分支：无 kb 时不带 fps（fps 吐单帧）
+      const fullChain = `[tile]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1${kb ? '' : `,fps=${fps},format=yuv420p`}` // 同单图定帧分支：无 kb 循环输入铺帧，音视频同长
       const kbFromTile = kb
         ? (() => {
             const step = round3(0.25 / frames)
@@ -251,22 +253,21 @@ export function buildNormalizeArgs(seg: Segment, opts: {
       const audioIdx = n
       return [
         '-y',
-        ...members.flatMap((p) => ['-i', p]),
+        ...members.flatMap((p) => (kb ? ['-i', p] : ['-loop', '1', '-t', String(dur), '-i', p])),
         '-f', 'lavfi', '-i', `anullsrc=r=44100:cl=stereo:d=${dur}`,
         '-filter_complex',
         `${stacked};${kbFromTile}[v];[${audioIdx}:a]${aTail},atrim=duration=${dur}[a]`,
         '-map', '[v]', '-map', '[a]',
-        ...(kb ? [] : ['-frames:v', '1']),
         ...encTail,
       ]
     }
     return [
-      '-y', '-i', seg.path,
+      '-y',
+      ...(kb ? ['-i', seg.path] : ['-loop', '1', '-t', String(dur), '-i', seg.path]),
       '-f', 'lavfi', '-i', `anullsrc=r=44100:cl=stereo:d=${dur}`,
       '-filter_complex',
       `[0:v]${vChain}[v];[1:a]${aTail},atrim=duration=${dur}[a]`,
       '-map', '[v]', '-map', '[a]',
-      ...(kb ? [] : ['-frames:v', '1']),
       ...encTail,
     ]
   }

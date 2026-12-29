@@ -4,6 +4,16 @@ export const BGM_BINDING_ROW_LABEL = '历史合成绑定行'
 export const BGM_BINDING_ROW_EXPLAIN =
   '该行是历史合成绑定时生成的复制行，不是原始音频素材；当前选择保持不变，不会被自动改选'
 
+/**
+ * 平台「音乐库」页入口（合成侧共用文案）：本弹窗能选的是项目内音频素材，而自动选曲是从曲库目录挑一支复制进项目，
+ * 所以「想换曲子」的真正维护面在那一页。收在一处，免得每个弹窗各抄一句说法不同的指引。
+ */
+export const BGM_LIBRARY_ENTRY = {
+  to: '/bgm-library',
+  label: '音乐库',
+  hint: '自动选曲从平台曲库目录挑曲子并复制进项目；增删曲目、补情绪标签与授权溯源都在该页维护',
+}
+
 /** 合成绑定行：purpose=bgm 且 params.source_asset_id 为合法正整数回指的投影行，不是可选的原始音频素材 */
 export function isBgmBindingAsset(
   asset: Pick<Asset, 'purpose' | 'params'> | null | undefined,

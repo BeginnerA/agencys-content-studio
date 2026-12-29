@@ -1,6 +1,6 @@
 /**
  * 智能 BGM：混剪合成期「未手绑 BGM」时的自动补乐。
- * - auto：候选 = 项目内未删音频资产（含库复制行）∪ MONTAGE_BGM_DIR 曲库目录（首用复制入项目）；
+ * - auto：候选 = 项目内未删音频资产（含库复制行）∪ 曲库目录（见 resolveBgmLibraryDir，首用复制入项目）；
  *   选曲规则收敛在 montage.pickBgm 纯函数（时长 ≥ 片长优先分档 → 档内情绪 cosine 降序 → 最近片长 → updated_at desc）；
  *   情绪来自 bgm-mood.aggregateRunMood（台词 emotionHint 聚合 + bge-small-zh 向量），无情绪/无模型 → 退化纯时长（零 diff）。
  * - music_gen：ai-provider-kit music 端点按 prompt 生成一首（付费，用量记录）；
@@ -17,14 +17,15 @@ import { existsSync, copyFileSync, statSync } from 'node:fs'
 import { and, eq, isNull } from 'drizzle-orm'
 import { db } from '../db'
 import { assets, type Asset } from '../db/schema'
-import { absPathOf, registerAsset, relPathOf } from './storage'
-import { probeMediaDuration } from './ffmpeg'
+import { absPathOf, mimeOfExt, registerAsset, relPathOf } from './storage'
+import { probeMediaDuration, resolveFfprobe } from './ffmpeg'
 import { bindBgmSlotFromAsset, loadBgmAsset } from './compose-config'
 import { pickBgm, scanBgmLibrary, type BgmCandidate } from '../pipeline/actions/ffmpeg-merge/montage'
 import type { StepContext } from '../pipeline/context'
 import { generateMusicAsset } from './music-gen'
 import { embed, embeddingStatus, resolveModelName } from './embedding'
 import { buildTrackMoodText, hasLicense, readBgmMeta, type BgmMeta } from './bgm-library'
+import { resolveBgmLibraryDir } from './bgm-library-admin'
 import { aggregateRunMood, type RunMood } from './bgm-mood'
 import { parseJsonColumn } from './json-column'
 
@@ -66,6 +67,16 @@ function bgmTagsAndParams(meta: BgmMeta | null, name: string, sidecarHash: strin
   return { tags, params }
 }
 
+/** 曲库候选可解码时长（候选准入与预检统计的唯一口径）：
+ *  - 已登记正时长：直接采信，不再重复探测；
+ *  - 否则现场探测：读到正时长返回之，读不到返回 null（不可解码，须剔出候选——交给 ffmpeg 会在合成期打崩整步）；
+ *  - ffprobe 本身不可用（三态判不了）返回 undefined：调用方按旧宽容路径保留。 */
+function candidateDuration(abs: string, knownDuration?: number | null): number | null | undefined {
+  if (typeof knownDuration === 'number' && knownDuration > 0) return knownDuration
+  if (!resolveFfprobe()) return undefined
+  return probeMediaDuration(abs)
+}
+
 /** 曲库目录文件复制入项目（source 音频行 + 时长回填 + 侧车情绪标签/向量落 params；重名幂等：同 relPath 已存在直接复用，侧车变化则刷新） */
 async function importLibraryTrack(projectId: number, abs: string, name: string): Promise<Asset | null> {
   const { meta, sidecarHash } = readBgmMeta(abs, name)
@@ -86,15 +97,17 @@ async function importLibraryTrack(projectId: number, abs: string, name: string):
     return existing[0]
   }
   try {
+    const duration = candidateDuration(abs)
+    if (duration === null) return null // 读不出正时长 → 不可解码文件：不复制、不建资产行，免得进候选后把合成打崩
     const ext = name.split('.').pop()!
     const rel = relPathOf(projectId, 'audio', `bgm-lib-${name}`)
     copyFileSync(abs, absPathOf(rel))
     const emb = await computeMoodEmbedding(meta)
     const { tags, params } = bgmTagsAndParams(meta, name, sidecarHash, emb)
     return await registerAsset(projectId, {
-      name, kind: 'audio', purpose: 'source', relPath: rel, ext, mime: 'audio/mpeg',
+      name, kind: 'audio', purpose: 'source', relPath: rel, ext, mime: mimeOfExt(`.${ext}`),
       fileSize: statSync(absPathOf(rel)).size,
-      duration: probeMediaDuration(absPathOf(rel)) ?? undefined,
+      duration: duration ?? undefined,
       tags, params,
     })
   } catch {
@@ -126,8 +139,8 @@ function moodVecOfAsset(a: Asset): number[] | null {
 }
 
 /**
- * 曲库候选只读统计（预检用）：口径与 resolveAutoBgm 候选同源——项目内未删且文件在盘的音频资产
- * （未绑 run 或绑本 run）+ MONTAGE_BGM_DIR 目录文件数。与选曲不同的是绝不落盘、不复制入库、不计费：
+ * 曲库候选只读统计（预检用）：口径与 resolveAutoBgm 候选同源——项目内未删且文件在盘、可解码的音频资产
+ * （未绑 run 或绑本 run）+ 曲库目录（见 resolveBgmLibraryDir）内可解码文件数。与选曲不同的是绝不落盘、不复制入库、不计费：
  * 预检是只读面，不能为了「统计」把曲库搬进项目。unlicensed 按 has_license 判据统计，仅用于确认卡
  * 授权透明度提示，不阻断（入库授权本就不是系统能代用户保证的事）。
  */
@@ -137,9 +150,9 @@ export async function countBgmCandidates(projectId: number, runId?: number): Pro
     .from(assets)
     .where(and(eq(assets.projectId, projectId), eq(assets.kind, 'audio'), isNull(assets.deletedAt)))
   const occupied = await occupiedBgmSourceIds(projectId, runId)
-  const usable = rows.filter((a) => a.purpose !== 'bgm' && !occupied.has(a.id) && (a.runId === null || a.runId === runId) && a.relPath && existsSync(absPathOf(a.relPath)))
+  const usable = rows.filter((a) => a.purpose !== 'bgm' && !occupied.has(a.id) && (a.runId === null || a.runId === runId) && a.relPath && existsSync(absPathOf(a.relPath)) && candidateDuration(absPathOf(a.relPath), a.duration) !== null)
   let unlicensed = usable.filter((a) => parseJsonColumn<Record<string, unknown>>(a.params, {})['has_license'] === false).length
-  const libFiles = scanBgmLibrary(process.env.MONTAGE_BGM_DIR)
+  const libFiles = scanBgmLibrary(await resolveBgmLibraryDir()).filter((f) => candidateDuration(f.abs) !== null)
   for (const f of libFiles) {
     const { meta } = readBgmMeta(f.abs, f.name)
     if (!hasLicense(meta)) unlicensed += 1
@@ -158,20 +171,26 @@ export async function resolveAutoBgm(ctx: StepContext, totalSec: number, mood?: 
     .where(and(eq(assets.projectId, projectId), eq(assets.kind, 'audio'), isNull(assets.deletedAt)))
   const occupied = await occupiedBgmSourceIds(projectId, ctx.run.id)
   const usable = rows.filter((a) => a.purpose !== 'bgm' && !occupied.has(a.id) && (a.runId === null || a.runId === ctx.run.id) && a.relPath && existsSync(absPathOf(a.relPath)))
-  // 候选 2：MONTAGE_BGM_DIR 曲库（逐文件首用复制入项目，成为候选 1 的一员）
-  const libFiles = scanBgmLibrary(process.env.MONTAGE_BGM_DIR)
+  // 候选 2：曲库目录（逐文件首用复制入项目，成为候选 1 的一员）
+  const libFiles = scanBgmLibrary(await resolveBgmLibraryDir())
   for (const f of libFiles) {
     const imported = await importLibraryTrack(projectId, f.abs, f.name)
     if (imported && imported.purpose !== 'bgm' && !occupied.has(imported.id) && imported.relPath && existsSync(absPathOf(imported.relPath)) && !usable.some((u) => u.id === imported.id)) usable.push(imported)
   }
   const runMood = mood ?? await aggregateRunMood(ctx)
-  const cands: BgmCandidate[] = usable.map((a) => ({
-    id: a.id,
-    path: absPathOf(a.relPath!),
-    durationSec: typeof a.duration === 'number' && a.duration > 0 ? a.duration : probeMediaDuration(absPathOf(a.relPath!)),
-    updatedAt: a.updatedAt ?? a.createdAt ?? 0,
-    moodVec: moodVecOfAsset(a),
-  }))
+  const cands: BgmCandidate[] = []
+  for (const a of usable) {
+    const abs = absPathOf(a.relPath!)
+    const dur = candidateDuration(abs, a.duration)
+    if (dur === null) continue // 不可解码成员不进候选（与 countBgmCandidates 同口径剔除）
+    cands.push({
+      id: a.id,
+      path: abs,
+      durationSec: dur ?? null,
+      updatedAt: a.updatedAt ?? a.createdAt ?? 0,
+      moodVec: moodVecOfAsset(a),
+    })
+  }
   const picked = pickBgm(cands, totalSec, { moodVec: runMood.vec })
   if (!picked) {
     ctx.log(`智能 BGM（auto）：无可用候选乐曲（项目音频 ${cands.length} 条），按无 BGM 继续`)

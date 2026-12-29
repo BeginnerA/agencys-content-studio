@@ -1,0 +1,323 @@
+/* 音乐库页台面：目录条常驻、曲目列表吃剩余高度、标签选择器成组。
+   样式从 index.vue 拆出（视图拆样式），scoped 仍由该 SFC 引用，选择器只作用于本页。 */
+/* 整页收进一屏：滚动落在下面的曲目列表，页头 / 目录条 / 筛选条不动。
+   44 = 布局层 .main 的上下内边距；下限 420 由实测叠出——页头 32（下外边距 18）+ 目录条 121
+   + 筛选条 32 + 列表两行 208（单行 99 + 栏间距 10）= 411，出现提示行再多 19，取整到 420。
+   再矮才把差值让给整页滚动，避免列表窗被压成一两行。页面滚动真源仍是 .main */
+.lib-page {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 44px);
+  min-height: 420px;
+}
+
+.page-h,
+.dirbar,
+.tools,
+.msg,
+.empty {
+  flex: none;
+}
+
+.dirbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 15px 12px;
+}
+
+.dirbar-top {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.dirbar-top .lab {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.dirbar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 全局给 input 写了 width:100%，flex 里路径框会吃掉整行——显式让它占满剩余、按钮不跟着长 */
+.dirbar-row .dir {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+}
+
+.dirbar-row .btn {
+  flex: none;
+}
+
+.hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tools .kw {
+  flex: 0 0 220px;
+  width: 220px;
+  height: 32px;
+}
+
+.chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.chip.on {
+  background: var(--accent-weak);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.chip .n {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.chip.on .n {
+  color: inherit;
+}
+
+/* 滚动区契约与风格预设页同款：overflow-x 显式关掉免得凭空长一条横滚，
+   10px 轨道外扩进 .main 内边距再补同宽右内边距，行宽逐位不变 */
+.list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  margin-right: -10px;
+  padding-right: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 13px 16px;
+}
+
+.rmain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.nm {
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.meta .mono {
+  font-variant-numeric: tabular-nums;
+}
+
+.meta .dot {
+  color: var(--border-strong);
+}
+
+.tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tag {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--chip-bg);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.tag.mood {
+  background: var(--accent-weak);
+  color: var(--accent);
+}
+
+.tag.stem {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.tag.miss {
+  border: 1px dashed var(--warn);
+  color: var(--warn);
+  background: transparent;
+}
+
+.desc {
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.player {
+  width: 100%;
+  height: 34px;
+  margin-top: 2px;
+}
+
+.ops {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+/* 行内按钮比全局 .btn 小一档（与风格预设页同尺寸，不另造一套） */
+.btn.tiny {
+  padding: 3px 10px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+
+.btn.tiny.danger:hover {
+  border-color: rgb(248 113 113 / 60%);
+  color: var(--bad);
+}
+
+.badge.ok {
+  background: var(--ok-weak);
+  color: var(--ok);
+}
+
+.badge.warn {
+  background: var(--warn-weak);
+  color: var(--warn);
+}
+
+.msg {
+  font-size: 12.5px;
+}
+
+.warn-text {
+  color: var(--warn);
+}
+
+.note-text {
+  color: var(--text-2);
+}
+
+.hidden-file {
+  display: none;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.fld {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.fld > label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.fld-row {
+  display: flex;
+  gap: 12px;
+}
+
+.fld.bpm {
+  flex: 0 0 110px;
+}
+
+.modal-ops {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.modal-ops .spacer {
+  flex: 1;
+}
+
+code {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--chip-bg);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+@media (max-width: 760px) {
+  .row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ops .btn {
+    flex: 1;
+  }
+
+  .tools .kw {
+    flex: 1 1 100%;
+    width: auto;
+  }
+}

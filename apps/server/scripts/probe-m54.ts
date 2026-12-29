@@ -146,9 +146,9 @@ await runSections({
       // —— collage duo（paths 2）：N 路 -i + 等分 cell + vstack 整屏 + 静音轨索引 ——
       const duoSeg = { id: 1, path: 'in/a.png', paths: ['in/a.png', 'in/b.png'], kind: 'image', durSec: 4 } as never
       const duoArgs = j(buildNormalizeArgs(duoSeg, nb({})))
-      check(duoArgs.includes('-i in/a.png -i in/b.png -f lavfi -i anullsrc'), 'duo：两路图片 -i + lavfi 静音轨第三输入')
+      check(duoArgs.includes('-loop 1 -t 4 -i in/a.png -loop 1 -t 4 -i in/b.png -f lavfi -i anullsrc'), 'duo：两路图片循环输入铺满 dur + lavfi 静音轨第三输入')
       check(duoArgs.includes('[0:v]scale=320:120:force_original_aspect_ratio=increase,crop=320:120[c0]') && duoArgs.includes('[c0][c1]vstack=inputs=2[tile]'), 'duo：cell 等分（320x120）→ vstack 整屏 [tile]')
-      check(duoArgs.includes('[tile]scale=320:240') && duoArgs.includes('[2:a]') && duoArgs.includes('-frames:v 1'), 'tile 接定帧归一链 + 静音轨按成员数索引 [2:a]')
+      check(duoArgs.includes('[tile]scale=320:240') && duoArgs.includes('[2:a]') && duoArgs.includes('fps=12') && !duoArgs.includes('-frames:v 1'), 'tile 接满长归一链（fps 归一、无单帧截断）+ 静音轨按成员数索引 [2:a]')
 
       // —— collage grid（paths 4）：xstack 2x2 布局表 ——
       const gridSeg = { id: 1, path: 'in/a.png', paths: ['a', 'b', 'c', 'd'], kind: 'image', durSec: 4 } as never

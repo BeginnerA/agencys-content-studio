@@ -157,7 +157,7 @@ await runSections({
       check(kbArgs.includes('scale=640:480:force_original_aspect_ratio=increase') && kbArgs.includes('anullsrc=r=44100:cl=stereo:d=4'), 'kb 底图 ×2 超采样 + 静音轨必带')
       check(!kbArgs.includes('-frames:v 1') && kbArgs.includes('-t 4'), 'kb 段连续产出（无单帧限制）+-t 精确截长')
       const stillArgs = buildNormalizeArgs(imgSeg, nb({})).join(' ')
-      check(stillArgs.includes('-frames:v 1') && stillArgs.includes('anullsrc') && !stillArgs.includes('zoompan'), '图片段无 kb：定帧 + 静音轨（phase-2 tpad 撑长）')
+      check(stillArgs.includes('-loop 1 -t 4') && stillArgs.includes('fps=12') && stillArgs.includes('anullsrc') && !stillArgs.includes('zoompan') && !stillArgs.includes('-frames:v 1'), '图片段无 kb：循环输入铺满 dur + 静音轨 + fps 归一（音视频同长，不再用 -frames:v 1 截断）')
       const vidArgs = buildNormalizeArgs(vidSeg, nb({ clipHasAudio: true })).join(' ')
       check(vidArgs.includes('[0:a]') && vidArgs.includes('apad=whole_dur=3') && !vidArgs.includes('anullsrc'), '视频段有原声：apad/atrim 保原声定长')
       const vidSilent = buildNormalizeArgs(vidSeg, nb({ clipHasAudio: false })).join(' ')
@@ -315,6 +315,27 @@ await runSections({
       check(pb.montage?.mixed === false && pb.montage?.normalized_segments === 1 && pb.montage?.ken_burns === 'in', '纯照片单段也走混剪态（kb=in 触发归一化）')
       check(pb.transition?.enabled === false, '_compose transition=none 覆盖生效（转场两态）')
       check(existsSync(absPathOf(fvB.relPath!)), '批准后成片文件存在（审阅闸不吞产物）')
+
+      // —— run C：无 Ken Burns 定帧照片 + 有声片段 → 片段原声按镜序落位（防定帧分支把整份输出截成 1 帧、音频整体前移）——
+      const runC = await startRun({
+        photos: [img1], clips: [clipV], duration_per_shot: 2, fps: 12, resolution: '320x240',
+        ken_burns: 'none', keep_clip_audio: true, _compose: { transition: 'none' },
+      })
+      const rC = await settle(runC)
+      check(rC.status === 'completed', `run C 定帧照片+有声片段 completed（实际 ${rC.status}${rC.error ? ` / ${String(rC.error).slice(0, 120)}` : ''}）`)
+      const fvC = await finalOf(runC)
+      const absC = fvC ? absPathOf(fvC.relPath!) : null
+      check(!!absC && existsSync(absC), 'run C 成片资产存在且文件落盘')
+      const infoC = streamInfo(absC!)
+      check(Math.abs(infoC.dur - 5) <= 0.5, `run C 成片 ≈ 照片 2s + 片段 3s = 5s（实际 ${infoC.dur.toFixed(2)}s）`)
+      const meanVol = (ss: number, t: number): number => {
+        const r = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'info', '-ss', String(ss), '-t', String(t), '-i', absC!, '-vn', '-af', 'volumedetect', '-f', 'null', '-'], { encoding: 'utf8', timeout: 60_000, windowsHide: true })
+        return Number(/mean_volume:\s*(-[\d.]+)\s*dB/.exec(String(r.stderr))?.[1] ?? NaN)
+      }
+      const photoRegion = meanVol(0.2, 1.5)
+      const clipRegion = meanVol(3.2, 0.8)
+      check(Number.isFinite(photoRegion) && photoRegion < -70, `照片段区间（0.2–1.7s）保持静音（实际 ${photoRegion}dB）`)
+      check(Number.isFinite(clipRegion) && clipRegion > -50, `片段原声落在片段区间（3.2–4.0s，实际 ${clipRegion}dB）`)
     },
   },
 })

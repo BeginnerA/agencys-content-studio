@@ -16,6 +16,7 @@ export const NAVS: NavItem[] = [
   { to: '/create', icon: 'chat', label: '轻松创作' },
   { to: '/', icon: 'folder', label: '项目' },
   { to: '/style-presets', icon: 'palette', label: '风格' },
+  { to: '/bgm-library', icon: 'music', label: '音乐库' },
   { to: '/templates', icon: 'doc', label: '模板' },
   { to: '/memories', icon: 'sparkles', label: '记忆' },
   { to: '/stats', icon: 'chart', label: '统计' },

@@ -22,6 +22,7 @@ import { composeApi, projectApi } from '../../lib/api'
 import {
   BGM_BINDING_ROW_EXPLAIN,
   BGM_BINDING_ROW_LABEL,
+  BGM_LIBRARY_ENTRY,
   audioCandidatesEmptyHint,
   filterAudioCandidates,
   isBgmBindingAsset,
@@ -275,6 +276,12 @@ function fmtDur(sec: number | null): string {
         <div class="bg-sec">
           <div class="bg-lb">
             <Icon name="speaker-wave" :size="12" /> 配乐（BGM）
+            <RouterLink
+              class="bg-lib-entry"
+              :to="BGM_LIBRARY_ENTRY.to"
+              :title="BGM_LIBRARY_ENTRY.hint"
+              >{{ BGM_LIBRARY_ENTRY.label }}</RouterLink
+            >
           </div>
           <p v-if="easyChain" class="ec-locked-note">
             轻松创作的背景音乐随批准方案冻结：请在对话里把音频挂为参考（批准后生效），或在确认卡改配乐方式；
@@ -577,6 +584,14 @@ function fmtDur(sec: number | null): string {
   margin-left: 8px;
   font-weight: 400;
   font-size: 11.5px;
+}
+
+/* 小节标题行尾的去曲库链接：字号与提示语同级（行内文本链接的着色与下划线由全局 a 负责） */
+.bg-lib-entry {
+  margin-left: 8px;
+  font-weight: 400;
+  font-size: 11.5px;
+  white-space: nowrap;
 }
 
 .ma-save-btn {

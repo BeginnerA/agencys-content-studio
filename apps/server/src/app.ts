@@ -15,6 +15,7 @@ import { complianceRoutes } from './routes/compliance'
 import { composeRoutes } from './routes/compose'
 import { continuityRoutes } from './routes/continuity'
 import { creationRoutes } from './routes/creation'
+import { bgmLibraryRoutes } from './routes/bgm-library'
 import { creationChatRoutes } from './routes/creation-chat'
 import { workspaceRoutes } from './routes/creation-workspace'
 import { exportsRoutes } from './routes/exports'
@@ -107,6 +108,8 @@ api.route('/', repairsRoutes)
 api.route('/', qualityGatesRoutes)
 /** 实体参考图分层登记端点（登记管理 / 逐镜取用预览 / 模型参考图能力） */
 api.route('/', entityReferencesRoutes)
+/** 本地曲库维护端点（音乐库页）：目录真源 + 曲目清单/侧车/导入/删除/试听 */
+api.route('/', bgmLibraryRoutes)
 
 app.route('/api/v1', api)
 

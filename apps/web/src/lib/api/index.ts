@@ -109,3 +109,6 @@ export { stage3dApi } from './stage3d'
 
 // 多轨剪辑器
 export { timelineApi } from './timeline'
+
+// 本地曲库维护（音乐库页）
+export { bgmLibraryApi } from './bgm-library'

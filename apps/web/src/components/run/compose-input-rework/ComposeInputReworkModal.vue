@@ -14,6 +14,7 @@ import { useComposeInputRework } from './use-compose-input-rework'
 import {
   BGM_BINDING_ROW_EXPLAIN,
   BGM_BINDING_ROW_LABEL,
+  BGM_LIBRARY_ENTRY,
   audioCandidatesEmptyHint,
 } from '../../../lib/audio-candidates'
 import type { ComposeInputDiffView } from '../../../lib/types/rework'
@@ -278,6 +279,12 @@ load()
       <section class="crw-sec">
         <div class="crw-lb">
           <Icon name="speaker-wave" :size="12" /> 配乐（BGM）
+          <RouterLink
+            class="crw-lib-entry"
+            :to="BGM_LIBRARY_ENTRY.to"
+            :title="BGM_LIBRARY_ENTRY.hint"
+            >{{ BGM_LIBRARY_ENTRY.label }}</RouterLink
+          >
         </div>
         <div class="crw-cur">
           当前：{{ baseBgm.name || '（无）' }}
@@ -499,6 +506,13 @@ load()
   gap: 6px;
   font-weight: 600;
   font-size: 12.5px;
+}
+/* 小节标题行尾的去曲库链接：字号与标签同级偏小（行内文本链接的着色与下划线由全局 a 负责） */
+.crw-lib-entry {
+  margin-left: 8px;
+  font-weight: 400;
+  font-size: 11.5px;
+  white-space: nowrap;
 }
 .crw-grid {
   display: grid;

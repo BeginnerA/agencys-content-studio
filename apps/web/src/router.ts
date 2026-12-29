@@ -123,6 +123,11 @@ export const router = createRouter({
       name: 'style-presets',
       component: () => import('./views/style-presets/index.vue'),
     },
+    {
+      path: '/bgm-library',
+      name: 'bgm-library',
+      component: () => import('./views/bgm-library/index.vue'),
+    },
     // [迁移] AI 配置已从独立菜单并入「设置」；/settings 保留为向后兼容深链，重定向到设置页的「AI 配置」Tab
     {
       path: '/settings',
