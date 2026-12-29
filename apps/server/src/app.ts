@@ -37,6 +37,7 @@ import { shotsRoutes } from './routes/shots'
 import { statsRoutes } from './routes/stats'
 import { stylePresetsRoutes } from './routes/style-presets'
 import { systemRoutes } from './routes/system'
+import { updateRoutes } from './routes/update'
 import { tasksRoutes } from './routes/tasks'
 import { templatesRoutes } from './routes/templates'
 import { voiceCloneRoutes } from './routes/voice-clones'
@@ -58,6 +59,7 @@ app.use('*', honoLogger((msg, ...rest) => log.info(msg.replace(/\n$/, ''), rest)
 
 const api = new Hono()
 api.route('/', systemRoutes)
+api.route('/', updateRoutes)
 api.route('/', templatesRoutes)
 api.route('/', promptsRoutes)
 api.route('/', projectsRoutes)

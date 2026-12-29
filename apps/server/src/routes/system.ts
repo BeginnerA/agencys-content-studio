@@ -4,7 +4,7 @@ import { Hono } from 'hono'
 import { count, eq } from 'drizzle-orm'
 import { db } from '../db'
 import { genTasks, settings } from '../db/schema'
-import { WORKSPACE_DIR } from '../env'
+import { APP_VERSION, WORKSPACE_DIR } from '../env'
 import { refreshGlobalConcurrency } from '../pipeline/engine'
 import { resolveFfmpeg } from '../services/ffmpeg'
 import { clearBrandAsset, getBrandAssetInfo, isBrandSlot, uploadBrandAsset, type BrandSlot } from '../services/brand-assets'
@@ -26,6 +26,7 @@ systemRoutes.get('/health', async (c) => {
     ffmpeg: ffmpegState,
     ffmpegPath: ffmpeg,
     workspace: WORKSPACE_DIR,
+    version: APP_VERSION,
     ts: Date.now(),
   })
 })

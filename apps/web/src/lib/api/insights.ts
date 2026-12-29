@@ -193,12 +193,48 @@ export interface SystemHealthView {
   ffmpeg: 'ok' | 'missing'
   ffmpegPath: string | null
   workspace: string
+  /** 服务端自身版本号（apps/server/package.json） */
+  version: string
   ts: number
+}
+
+export type UpdatePhase =
+  'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error'
+
+export interface SystemUpdateView {
+  currentVersion: string
+  /** 只有便携包支持自动下载与换入；开发环境仅能查看是否有新发布 */
+  portable: boolean
+  phase: UpdatePhase
+  latestVersion: string | null
+  releaseUrl: string | null
+  releaseNotes: string | null
+  assetName: string | null
+  assetSize: number | null
+  downloadedBytes: number
+  error: string | null
+  lastCheckAt: number | null
+  canApply: boolean
 }
 
 export const systemApi = {
   /** 短超时：服务未起时「关于」页要立刻落到未取到态，而不是把页面吊在请求上 */
   health: () => api.get<SystemHealthView>('/api/v1/health', 5_000),
+  updateStatus: () => api.get<SystemUpdateView>('/api/v1/system/update', 5_000),
+  /** 手动检查：便携版发现新版本后会在后台自动下载，随后轮询 updateStatus 看进度 */
+  updateCheck: () =>
+    api.post<SystemUpdateView>(
+      '/api/v1/system/update/check',
+      undefined,
+      30_000,
+    ),
+  /** 写入待应用标记并重启服务端；启动器换入新版本后会重新拉起 */
+  updateApply: () =>
+    api.post<{ ok: boolean; version: string; restarting: boolean }>(
+      '/api/v1/system/update/apply',
+      undefined,
+      10_000,
+    ),
 }
 
 export const settingsApi = {

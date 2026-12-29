@@ -80,7 +80,12 @@ export {
   budgetApi,
   rolesApi,
 } from './insights'
-export type { RoleConfigItem, SystemHealthView } from './insights'
+export type {
+  RoleConfigItem,
+  SystemHealthView,
+  SystemUpdateView,
+  UpdatePhase,
+} from './insights'
 export type { EditExchangeFormat, EditExchangeFormatsResult } from './insights'
 
 export { workflowApi } from './workflows'

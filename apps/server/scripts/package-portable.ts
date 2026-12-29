@@ -266,7 +266,7 @@ async function smoke(): Promise<void> {
   const child = spawn(join(PKG_DIR, 'runtime', 'node.exe'), ['--import', 'tsx', 'src/index.ts'], {
     cwd: join(PKG_DIR, 'apps', 'server'),
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, CSTUDIO_ROOT: PKG_DIR, CSTUDIO_HOST: '127.0.0.1', CSTUDIO_PORT: String(port) },
+    env: { ...process.env, CSTUDIO_ROOT: PKG_DIR, CSTUDIO_HOST: '127.0.0.1', CSTUDIO_PORT: String(port), CSTUDIO_UPDATE_DISABLED: '1' },
   })
   const out: string[] = []
   const keep = (d: Buffer): void => { out.push(d.toString('utf8')); if (out.length > 200) out.shift() }

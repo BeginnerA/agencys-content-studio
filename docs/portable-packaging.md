@@ -167,10 +167,30 @@ Apache-2.0 开源；第三方组件许可声明见包内 NOTICE。
 - **许可义务**：包内 `NOTICE-第三方组件.txt` 已随包声明（Node / ffmpeg GPL / onnxruntime / 模型许可）
 - **源码构建者**：`pnpm-lock.yaml` 钉的 `@agencys/ai-provider-kit` 是 gitee git 依赖，他人从镜像仓库源码构建时需该 gitee 依赖仓库可访问（便携包用户不受影响，不 clone 源码）
 
+## 自动更新（便携版）
+
+便携包自带自动更新：服务端启动后延迟检查 GitHub 最新发布（`/releases/latest`），之后每 6 小时一次；
+发现版本号高于当前版本时自动下载对应的 `Baigong-Studio-portable-v{版本}-win-x64.zip`，
+按 GitHub 返回的 `digest` 做 SHA-256 校验（及字节数核对）后解压到 `<包根>/.update/staged/百工工作室-便携版/`。
+
+- **何时换入**：下次启动时启动器先换入暂存的新版本再拉起服务端；也可在网页「设置 → 关于」点「立即重启并更新」
+  （服务端写 `.update/apply.json` 后退出，启动器换入新包并重新拉起自己）。有流水线在运行时拒绝立即重启。
+- **替换范围**：`runtime/`、`apps/`、`launcher.mjs`、`启动.bat`、`使用说明.txt`、`NOTICE*.txt`、`data/models/`
+  整块替换（旧目录改名 `*.old-<时间戳>`，新进程起来后下一次启动清理；`runtime/node.exe` 未变时跳过该目录）；
+  `workspace/{templates,prompts,compliance}/` 只补缺失文件、不覆盖已有文件（保留用户改过的模板）。
+- **永不触碰**：`data/` 下的数据库与密钥、`.env`、`workspace/projects`、`workspace/logs`、`workspace/brand`。
+- **开关**：环境变量 `CSTUDIO_UPDATE_DISABLED=1` 关闭自动巡检（打包冒烟自检使用）；
+  `CSTUDIO_UPDATE_RELEASE_API` / `CSTUDIO_UPDATE_ROOT` / `CSTUDIO_UPDATE_DIR` 供探针把检查与暂存指向本地桩。
+- **发版要求**：Release 的 asset 名必须保持 `Baigong-Studio-portable-v{版本}-win-x64.zip`，
+  且该 Release 需成为仓库的 latest（`gh api repos/BeginnerA/agencys-content-studio/releases/latest -q .tag_name` 能取到新 tag）。
+- **首次过渡**：不含换入逻辑的旧版启动器（v0.4.0 及更早）无法自行应用暂存包，需要先按旧方式手动解压覆盖一次到支持自动更新的版本；
+  之后各版本之间的升级都自动完成。
+- **磁盘占用**：更新包下载与暂存期间额外占用约 1 倍程序体积（zip 解压校验后即删，只留暂存目录）；换入是同卷改名不额外复制。
+
 ## 已知边界
 
 - **仅 Windows x64**：node.exe、平台二进制瘦身均按 win32/x64 假设（脚本在非 Windows 直接退出）。出 mac/Linux 包需另做平台矩阵。
-- **升级 = 重打包**：包是快照，不自动更新；发新版就是重跑一次脚本。
+- **升级走自动更新**：发新版仍是重跑一次打包脚本，但用户侧无需手动替换目录——程序自动下载并在下次启动换入；源码仓库（非便携包）不参与自动更新。
 - **ffmpeg 为 GPL 构建**：以独立进程调用（未链接），随包分发的许可义务见包内 `NOTICE-第三方组件.txt`。
 - **包内无 .env**：全部走默认值（3001 起自动避让、127.0.0.1、data/workspace 随包根）；懂技术的用户可自建 `.env`（env.ts 的 dotenv 会自动读）。
 - 对方仍需**自备 API Key**（或 LocalAI/Ollama 本地端点）——「一键运行」解决安装门槛，不解决密钥门槛；给对方转发 `使用说明.txt` 里的三步引导即可。

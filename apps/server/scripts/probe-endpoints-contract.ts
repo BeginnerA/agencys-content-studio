@@ -107,8 +107,12 @@ const SCRIPTS_DIR = join(SERVER_ROOT, 'scripts')
  * 其中七枚由 probe-m82 以真实请求覆盖、剩一枚 POST /projects/:id/stage3d-models 仍在余量；同期另有七枚存量
  * 余量端点被探针补上覆盖，故余量净降 6。本轮项目阶段域新增 14 枚端点（资产库导出两枚、集链接两枚、剪辑文档
  * 九枚、项目集列表一枚）全部被探针覆盖，余量零新增。
+ * 已提交基线与实跑不符的修正：基线 77 在改动前快照上实跑为 76（声明 369 / 覆盖 293 / 余量 76），
+ * 逐条比对清单与基线 77 对应的历史记录无掉回项，属存量基线陈旧，按实跑取值下调一枚。
+ * 本轮自动更新三枚端点（GET /system/update、POST /system/update/check、POST /system/update/apply）
+ * 均由 probe-updater 的 routes 分节以真实 HTTP 请求覆盖，余量保持 76。
  */
-const GAP_BASELINE = 77
+const GAP_BASELINE = 76
 /**
  * 声明面总数基线：covered + gap === total 在扫描面漏项时仍能自洽（两侧同时少计），
  * 故总数另钉一条，路由文件读不到或声明形态变化都会判红。
@@ -134,8 +138,10 @@ const GAP_BASELINE = 77
  * POST /edit-documents/:id/render、GET /edit-documents/:id/render-status、
  * POST /edit-documents/:id/edit-exchange、GET /projects/:id/episodes，全部由阶段域探针覆盖）
  * + 8（已提交的 3D 导演台端点随提交落盘时未带台账，其一枚仍在余量）；余量 77 = 83 + 1 − 7。
+ * 372 = 369 + 3（自动更新三枚端点：GET /system/update、POST /system/update/check、
+ * POST /system/update/apply，均由 probe-updater 的 routes 分节以真实 HTTP 请求覆盖，余量不变）。
  */
-const DECLARED_BASELINE = 369
+const DECLARED_BASELINE = 372
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const
 

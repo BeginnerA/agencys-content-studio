@@ -25,6 +25,7 @@ import { recoverWorkspaceTurns } from './services/creation-workspace/turn-engine
 import { backfillLegacyRunChains } from './services/creation-chat/chain-backfill'
 import { refreshTemplateVectors } from './services/template-recommend'
 import { recoverInterruptedEditRenders } from './services/edit-timeline/render'
+import { registerUpdateExitHook, startUpdateAutoCheck } from './services/updater'
 
 const log = createLogger('main')
 
@@ -176,6 +177,8 @@ async function main(): Promise<void> {
     await new Promise((resolve) => io.close(() => resolve(null)))
     process.exit(0)
   }
+  registerUpdateExitHook(() => void shutdown('update'))
+  startUpdateAutoCheck()
   process.on('SIGINT', () => void shutdown('SIGINT'))
   process.on('SIGTERM', () => void shutdown('SIGTERM'))
 }

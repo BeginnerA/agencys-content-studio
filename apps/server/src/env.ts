@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
 
 /**
@@ -22,6 +23,18 @@ export function resolveRoot(): string {
 // 仓库根 .env 先行加载（幂等，环境变量已存在时不覆盖）
 export const ROOT = resolveRoot()
 dotenv.config({ path: join(ROOT, '.env') })
+
+/** 服务端自身版本号：取 apps/server/package.json（发版时与仓库根、前端 package.json 三处同改） */
+export const APP_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')) as {
+      version?: string
+    }
+    return pkg.version ?? '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+})()
 
 export const WORKSPACE_DIR = resolve(process.env.CSTUDIO_WORKSPACE ?? join(ROOT, 'workspace'))
 export const DATA_DIR = resolve(process.env.CSTUDIO_DATA ?? join(ROOT, 'data'))

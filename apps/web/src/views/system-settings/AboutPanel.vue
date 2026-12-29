@@ -2,10 +2,15 @@
 /**
  * 「关于」Tab：身份 / 本机运行实况 / 版本与升级三张卡。
  * 本机实况为只读探测（system health），页面不写配置；复制回执到点回落。
+ * 更新状态由服务端自动巡检并暂存更新包，本页只展示状态、提供手动检查与立即重启更新。
  */
 import { computed, onBeforeUnmount, ref } from 'vue'
 import Icon from '../../components/common/Icon.vue'
-import { systemApi, type SystemHealthView } from '../../lib/api'
+import {
+  systemApi,
+  type SystemHealthView,
+  type SystemUpdateView,
+} from '../../lib/api'
 // 与侧栏页脚同源：版本号取仓库根 package.json 的 version，页面内不写死字面量
 import { version as appVersion } from '../../../../../package.json'
 
@@ -30,6 +35,165 @@ async function loadHealth() {
   }
 }
 loadHealth()
+
+// ===== 更新状态：服务端自动检查并下载，页面按阶段轮询 =====
+
+const upd = ref<SystemUpdateView | null>(null)
+const updState = ref<'loading' | 'ready' | 'error'>('loading')
+const updateBusy = ref(false)
+const applying = ref(false)
+const updateActionError = ref('')
+let updPollTimer: number | undefined
+
+function shouldPoll(): boolean {
+  if (applying.value) return true
+  if (updateBusy.value) return true
+  const s = upd.value
+  if (!s) return false
+  // 便携版启动后的首次自动检查发生在页面打开之后：检查完成前持续轮询，避免状态停在「尚未检查」
+  if (s.portable && s.phase === 'idle' && !s.lastCheckAt) return true
+  return (
+    s.phase === 'checking' ||
+    s.phase === 'available' ||
+    s.phase === 'downloading'
+  )
+}
+
+function syncUpdatePolling() {
+  if (updPollTimer) {
+    window.clearTimeout(updPollTimer)
+    updPollTimer = undefined
+  }
+  if (!shouldPoll()) return
+  updPollTimer = window.setTimeout(async () => {
+    updPollTimer = undefined
+    if (applying.value) {
+      await waitForNewVersion()
+      return
+    }
+    await loadUpdate()
+  }, 1500)
+}
+
+async function loadUpdate() {
+  try {
+    upd.value = await systemApi.updateStatus()
+    updState.value = 'ready'
+  } catch {
+    updState.value = 'error'
+  }
+  syncUpdatePolling()
+}
+
+async function checkUpdate() {
+  if (updateBusy.value || applying.value) return
+  updateBusy.value = true
+  updateActionError.value = ''
+  try {
+    upd.value = await systemApi.updateCheck()
+    updState.value = 'ready'
+  } catch (err) {
+    updateActionError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    updateBusy.value = false
+    syncUpdatePolling()
+  }
+}
+
+async function applyUpdate() {
+  if (applying.value) return
+  applying.value = true
+  updateActionError.value = ''
+  try {
+    await systemApi.updateApply()
+    void waitForNewVersion()
+  } catch (err) {
+    applying.value = false
+    updateActionError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+/** apply 后服务端退出、启动器换入新版本并重新拉起：轮询 health 直到版本号变化再刷新页面 */
+async function waitForNewVersion() {
+  const startedAt = Date.now()
+  while (Date.now() - startedAt < 180_000) {
+    await new Promise((r) => window.setTimeout(r, 1200))
+    try {
+      const h = await systemApi.health()
+      if (h.ok && h.version && h.version !== appVersion) {
+        window.location.reload()
+        return
+      }
+    } catch {
+      /* 服务重启中，继续等 */
+    }
+  }
+  applying.value = false
+  updateActionError.value =
+    '等待新版本启动超时，请关闭窗口后重新双击「启动.bat」'
+  syncUpdatePolling()
+}
+
+const updateTone = computed(() => {
+  if (updState.value === 'error') return 'warn'
+  const s = upd.value
+  if (!s) return ''
+  if (s.phase === 'ready') return 'ok'
+  if (s.phase === 'error') return 'bad'
+  if (
+    s.phase === 'available' ||
+    s.phase === 'downloading' ||
+    s.phase === 'checking'
+  )
+    return 'warn'
+  return ''
+})
+
+const updateStatusText = computed(() => {
+  if (applying.value) return '正在重启并换入新版本…'
+  if (updState.value === 'loading') return '正在读取更新状态…'
+  if (updState.value === 'error' || !upd.value) return '未取到：本机服务未响应'
+  const s = upd.value
+  switch (s.phase) {
+    case 'checking':
+      return '正在检查更新…'
+    case 'available':
+      return s.portable
+        ? `发现新版本 v${s.latestVersion ?? ''}，准备下载…`
+        : `发现新版本 v${s.latestVersion ?? ''}（仅便携版支持自动更新）`
+    case 'downloading': {
+      const total = s.assetSize ?? 0
+      const mb = (n: number) => (n / 1048576).toFixed(1)
+      if (total > 0) {
+        const pct = Math.min(100, Math.round((s.downloadedBytes / total) * 100))
+        return `正在下载 v${s.latestVersion ?? ''}（${pct}% · ${mb(s.downloadedBytes)} / ${mb(total)} MB）`
+      }
+      return `正在下载 v${s.latestVersion ?? ''}（${mb(s.downloadedBytes)} MB）`
+    }
+    case 'ready':
+      return s.portable
+        ? `新版本 v${s.latestVersion ?? ''} 已下载，重启后自动生效（下次启动也会自动应用）`
+        : `发现新版本 v${s.latestVersion ?? ''}`
+    case 'error':
+      return s.error ?? '检查更新失败'
+    default: {
+      if (s.latestVersion && s.lastCheckAt)
+        return `已是最新版本（v${s.currentVersion}）`
+      if (!s.portable) return '开发模式不参与自动更新'
+      return '尚未检查（启动后自动检查，每 6 小时一次）'
+    }
+  }
+})
+
+const canCheckUpdate = computed(
+  () =>
+    !applying.value &&
+    !updateBusy.value &&
+    updState.value !== 'loading' &&
+    upd.value?.phase !== 'ready',
+)
+
+loadUpdate()
 
 const statusRows = computed(() => {
   const h = health.value
@@ -93,6 +257,10 @@ onBeforeUnmount(() => {
     window.clearTimeout(copyTimer)
     copyTimer = undefined
   }
+  if (updPollTimer) {
+    window.clearTimeout(updPollTimer)
+    updPollTimer = undefined
+  }
 })
 </script>
 
@@ -122,7 +290,8 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <p class="ab-lede">
-        本地单机运行的内容创作工作台：项目数据、密钥与产物都留在本机工作目录，只有调用你配置的云端模型时，必要的提示词与参考素材才发给该供应商。
+        本地单机运行的内容创作工作台：项目数据、密钥与产物都留在本机工作目录，只有调用你配置的云端模型时，必要的提示词与参考素材才发给该供应商；检查程序更新时会访问
+        GitHub 发布页。
       </p>
     </div>
 
@@ -175,7 +344,9 @@ onBeforeUnmount(() => {
     <div class="panel ab-card">
       <div class="rc-head">
         <h3>版本与升级</h3>
-        <span class="muted">版本号与发布版本同源，程序自身不联网</span>
+        <span class="muted"
+          >版本号与发布版本同源；便携版自动检查并下载新版本</span
+        >
       </div>
       <div class="ab-line">
         <span class="ab-k">版本真源</span>
@@ -186,9 +357,37 @@ onBeforeUnmount(() => {
       <div class="ab-line">
         <span class="ab-k">升级方式</span>
         <span class="ab-v">
-          不检查更新；替换本机程序目录即完成升级（便携版解压覆盖）
+          有新版本时自动检查并下载，重启后自动完成升级（保留本机数据）
         </span>
       </div>
+      <div class="ab-line">
+        <span class="ab-k">更新状态</span>
+        <span class="ab-upd">
+          <span class="ab-v" :class="updateTone">{{ updateStatusText }}</span>
+        </span>
+        <button
+          v-if="upd?.canApply && !applying"
+          class="btn sm ab-upd-btn"
+          type="button"
+          @click="applyUpdate"
+        >
+          <Icon name="refresh" :size="13" :stroke-width="1.8" />
+          立即重启并更新
+        </button>
+        <button
+          v-else-if="canCheckUpdate"
+          class="btn sm ab-upd-btn"
+          type="button"
+          :disabled="updateBusy"
+          @click="checkUpdate"
+        >
+          <Icon name="refresh" :size="13" :stroke-width="1.8" />
+          {{ updateBusy ? '检查中…' : '检查更新' }}
+        </button>
+      </div>
+      <p v-if="updateActionError" class="ab-wait ab-err">
+        {{ updateActionError }}
+      </p>
       <div class="ab-line">
         <span class="ab-k">许可</span>
         <span class="ab-v">Apache-2.0</span>
@@ -393,6 +592,36 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 12.5px;
   line-height: 1.6;
+}
+
+.ab-err {
+  color: var(--bad);
+}
+
+/* 更新状态占满行宽：文案在值列内贴左，操作按钮靠右；状态用文字色区分（不另加状态点，避免值列左缘错位） */
+.ab-upd {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ab-v.ok {
+  color: var(--ok);
+}
+
+.ab-v.warn {
+  color: var(--warn);
+}
+
+.ab-v.bad {
+  color: var(--bad);
+}
+
+.ab-upd-btn {
+  flex: none;
+  margin-left: auto;
 }
 
 .ab-grp {
