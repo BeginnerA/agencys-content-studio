@@ -67,6 +67,8 @@ export interface EditDocumentSummary {
   renderStatus: EditRenderStatus
   renderAssetId: number | null
   renderError: string | null
+  /** 卡片封面资产 id（服务端派生）：已渲染产物优先，否则时间轴上最早的一帧画面素材；无画面可取为 null */
+  coverAssetId: number | null
   trackCount: number
   clipCount: number
   totalSec: number

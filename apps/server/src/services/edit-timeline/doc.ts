@@ -115,6 +115,28 @@ export function docClipCount(doc: EditDoc): number {
   return doc.tracks.reduce((n, t) => n + t.clips.length, 0)
 }
 
+/**
+ * 卡片封面候选：时间轴上最早出现的那一帧「画面」素材 id。
+ * 主画面轨优先，其次叠加轨——音频轨与字幕轨没有画面可取。
+ * 返回 null 表示文档里没有任何能出封面的画面，由视图侧回落到画幅轮廓。
+ */
+export function docCoverAssetId(doc: EditDoc): number | null {
+  for (const kind of ['video', 'overlay'] as const) {
+    let best: number | null = null
+    let bestStart = Number.POSITIVE_INFINITY
+    for (const track of doc.tracks) {
+      if (track.kind !== kind) continue
+      for (const clip of track.clips) {
+        if (clip.assetId === null || clip.startSec >= bestStart) continue
+        best = clip.assetId
+        bestStart = clip.startSec
+      }
+    }
+    if (best !== null) return best
+  }
+  return null
+}
+
 /** 秒对齐到最近帧（保留 6 位小数，避免浮点尾差） */
 export function snapToFrame(sec: number, fps: number): number {
   if (!(fps > 0)) return sec

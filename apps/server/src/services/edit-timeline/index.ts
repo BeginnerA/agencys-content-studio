@@ -9,6 +9,7 @@ import { parseJsonColumn } from '../json-column'
 import {
   defaultEditDoc,
   docClipCount,
+  docCoverAssetId,
   docTotalSec,
   EditDocError,
   parseEditDoc,
@@ -36,6 +37,8 @@ export interface EditDocumentSummary {
   renderStatus: EditRenderStatus
   renderAssetId: number | null
   renderError: string | null
+  /** 卡片封面资产 id：已渲染产物优先，否则取时间轴上最早的一帧画面素材；无画面可取为 null */
+  coverAssetId: number | null
   trackCount: number
   clipCount: number
   totalSec: number
@@ -60,6 +63,7 @@ function readRowDoc(row: EditDocumentRow): { doc: EditDoc; trackCount: number; c
 
 export function toDocumentSummary(row: EditDocumentRow): EditDocumentSummary {
   const meta = readRowDoc(row)
+  const status = normalizeRenderStatus(row.renderStatus)
   return {
     id: row.id,
     projectId: row.projectId,
@@ -70,9 +74,15 @@ export function toDocumentSummary(row: EditDocumentRow): EditDocumentSummary {
     width: row.width,
     height: row.height,
     docRev: row.docRev,
-    renderStatus: normalizeRenderStatus(row.renderStatus),
+    renderStatus: status,
     renderAssetId: row.renderAssetId,
     renderError: row.renderError,
+    // 渲染完成时成片就是这一版文档的画面，直接用它；其余状态回落到源素材的首帧画面，
+    // 免得未渲染的文档整排空占位（渲染失败/进行中的产物可能是上一版的，不作为封面）
+    coverAssetId:
+      status === 'ready' && row.renderAssetId !== null
+        ? row.renderAssetId
+        : docCoverAssetId(meta.doc),
     trackCount: meta.trackCount,
     clipCount: meta.clipCount,
     totalSec: meta.totalSec,
