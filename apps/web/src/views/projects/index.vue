@@ -334,9 +334,23 @@ async function restore(p: Project) {
 </template>
 
 <style scoped>
+/* 整页收进一屏：滚动落在下面的列表区，页头与概览计数不动。
+   定高 + 下限（与制作资产库同一形状，不用视口硬闸门）：
+   44 = 布局层 .main 的上下内边距；下限 320 ≈ 页头与概览 117 + 列表两行 196，
+   再矮才把这段差值让给整页滚动，避免列表窗被压到一两行高。
+   页面滚动真源仍是 .main */
 .projects-page {
   display: flex;
   flex-direction: column;
+  height: calc(100dvh - 44px);
+  min-height: 320px;
+}
+
+/* 常驻区块不参与压缩，余量整块给列表 */
+.pl-head,
+.pl-summary,
+.err-text {
+  flex: none;
 }
 
 /* ---------- 页头 ---------- */
@@ -532,9 +546,14 @@ async function restore(p: Project) {
 }
 
 /* ---------- 列表容器 ---------- */
+/* 轨道下限取 min(340px, 100%)：窄容器下不硬撑出 340px 的列，
+   否则纵向收进一屏后卡片右缘会被滚动区的 overflow-x 裁掉。
+   grid-auto-rows: max-content：容器一旦被定高，自定行轨会先平分撑满余量再做对齐
+   （align-content 接手时已没有余量），卡片便凭空被拉长；按内容取行高才保住原形状 */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
+  grid-auto-rows: max-content;
   gap: 16px;
 }
 
@@ -542,6 +561,21 @@ async function restore(p: Project) {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* 页面定高后由列表区承接滚动；卡片网格在两种显示方式下共享同一条滚动契约。
+   只写 overflow-y 时 overflow-x 会被提升为 auto，凭多出的横向余量凭空长出一条滚动条，故显式关掉。
+   滚动条槽宽 10px 且真占位：滚动区外扩进 .main 的内边距再补同宽右内边距，
+   卡片宽度与不外扩时逐位一致，轨道挪进内边距区、不再紧贴卡片右缘 */
+.grid,
+.plist {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  margin-right: -10px;
+  padding-right: 10px;
 }
 
 @media (max-width: 900px) {

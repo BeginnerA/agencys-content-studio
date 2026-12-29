@@ -47,7 +47,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div>
+  <div class="tpl-page">
     <div class="page-h">
       <h1>模板</h1>
       <span class="sub">在线编辑模板与提示词 · 保存后下一个新运行立即生效</span>
@@ -223,6 +223,22 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 整页收进一屏：页头不动，下面左右两栏各自内部滚动。
+   定高 + 下限（与制作资产库同一形状，不用视口硬闸门）：44 = 布局层 .main 的上下内边距；
+   下限 560 ≈ 页头含下边距 55 + 右栏内边距 28 + 卡头含下边距 36 + YAML 文本域 430（实测值），
+   再矮才把这段差值让给整页滚动，避免右栏编辑器被压到只剩一两行。
+   页面滚动真源仍是 .main */
+.tpl-page {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 44px);
+  min-height: 560px;
+}
+
+.tpl-page > .page-h {
+  flex: none;
+}
+
 /* ---------- 页签 ---------- */
 .tabs {
   margin-left: auto;
@@ -266,10 +282,14 @@ onMounted(() => {
 }
 
 /* ---------- 分栏骨架 ---------- */
+/* 外壳定高后两栏都吃满余量、各自在面板内部滚动；交叉轴若取 flex-start，
+   面板会退回内容自然高度，整页又开始滚 */
 .split {
   display: flex;
   gap: 14px;
-  align-items: flex-start;
+  align-items: stretch;
+  flex: 1;
+  min-height: 0;
 }
 
 /* 新建弹窗：起始内容勾选行 */

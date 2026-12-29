@@ -40,7 +40,7 @@ const filterOptions = computed(() => [
 </script>
 
 <template>
-  <div>
+  <div class="entities-page">
     <div class="page-h">
       <h1>素材</h1>
       <div class="tabs" role="tablist" aria-label="素材类型">
@@ -113,10 +113,47 @@ const filterOptions = computed(() => [
 </template>
 
 <style scoped>
+/* 整页收进一屏：滚动落在下面的卡片网格，页头、提示条与参考图进度面板不动。
+   定高 + 下限（与制作资产库同一形状，不用视口硬闸门）：
+   44 = 布局层 .main 的上下内边距；下限 640 = 页头 55 + 一张素材卡 585（1280 宽以上实测），
+   素材卡本身近 600px 高，两行在笔记本视口里放不下，所以下限按一行取；
+   再矮才把这段差值让给整页滚动，避免列表窗被压到只剩半张卡。
+   页面滚动真源仍是 .main */
+.entities-page {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 44px);
+  min-height: 640px;
+}
+
+/* 常驻区块不参与压缩，余量整块给卡片网格 */
+.page-h,
+.err-text,
+.notice-box,
+.refgen,
+.empty {
+  flex: none;
+}
+
+/* 轨道下限取 min(240px, 100%)：窄容器下不硬撑出 240px 的列，
+   否则纵向收进一屏后卡片右缘会被滚动区的 overflow-x 裁掉。
+   grid-auto-rows: max-content：容器一旦被定高，自定行轨会先平分撑满余量再做对齐
+   （align-content 接手时已没有余量），卡片便凭空被拉长；按内容取行高才保住原形状 */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  grid-auto-rows: max-content;
   gap: 14px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* 只写 overflow-y 时 overflow-x 会被提升为 auto，凭空多出一条横向滚动条 */
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  /* 滚动条槽宽 10px 且真占位：滚动区外扩进 .main 的内边距再补同宽右内边距，
+     卡片宽度与不外扩时逐位一致，轨道挪进内边距区、不再紧贴卡片右缘 */
+  margin-right: -10px;
+  padding-right: 10px;
 }
 /* 批量润色结果 notice */
 .notice-box {

@@ -57,67 +57,92 @@ const ORIGIN_FILTERS: {
         {{ f.label }}
       </button>
     </div>
-    <div v-if="listErr" class="err-text">{{ listErr }}</div>
-    <div v-if="metasLoading" class="empty">加载中…</div>
-    <div v-else-if="!metas.length" class="empty">
-      <template v-if="originFilter !== 'all'">
-        <div>该筛选下暂无模板</div>
-        <button class="btn sm" @click="setOriginFilter('all')">查看全部</button>
-      </template>
-      <template v-else>暂无模板</template>
+    <div class="items">
+      <div v-if="listErr" class="err-text">{{ listErr }}</div>
+      <div v-if="metasLoading" class="empty">加载中…</div>
+      <div v-else-if="!metas.length" class="empty">
+        <template v-if="originFilter !== 'all'">
+          <div>该筛选下暂无模板</div>
+          <button class="btn sm" @click="setOriginFilter('all')">
+            查看全部
+          </button>
+        </template>
+        <template v-else>暂无模板</template>
+      </div>
+      <button
+        v-for="m in metas"
+        :key="m.key"
+        class="item"
+        :class="{ active: selected === m.key }"
+        @click="openTemplate(m.key)"
+      >
+        <div class="r1">
+          <span class="k mono">{{ m.key }}</span>
+          <span
+            v-if="m.promptsDirty"
+            class="badge skip"
+            title="params.prompt_tpl 引用的提示词文件缺失"
+            >引用缺失</span
+          >
+        </div>
+        <div class="nm">{{ m.name }}</div>
+        <div class="r2">
+          <span
+            v-if="m.origin === 'builtin'"
+            class="chip builtin"
+            title="系统内置模板·只读，可另存为副本自定义"
+            >内置</span
+          >
+          <span
+            v-else-if="m.origin === 'custom'"
+            class="chip"
+            title="自定义模板·可修改/删除"
+            >自定义</span
+          >
+          <span
+            v-else-if="m.origin === 'conversation'"
+            class="chip builtin"
+            title="对话中由 Agent 自动合成的临时流程·随会话删除自动回收"
+            >Agent 生成</span
+          >
+          <span class="chip">{{ m.genre }}</span>
+          <span class="chip">v{{ m.version }}</span>
+          <span class="chip">{{ m.stepCount }} 步</span>
+        </div>
+        <div class="r3 muted">{{ fmtTime(m.updatedAt) }}</div>
+      </button>
     </div>
-    <button
-      v-for="m in metas"
-      :key="m.key"
-      class="item"
-      :class="{ active: selected === m.key }"
-      @click="openTemplate(m.key)"
-    >
-      <div class="r1">
-        <span class="k mono">{{ m.key }}</span>
-        <span
-          v-if="m.promptsDirty"
-          class="badge skip"
-          title="params.prompt_tpl 引用的提示词文件缺失"
-          >引用缺失</span
-        >
-      </div>
-      <div class="nm">{{ m.name }}</div>
-      <div class="r2">
-        <span
-          v-if="m.origin === 'builtin'"
-          class="chip builtin"
-          title="系统内置模板·只读，可另存为副本自定义"
-          >内置</span
-        >
-        <span
-          v-else-if="m.origin === 'custom'"
-          class="chip"
-          title="自定义模板·可修改/删除"
-          >自定义</span
-        >
-        <span
-          v-else-if="m.origin === 'conversation'"
-          class="chip builtin"
-          title="对话中由 Agent 自动合成的临时流程·随会话删除自动回收"
-          >Agent 生成</span
-        >
-        <span class="chip">{{ m.genre }}</span>
-        <span class="chip">v{{ m.version }}</span>
-        <span class="chip">{{ m.stepCount }} 步</span>
-      </div>
-      <div class="r3 muted">{{ fmtTime(m.updatedAt) }}</div>
-    </button>
   </aside>
 </template>
 
 <style scoped>
+/* 外层把两栏收进一屏后由这里透传高度：筛选头不参与压缩，条目区承接滚动。
+   面板高度不再按视口硬算，改由分栏骨架的拉伸给出，视口变化时两栏始终对齐 */
 .list {
   width: 264px;
   flex: none;
   padding: 10px;
-  max-height: calc(100vh - 130px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.lhead,
+.seg {
+  flex: none;
+}
+
+/* 只写 overflow-y 时 overflow-x 会被提升为 auto，凭空多出一条横向滚动条，故显式关掉。
+   滚动条槽宽 10px 且真占位：滚动区外扩进面板内边距再补同宽右内边距，
+   条目宽度与筛选头逐位一致，轨道挪进内边距区、不再紧贴条目右缘 */
+.items {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  margin-right: -10px;
+  padding-right: 10px;
 }
 
 .lhead {

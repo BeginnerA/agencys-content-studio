@@ -63,52 +63,75 @@ const ORIGIN_FILTERS: {
         {{ f.label }}
       </button>
     </div>
-    <div v-if="pListErr" class="err-text">{{ pListErr }}</div>
-    <div v-if="pLoading" class="empty">加载中…</div>
-    <div v-else-if="!prompts.length" class="empty">
-      <template v-if="originFilter !== 'all'">
-        <div>该筛选下暂无文件</div>
-        <button class="btn sm" @click="setOriginFilter('all')">查看全部</button>
-      </template>
-      <template v-else>暂无提示词文件</template>
+    <div class="items">
+      <div v-if="pListErr" class="err-text">{{ pListErr }}</div>
+      <div v-if="pLoading" class="empty">加载中…</div>
+      <div v-else-if="!prompts.length" class="empty">
+        <template v-if="originFilter !== 'all'">
+          <div>该筛选下暂无文件</div>
+          <button class="btn sm" @click="setOriginFilter('all')">
+            查看全部
+          </button>
+        </template>
+        <template v-else>暂无提示词文件</template>
+      </div>
+      <button
+        v-for="p in prompts"
+        :key="p.name"
+        class="item"
+        :class="{ active: pSelected === p.name }"
+        @click="openPrompt(p.name)"
+      >
+        <div class="r1">
+          <span class="k mono">{{ p.name }}</span>
+          <span
+            v-if="p.origin === 'role'"
+            class="chip role"
+            title="Agent 角色人设提示词：改它会改变该角色的说话方式与产物风格"
+            >角色</span
+          >
+          <span
+            v-else-if="p.origin === 'builtin'"
+            class="chip builtin"
+            title="系统内置提示词·只读，不可修改/删除"
+            >内置</span
+          >
+          <span v-else class="chip" title="自定义提示词·可修改/删除">
+            自定义
+          </span>
+        </div>
+        <div class="r3 muted">
+          {{ fmtSize(p.size) }} · {{ fmtTime(p.updatedAt) }}
+        </div>
+      </button>
     </div>
-    <button
-      v-for="p in prompts"
-      :key="p.name"
-      class="item"
-      :class="{ active: pSelected === p.name }"
-      @click="openPrompt(p.name)"
-    >
-      <div class="r1">
-        <span class="k mono">{{ p.name }}</span>
-        <span
-          v-if="p.origin === 'role'"
-          class="chip role"
-          title="Agent 角色人设提示词：改它会改变该角色的说话方式与产物风格"
-          >角色</span
-        >
-        <span
-          v-else-if="p.origin === 'builtin'"
-          class="chip builtin"
-          title="系统内置提示词·只读，不可修改/删除"
-          >内置</span
-        >
-        <span v-else class="chip" title="自定义提示词·可修改/删除">自定义</span>
-      </div>
-      <div class="r3 muted">
-        {{ fmtSize(p.size) }} · {{ fmtTime(p.updatedAt) }}
-      </div>
-    </button>
   </aside>
 </template>
 
 <style scoped>
+/* 与模板列表同一套收口：面板高度由分栏骨架拉伸给出，不再按视口硬算 */
 .list {
   width: 264px;
   flex: none;
   padding: 10px;
-  max-height: calc(100vh - 130px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.lhead,
+.seg {
+  flex: none;
+}
+
+.items {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  margin-right: -10px;
+  padding-right: 10px;
 }
 
 .lhead {

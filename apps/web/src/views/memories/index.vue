@@ -214,7 +214,7 @@ function scopeText(it: MemoryItem): string {
 </script>
 
 <template>
-  <div>
+  <div class="memories-page">
     <div class="page-h">
       <h1>记忆</h1>
       <span class="sub">{{ items.length }} 条</span>
@@ -435,6 +435,29 @@ function scopeText(it: MemoryItem): string {
 </template>
 
 <style scoped>
+/* 整页收进一屏：滚动落在下面的记忆列表 / 卡片网格，页头、模型状态栏与筛选行不动。
+   定高 + 下限（与制作资产库同一形状，不用视口硬闸门）：
+   44 = 布局层 .main 的上下内边距；下限 360 ≈ 常驻区块 151（页头 52 + 状态栏 51 + 筛选行 48）
+   + 列表态两行 200（实测行高 95、行距 10），卡片态一行 179 也放得下；
+   再矮才把这段差值让给整页滚动，避免列表窗被压到一两行高。
+   页面滚动真源仍是 .main */
+.memories-page {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 44px);
+  min-height: 360px;
+}
+
+/* 常驻区块不参与压缩，余量整块给列表 */
+.page-h,
+.statusbar,
+.filters,
+.hint-text,
+.err-text,
+.empty {
+  flex: none;
+}
+
 .statusbar {
   display: flex;
   align-items: center;
@@ -538,9 +561,14 @@ function scopeText(it: MemoryItem): string {
   margin: 6px 0;
 }
 
+/* 轨道下限取 min(300px, 100%)：窄容器下不硬撑出 300px 的列，
+   否则纵向收进一屏后卡片右缘会被滚动区的 overflow-x 裁掉。
+   grid-auto-rows: max-content：容器一旦被定高，自定行轨会先平分撑满余量再做对齐
+   （align-content 接手时已没有余量），卡片便凭空被拉长；按内容取行高才保住原形状 */
 .mcard-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+  grid-auto-rows: max-content;
   gap: 14px;
 }
 
@@ -586,6 +614,21 @@ function scopeText(it: MemoryItem): string {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* 两种显示方式共享同一条滚动契约。
+   只写 overflow-y 时 overflow-x 会被提升为 auto，凭多出的横向余量凭空长出一条滚动条，故显式关掉。
+   滚动条槽宽 10px 且真占位：滚动区外扩进 .main 的内边距再补同宽右内边距，
+   条目宽度与不外扩时逐位一致，轨道挪进内边距区、不再紧贴内容右缘 */
+.mcard-grid,
+.list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  margin-right: -10px;
+  padding-right: 10px;
 }
 
 .row {

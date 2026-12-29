@@ -128,10 +128,11 @@ const router = useRouter()
 .editor {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   padding: 14px;
-  /* 与左侧模板列表（max-height: calc(100vh - 130px)）等高，两栏对齐；内容超出时面板内部滚动 */
-  height: calc(100vh - 130px);
+  /* 高度由分栏骨架的拉伸给出（不再按视口硬算），与左栏始终等高；内容超出时面板内部滚动 */
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .ehead {
