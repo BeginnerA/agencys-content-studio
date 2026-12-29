@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Icon from '../../components/common/Icon.vue'
+import AssetPreviewer from '../../components/asset/previewer/index.vue'
 import { toRef } from 'vue'
 import type { CanvasViewState } from './use-canvas-view'
 
@@ -15,11 +16,18 @@ const props = defineProps<{
     | 'palette'
     | 'ENT_KIND_TEXT'
     | 'paletteEntityDragStart'
-    | 'paletteEntityClick'
     | 'paletteDragStart'
-    | 'paletteClick'
     | 'paletteErr'
     | 'onFilePicked'
+    | 'onAssetCardKey'
+    | 'onEntityCardKey'
+    | 'previewAssets'
+    | 'previewIdx'
+    | 'closePreview'
+    | 'openAssetPreview'
+    | 'openEntityPreview'
+    | 'onPreviewChanged'
+    | 'onPreviewAppended'
   >
 }>()
 const emit = defineEmits<{ close: [] }>()
@@ -88,7 +96,10 @@ const fileInput = toRef(cv, 'fileInput')
         实体
       </button>
     </div>
-    <p class="pal-help">拖入画布，或单击添加到画布中心</p>
+    <p class="pal-help">
+      拖入画布添加节点，双击预览素材<br />
+      <kbd>Enter</kbd> 添加 <kbd>Shift+Enter</kbd> 预览
+    </p>
     <div v-if="cv.paletteLoading" class="muted mini">加载中…</div>
     <div
       v-else-if="cv.palKind === 'entity' && !cv.palEntities.length"
@@ -109,9 +120,10 @@ const fileInput = toRef(cv, 'fileInput')
         type="button"
         class="pal-item"
         draggable="true"
-        :title="`${e.name}（${cv.ENT_KIND_TEXT[e.kind]}；拖入画布 / 单击送至视口中心）`"
+        :title="`${e.name}（${cv.ENT_KIND_TEXT[e.kind]}；拖入画布 / 双击预览参考图）`"
         @dragstart="cv.paletteEntityDragStart($event, e)"
-        @click="cv.paletteEntityClick(e)"
+        @keydown="cv.onEntityCardKey($event, e)"
+        @dblclick="cv.openEntityPreview(e)"
       >
         <img
           v-if="e.refAssets[0]"
@@ -133,9 +145,10 @@ const fileInput = toRef(cv, 'fileInput')
         type="button"
         class="pal-item"
         draggable="true"
-        :title="`${a.name}（拖入画布 / 单击送至视口中心）`"
+        :title="`${a.name}（拖入画布 / 双击预览）`"
         @dragstart="cv.paletteDragStart($event, a)"
-        @click="cv.paletteClick(a)"
+        @keydown="cv.onAssetCardKey($event, a)"
+        @dblclick="cv.openAssetPreview(a)"
       >
         <img
           v-if="a.urls.thumb || a.kind === 'image'"
@@ -154,6 +167,15 @@ const fileInput = toRef(cv, 'fileInput')
       accept="image/*,video/*,audio/*,.md,.txt,.json"
       class="hidden-file"
       @change="cv.onFilePicked"
+    />
+    <!-- 素材预览（自持；关闭即复位 index） -->
+    <AssetPreviewer
+      v-if="cv.previewIdx !== null && cv.previewAssets.length"
+      :assets="cv.previewAssets"
+      :index="cv.previewIdx"
+      @close="cv.closePreview()"
+      @changed="cv.onPreviewChanged"
+      @appended="cv.onPreviewAppended"
     />
   </aside>
 </template>
@@ -196,6 +218,17 @@ const fileInput = toRef(cv, 'fileInput')
   font-size: 12px;
   color: var(--text-2);
   line-height: 1.6;
+}
+/* 键位提示沿用画布操作指南的 kbd 贴片外观 */
+.pal-help kbd {
+  padding: 1px 5px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text);
+  background: var(--code-bg);
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
 }
 .upload-btn {
   justify-content: center;
