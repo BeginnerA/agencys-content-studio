@@ -84,10 +84,3 @@ export const ACTION_ICON: Record<string, string> = {
 export function iconOf(key: string): string {
   return ACTION_ICON[key] ?? 'doc'
 }
-
-export const COST_KIND_TEXT: Record<string, string> = {
-  llm: 'LLM',
-  image: '图像',
-  video: '视频',
-  tts: '配音',
-}

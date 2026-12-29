@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { COST_KIND_TEXT } from './internals'
-import { fmtCost, fmtQty } from '../../lib/format'
+import { COST_KIND_TEXT, fmtCost, fmtQty } from '../../lib/format'
 import type { ExtrasApi } from './use-run-extras'
 const props = defineProps<{ e: ExtrasApi }>()
 const { costUsage } = props.e
