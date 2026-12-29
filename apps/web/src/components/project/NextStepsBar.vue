@@ -121,6 +121,9 @@ defineExpose({ reload })
   font-weight: 700;
 }
 
+/* 建议条数服务端已收到 3 条，但每条的标题与提示会随栏宽换行，卡高没有上界。
+   钳的是列表区而不是整张卡：卡头（含来源标注）常驻，多出来的条目在卡内滚。
+   24dvh 让矮屏按比例收，268px 给高屏封顶（约三条常规高度），正常读数下不出现滚动条 */
 .ns-list {
   list-style: none;
   margin: 0;
@@ -128,6 +131,9 @@ defineExpose({ reload })
   display: flex;
   flex-direction: column;
   gap: 8px;
+  max-height: min(24dvh, 268px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .ns-item {

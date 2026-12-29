@@ -456,7 +456,13 @@ async function doRemoveEpisode(e: Episode) {
 </template>
 
 <style scoped>
-/* .bh/.bt 系 ProjectDetailView scoped 样式（不穿透子组件），本组件内同名补定义 */
+/* scoped 样式不跨组件边界，父页的同名类落不进本组件，卡片内边距只能在这里补；
+   缺这一段时标题、行分隔线与右侧按钮会一路贴到卡片描边。取值与同列的运行面板一致 */
+.block {
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
 .bh {
   display: flex;
   align-items: center;
@@ -491,9 +497,16 @@ async function doRemoveEpisode(e: Episode) {
   margin-top: 4px;
 }
 
+/* 集数上限 999，行高实测约 37，不钳高时整块剧集地图能把同栏顶到几千像素，
+   「批次与运行」下方的内容全被推到首屏之外。30dvh 让矮屏按比例收、296px 给高屏封顶
+   （约 8 集），多出的集在卡内滚；overscroll-behavior 让滚到底不再带动整页。
+   滚动条槽宽 10px 且真占位：轨道落在面板自带的 14px 内边距里，不外扩以免顶到圆角 */
 .ep-list {
   display: flex;
   flex-direction: column;
+  max-height: min(30dvh, 296px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .ep-row {

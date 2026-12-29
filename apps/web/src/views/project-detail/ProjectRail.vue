@@ -107,11 +107,15 @@ function shareText(share: number): string {
               {{ finalDisplayName(finalVideo) }}
             </div>
             <div class="final-meta">{{ finalMeta }}</div>
+            <button
+              class="btn primary final-go"
+              type="button"
+              @click="openExport"
+            >
+              <Icon name="download" :size="14" /> 导出发布包
+            </button>
           </div>
         </div>
-        <button class="btn primary final-go" type="button" @click="openExport">
-          <Icon name="download" :size="14" /> 导出发布包
-        </button>
       </template>
 
       <div v-else class="rail-empty">
@@ -216,17 +220,31 @@ function shareText(share: number): string {
 }
 
 /* ---------- 最近成片 ---------- */
+/* 卡片钳高，封面同步按屏高收：这张卡唯一的生长项就是封面（高 = 宽 × 3/4），
+   只钳卡片会把封面从下沿裁掉，钳住封面的宽才让整张卡跟着矮。
+   两个系数是配套的：30dvh 的卡高扣掉内边距与卡头约 63px 后，与 26dvh 宽折算出的
+   封面高（× 3/4）在视口 600 上下交错，再矮就由卡高兜底、超出部分内滚而不是裁切 */
+.final-card {
+  max-height: min(30dvh, 240px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .final-body {
   display: flex;
   gap: 12px;
-  align-items: flex-start;
+  align-items: center;
 }
 
+/* 封面按栏宽伸缩：窄栏占四成，宽栏由上限收住，不让卡片被封面高度顶起来。
+   上限取 min(210px, 26dvh)：卡片钳的是高，封面只能钳宽（比例 4/3 换算出高），
+   视口矮到 26dvh 以下时封面随屏缩，而不是把卡片内容挤到卡高之外去滚 */
 .final-thumb {
   position: relative;
-  flex: none;
-  width: 170px;
-  aspect-ratio: 16 / 10;
+  flex: 0 0 42%;
+  min-width: 132px;
+  max-width: min(210px, 26dvh);
+  aspect-ratio: 4 / 3;
   border-radius: 10px;
   overflow: hidden;
   background: var(--img-ph);
@@ -266,7 +284,10 @@ function shareText(share: number): string {
 }
 
 .final-info {
+  flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
   padding-top: 2px;
 }
 
@@ -286,8 +307,10 @@ function shareText(share: number): string {
   font-variant-numeric: tabular-nums;
 }
 
+/* 按钮跟着信息列走，不再横跨整张卡片；上限收住宽栏下的按钮尺度 */
 .final-go {
   width: 100%;
+  max-width: 300px;
   justify-content: center;
   margin-top: 12px;
   padding: 8px 14px;
@@ -335,6 +358,11 @@ function shareText(share: number): string {
   background: var(--text-3);
 }
 
+/* 钳的是分项行区而不是整张卡：卡头、总费用与占比条在上面不参与滚动，未计价提示跟在
+   行区之后也不进窗口，能把卡片顶起来的只有行数。行高实测 19、间距 7，用量类别现有 6 类
+   （满打满算约 149），168 留一档余量，实测 4 类读数只有 96 不出滚动条；
+   后续加类别时由这里收住，右栏不被顶出首屏。24dvh 让矮屏按比例收，
+   视口高 700 以下才换它当家，400 高的屏幕仍能完整放下 4 类 */
 .cost-rows {
   list-style: none;
   margin: 0;
@@ -342,6 +370,9 @@ function shareText(share: number): string {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  max-height: min(24dvh, 168px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .cost-row {

@@ -465,8 +465,28 @@ function batchSummary(b: Batch): string {
   border-radius: 8px;
 }
 
+/* 列表窗口钳高：整页已定高，这一栏仍会被分页行（单页 20 条 × 行高实测约 55）
+   与批次展开出来的子运行行顶到一千多像素，把同栏的剧集地图和右栏整块挤出首屏。
+   44dvh 让矮屏（缩放后的笔记本）按比例收，430px 给高屏封顶，免得一屏只剩表格；
+   钳高后多出的行走内滚，翻页条留在窗口外不受影响。
+   横向滚动是窄列下表格本来就需要的，两条轴都显式写出，不靠一侧把另一侧带成 auto */
 .tbl-scroll {
   overflow-x: auto;
+  overflow-y: auto;
+  max-height: min(44dvh, 430px);
+  overscroll-behavior: contain;
+}
+
+/* 纵向滚动落在这里之后，表头要钉在同一滚动容器的顶边，否则滚几行列名就没了。
+   边框下沿的线在 collapse 模型里不跟随 sticky（滚起来会掉在原始位置），
+   改用内阴影描边、原边框只留占位 */
+.tbl-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  border-bottom-color: transparent;
+  box-shadow: inset 0 -1px 0 var(--border);
 }
 
 .tbl th {
