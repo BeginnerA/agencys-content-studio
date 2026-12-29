@@ -359,9 +359,9 @@ async function main(): Promise<void> {
   log('')
   log(`完成！项目「${PROJECT_NAME}」(#${pid}) 下共 ${results.length} 个画布：`)
   for (const r of results) {
-    log(`  ${r.name}  →  ${BASE}/creation?project=${pid}&canvas=${r.id}`)
+    log(`  ${r.name}  →  ${BASE}/projects/${pid}/library?view=canvas&canvas=${r.id}`)
   }
-  log('（Web 开发端口画面：http://127.0.0.1:5273/creation?project=' + pid + '&canvas=' + results[0]!.id + ' 起）')
+  log('（Web 开发端口画面：http://127.0.0.1:5273/projects/' + pid + '/library?view=canvas&canvas=' + results[0]!.id + ' 起）')
 }
 
 main().catch((err) => {
