@@ -316,17 +316,6 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
         </label>
       </div>
       <div class="document-actions">
-        <RouterLink
-          v-if="cv.projectId != null"
-          class="btn lib-link"
-          :to="{
-            path: `/projects/${cv.projectId}/library`,
-            query: cv.episode != null ? { episode: String(cv.episode) } : {},
-          }"
-          title="返回该项目的制作资产库（列表视图）"
-        >
-          <Icon name="folder" :size="14" /> 资产库
-        </RouterLink>
         <ActionMenu
           :key="`document-${cv.projectId}-${cv.canvasId}`"
           label="画布管理"
@@ -479,9 +468,6 @@ const nodeItems = computed<ActionMenuItem[]>(() => [
 </template>
 
 <style scoped>
-.lib-link {
-  text-decoration: none;
-}
 .canvas-header {
   flex: none;
   background: var(--panel);

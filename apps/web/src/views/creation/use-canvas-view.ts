@@ -28,7 +28,8 @@ export function useCanvasView() {
   })
   const document = useCanvasDoc({ ...state, ...target })
   const { route, syncFromQuery } = target
-  watch(() => route.query, syncFromQuery, { immediate: true })
+  // 项目取自路由参数、画布/剧集取自查询：两者任一变化都要重新对齐目标态
+  watch(() => route.fullPath, syncFromQuery, { immediate: true })
 
   const socket = useCanvasSocket({ ...state, ...document })
   const selection = useCanvasSelection({ ...state })

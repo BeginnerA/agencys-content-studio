@@ -13,11 +13,11 @@ import type {
   AssetLibraryResult,
   CanvasDoc,
   CanvasListItem,
-  ProjectDetail,
   ProjectEpisodeRow,
   StylePresetItem,
 } from '../../lib/types'
 import { isProjectAspect } from '../../lib/aspect'
+import type { LibraryShell } from './use-library-shell'
 
 const CATEGORY_KEYS: AssetLibraryCategoryKey[] = [
   'character',
@@ -69,15 +69,15 @@ export function keyOfItem(it: Pick<AssetLibraryItem, 'kind' | 'id'>): string {
   return `${it.kind}:${it.id}`
 }
 
-export function useAssetLibrary() {
+export function useAssetLibrary(
+  shell: Pick<
+    LibraryShell,
+    'projectId' | 'episode' | 'project' | 'refreshProject'
+  >,
+) {
   const route = useRoute()
   const router = useRouter()
-
-  const projectId = computed(() => {
-    const raw = route.params.id
-    const n = Number(Array.isArray(raw) ? raw[0] : raw)
-    return Number.isInteger(n) && n > 0 ? n : 0
-  })
+  const { projectId, episode, project, refreshProject } = shell
 
   const category = computed(() => {
     const raw = route.query['category']
@@ -85,7 +85,6 @@ export function useAssetLibrary() {
       ? (raw as AssetLibraryCategoryKey)
       : null
   })
-  const episode = computed(() => posInt(route.query['episode']))
   const q = computed(() =>
     typeof route.query['q'] === 'string' ? route.query['q'] : '',
   )
@@ -119,8 +118,6 @@ export function useAssetLibrary() {
   let libSeq = 0
 
   // ---- 项目钉住配置与元信息 ----
-  const project = ref<ProjectDetail | null>(null)
-  const projectErr = ref('')
   const presets = ref<StylePresetItem[]>([])
   const presetsErr = ref('')
   const projectEpisodes = ref<ProjectEpisodeRow[]>([])
@@ -173,21 +170,6 @@ export function useAssetLibrary() {
       return p ? p.name : `预设#${id}`
     }),
   )
-
-  async function refreshProject(): Promise<void> {
-    const r = await projectApi.detail(projectId.value)
-    project.value = r.project
-  }
-
-  async function loadProject(): Promise<void> {
-    if (!projectId.value) return
-    projectErr.value = ''
-    try {
-      await refreshProject()
-    } catch (e) {
-      projectErr.value = errMsg(e)
-    }
-  }
 
   async function loadPresets(): Promise<void> {
     if (!projectId.value) return
@@ -506,15 +488,6 @@ export function useAssetLibrary() {
     void loadEpisodes()
   }
 
-  // 画布视图入口（同一读模型）：项目 + 当前画布 + 当前集筛选
-  const canvasLink = computed(() => {
-    const query: Record<string, string> = { project: String(projectId.value) }
-    if (selectedCanvasId.value != null)
-      query['canvas'] = String(selectedCanvasId.value)
-    if (episode.value != null) query['episode'] = String(episode.value)
-    return { path: '/creation', query }
-  })
-
   watch(
     [projectId, category, episode, q, page],
     () => {
@@ -528,7 +501,6 @@ export function useAssetLibrary() {
     projectId,
     (pid) => {
       if (pid <= 0) return
-      void loadProject()
       void loadPresets()
       void loadEpisodes()
       void loadCanvases()
@@ -548,7 +520,6 @@ export function useAssetLibrary() {
     allCount,
     totalPages,
     project,
-    projectErr,
     presets,
     presetsErr,
     projectEpisodes,
@@ -579,14 +550,12 @@ export function useAssetLibrary() {
     selectedItems,
     allSelected,
     qInput,
-    canvasLink,
     setQuery,
     setCategory,
     setEpisode,
     setPage,
     setCanvas,
     loadLibrary,
-    loadProject,
     loadPresets,
     loadEpisodes,
     loadCanvases,

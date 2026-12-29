@@ -1,4 +1,8 @@
-/** 创作画布：CanvasTarget；依赖显式注入，原函数体保持不变。 */
+/**
+ * 创作画布：CanvasTarget（目标态与 URL 同步）
+ * 画布是制作资产库页（/projects/:id/library）的画布视图：项目取路由参数，
+ * 画布 / 剧集取查询；写 URL 时保持 view=canvas 并保留其余查询（列表视图的筛选原样带过去）。
+ */
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { creationApi, entityApi, projectApi } from '../../lib/api'
@@ -57,8 +61,6 @@ export function useCanvasTarget(deps: Dependencies) {
       const p = await projectApi.list()
       projects.value = p.items
       listErr.value = ''
-      const first = p.items[0]
-      if (projectId.value == null && first) goProject(first.id)
     } catch (e) {
       listErr.value = e instanceof Error ? e.message : String(e)
     }
@@ -114,23 +116,44 @@ export function useCanvasTarget(deps: Dependencies) {
   }
   watch(palKind, () => void loadPalette())
 
+  // 连续写 URL 时 route.query 尚未随上一条 replace 更新，用挂起查询承接上一次写入
+  let pendingQuery: Record<string, string> | null = null
+
+  function patchQuery(
+    patch: Record<string, string | number | null | undefined>,
+  ): void {
+    const pid = projectId.value
+    if (pid == null) return
+    const next: Record<string, string> = {}
+    for (const [k, v] of Object.entries(pendingQuery ?? route.query)) {
+      if (typeof v === 'string' && v !== '') next[k] = v
+    }
+    for (const [k, v] of Object.entries(patch)) {
+      if (v == null || v === '') delete next[k]
+      else next[k] = String(v)
+    }
+    next['view'] = 'canvas'
+    pendingQuery = next
+    void router
+      .replace({ path: `/projects/${pid}/library`, query: next })
+      .finally(() => {
+        if (pendingQuery === next) pendingQuery = null
+      })
+  }
+
   function goProject(pid: number): void {
-    void router.replace({ path: '/creation', query: { project: String(pid) } })
+    void router.replace({
+      path: `/projects/${pid}/library`,
+      query: { view: 'canvas' },
+    })
   }
   function goCanvas(cid: number | null, preserveEpisode = true): void {
-    const q: Record<string, string> = {}
-    if (projectId.value != null) q.project = String(projectId.value)
-    if (cid != null) q.canvas = String(cid)
-    if (preserveEpisode && episode.value != null)
-      q.episode = String(episode.value)
-    void router.replace({ path: '/creation', query: q })
+    const patch: Record<string, string | number | null> = { canvas: cid }
+    if (!preserveEpisode) patch['episode'] = null
+    patchQuery(patch)
   }
   function setEpisode(ep: number | null): void {
-    const q: Record<string, string> = {}
-    if (projectId.value != null) q.project = String(projectId.value)
-    if (canvasId.value != null) q.canvas = String(canvasId.value)
-    if (ep != null) q.episode = String(ep)
-    void router.replace({ path: '/creation', query: q })
+    patchQuery({ episode: ep })
   }
 
   const projSel = computed({
@@ -150,11 +173,10 @@ export function useCanvasTarget(deps: Dependencies) {
 
   // ===== URL 同步 =====
   function syncFromQuery(): void {
+    const rawId = route.params['id']
+    const pidNum = Number(Array.isArray(rawId) ? rawId[0] : rawId)
+    const p = Number.isInteger(pidNum) && pidNum > 0 ? pidNum : null
     const q = route.query
-    const p =
-      typeof q.project === 'string' && /^\d+$/.test(q.project)
-        ? Number(q.project)
-        : null
     const c =
       typeof q.canvas === 'string' && /^\d+$/.test(q.canvas)
         ? Number(q.canvas)

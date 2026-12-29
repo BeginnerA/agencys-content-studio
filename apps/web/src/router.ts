@@ -29,6 +29,21 @@ export const router = createRouter({
       component: () => import('./views/asset-library/index.vue'),
     },
     {
+      // 旧深链兼容：创作画布已收进项目资产库页作为画布视图（?view=canvas）
+      path: '/creation',
+      redirect: (to) => {
+        const raw = to.query['project']
+        const pid = typeof raw === 'string' && /^\d+$/.test(raw) ? raw : null
+        if (!pid) return { path: '/' }
+        const query: Record<string, string> = {}
+        for (const [k, v] of Object.entries(to.query)) {
+          if (k !== 'project' && typeof v === 'string' && v !== '') query[k] = v
+        }
+        query['view'] = 'canvas'
+        return { path: `/projects/${pid}/library`, query }
+      },
+    },
+    {
       path: '/projects/:id(\\d+)/stage3d',
       name: 'project-stage3d',
       component: () => import('./views/stage3d/index.vue'),
@@ -92,11 +107,6 @@ export const router = createRouter({
       path: '/canvas',
       name: 'canvas',
       component: () => import('./views/canvas/index.vue'),
-    },
-    {
-      path: '/creation',
-      name: 'creation',
-      component: () => import('./views/creation/index.vue'),
     },
     {
       path: '/memories',

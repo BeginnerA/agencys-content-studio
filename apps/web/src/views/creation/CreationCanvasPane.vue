@@ -1,14 +1,13 @@
 <script setup lang="ts">
 /**
- * 创作画布页（URL ?project=&canvas= 为单一真源）
- * - 布局：左侧素材面板（拖入 / 单击送至视口中心）+ 中部 CreationBoard + 右侧 CreationInspector（选中时覆盖）
+ * 创作画布视图（制作资产库页 /projects/:id/library?view=canvas 的画布视图）
+ * - 布局：左侧素材面板（拖入建节点 / 双击预览）+ 中部 CreationBoard + 右侧 CreationInspector（选中时覆盖）
  * - 数据：creationApi.doc 全量读模型；socket join canvas:{id} room，canvas.changed → 350ms 防抖静默重拉
  * - 操作：拖拽落点乐观更新 + PATCH；其余走 creationApi → 重拉（400 文案 toast）
  * - 联动：送去运行（RunFormModal prefillInput setting_docs）/ 导出模板草案（Modal + 复制）/ 画布管理（新建·复制·删除）
  */
 import CreationInspector from '../../components/creation/inspector/index.vue'
 import Icon from '../../components/common/Icon.vue'
-import ProjectStageNav from '../../components/project/ProjectStageNav.vue'
 import CanvasToolbar from './CanvasToolbar.vue'
 import CanvasAiPanel from './CanvasAiPanel.vue'
 import CanvasPalette from './CanvasPalette.vue'
@@ -47,13 +46,6 @@ function onInspectorRefresh(): void {
 
 <template>
   <div class="crt-page">
-    <ProjectStageNav
-      v-if="cv.projectId != null"
-      class="creation-stage-nav"
-      :project-id="cv.projectId"
-      stage="library"
-      :episode="cv.episode"
-    />
     <CanvasToolbar
       :cv="cv"
       :show-palette="showPalette"
@@ -126,13 +118,9 @@ function onInspectorRefresh(): void {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  height: calc(100dvh - 44px);
-  min-height: 540px;
+  flex: 1;
+  min-height: 0;
   container: creation / inline-size;
-}
-
-.creation-stage-nav {
-  flex: none;
 }
 
 .errbar {
