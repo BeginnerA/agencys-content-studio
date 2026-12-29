@@ -31,7 +31,7 @@ inputs:
   - { key: ken_burns, label: 照片缓推动效, kind: select, required: false, options: [none, in, out, alternate, auto], option_labels: [无动效（静帧）, 缓推（由远及近）, 缓拉（由近及远）, 逐镜交替推拉（推荐）, 智能：横图缓推竖图缓拉（尺寸自适应）], default: alternate }
   - { key: layout, label: 拼贴版式, kind: select, required: false, options: [single, duo, grid, auto], option_labels: ['单图（每张独占一屏）', '两联横排（两张同屏）', '四宫格（四张同屏）', '自动（首尾单图中间拼屏）'], default: single }
   - { key: bgm_mode, label: 背景音乐模式, kind: select, required: false, options: [none, auto, music_gen], option_labels: ['不配背景音乐', '库内自动选曲（免费）', 'AI 生成（付费，失败自动降级库内选曲）'], default: auto }
-  - { key: bgm_prompt, label: AI 生乐风格描述（仅 music_gen 生效；留空用默认文案）, kind: text, required: false }
+  - { key: bgm_prompt, label: 背景音乐风格/情绪描述（auto 用于库内选曲情绪匹配；music_gen 用于生乐提示词；留空自动）, kind: text, required: false }
   - { key: analyze_composition, label: LLM 构图感知缓推锚点（选图多时逐图付费，默认关）, kind: bool, required: false, default: false }
   - { key: keep_clip_audio, label: 保留视频片段原声, kind: bool, required: false, default: true }
   - { key: style_mode, label: 开场标题智能排版（M61；off=现状逐字节不变）, kind: select, required: false, options: [off, rule, llm], option_labels: ['关闭（固定样式烧录）', '规则智能排版（字号/位置自适应，免费）', 'LLM 智能排版（付费，失败自动降级规则）'], default: off }

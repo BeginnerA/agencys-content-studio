@@ -7,7 +7,7 @@
  * 页面解决的是三件看不见的坏事：哪支缺情绪标签（退化成纯时长候选）、哪支没授权溯源（商用风险）、
  * 哪支侧车写坏了（选曲静默回退文件名，作者以为标签生效了）。
  *
- * 目录真源在服务端单点解析（settings 键优先、环境变量兜底），本页顶部就地改、即时生效；
+ * 目录真源在服务端单点解析（settings 键优先、环境变量兜底），本页经「曲库目录」弹窗改、即时生效；
  * 词表（情绪/风格/分轨/后缀）也来自同一份后端常量，前端不另抄枚举，避免「页面能选、选曲不认」。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -25,9 +25,11 @@ const busy = ref(false)
 const err = ref('')
 const note = ref('')
 
-/** 目录编辑条：打开页面即回填当前值，保存后整表重载 */
+/** 目录配置弹窗：打开时回填当前生效值，保存成功后整表重载并收起 */
+const showDir = ref(false)
 const dirInput = ref('')
 const dirSaving = ref(false)
+const dirErr = ref('')
 
 /** 试听：一次只挂一个播放器，src 变了浏览器自动重新装载 */
 const audition = ref('')
@@ -44,6 +46,13 @@ const dirSourceText = computed(() => {
   if (s === 'settings') return '来自本页设置'
   if (s === 'env') return '来自环境变量 MONTAGE_BGM_DIR'
   return '未配置'
+})
+
+/** 顶部按钮的悬停说明：不开弹窗也能看见当前指向哪、从哪来 */
+const dirSummary = computed(() => {
+  const d = data.value
+  if (!d?.dir) return '尚未指定曲库目录，点击配置'
+  return `${d.dir}（${dirSourceText.value}${d.exists ? '' : ' · 目录当前不存在'}）`
 })
 
 type FilterKey = 'all' | 'no-mood' | 'unlicensed' | 'broken' | 'undecodable'
@@ -119,16 +128,23 @@ async function load() {
   }
 }
 
+function openDir() {
+  dirInput.value = data.value?.dir ?? ''
+  dirErr.value = ''
+  showDir.value = true
+}
+
 async function saveDir() {
   dirSaving.value = true
-  err.value = ''
+  dirErr.value = ''
   note.value = ''
   try {
     const r = await bgmLibraryApi.setDir(dirInput.value.trim())
     note.value = r.created ? `目录不存在，已新建：${r.dir}` : r.note
     await load()
+    showDir.value = false
   } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e)
+    dirErr.value = e instanceof Error ? e.message : String(e)
   } finally {
     dirSaving.value = false
   }
@@ -317,6 +333,9 @@ onMounted(load)
         <template v-else>本地 BGM 曲库</template>
       </span>
       <div class="page-h-actions">
+        <button class="btn" :title="dirSummary" @click="openDir">
+          <Icon name="folder" :size="14" /> 曲库目录
+        </button>
         <button class="btn" :disabled="loading || busy" @click="load">
           <Icon name="refresh" :size="14" /> 重新扫描
         </button>
@@ -333,36 +352,6 @@ onMounted(load)
         />
       </div>
     </div>
-
-    <section class="dirbar panel">
-      <div class="dirbar-top">
-        <span class="lab">曲库目录</span>
-        <span class="badge" :class="data?.dir === null ? 'skip' : 'ok'">{{
-          dirSourceText
-        }}</span>
-      </div>
-      <div class="dirbar-row">
-        <input
-          v-model="dirInput"
-          class="dir"
-          placeholder="绝对路径，例如 D:\music\bgm"
-          spellcheck="false"
-        />
-        <button class="btn" :disabled="dirSaving" @click="saveDir">保存</button>
-        <button
-          v-if="data?.suggestedDir"
-          class="btn tiny"
-          @click="useSuggestedDir"
-        >
-          用建议目录
-        </button>
-      </div>
-      <p class="hint">
-        自动选曲只从这个目录取曲子（支持 {{ vocab.exts.join(' / ') }}，同名
-        <code>.bgm.json</code>
-        存标签）。改完立即生效，不用重启服务；曲库文件请自己备份。
-      </p>
-    </section>
 
     <div v-if="err" class="msg err-text">{{ err }}</div>
     <div v-if="importProgress" class="msg note-text">{{ importProgress }}</div>
@@ -400,13 +389,24 @@ onMounted(load)
       曲库信息取不到，先确认服务已启动。
     </div>
     <div v-else-if="!data.dir" class="empty">
-      还没有指定曲库目录。在上方填入一个绝对路径并保存（目录不存在会当场建好），
-      再把曲子拷进去，或直接用「导入曲目」上传。没有曲库时，模板里的自动选曲会一支候选都拿不到。
+      还没有指定曲库目录——没有曲库时，模板里的自动选曲一支候选都拿不到。
+      <div class="empty-cta">
+        <button class="btn primary" @click="openDir">配置曲库目录</button>
+      </div>
+      <span class="hint"
+        >填绝对路径（目录不存在会当场建好），再把曲子拷进去，或直接用「导入曲目」上传。</span
+      >
     </div>
     <div v-else-if="!data.exists" class="empty">
       目录
       <code>{{ data.dir }}</code>
-      当前不存在（被移走或还没建）。重新指一个路径，或保存一次让系统建目录。
+      当前不存在（被移走或还没建）。
+      <div class="empty-cta">
+        <button class="btn" @click="openDir">重新指一个路径</button>
+      </div>
+      <span class="hint"
+        >也可以在这个弹窗里直接保存一次，让系统把目录建出来。</span
+      >
     </div>
     <div v-else-if="!tracks.length" class="empty">
       <code>{{ data.dir }}</code> 里还没有
@@ -484,6 +484,64 @@ onMounted(load)
         </div>
       </div>
     </div>
+
+    <Modal
+      v-if="showDir"
+      title="曲库目录"
+      :width="620"
+      @close="showDir = false"
+    >
+      <div class="form">
+        <div class="fld">
+          <label>当前生效</label>
+          <div class="cur">
+            <code>{{ data?.dir ?? '未配置' }}</code>
+            <span class="badge" :class="data?.dir === null ? 'skip' : 'ok'">{{
+              dirSourceText
+            }}</span>
+            <span v-if="data?.dir && !data.exists" class="badge warn"
+              >目录当前不存在</span
+            >
+          </div>
+        </div>
+        <div class="fld">
+          <label>改成别的目录</label>
+          <div class="dir-row">
+            <input
+              v-model="dirInput"
+              class="dir"
+              placeholder="绝对路径，例如 D:\music\bgm"
+              spellcheck="false"
+            />
+            <button
+              v-if="data?.suggestedDir"
+              class="btn tiny"
+              @click="useSuggestedDir"
+            >
+              用建议目录
+            </button>
+          </div>
+          <p class="hint">
+            填绝对路径；目录不存在时保存会当场建好，改完立即生效，不用重启服务。
+          </p>
+        </div>
+        <p class="hint">
+          自动选曲只从这个目录取曲子（支持 {{ vocab.exts.join(' / ') }}，同名
+          <code>.bgm.json</code>
+          存标签），且只扫这一层——子目录里的曲子看不见。曲库文件请自己备份；删曲子不影响已产出的成片，首次选曲时已经复制进项目了。
+        </p>
+        <div v-if="dirErr" class="err-text">{{ dirErr }}</div>
+      </div>
+      <template #footer>
+        <div class="modal-ops">
+          <button class="btn" @click="showDir = false">取消</button>
+          <span class="spacer" />
+          <button class="btn primary" :disabled="dirSaving" @click="saveDir">
+            保存
+          </button>
+        </div>
+      </template>
+    </Modal>
 
     <Modal
       v-if="showForm"

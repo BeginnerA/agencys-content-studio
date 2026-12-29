@@ -4,8 +4,9 @@
  *
  * 隔离策略：isolatedEnv('bgmmood') 一次性临时目录（独立 studio.db + workspace），必须先于任何 src 动态 import。
  * pure 节：aggregateMoodTokens/baseToneWord 频率聚合 + pickBgm 情绪 cosine 分层 + 零 diff（moodVec 空/全体候选无向量
- *   → 逐字节 = 旧时长+时效序）；live 节：aggregateRunMood 从台词 emotionHint 聚合文本（无模型 → vec null 不断链），
- *   以及端到端注入情绪向量使 resolveAutoBgm 选中「情绪贴合曲」（绕开模型依赖，证明接线消费情绪）。
+ *   → 逐字节 = 旧时长+时效序）；live 节：aggregateRunMood 从台词 emotionHint 聚合文本、无台词枚举命中时回落到
+ *   显式描述（bgm_prompt）而台词命中时不掺入（无模型 → vec null 不断链），以及端到端注入情绪向量使
+ *   resolveAutoBgm 选中「情绪贴合曲」（绕开模型依赖，证明接线消费情绪）。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
@@ -127,6 +128,17 @@ await runSections({
         check(mood.text === '紧张、温情 情绪', `台词 emotionHint 聚合主导情绪文本（实际 ${mood.text}）`)
         // 模型未就绪 → vec null（不断链）；就绪 → number[]（两态均不抛错即达红线）
         check(mood.vec === null || (Array.isArray(mood.vec) && mood.vec.every((x) => typeof x === 'number')), '情绪向量：模型缺失 → vec null 不断链 / 就绪 → number[]')
+
+        // —— 情绪源第二路：无台词枚举命中时用显式描述；有台词命中时描述不掺入 ——
+        const runDesc = await newRun()
+        const descMood = await aggregateRunMood({ run: { id: runDesc.id, projectId: pid }, log: () => {} } as never, '紧张 追逐')
+        check(descMood.text === '紧张 追逐', `无台词 run + 显式描述 → 描述成为情绪文本（实际 ${descMood.text}）`)
+        check(descMood.vec === null || (Array.isArray(descMood.vec) && descMood.vec.every((x) => typeof x === 'number')), '描述文本情绪向量：模型缺失 → vec null 不断链 / 就绪 → number[]')
+        const runEmpty = await newRun()
+        const emptyMood = await aggregateRunMood({ run: { id: runEmpty.id, projectId: pid }, log: () => {} } as never)
+        check(emptyMood.text === null && emptyMood.vec === null, '无台词且无描述 → text/vec 皆 null（退化纯时长，零 diff）')
+        const voiceWins = await aggregateRunMood({ run: { id: runM.id, projectId: pid }, log: () => {} } as never, '欢快 日常')
+        check(voiceWins.text === '紧张、温情 情绪', `有台词情绪枚举命中时描述不掺入（实际 ${voiceWins.text}）`)
 
         // —— 端到端：注入候选情绪向量 + run 情绪向量，resolveAutoBgm 选中贴合曲（绕开模型） ——
         const runSel = await newRun()

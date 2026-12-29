@@ -86,7 +86,7 @@ inputs:
     option_labels: [不配背景音乐, 库内自动选曲（免费）, AI 生成（付费，失败自动降级库内选曲）]
     default: auto
   - key: bgm_prompt
-    label: AI 生乐风格描述（仅 music_gen 生效；留空用默认文案）
+    label: 背景音乐风格/情绪描述（auto 用于库内选曲情绪匹配；music_gen 用于生乐提示词；留空自动）
     kind: text
     required: false
   - key: with_continuity

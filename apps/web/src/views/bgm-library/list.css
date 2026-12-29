@@ -1,8 +1,8 @@
 /* 音乐库页台面：目录条常驻、曲目列表吃剩余高度、标签选择器成组。
    样式从 index.vue 拆出（视图拆样式），scoped 仍由该 SFC 引用，选择器只作用于本页。 */
-/* 整页收进一屏：滚动落在下面的曲目列表，页头 / 目录条 / 筛选条不动。
-   44 = 布局层 .main 的上下内边距；下限 420 由实测叠出——页头 32（下外边距 18）+ 目录条 121
-   + 筛选条 32 + 列表两行 208（单行 99 + 栏间距 10）= 411，出现提示行再多 19，取整到 420。
+/* 整页收进一屏：滚动落在下面的曲目列表，页头 / 筛选条不动；目录配置收进右上角弹窗，不再占一条。
+   44 = 布局层 .main 的上下内边距；下限 420 按实测块高叠出——页头 32（下外边距 18）+ 筛选条 32（下外边距 14）
+   = 96，剩 324 给列表：单行 99 + 栏间距 10，三行占 317、四行要 428，即稳定露出三行。
    再矮才把差值让给整页滚动，避免列表窗被压成一两行。页面滚动真源仍是 .main */
 .lib-page {
   display: flex;
@@ -12,47 +12,49 @@
 }
 
 .page-h,
-.dirbar,
 .tools,
 .msg,
 .empty {
   flex: none;
 }
 
-.dirbar {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 13px 15px 12px;
-}
-
-.dirbar-top {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.dirbar-top .lab {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-2);
-}
-
-.dirbar-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 /* 全局给 input 写了 width:100%，flex 里路径框会吃掉整行——显式让它占满剩余、按钮不跟着长 */
-.dirbar-row .dir {
+.dir-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dir-row .dir {
   flex: 1 1 auto;
   min-width: 0;
   height: 34px;
 }
 
-.dirbar-row .btn {
+.dir-row .btn {
   flex: none;
+}
+
+/* 弹窗里的「当前生效」一行：路径可能很长，省略号收住免得把来源徽标挤没 */
+.cur {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cur code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cur .badge {
+  flex: none;
+}
+
+.empty-cta {
+  margin: 14px 0 9px;
 }
 
 .hint {
@@ -62,11 +64,14 @@
   color: var(--text-3);
 }
 
+/* 搜索框与筛选胶囊是两件事（一处输入、一处状态切换），组间距取组内的两倍才不像同一个控件；
+   筛选条与下面第一张卡片之间必须留 14——列向 flex 不给子元素任何间距，不留就贴死 */
 .tools {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px 24px;
   flex-wrap: wrap;
+  margin-bottom: 14px;
 }
 
 .tools .kw {
@@ -78,7 +83,7 @@
 .chips {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
@@ -244,6 +249,7 @@
 
 .msg {
   font-size: 12.5px;
+  margin-bottom: 8px;
 }
 
 .warn-text {

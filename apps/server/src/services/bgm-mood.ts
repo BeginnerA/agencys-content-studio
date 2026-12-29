@@ -1,6 +1,8 @@
 /**
- * BGM 情绪聚合：把本 run 台词/分镜情绪汇成「单条情绪文本 + embedding 向量」，供 pickBgm 消费。
- * - 真源：run 内音频资产 params.emotionHint（strict-tts/tts 已落位，形态 `基调词——六维细节`）。
+ * BGM 情绪聚合：把本 run 的情绪信号汇成「单条情绪文本 + embedding 向量」，供 pickBgm 消费。
+ * - 情绪源按优先级取其一：run 内音频资产 params.emotionHint（strict-tts/tts 已落位，形态 `基调词——六维细节`）
+ *   → 显式背景音乐描述（bgm_prompt；无台词链路的模板也能给出情绪/风格语义）。
+ *   台词枚举命中时不再掺入描述——台词才是 run 的真实情绪；两者都缺 → vec=null 退化纯时长（零 diff）。
  * - 单一真源词表在 bgm-library（canonicalizeMood 归一）；本模块只做「频次聚合 + 向量编码」。
  * - 红线：无情绪数据 / embedding 不可用 → vec=null，选曲退化纯时长，绝不断链（不抛错）。
  * - 本期单轨配乐：全片情绪聚合为一条主导文本（"1 bgm/run" 不变量），逐段交叉配乐列后续。
@@ -40,8 +42,9 @@ export function aggregateMoodTokens(hints: Array<string | null | undefined>): { 
 
 export interface RunMood { text: string | null; vec: number[] | null }
 
-/** 聚合本 run 台词情绪 → 情绪文本 + 向量（模型缺失/无情绪 → vec=null，调用方退化纯时长，不断链） */
-export async function aggregateRunMood(ctx: StepContext): Promise<RunMood> {
+/** 聚合本 run 情绪 → 情绪文本 + 向量（模型缺失/无情绪 → vec=null，调用方退化纯时长，不断链）。
+ *  description 为显式背景音乐描述：仅当台词情绪枚举无命中时作为文本信号（有台词情绪时不掺入）。 */
+export async function aggregateRunMood(ctx: StepContext, description?: string): Promise<RunMood> {
   const rows = await db
     .select({ params: assets.params })
     .from(assets)
@@ -56,7 +59,9 @@ export async function aggregateRunMood(ctx: StepContext): Promise<RunMood> {
       /* 脏 params 宽容跳过 */
     }
   }
-  const { text } = aggregateMoodTokens(hints)
+  const { text: voiceText } = aggregateMoodTokens(hints)
+  const descText = (description ?? '').trim()
+  const text = voiceText ?? (descText || null)
   if (!text) return { text: null, vec: null }
   try {
     const st = await embeddingStatus()

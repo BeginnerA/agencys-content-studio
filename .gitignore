@@ -13,6 +13,8 @@ data/
 workspace/projects/
 workspace/logs/
 workspace/brand/
+# 曲库正文：第三方授权音频体积大（本机实测 68MB 量级）且随授权溯源绑定到个人，入库只会把仓库撑胖
+workspace/bgm-library/
 
 # env & secrets
 .env
