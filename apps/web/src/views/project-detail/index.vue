@@ -317,28 +317,31 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
         </button>
       </div>
 
-      <!-- 总控台双栏：左 = 一句话任务 + 批次与运行；右 = 最近成片 / 下一步建议 / 项目费用 -->
-      <div v-show="activeTab === 'runs'" class="pd-grid">
-        <div class="pd-main">
-          <!-- 一句话任务：自然语言 → 结构化 run 输入候选（只解析，启动仍走既有表单与闸） -->
-          <OneLinerPanel :project-id="projectId" @seed="onOneLinerSeed" />
-          <!-- 运行 -->
-          <RunsPanel :s="s" />
-          <!-- 剧集地图（一项目一剧；起作直达 run 表单并预填集号） -->
-          <SeriesBoard
-            ref="seriesRef"
-            :project-id="projectId"
-            @start-episode="onStartEpisode"
-          />
+      <!-- 内容区：整页定高后只有这一层滚动，页头/计数条/页脚常驻 -->
+      <div class="pd-body">
+        <!-- 总控台双栏：左 = 一句话任务 + 批次与运行；右 = 最近成片 / 下一步建议 / 项目费用 -->
+        <div v-show="activeTab === 'runs'" class="pd-grid">
+          <div class="pd-main">
+            <!-- 一句话任务：自然语言 → 结构化 run 输入候选（只解析，启动仍走既有表单与闸） -->
+            <OneLinerPanel :project-id="projectId" @seed="onOneLinerSeed" />
+            <!-- 运行 -->
+            <RunsPanel :s="s" />
+            <!-- 剧集地图（一项目一剧；起作直达 run 表单并预填集号） -->
+            <SeriesBoard
+              ref="seriesRef"
+              :project-id="projectId"
+              @start-episode="onStartEpisode"
+            />
+          </div>
+          <ProjectRail :s="s" />
         </div>
-        <ProjectRail :s="s" />
+
+        <!-- 资产（全量管理面板） -->
+        <AssetsPanel :s="s" />
+
+        <!-- 发布 -->
+        <PubsPanel :s="s" />
       </div>
-
-      <!-- 资产（全量管理面板） -->
-      <AssetsPanel :s="s" />
-
-      <!-- 发布 -->
-      <PubsPanel :s="s" />
 
       <!-- 页脚：项目归属与版本读数 -->
       <footer class="pd-foot">
@@ -415,11 +418,24 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
 </template>
 
 <style scoped>
+/* 整页收进一屏：定高 + 下限（与制作资产库、项目列表同一形状，不拿视口高度当开关——
+   硬闸门是断崖，视口差 1px 就从「内容区内部滚」整页退回「滚动条在全局」，而 1080p 屏
+   125%～175% 缩放的 CSS 视口高实测落在 520～770px）。下限之上整页不动、滚动只落在 .pd-body；
+   低于下限只溢出那段差值由 .main 承接（此时页脚靠 sticky 继续钉住）。
+   500 = 常驻区块实测 256（运行页签：阶段导航 55 + 页头 69 + 简介 32 + 计数条 71 + 页脚 29）
+   到 305（资产/发布页签多出 Tab 栏 49）+ 内容窗至少放得下一块面板的头与两三行。
+   44 = 布局层 .main 的上下内边距，页面滚动真源仍是它 */
 .pd-page {
   display: flex;
   flex-direction: column;
-  /* 44 = 滚动真源 .main 的上下内边距：内容不足一屏时页面也要占满可用高度，页脚才谈得上贴底 */
-  min-height: calc(100vh - 44px);
+  height: calc(100dvh - 44px);
+  min-height: 500px;
+}
+
+/* 弹性列里默认 flex-shrink: 1，装不下时会先把常驻区块逐条压扁、内容照样溢出；
+   常驻区块不参与伸缩，余量整块让给内容区 */
+.pd-page > :not(.pd-body) {
+  flex: none;
 }
 
 /* ---------- 项目头 ---------- */
@@ -650,6 +666,20 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
   margin: 0 0 14px;
 }
 
+/* ---------- 内容区（三个分区共享一条滚动契约） ---------- */
+/* 只写 overflow-y 时 overflow-x 会被提升为 auto，凭多出的横向余量凭空长出一条滚动条，故显式关掉。
+   滚动条槽宽 10px 且真占位：滚动区外扩进 .main 的内边距再补同宽右内边距，
+   面板宽度与不外扩时逐位一致，轨道挪进内边距区、不再紧贴面板右缘 */
+.pd-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  margin-right: -10px;
+  padding-right: 10px;
+}
+
 /* ---------- 双栏总览 ---------- */
 .pd-grid {
   display: grid;
@@ -664,10 +694,11 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
 
 /* ---------- 页脚 ---------- */
 /*
- * 贴底常驻：内容不足一屏时由 margin-top: auto 顶到可用区底边，超过一屏时 sticky 钉住，
- * 滚动过程中项目归属与版本读数不脱离视线。
+ * 常驻在可用区底边：正常档页面定高、内容区自己滚，页脚本来就在末位；
+ * 视口低于下限退回整页滚动时由 sticky 继续钉住，项目归属与版本读数不脱离视线。
  * 负 bottom 抵消 .main 的 22px 下内边距（sticky 基准在内容框，留 0 会在条下方透出一条滚动内容）；
- * 同宽的 padding-bottom 把文字抬回条内不被屏幕下缘裁掉，margin-bottom 再把这段多出的高度扣回文档流。
+ * 同宽的 padding-bottom 把文字抬回条内不被屏幕下缘裁掉，margin-bottom 再把这段盒子让给底边、
+ * 让条面一直铺到屏幕下缘（扣掉的高度由弹性列按剩余空间结算）。
  */
 .pd-foot {
   position: sticky;
@@ -678,7 +709,6 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
   align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
-  margin-top: auto;
   margin-bottom: -22px;
   padding: 10px 2px 22px;
   border-top: 1px solid var(--border);
@@ -718,6 +748,33 @@ const headerMenu = computed<ActionMenuItem[]>(() => [
 
   .pd-chips {
     justify-content: flex-start;
+  }
+}
+
+/* 矮屏档：常驻区块不参与压缩就会逐像素吃掉内容区，这里省下的每一像素都落在滚动窗上。
+   1366×768 与 1080p 屏放大缩放的笔记本是本页的最小目标屏，标题、计数条与条间距按档收 */
+@media (max-height: 720px) {
+  .pd-title-row h1 {
+    font-size: 24px;
+  }
+  .pd-sub {
+    margin-top: 3px;
+  }
+  .brief {
+    margin: 6px 0 2px;
+  }
+  .tally {
+    margin: 6px 0 10px;
+    padding: 5px 10px;
+  }
+  .tv {
+    font-size: 15px;
+  }
+  .tabs {
+    margin-bottom: 10px;
+  }
+  .pd-foot {
+    padding-top: 7px;
   }
 }
 
