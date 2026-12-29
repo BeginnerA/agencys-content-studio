@@ -316,7 +316,7 @@ loadCreation()
 </script>
 
 <template>
-  <div>
+  <div class="sys-page">
     <div class="page-h">
       <h1>设置</h1>
       <div class="tabs" role="tablist" aria-label="设置分类">
@@ -335,235 +335,238 @@ loadCreation()
       </div>
     </div>
 
-    <!-- AI 配置 Tab（由独立菜单迁入；保留能力子 Tab：文本/图片/视频/语音/音色库 + 定价） -->
-    <AiConfigPanel v-if="activeTab === 'ai'" />
-    <!-- 品牌 Tab -->
-    <div v-if="activeTab === 'brand'" class="sys-brand">
-      <div class="sys-brand-form">
-        <BrandSettings
-          scope="platform"
-          @changed="refreshPreview"
-          @preview="onPreviewForm"
-        />
-      </div>
-      <aside class="sys-brand-preview">
-        <BrandPreview
-          :brand="brandSnapshot"
-          :wm-file="wmFileSnapshot"
-          :wm-preview-ts="wmPreviewTs"
-          :intro-file="introFileSnapshot"
-          :outro-file="outroFileSnapshot"
-        />
-      </aside>
-    </div>
-    <!-- 通知 Tab（ C2：权限 + 三类开关，变更即存） -->
-    <div v-if="activeTab === 'notify'" class="sys-notify">
-      <div class="panel nf-card">
-        <div class="nf-head">
-          <h3>浏览器通知</h3>
-          <span class="muted">
-            run 终态 / 闸门到达 /
-            批次收敛时推送系统通知（仅后台标签页；权限未授予时静默跳过，不影响前台使用）
-          </span>
-        </div>
-
-        <div class="nf-row">
-          <span class="nf-lb">通知权限</span>
-          <span class="nf-perm" :class="notifyPerm">{{
-            PERM_TEXT[notifyPerm]
-          }}</span>
-          <button
-            v-if="notifyPerm === 'default'"
-            class="btn"
-            type="button"
-            @click="askPermission"
-          >
-            请求权限
-          </button>
-          <span v-else-if="notifyPerm === 'denied'" class="muted">
-            已在浏览器中拒绝，请在地址栏「站点设置 → 通知」中恢复
-          </span>
-        </div>
-
-        <label class="nf-ck">
-          <input
-            v-model="notifyPrefs.enabled"
-            type="checkbox"
-            @change="saveNotify"
+    <!-- 内滚窗：页头不参与滚动，滚动落在这里 -->
+    <div class="sys-body">
+      <!-- AI 配置 Tab（由独立菜单迁入；保留能力子 Tab：文本/图片/视频/语音/音色库 + 定价） -->
+      <AiConfigPanel v-if="activeTab === 'ai'" />
+      <!-- 品牌 Tab -->
+      <div v-if="activeTab === 'brand'" class="sys-brand">
+        <div class="sys-brand-form">
+          <BrandSettings
+            scope="platform"
+            @changed="refreshPreview"
+            @preview="onPreviewForm"
           />
-          <span>启用通知</span>
-        </label>
-        <div class="nf-sub" :class="{ off: !notifyPrefs.enabled }">
+        </div>
+        <aside class="sys-brand-preview">
+          <BrandPreview
+            :brand="brandSnapshot"
+            :wm-file="wmFileSnapshot"
+            :wm-preview-ts="wmPreviewTs"
+            :intro-file="introFileSnapshot"
+            :outro-file="outroFileSnapshot"
+          />
+        </aside>
+      </div>
+      <!-- 通知 Tab（ C2：权限 + 三类开关，变更即存） -->
+      <div v-if="activeTab === 'notify'" class="sys-notify">
+        <div class="panel nf-card">
+          <div class="nf-head">
+            <h3>浏览器通知</h3>
+            <span class="muted">
+              run 终态 / 闸门到达 /
+              批次收敛时推送系统通知（仅后台标签页；权限未授予时静默跳过，不影响前台使用）
+            </span>
+          </div>
+
+          <div class="nf-row">
+            <span class="nf-lb">通知权限</span>
+            <span class="nf-perm" :class="notifyPerm">{{
+              PERM_TEXT[notifyPerm]
+            }}</span>
+            <button
+              v-if="notifyPerm === 'default'"
+              class="btn"
+              type="button"
+              @click="askPermission"
+            >
+              请求权限
+            </button>
+            <span v-else-if="notifyPerm === 'denied'" class="muted">
+              已在浏览器中拒绝，请在地址栏「站点设置 → 通知」中恢复
+            </span>
+          </div>
+
           <label class="nf-ck">
             <input
-              v-model="notifyPrefs.run_terminal"
+              v-model="notifyPrefs.enabled"
               type="checkbox"
-              :disabled="!notifyPrefs.enabled"
               @change="saveNotify"
             />
-            <span class="muted">运行终态（完成 / 失败）</span>
+            <span>启用通知</span>
           </label>
-          <label class="nf-ck">
+          <div class="nf-sub" :class="{ off: !notifyPrefs.enabled }">
+            <label class="nf-ck">
+              <input
+                v-model="notifyPrefs.run_terminal"
+                type="checkbox"
+                :disabled="!notifyPrefs.enabled"
+                @change="saveNotify"
+              />
+              <span class="muted">运行终态（完成 / 失败）</span>
+            </label>
+            <label class="nf-ck">
+              <input
+                v-model="notifyPrefs.gate"
+                type="checkbox"
+                :disabled="!notifyPrefs.enabled"
+                @change="saveNotify"
+              />
+              <span class="muted">闸门到达（等待审阅）</span>
+            </label>
+            <label class="nf-ck">
+              <input
+                v-model="notifyPrefs.batch"
+                type="checkbox"
+                :disabled="!notifyPrefs.enabled"
+                @change="saveNotify"
+              />
+              <span class="muted">批次收敛（完成 / 部分失败 / 失败）</span>
+            </label>
+          </div>
+
+          <div class="nf-foot muted">
+            <span v-if="notifySaving">保存中…</span>
+            <span v-else-if="notifyHint">{{ notifyHint }}</span>
+          </div>
+        </div>
+      </div>
+      <!-- 运行 Tab（ C6：全局并发上限） -->
+      <div v-if="activeTab === 'run'" class="sys-run">
+        <div class="panel rc-card">
+          <div class="rc-head">
+            <h3>全局并发上限</h3>
+            <span class="muted">
+              跨批次与多开任务的总闸门：同时处于执行中的 run
+              数不超过该值；超出部分留「排队中」等待，运行结束后自动补位
+            </span>
+          </div>
+
+          <div class="rc-row">
+            <span class="rc-lb">并发上限</span>
             <input
-              v-model="notifyPrefs.gate"
-              type="checkbox"
-              :disabled="!notifyPrefs.enabled"
-              @change="saveNotify"
+              v-model.number="concMax"
+              class="rc-num"
+              type="number"
+              :min="CONC_LO"
+              :max="CONC_HI"
+              step="1"
+              aria-label="全局并发上限（1–6）"
+              @keydown.enter="saveRun"
             />
-            <span class="muted">闸门到达（等待审阅）</span>
-          </label>
-          <label class="nf-ck">
+            <span class="muted">（1–6，默认 3）</span>
+            <button
+              class="btn primary"
+              type="button"
+              :disabled="concSaving"
+              @click="saveRun"
+            >
+              {{ concSaving ? '保存中…' : '保存' }}
+            </button>
+          </div>
+
+          <div class="rc-note muted">
+            配置存于 settings「concurrency」；环境变量
+            CSTUDIO_GLOBAL_MAX_CONCURRENT
+            可在未配置时兜底。批次内并发仍由批次自身的
+            max_concurrent（1–3）控制，批内 run 同样受全局闸门约束。
+          </div>
+          <div class="rc-foot muted">
+            <span v-if="concHint">{{ concHint }}</span>
+          </div>
+        </div>
+      </div>
+      <!-- 创作 Tab（人物对白严格 ASR 核验全局默认；项目可覆盖） -->
+      <div v-if="activeTab === 'creation'" class="sys-creation">
+        <div class="panel rc-card">
+          <div class="rc-head">
+            <h3>人物对白严格 ASR 核验</h3>
+            <span class="muted">
+              开启时：人物对白必须由已核实的 whisper-1 分段时间戳 ASR
+              逐字核验并据真实音轨生成字幕（该核验执行链仍在接线，暂不可开始制作）。
+              关闭后作为逃生阀（免核验对白模式）：对白由视频模型原生生成人声与口型、字幕按批准台词估算（非实测），仍强制视频自带原声，交付前必须人工收听审阅；要求当前视频模型命中原生对白背书（如
+              Seedance 2.0 / 万相 3.0 系），未命中时规划自动改走旁白。
+            </span>
+          </div>
+
+          <label class="rc-ck">
             <input
-              v-model="notifyPrefs.batch"
+              v-model="asrStrict"
               type="checkbox"
-              :disabled="!notifyPrefs.enabled"
-              @change="saveNotify"
+              :disabled="asrSaving"
+              @change="saveCreation"
             />
-            <span class="muted">批次收敛（完成 / 部分失败 / 失败）</span>
+            <span>强制严格 ASR 核验（默认开启）</span>
           </label>
-        </div>
 
-        <div class="nf-foot muted">
-          <span v-if="notifySaving">保存中…</span>
-          <span v-else-if="notifyHint">{{ notifyHint }}</span>
+          <div class="rc-note muted">
+            配置存于
+            settings「dialogue_asr」；为全局默认，单个项目可在项目详情「创作」分区覆盖。仅影响新建方案，已批准的会话不受影响。
+          </div>
+          <div class="rc-foot muted">
+            <span v-if="asrSaving">保存中…</span>
+            <span v-else-if="asrHint">{{ asrHint }}</span>
+          </div>
+        </div>
+        <!-- 失败自愈 / 规划记忆注入的全局默认卡（两级链：项目显式值 > 全局 > 内置默认） -->
+        <CreationDefaults />
+      </div>
+      <!-- 角色 Tab：人设文件引用编辑 -->
+      <div v-if="activeTab === 'roles'">
+        <RoleEditor />
+      </div>
+      <!-- 数据 Tab（ ⑥：回收站保留期自动清理） -->
+      <div v-if="activeTab === 'data'" class="sys-data">
+        <div class="panel rc-card">
+          <div class="rc-head">
+            <h3>回收站自动清理</h3>
+            <span class="muted"
+              >过期软删画布将连同节点/连线/分组/快照一并彻底清理（生成任务留痕保留）</span
+            >
+          </div>
+
+          <div class="rc-row">
+            <span class="rc-lb">保留期</span>
+            <input
+              v-model.number="trashDays"
+              class="rc-num"
+              type="number"
+              :min="TRASH_LO"
+              :max="TRASH_HI"
+              step="1"
+              aria-label="回收站保留期（1–365 天）"
+              @keydown.enter="saveData"
+            />
+            <span class="muted">天（1–365，默认 30）</span>
+          </div>
+
+          <label class="rc-ck">
+            <input v-model="trashAuto" type="checkbox" />
+            <span>启用自动清理（服务启动时 + 每 6 小时扫描一次）</span>
+          </label>
+
+          <div class="rc-row">
+            <button
+              class="btn primary"
+              type="button"
+              :disabled="trashSaving"
+              @click="saveData"
+            >
+              {{ trashSaving ? '保存中…' : '保存' }}
+            </button>
+          </div>
+
+          <div class="rc-note muted">
+            配置存于
+            settings「trash」；回收站弹窗内的「彻底删除」手动操作不受影响。关闭自动清理后，过期画布将一直保留至手动处理。
+          </div>
+          <div class="rc-foot muted">
+            <span v-if="trashHint">{{ trashHint }}</span>
+          </div>
         </div>
       </div>
+      <AboutPanel v-if="activeTab === 'about'" />
     </div>
-    <!-- 运行 Tab（ C6：全局并发上限） -->
-    <div v-if="activeTab === 'run'" class="sys-run">
-      <div class="panel rc-card">
-        <div class="rc-head">
-          <h3>全局并发上限</h3>
-          <span class="muted">
-            跨批次与多开任务的总闸门：同时处于执行中的 run
-            数不超过该值；超出部分留「排队中」等待，运行结束后自动补位
-          </span>
-        </div>
-
-        <div class="rc-row">
-          <span class="rc-lb">并发上限</span>
-          <input
-            v-model.number="concMax"
-            class="rc-num"
-            type="number"
-            :min="CONC_LO"
-            :max="CONC_HI"
-            step="1"
-            aria-label="全局并发上限（1–6）"
-            @keydown.enter="saveRun"
-          />
-          <span class="muted">（1–6，默认 3）</span>
-          <button
-            class="btn primary"
-            type="button"
-            :disabled="concSaving"
-            @click="saveRun"
-          >
-            {{ concSaving ? '保存中…' : '保存' }}
-          </button>
-        </div>
-
-        <div class="rc-note muted">
-          配置存于 settings「concurrency」；环境变量
-          CSTUDIO_GLOBAL_MAX_CONCURRENT
-          可在未配置时兜底。批次内并发仍由批次自身的
-          max_concurrent（1–3）控制，批内 run 同样受全局闸门约束。
-        </div>
-        <div class="rc-foot muted">
-          <span v-if="concHint">{{ concHint }}</span>
-        </div>
-      </div>
-    </div>
-    <!-- 创作 Tab（人物对白严格 ASR 核验全局默认；项目可覆盖） -->
-    <div v-if="activeTab === 'creation'" class="sys-creation">
-      <div class="panel rc-card">
-        <div class="rc-head">
-          <h3>人物对白严格 ASR 核验</h3>
-          <span class="muted">
-            开启时：人物对白必须由已核实的 whisper-1 分段时间戳 ASR
-            逐字核验并据真实音轨生成字幕（该核验执行链仍在接线，暂不可开始制作）。
-            关闭后作为逃生阀（免核验对白模式）：对白由视频模型原生生成人声与口型、字幕按批准台词估算（非实测），仍强制视频自带原声，交付前必须人工收听审阅；要求当前视频模型命中原生对白背书（如
-            Seedance 2.0 / 万相 3.0 系），未命中时规划自动改走旁白。
-          </span>
-        </div>
-
-        <label class="rc-ck">
-          <input
-            v-model="asrStrict"
-            type="checkbox"
-            :disabled="asrSaving"
-            @change="saveCreation"
-          />
-          <span>强制严格 ASR 核验（默认开启）</span>
-        </label>
-
-        <div class="rc-note muted">
-          配置存于
-          settings「dialogue_asr」；为全局默认，单个项目可在项目详情「创作」分区覆盖。仅影响新建方案，已批准的会话不受影响。
-        </div>
-        <div class="rc-foot muted">
-          <span v-if="asrSaving">保存中…</span>
-          <span v-else-if="asrHint">{{ asrHint }}</span>
-        </div>
-      </div>
-      <!-- 失败自愈 / 规划记忆注入的全局默认卡（两级链：项目显式值 > 全局 > 内置默认） -->
-      <CreationDefaults />
-    </div>
-    <!-- 角色 Tab：人设文件引用编辑 -->
-    <div v-if="activeTab === 'roles'" class="sys-roles">
-      <RoleEditor />
-    </div>
-    <!-- 数据 Tab（ ⑥：回收站保留期自动清理） -->
-    <div v-if="activeTab === 'data'" class="sys-data">
-      <div class="panel rc-card">
-        <div class="rc-head">
-          <h3>回收站自动清理</h3>
-          <span class="muted"
-            >过期软删画布将连同节点/连线/分组/快照一并彻底清理（生成任务留痕保留）</span
-          >
-        </div>
-
-        <div class="rc-row">
-          <span class="rc-lb">保留期</span>
-          <input
-            v-model.number="trashDays"
-            class="rc-num"
-            type="number"
-            :min="TRASH_LO"
-            :max="TRASH_HI"
-            step="1"
-            aria-label="回收站保留期（1–365 天）"
-            @keydown.enter="saveData"
-          />
-          <span class="muted">天（1–365，默认 30）</span>
-        </div>
-
-        <label class="rc-ck">
-          <input v-model="trashAuto" type="checkbox" />
-          <span>启用自动清理（服务启动时 + 每 6 小时扫描一次）</span>
-        </label>
-
-        <div class="rc-row">
-          <button
-            class="btn primary"
-            type="button"
-            :disabled="trashSaving"
-            @click="saveData"
-          >
-            {{ trashSaving ? '保存中…' : '保存' }}
-          </button>
-        </div>
-
-        <div class="rc-note muted">
-          配置存于
-          settings「trash」；回收站弹窗内的「彻底删除」手动操作不受影响。关闭自动清理后，过期画布将一直保留至手动处理。
-        </div>
-        <div class="rc-foot muted">
-          <span v-if="trashHint">{{ trashHint }}</span>
-        </div>
-      </div>
-    </div>
-    <AboutPanel v-if="activeTab === 'about'" />
   </div>
 </template>
 
@@ -579,9 +582,10 @@ loadCreation()
   min-width: 0;
 }
 
+/* 吸顶锚点现在是这条内滚窗（不再是 .main），窗自身无上内边距，取 0 才贴住窗口顶边 */
 .sys-brand-preview {
   position: sticky;
-  top: 16px;
+  top: 0;
 }
 
 @media (max-width: 960px) {
@@ -732,7 +736,35 @@ loadCreation()
   gap: 16px;
 }
 
-/* 角色 Tab 由 RoleEditor 自带并排卡片网格：列数按卡片单列下限（272px）随容器自适应 */
+/* 整页收进一屏：页头（标题 + 分类 Tab）不参与滚动，滚动落在 .sys-body 这条内滚窗。
+   定高 + 下限（与项目列表同一形状，不用视口硬闸门）：44 = 布局层 .main 的上下内边距；
+   下限 560 ≈ 页头 55（实测单行 37 + 下边距 18）+ 内滚窗 505，
+   再矮才把这段差值让给整页滚动，避免内滚窗被压到只剩一两行内容。
+   笔记本屏（视口高 640–780）落在定高档：页头常驻，列表自己滚。
+   页面滚动真源仍是 .main；八枚 Tab 在窄宽度折行时页头变高，由 .page-h 的 flex-wrap 承接 */
+.sys-page {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 44px);
+  min-height: 560px;
+}
+
+.sys-page > .page-h {
+  flex: none;
+}
+
+/* 余量整块给内滚窗。只写 overflow-y 时 overflow-x 会被提升为 auto，凭空多出一条横向滚动条，故显式关掉。
+   滚动条槽宽 10px 且真占位：滚动区外扩进 .main 的内边距再补同宽右内边距，
+   内容宽度与不外扩时逐位一致，轨道挪进内边距区、不再紧贴卡片右缘 */
+.sys-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  margin-right: -10px;
+  padding-right: 10px;
+}
 
 .rc-ck {
   display: flex;

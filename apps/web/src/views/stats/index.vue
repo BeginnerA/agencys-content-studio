@@ -207,7 +207,7 @@ function pct(n: number): string {
 </script>
 
 <template>
-  <div>
+  <div class="stats-page">
     <div class="page-h">
       <h1>统计</h1>
       <div class="ctl">
@@ -244,255 +244,293 @@ function pct(n: number): string {
       </div>
     </div>
 
-    <!-- 排产 Tab -->
-    <div v-show="activeTab === 'schedule'" role="tabpanel">
-      <ScheduleCalendar :active="activeTab === 'schedule'" />
-      <!-- 按节奏批量排期（克隆现有计划 + 纯日期展开） -->
-      <ScheduleCadence />
-    </div>
+    <!-- 内滚窗：页头（标题 + Tab + 筛选）不参与滚动，滚动落在这里 -->
+    <div class="stats-body">
+      <!-- 排产 Tab -->
+      <div v-show="activeTab === 'schedule'" role="tabpanel">
+        <ScheduleCalendar :active="activeTab === 'schedule'" />
+        <!-- 按节奏批量排期（克隆现有计划 + 纯日期展开） -->
+        <ScheduleCadence />
+      </div>
 
-    <!-- 预算 Tab -->
-    <div v-show="activeTab === 'budget'" role="tabpanel">
-      <BudgetPanel />
-    </div>
+      <!-- 预算 Tab -->
+      <div v-show="activeTab === 'budget'" role="tabpanel">
+        <BudgetPanel />
+      </div>
 
-    <!-- 发布 Tab -->
-    <div v-show="activeTab === 'publications'" role="tabpanel">
-      <PublicationPanel />
-    </div>
+      <!-- 发布 Tab -->
+      <div v-show="activeTab === 'publications'" role="tabpanel">
+        <PublicationPanel />
+      </div>
 
-    <!-- 成本 Tab -->
-    <div v-show="activeTab === 'cost'" role="tabpanel">
-      <CostPanel />
-      <hr
-        style="
-          margin: 20px 0;
-          border: none;
-          border-top: 1px solid var(--border);
-        "
-      />
-      <PlatformPresets />
-    </div>
+      <!-- 成本 Tab -->
+      <div v-show="activeTab === 'cost'" role="tabpanel">
+        <CostPanel />
+        <hr
+          style="
+            margin: 20px 0;
+            border: none;
+            border-top: 1px solid var(--border);
+          "
+        />
+        <PlatformPresets />
+      </div>
 
-    <!-- 复盘 Tab -->
-    <div v-show="activeTab === 'review'" role="tabpanel">
-      <ReviewPanel />
-    </div>
+      <!-- 复盘 Tab -->
+      <div v-show="activeTab === 'review'" role="tabpanel">
+        <ReviewPanel />
+      </div>
 
-    <!-- 合规 Tab -->
-    <div v-show="activeTab === 'compliance'" role="tabpanel">
-      <CompliancePanel />
-    </div>
+      <!-- 合规 Tab -->
+      <div v-show="activeTab === 'compliance'" role="tabpanel">
+        <CompliancePanel />
+      </div>
 
-    <!-- 概览 Tab（原有内容） -->
-    <div v-show="activeTab === 'overview'">
-      <div v-if="err" class="err-text">{{ err }}</div>
-      <div v-if="loading && !ov" class="empty">加载中…</div>
+      <!-- 概览 Tab（原有内容） -->
+      <div v-show="activeTab === 'overview'">
+        <div v-if="err" class="err-text">{{ err }}</div>
+        <div v-if="loading && !ov" class="empty">加载中…</div>
 
-      <template v-if="ov">
-        <div class="kpis">
-          <div class="kpi panel">
-            <div class="kl">运行总数</div>
-            <div class="kv mono">{{ ov.runs.total }}</div>
-            <div class="ks muted">
-              成功率 {{ pct(ov.runs.successRate) }}（终态口径）
-            </div>
-          </div>
-          <div class="kpi panel">
-            <div class="kl">总成本</div>
-            <div class="kv mono">{{ fmtCost(ov.cost.total) }}</div>
-            <div class="ks muted">近 30 天 {{ fmtCost(ov.cost.last30d) }}</div>
-          </div>
-          <div class="kpi panel">
-            <div class="kl">资产</div>
-            <div class="kv mono">{{ ov.assets.total }}</div>
-            <div class="ks chips">
-              <span v-for="(n, k) in ov.assets.byKind" :key="k" class="chip"
-                >{{ KIND_TEXT[k] ?? k }} {{ n }}</span
-              >
-            </div>
-          </div>
-          <div class="kpi panel">
-            <div class="kl">发布登记</div>
-            <div class="kv mono">{{ ov.publications.total }}</div>
-            <div class="ks muted">
-              播放 {{ fmtQty(ov.publications.views) }} · 互动
-              {{ fmtQty(ov.publications.interactions) }}
-            </div>
-          </div>
-        </div>
-
-        <div class="panel block">
-          <div class="bh">
-            <span class="bt">运行活跃度</span>
-            <span class="muted"
-              >{{ ov.activeDays }}/{{ days }} 天有运行 · 单日峰值
-              {{ peak }}</span
-            >
-          </div>
-          <svg
-            class="bars"
-            viewBox="0 0 100 100"
-            preserveAspectRatio="none"
-            role="img"
-            aria-label="每日运行次数柱状图"
-          >
-            <rect
-              v-for="(b, i) in chart"
-              :key="i"
-              :x="b.x"
-              :y="b.y"
-              :width="b.bw"
-              :height="b.h"
-              rx="0.4"
-            >
-              <title>
-                {{ b.day }} · {{ b.runs }} 次 · {{ fmtCost(b.cost) }}
-              </title>
-            </rect>
-          </svg>
-          <div class="axis muted">
-            <span>{{ chart[0]?.day ?? '—' }}</span>
-            <span>悬停柱体查看当日运行数与成本</span>
-            <span>{{ chart[chart.length - 1]?.day ?? '—' }}</span>
-          </div>
-        </div>
-
-        <div class="two">
-          <div class="panel block">
-            <div class="bh">
-              <span class="bt">成本构成</span>
-              <span class="muted"
-                >合计 {{ fmtCost(usage?.totals.cost ?? 0) }} · 近
-                {{ days }} 天</span
-              >
-              <div
-                class="seg sm"
-                style="margin-left: auto"
-                role="group"
-                aria-label="分组切换"
-              >
-                <button
-                  :class="{ on: usageGroup === 'provider_model' }"
-                  @click="usageGroup = 'provider_model'"
-                >
-                  按模型
-                </button>
-                <button
-                  :class="{ on: usageGroup === 'kind' }"
-                  @click="usageGroup = 'kind'"
-                >
-                  按类型
-                </button>
+        <template v-if="ov">
+          <div class="kpis">
+            <div class="kpi panel">
+              <div class="kl">运行总数</div>
+              <div class="kv mono">{{ ov.runs.total }}</div>
+              <div class="ks muted">
+                成功率 {{ pct(ov.runs.successRate) }}（终态口径）
               </div>
             </div>
-            <div v-if="usage?.totals.unpriced" class="unpriced">
-              <span
-                >{{ usage.totals.unpriced }} 条用量未计价（缺定价配置）</span
+            <div class="kpi panel">
+              <div class="kl">总成本</div>
+              <div class="kv mono">{{ fmtCost(ov.cost.total) }}</div>
+              <div class="ks muted">
+                近 30 天 {{ fmtCost(ov.cost.last30d) }}
+              </div>
+            </div>
+            <div class="kpi panel">
+              <div class="kl">资产</div>
+              <div class="kv mono">{{ ov.assets.total }}</div>
+              <div class="ks chips">
+                <span v-for="(n, k) in ov.assets.byKind" :key="k" class="chip"
+                  >{{ KIND_TEXT[k] ?? k }} {{ n }}</span
+                >
+              </div>
+            </div>
+            <div class="kpi panel">
+              <div class="kl">发布登记</div>
+              <div class="kv mono">{{ ov.publications.total }}</div>
+              <div class="ks muted">
+                播放 {{ fmtQty(ov.publications.views) }} · 互动
+                {{ fmtQty(ov.publications.interactions) }}
+              </div>
+            </div>
+          </div>
+
+          <div class="panel block">
+            <div class="bh">
+              <span class="bt">运行活跃度</span>
+              <span class="muted"
+                >{{ ov.activeDays }}/{{ days }} 天有运行 · 单日峰值
+                {{ peak }}</span
               >
-              <RouterLink class="btn sm" to="/settings">去配置定价</RouterLink>
+            </div>
+            <svg
+              class="bars"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              role="img"
+              aria-label="每日运行次数柱状图"
+            >
+              <rect
+                v-for="(b, i) in chart"
+                :key="i"
+                :x="b.x"
+                :y="b.y"
+                :width="b.bw"
+                :height="b.h"
+                rx="0.4"
+              >
+                <title>
+                  {{ b.day }} · {{ b.runs }} 次 · {{ fmtCost(b.cost) }}
+                </title>
+              </rect>
+            </svg>
+            <div class="axis muted">
+              <span>{{ chart[0]?.day ?? '—' }}</span>
+              <span>悬停柱体查看当日运行数与成本</span>
+              <span>{{ chart[chart.length - 1]?.day ?? '—' }}</span>
+            </div>
+          </div>
+
+          <div class="two">
+            <div class="panel block">
+              <div class="bh">
+                <span class="bt">成本构成</span>
+                <span class="muted"
+                  >合计 {{ fmtCost(usage?.totals.cost ?? 0) }} · 近
+                  {{ days }} 天</span
+                >
+                <div
+                  class="seg sm"
+                  style="margin-left: auto"
+                  role="group"
+                  aria-label="分组切换"
+                >
+                  <button
+                    :class="{ on: usageGroup === 'provider_model' }"
+                    @click="usageGroup = 'provider_model'"
+                  >
+                    按模型
+                  </button>
+                  <button
+                    :class="{ on: usageGroup === 'kind' }"
+                    @click="usageGroup = 'kind'"
+                  >
+                    按类型
+                  </button>
+                </div>
+              </div>
+              <div v-if="usage?.totals.unpriced" class="unpriced">
+                <span
+                  >{{ usage.totals.unpriced }} 条用量未计价（缺定价配置）</span
+                >
+                <RouterLink class="btn sm" to="/settings"
+                  >去配置定价</RouterLink
+                >
+              </div>
+              <table class="tbl">
+                <thead>
+                  <tr>
+                    <th>
+                      {{
+                        usageGroup === 'provider_model'
+                          ? 'provider:model'
+                          : 'kind'
+                      }}
+                    </th>
+                    <th>调用</th>
+                    <th>用量</th>
+                    <th>成本</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="it in usage?.items ?? []" :key="it.key">
+                    <td class="mono key">{{ it.key }}</td>
+                    <td class="mono">{{ it.count }}</td>
+                    <td class="mono">{{ fmtQty(it.quantity) }}</td>
+                    <td class="mono">
+                      {{ fmtCost(it.cost) }}
+                      <span v-if="it.unpriced" class="unp"
+                        >未计价 {{ it.unpriced }}</span
+                      >
+                    </td>
+                  </tr>
+                  <tr v-if="!usage?.items.length">
+                    <td colspan="4">
+                      <div class="empty" style="padding: 18px 0">
+                        窗口内无用量记录
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="panel block">
+              <div class="bh">
+                <span class="bt">运行状态分布</span>
+                <span class="muted">全时间</span>
+              </div>
+              <div v-if="statusRows.length" class="rows">
+                <div v-for="s in statusRows" :key="s.key" class="row">
+                  <span class="badge" :class="s.key">{{ s.text }}</span>
+                  <div class="track">
+                    <div class="fill" :class="s.key" :style="{ width: s.w }" />
+                  </div>
+                  <span class="mono n">{{ s.n }}</span>
+                </div>
+              </div>
+              <div v-else class="empty" style="padding: 18px 0">
+                暂无运行记录
+              </div>
+            </div>
+          </div>
+
+          <div class="panel block">
+            <div class="bh">
+              <span class="bt">项目对比</span>
+              <span class="muted">{{ projRows.length }} 个项目 · 全时间</span>
             </div>
             <table class="tbl">
               <thead>
                 <tr>
-                  <th>
-                    {{
-                      usageGroup === 'provider_model'
-                        ? 'provider:model'
-                        : 'kind'
-                    }}
-                  </th>
-                  <th>调用</th>
-                  <th>用量</th>
+                  <th>项目</th>
+                  <th>体裁</th>
+                  <th>运行</th>
+                  <th>成功率</th>
                   <th>成本</th>
+                  <th>资产</th>
+                  <th>发布</th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="it in usage?.items ?? []" :key="it.key">
-                  <td class="mono key">{{ it.key }}</td>
-                  <td class="mono">{{ it.count }}</td>
-                  <td class="mono">{{ fmtQty(it.quantity) }}</td>
-                  <td class="mono">
-                    {{ fmtCost(it.cost) }}
-                    <span v-if="it.unpriced" class="unp"
-                      >未计价 {{ it.unpriced }}</span
-                    >
+                <tr v-for="p in projRows" :key="p.id">
+                  <td>{{ p.name }}</td>
+                  <td class="muted">{{ projectGenreText(p.genre) }}</td>
+                  <td class="mono">{{ p.runs }}</td>
+                  <td class="mono">{{ pct(p.rate) }}</td>
+                  <td class="mono">{{ fmtCost(p.cost) }}</td>
+                  <td class="mono">{{ p.assets }}</td>
+                  <td class="mono">{{ p.pubs }}</td>
+                  <td>
+                    <RouterLink :to="`/projects/${p.id}`">查看 →</RouterLink>
                   </td>
                 </tr>
-                <tr v-if="!usage?.items.length">
-                  <td colspan="4">
-                    <div class="empty" style="padding: 18px 0">
-                      窗口内无用量记录
-                    </div>
+                <tr v-if="!projRows.length">
+                  <td colspan="8">
+                    <div class="empty" style="padding: 18px 0">暂无项目</div>
                   </td>
                 </tr>
               </tbody>
             </table>
           </div>
-
-          <div class="panel block">
-            <div class="bh">
-              <span class="bt">运行状态分布</span>
-              <span class="muted">全时间</span>
-            </div>
-            <div v-if="statusRows.length" class="rows">
-              <div v-for="s in statusRows" :key="s.key" class="row">
-                <span class="badge" :class="s.key">{{ s.text }}</span>
-                <div class="track">
-                  <div class="fill" :class="s.key" :style="{ width: s.w }" />
-                </div>
-                <span class="mono n">{{ s.n }}</span>
-              </div>
-            </div>
-            <div v-else class="empty" style="padding: 18px 0">暂无运行记录</div>
-          </div>
-        </div>
-
-        <div class="panel block">
-          <div class="bh">
-            <span class="bt">项目对比</span>
-            <span class="muted">{{ projRows.length }} 个项目 · 全时间</span>
-          </div>
-          <table class="tbl">
-            <thead>
-              <tr>
-                <th>项目</th>
-                <th>体裁</th>
-                <th>运行</th>
-                <th>成功率</th>
-                <th>成本</th>
-                <th>资产</th>
-                <th>发布</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="p in projRows" :key="p.id">
-                <td>{{ p.name }}</td>
-                <td class="muted">{{ projectGenreText(p.genre) }}</td>
-                <td class="mono">{{ p.runs }}</td>
-                <td class="mono">{{ pct(p.rate) }}</td>
-                <td class="mono">{{ fmtCost(p.cost) }}</td>
-                <td class="mono">{{ p.assets }}</td>
-                <td class="mono">{{ p.pubs }}</td>
-                <td>
-                  <RouterLink :to="`/projects/${p.id}`">查看 →</RouterLink>
-                </td>
-              </tr>
-              <tr v-if="!projRows.length">
-                <td colspan="8">
-                  <div class="empty" style="padding: 18px 0">暂无项目</div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </template>
+        </template>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+/* 整页收进一屏：页头（标题 + Tab + 筛选）不参与滚动，滚动落在 .stats-body。
+   与设置页同一形状——定高 + 下限，不用视口硬闸门：44 = 布局层 .main 的上下内边距；
+   下限 560 ≈ 页头 52（实测单行 34 + 下边距 18）+ 内滚窗 508，
+   再矮才把这段差值让给整页滚动。笔记本屏（视口高 640–780）落在定高档。
+   页面滚动真源仍是 .main；各 Tab 面板用 v-show 只留一枚可见，同处这一条滚动窗 */
+.stats-page {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 44px);
+  min-height: 560px;
+}
+
+.stats-page > .page-h {
+  flex: none;
+}
+
+/* 余量整块给内滚窗。只写 overflow-y 时 overflow-x 会被提升为 auto，凭空多出一条横向滚动条，故显式关掉。
+   滚动条槽宽 10px 且真占位：滚动区外扩进 .main 的内边距再补同宽右内边距，
+   内容宽度与不外扩时逐位一致，轨道挪进内边距区、不再紧贴卡片右缘 */
+.stats-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  margin-right: -10px;
+  padding-right: 10px;
+}
+
 .ctl {
   margin-left: auto;
   display: flex;

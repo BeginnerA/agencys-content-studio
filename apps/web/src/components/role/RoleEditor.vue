@@ -176,6 +176,18 @@ onMounted(load)
 </template>
 
 <style scoped>
+/* 卡片网格按内容取高，滚动由设置页那条内滚窗承接；这里只保证说明行与网格竖排 */
+.role-editor {
+  display: flex;
+  flex-direction: column;
+}
+
+.re-head,
+.re-loading,
+.re-blank {
+  flex: none;
+}
+
 .re-head {
   display: flex;
   align-items: flex-start;
@@ -222,10 +234,14 @@ onMounted(load)
   gap: 5px;
 }
 
-/* 并排卡片：与素材库同一套自适应网格（窄屏自动退成一列） */
+/* 并排卡片：与素材库同一套自适应网格（窄屏自动退成一列）。
+   轨道下限取 min(272px, 100%)：窄容器下不硬撑出 272px 的列，折成一列时才不会溢出容器。
+   grid-auto-rows: max-content：自定行轨会先平分撑满余量再做对齐，卡片便凭空被拉长；
+   按内容取行高才保住原形状 */
 .re-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(272px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(272px, 100%), 1fr));
+  grid-auto-rows: max-content;
   gap: 14px;
 }
 
