@@ -12,6 +12,7 @@ import { confirmDialog } from '../../lib/confirm'
 import type { VoiceCloneItem, VoiceCloneProvider } from '../../lib/types'
 import { fmtSize, fmtTime } from '../../lib/format'
 import Icon from '../common/Icon.vue'
+import AudioPlayer from '../common/AudioPlayer.vue'
 import Select from '../common/Select.vue'
 
 const SAMPLE_MAX_BYTES = 10 * 1024 * 1024
@@ -338,7 +339,12 @@ function metaOf(r: VoiceCloneItem): { protocol?: string; prefix?: string } {
 
       <div v-if="previewUrl" class="vl-preview">
         <span class="muted">试听 #{{ previewId }}：</span>
-        <audio :src="previewUrl" controls autoplay />
+        <AudioPlayer
+          class="vl-player"
+          :src="previewUrl"
+          autoplay
+          :label="`音色 #${previewId} 试听`"
+        />
         <button class="btn sm" @click="stopPreview">
           <Icon name="x" :size="12" /> 关闭
         </button>
@@ -478,8 +484,8 @@ function metaOf(r: VoiceCloneItem): { protocol?: string; prefix?: string } {
   gap: 10px;
 }
 
-.vl-preview audio {
-  height: 34px;
+.vl-preview .vl-player {
+  flex: 1 1 auto;
   min-width: 300px;
 }
 

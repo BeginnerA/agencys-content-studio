@@ -212,10 +212,10 @@
   line-height: 1.55;
 }
 
+/* 试听条：高度由控件自带，这里只定台面宽度（整行铺开会拉成一条空槽） */
 .player {
-  width: 100%;
-  height: 34px;
-  margin-top: 2px;
+  width: min(560px, 100%);
+  margin-top: 4px;
 }
 
 .ops {

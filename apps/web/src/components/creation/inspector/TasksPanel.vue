@@ -2,6 +2,7 @@
 import type { CanvasDocNode } from '../../../lib/types'
 import { KIND_TEXT, fmtMs, fmtTime } from '../../../lib/format'
 import { TASK_TEXT, assetThumb, stCls } from './internals'
+import AudioPlayer from '../../common/AudioPlayer.vue'
 import type { InspectorApi, InspectorForm } from './use-inspector-form'
 
 const props = defineProps<{
@@ -81,10 +82,11 @@ const form = props.form
       v-if="node.displayTask && node.displayTask.asset"
       class="resbox static"
     >
-      <audio
+      <AudioPlayer
         v-if="node.displayTask.asset.kind === 'audio'"
-        controls
+        class="res-media"
         :src="node.displayTask.asset.urls.file"
+        :label="`试听产物 #${node.displayTaskId ?? ''}`"
       />
       <video
         v-else-if="node.displayTask.asset.kind === 'video'"
@@ -306,9 +308,15 @@ const form = props.form
   cursor: default;
 }
 
-.resbox audio,
 .resbox video {
   width: 100%;
+}
+
+/* 试听条不铺满整块（两侧留白，避免药丸贴边被裁） */
+.resbox .res-media {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 10px;
 }
 
 .unstyle {

@@ -36,6 +36,7 @@ import type {
 } from '../../lib/types'
 import BrandSettings from '../brand/BrandSettings.vue'
 import Icon from '../common/Icon.vue'
+import AudioPlayer from '../common/AudioPlayer.vue'
 import Modal from '../common/Modal.vue'
 import Select from '../common/Select.vue'
 import SubtitleStyleSection from './SubtitleStyleSection.vue'
@@ -309,11 +310,11 @@ function fmtDur(sec: number | null): string {
                 <Icon name="trash" :size="12" /> 移除
               </button>
             </div>
-            <audio
+            <AudioPlayer
               class="bg-audio"
-              controls
               preload="none"
               :src="bgm.urls.file"
+              :label="`当前配乐 ${bgm.name}`"
             />
           </div>
           <div v-else-if="!easyChain" class="muted bg-none">
@@ -369,12 +370,12 @@ function fmtDur(sec: number | null): string {
                     {{ isBound(a) ? '已绑定' : '绑定' }}
                   </button>
                 </div>
-                <audio
+                <AudioPlayer
                   v-if="previewId === a.id"
                   class="bg-audio"
-                  controls
                   preload="none"
                   :src="a.urls.file"
+                  :label="`候选配乐 ${a.name}`"
                 />
               </div>
             </div>
@@ -644,7 +645,6 @@ function fmtDur(sec: number | null): string {
 
 .bg-audio {
   width: 100%;
-  height: 30px;
 }
 
 .bg-none {

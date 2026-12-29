@@ -18,6 +18,7 @@ import {
 } from '../../lib/audio-candidates'
 import type { Asset } from '../../lib/types'
 import Icon from '../common/Icon.vue'
+import AudioPlayer from '../common/AudioPlayer.vue'
 import Modal from '../common/Modal.vue'
 
 const props = defineProps<{
@@ -165,11 +166,11 @@ function fmtDur(sec: number | null): string {
                 <Icon name="trash" :size="12" /> 移除
               </button>
             </div>
-            <audio
+            <AudioPlayer
               class="bg-audio"
-              controls
               preload="none"
               :src="current.urls.file"
+              :label="`当前音效 ${current.name}`"
             />
           </div>
           <div v-else class="muted bg-none">
@@ -209,12 +210,12 @@ function fmtDur(sec: number | null): string {
                   {{ isBound(a) ? '已绑定' : '绑定' }}
                 </button>
               </div>
-              <audio
+              <AudioPlayer
                 v-if="previewId === a.id"
                 class="bg-audio"
-                controls
                 preload="none"
                 :src="a.urls.file"
+                :label="`候选音效 ${a.name}`"
               />
             </div>
           </div>
@@ -331,7 +332,6 @@ function fmtDur(sec: number | null): string {
 
 .bg-audio {
   width: 100%;
-  height: 30px;
 }
 
 .bg-none {

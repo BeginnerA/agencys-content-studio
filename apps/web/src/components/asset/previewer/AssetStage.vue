@@ -6,8 +6,9 @@
  * draft / imgErr 经 defineModel 双向；交互函数经函数 props 直传（stageEl 量测仍指父级 .stage）。
  */
 import type { Asset, AssetLinkInfo } from '../../../lib/types'
-import { fmtDur, fmtSize } from '../../../lib/format'
+import { fmtSize } from '../../../lib/format'
 import Icon from '../../common/Icon.vue'
+import AudioPlayer from '../../common/AudioPlayer.vue'
 import MarkdownPreview from '../../common/MarkdownPreview.vue'
 
 defineProps<{
@@ -126,12 +127,15 @@ const imgErr = defineModel<boolean>('imgErr', { required: true })
     preload="metadata"
   />
 
-  <!-- 音频 -->
+  <!-- 音频：总时长由试听条自己从元数据读出，不再重复一行服务端时长 -->
   <div v-else-if="vkind === 'audio'" class="midwrap">
-    <Icon name="speaker-wave" :size="42" class="big-ic" />
+    <Icon name="speaker-wave" :size="36" class="big-ic" />
     <div class="fname">{{ cur.name }}</div>
-    <div class="muted mono">{{ fmtDur(cur.duration) }}</div>
-    <audio :src="cur.urls.file" controls class="audio" />
+    <AudioPlayer
+      class="audio"
+      :src="cur.urls.file"
+      :label="`播放 ${cur.name}`"
+    />
   </div>
 
   <!-- 网址资产：外部出处（无本地文件，舞台零 /file 请求） -->

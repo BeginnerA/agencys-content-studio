@@ -13,6 +13,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import Modal from '../../components/common/Modal.vue'
 import Icon from '../../components/common/Icon.vue'
+import AudioPlayer from '../../components/common/AudioPlayer.vue'
 import DatePicker from '../../components/common/DatePicker.vue'
 import Select from '../../components/common/Select.vue'
 import { bgmLibraryApi } from '../../lib/api'
@@ -489,11 +490,11 @@ onMounted(load)
             >
           </div>
           <div v-if="t.desc" class="desc muted">{{ t.desc }}</div>
-          <audio
+          <AudioPlayer
             v-if="audition === t.name"
             class="player"
-            controls
             :src="bgmLibraryApi.fileUrl(t.name, t.modifiedAt)"
+            :label="`试听 ${t.name}`"
           />
         </div>
         <div class="ops">
