@@ -38,6 +38,7 @@ import BrandSettings from '../brand/BrandSettings.vue'
 import Icon from '../common/Icon.vue'
 import AudioPlayer from '../common/AudioPlayer.vue'
 import Modal from '../common/Modal.vue'
+import RangeField from '../common/RangeField.vue'
 import Select from '../common/Select.vue'
 import SubtitleStyleSection from './SubtitleStyleSection.vue'
 import { pickLiveAudio } from './compose-live-audio'
@@ -327,13 +328,12 @@ function fmtDur(sec: number | null): string {
             >
           </div>
           <div class="bg-vol">
-            <input
-              v-model.number="volume"
-              type="range"
-              min="0"
-              max="100"
-              step="5"
+            <RangeField
+              v-model="volume"
+              :max="100"
+              :step="5"
               :disabled="busy"
+              aria-label="混音音量百分比"
             />
             <button class="btn sm" :disabled="busy" @click="saveVolume">
               保存音量
@@ -419,13 +419,12 @@ function fmtDur(sec: number | null): string {
             >
           </div>
           <div class="bg-vol">
-            <input
-              v-model.number="sfxVolume"
-              type="range"
-              min="0"
-              max="200"
-              step="5"
+            <RangeField
+              v-model="sfxVolume"
+              :max="200"
+              :step="5"
               :disabled="busy"
+              aria-label="音效音量百分比"
             />
             <button class="btn sm" :disabled="busy" @click="saveSfxVolume">
               保存音效音量

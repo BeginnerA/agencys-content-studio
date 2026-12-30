@@ -6,6 +6,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
+import RangeField from '../../components/common/RangeField.vue'
 import { confirmDialog } from '../../lib/confirm'
 import type { Asset } from '../../lib/types'
 import AssetPickerModal from './AssetPickerModal.vue'
@@ -382,16 +383,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown))
               >
                 <Icon name="zoom-out" :size="13" />
               </button>
-              <input
-                type="range"
-                min="10"
-                max="300"
-                step="5"
-                :value="pxPerSec"
+              <RangeField
+                :model-value="pxPerSec"
+                :min="10"
+                :max="300"
+                :step="5"
                 aria-label="时间轴缩放"
-                @input="
-                  setZoom(Number(($event.target as HTMLInputElement).value))
-                "
+                @update:model-value="setZoom"
               />
               <button
                 type="button"

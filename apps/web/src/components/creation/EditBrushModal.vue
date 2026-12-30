@@ -9,6 +9,7 @@ import { onMounted, ref } from 'vue'
 import { uploadFiles } from '../../lib/api'
 import Icon from '../common/Icon.vue'
 import Modal from '../common/Modal.vue'
+import RangeField from '../common/RangeField.vue'
 
 const props = defineProps<{
   projectId: number
@@ -190,7 +191,7 @@ async function save(): Promise<void> {
       </div>
       <label class="sz">
         笔刷
-        <input v-model.number="brush" type="range" min="8" max="160" step="2" />
+        <RangeField v-model="brush" :min="8" :max="160" :step="2" />
         <span class="mono">{{ brush }}</span>
       </label>
       <button

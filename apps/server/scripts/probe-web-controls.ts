@@ -2,11 +2,12 @@
  * 主题外原生控件棘轮 —— 手动执行：
  *   cd apps/server && npx tsx scripts/probe-web-controls.ts [--report]
  *
- * 验的东西：界面控件走站内共享件（AudioPlayer / VideoPlayer / Select / DatePicker / Modal），不回退到浏览器
- * 自带外观。回退的后果不是审美问题而是可核的事实：原生媒体控件与原生下拉的弹层由系统绘制、
+ * 验的东西：界面控件走站内共享件（AudioPlayer / VideoPlayer / RangeField / Select / DatePicker / Modal），
+ * 不回退到浏览器自带外观。回退的后果不是审美问题而是可核的事实：原生媒体控件与原生下拉的弹层由系统绘制、
  * CSS 改不动，落在暗色台面上会自己开一块浅色，字号与配色脱离令牌体系，也拿不到站内统一的
  * 无障碍标签与键盘契约。音频与视频试听面都已全部收进站内播放器，这枚闸就是钉住它们别退回
- * <audio controls> / <video controls>。
+ * <audio controls> / <video controls>。滑杆收进 RangeField——原生 range 留在共享件里当引擎（键盘与
+ * 读屏契约白拿），宿主只挂组件，别处再手写一枚即判红。
  *
  * 判据分两档，按形态而不是按文件定性：
  *   - 零容忍档（tolerance: 'zero'）：盘上已经归零的形态，出现任何一枚即判红，且台账里
@@ -35,7 +36,7 @@ const SECTIONS = ['inventory', 'teeth'] as const
  * 用于混批工作树里把别人的未提交改动从归因面排除掉（红点落在已提交内容还是落在改动中，靠这个分）。
  */
 const WEB_SRC = process.env.ACS_CONTROLS_SRC ? resolve(process.env.ACS_CONTROLS_SRC) : resolve(REPO_ROOT, 'apps', 'web', 'src')
-/** 扫描面哨兵下限：实测 219 份 .vue，份数塌陷到远低于此说明遍历判据坏掉，不能拿空结果当通过 */
+/** 扫描面哨兵下限：实测 220 份 .vue，份数塌陷到远低于此说明遍历判据坏掉，不能拿空结果当通过 */
 const MIN_VUE_FILES = 180
 
 const DATETIME_TYPES = ['date', 'time', 'datetime-local', 'month', 'week']
@@ -82,7 +83,7 @@ const FORM_RULES: FormRule[] = [
 
 /** 存量登记档凭什么存在 —— 逐形态一句裁定，写不出理由的形态就该收进零容忍档 */
 const KEY_VERDICTS: Record<string, string> = {
-  'native-range': '滑杆可用 appearance:none 重绘，实测 9 枚里只有站内两台播放器（共用同一条进度轨样式）做了令牌化重绘，其余 7 枚仍是系统皮肤；先按文件登记，新增一律走已重绘的写法。',
+  'native-range': '留下的三枚都是重绘后的实现本体，不是宿主：两台播放器共用同一条进度轨样式，第三枚是共享滑杆 RangeField（原生 range 作引擎，外观与键盘契约由它一处给全）。宿主一律改挂 RangeField，别处再出现一枚原生滑杆就是绕开共享件。',
   'input-bound-type': 'type 来自绑定表达式，静态读源看不出真形态；其中立项信息面板能绑出 date，所以这类必须逐枚点名，否则改成绑定写法就绕过了形态判定面。',
 }
 
@@ -180,15 +181,11 @@ const styleFace = (abs: string): string => styleFaceOf(abs, (p) => readFileSync(
 /** 存量登记（只减不增）—— 由 --report 档派生 */
 const BASELINE: Array<{ rel: string; key: string; count: number }> = [
   { rel: 'components/common/AudioPlayer.vue', key: 'native-range', count: 1 },
+  { rel: 'components/common/RangeField.vue', key: 'native-range', count: 1 },
   { rel: 'components/common/VideoPlayer.vue', key: 'native-range', count: 1 },
   { rel: 'components/config/ExtraParamsEditor.vue', key: 'input-bound-type', count: 1 },
-  { rel: 'components/creation/EditBrushModal.vue', key: 'native-range', count: 1 },
   { rel: 'components/project/OneLinerPanel.vue', key: 'input-bound-type', count: 1 },
-  { rel: 'components/run/compose-input-rework/ComposeInputReworkModal.vue', key: 'native-range', count: 2 },
-  { rel: 'components/run/ComposeSettingsModal.vue', key: 'native-range', count: 2 },
-  { rel: 'components/run/QualityScorePanel.vue', key: 'native-range', count: 1 },
   { rel: 'views/run-detail/RunParamField.vue', key: 'input-bound-type', count: 1 },
-  { rel: 'views/timeline/editor.vue', key: 'native-range', count: 1 },
 ]
 
 const main = async (): Promise<void> => {
@@ -231,12 +228,12 @@ const main = async (): Promise<void> => {
         check(!!KEY_VERDICTS[rule.key]?.trim(), `${rule.key} 带非空裁定（在册额度凭什么存在得写在盘上）`)
       }
     }
-    // 正例契约：站内播放器是这类控件的参考实现，它们自己的进度条不得留着系统皮肤
-    for (const name of ['AudioPlayer', 'VideoPlayer'] as const) {
-      const playerPath = join(WEB_SRC, 'components', 'common', `${name}.vue`)
-      const playerThere = existsSync(playerPath)
-      check(playerThere, `${name} 在册（这类控件的参考实现，判据不能指着一个不存在的文件绿）`)
-      check(playerThere && /appearance:\s*none/.test(styleFace(playerPath)), `${name} 的进度条重绘了外观（共享件自带原生滑杆皮肤等于把问题带进解决方案）`)
+    // 正例契约：在册那几枚原生滑杆就是这类控件的参考实现，它们自己不得留着系统皮肤
+    for (const name of ['AudioPlayer', 'VideoPlayer', 'RangeField'] as const) {
+      const facePath = join(WEB_SRC, 'components', 'common', `${name}.vue`)
+      const faceThere = existsSync(facePath)
+      check(faceThere, `${name} 在册（这类控件的参考实现，判据不能指着一个不存在的文件绿）`)
+      check(faceThere && /appearance:\s*none/.test(styleFace(facePath)), `${name} 的滑杆重绘了外观（共享件自带原生滑杆皮肤等于把问题带进解决方案）`)
     }
     log.info(`扫描 ${files.length} 份 .vue · 命中 ${rows.length} 条 / ${rows.reduce((n, r) => n + r.count, 0)} 枚 · 在册 ${BASELINE.length} 条`)
   }
@@ -248,6 +245,7 @@ const main = async (): Promise<void> => {
     check(viewOf('<video :src="u" playsinline />').length === 0, '行为判据：无 controls 的视频本体不算控件面（VideoPlayer 宿主合法）')
     check(viewOf('<video\n  v-if="w > 1"\n  :src="u"\n  controls\n/>').join(',') === 'video-controls', '行为判据：属性多行换行 + 条件里带 > 号时仍不吞 controls')
     check(viewOf('<input type="range" v-model="x" />').join(',') === 'native-range', '行为判据：原生滑杆被点名')
+    check(viewOf('<RangeField v-model="x" :max="1" />').length === 0, '行为判据：改挂站内滑杆共享件后宿主不计枚（收敛有路可走，不是只能把行删掉）')
     check(viewOf('<input type="number" v-model.number="x" />').length === 0, '行为判据：数字输入框不算回退（站内无对应共享件）')
     check(viewOf('<input type="date" v-model="d" />').join(',') === 'native-datetime', '行为判据：原生日期框点名（零容忍档当场拦下）')
     check(viewOf('<input :type="kind" v-model="v" />').join(',') === 'input-bound-type', '行为判据：绑定 type 静态不可判，单独计枚不放过')

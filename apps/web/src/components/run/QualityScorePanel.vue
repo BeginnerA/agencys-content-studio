@@ -9,6 +9,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import Icon from '../common/Icon.vue'
+import RangeField from '../common/RangeField.vue'
 import { qualityApi, type QualityScoreView } from '../../lib/api/runs'
 import { ApiError } from '../../lib/api/core'
 
@@ -518,20 +519,13 @@ watch(
             >
               {{ dim.label }}
             </span>
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.05"
-              :value="weights[dim.weightKey]"
-              style="flex: 1; accent-color: var(--accent)"
-              @input="
-                (e) => {
-                  weights[dim.weightKey] = parseFloat(
-                    (e.target as HTMLInputElement).value,
-                  )
-                }
-              "
+            <RangeField
+              :model-value="weights[dim.weightKey]"
+              :max="1"
+              :step="0.05"
+              :aria-label="dim.label + '权重'"
+              style="flex: 1"
+              @update:model-value="(v) => (weights[dim.weightKey] = v)"
             />
             <span
               style="

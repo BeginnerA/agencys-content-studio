@@ -9,6 +9,7 @@
 import { computed, ref, toRef } from 'vue'
 import Modal from '../../common/Modal.vue'
 import Icon from '../../common/Icon.vue'
+import RangeField from '../../common/RangeField.vue'
 import Select from '../../common/Select.vue'
 import { useComposeInputRework } from './use-compose-input-rework'
 import {
@@ -69,6 +70,12 @@ const durImageShots = computed(() =>
 const durVideoShots = computed(() =>
   shotAxis.value.filter((s) => s.kind === 'video'),
 )
+
+/** 先写回再作废预览：onFormEdited 拿改后的表单算签名，顺序颠倒会把旧预览留在屏上 */
+function setVolume(key: 'bgmVolume' | 'sfxVolume', v: number): void {
+  form.value[key] = v
+  onFormEdited()
+}
 
 const TRANSITIONS: Array<{ value: string; label: string }> = [
   { value: 'none', label: '无转场' },
@@ -229,14 +236,12 @@ load()
           </label>
           <label class="crw-field">
             <span>BGM 音量（{{ Math.round(form.bgmVolume * 100) }}%）</span>
-            <input
-              v-model.number="form.bgmVolume"
-              type="range"
-              min="0"
-              max="1"
-              step="0.05"
+            <RangeField
+              :model-value="form.bgmVolume"
+              :max="1"
+              :step="0.05"
               :disabled="submitting || applying"
-              @input="onFormEdited()"
+              @update:model-value="setVolume('bgmVolume', $event)"
             />
           </label>
           <label class="crw-field">
@@ -253,14 +258,12 @@ load()
           </label>
           <label class="crw-field">
             <span>音效音量（{{ Math.round(form.sfxVolume * 100) }}%）</span>
-            <input
-              v-model.number="form.sfxVolume"
-              type="range"
-              min="0"
-              max="2"
-              step="0.05"
+            <RangeField
+              :model-value="form.sfxVolume"
+              :max="2"
+              :step="0.05"
               :disabled="submitting || applying"
-              @input="onFormEdited()"
+              @update:model-value="setVolume('sfxVolume', $event)"
             />
           </label>
           <label class="crw-check">
