@@ -2,7 +2,7 @@
  * 3D 导演台编辑器状态与动作：舞台文档加载 / 保存、角色与机位增删改、灯光与环境编辑、
  * GLB 模型上传与渲染图登记。Three.js 场景同步与拾取由 use-stage3d-engine 负责。
  */
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { stage3dApi } from '../../lib/api'
 import type {
@@ -28,6 +28,55 @@ const ACTOR_COLORS = [
   '#f472b6',
   '#f97316',
 ]
+
+/** 出图画幅预设：机位取景框按选定画幅显示，拍照按对应像素尺寸渲染 */
+export const STAGE3D_ASPECTS = [
+  {
+    key: '16:9',
+    label: '16:9 横屏 · 1280×720',
+    ratio: 16 / 9,
+    width: 1280,
+    height: 720,
+  },
+  {
+    key: '9:16',
+    label: '9:16 竖屏 · 720×1280',
+    ratio: 9 / 16,
+    width: 720,
+    height: 1280,
+  },
+  {
+    key: '1:1',
+    label: '1:1 方图 · 1024×1024',
+    ratio: 1,
+    width: 1024,
+    height: 1024,
+  },
+] as const
+
+export type Stage3dAspectKey = (typeof STAGE3D_ASPECTS)[number]['key']
+
+/** 灯光强度默认值按类型区分：点光按平方衰减，需要比方向光高一档才可见 */
+export const LIGHT_DEFAULT_INTENSITY: Record<Stage3dLight['type'], number> = {
+  ambient: 0.6,
+  directional: 1.5,
+  point: 10,
+}
+
+const ASPECT_STORAGE_KEY = 'acs.stage3d.aspect'
+const MAX_HISTORY = 50
+const HISTORY_DEBOUNCE_MS = 350
+
+function readStoredAspect(): Stage3dAspectKey {
+  try {
+    const saved = localStorage.getItem(ASPECT_STORAGE_KEY)
+    const hit = STAGE3D_ASPECTS.find((a) => a.key === saved)
+    if (hit) return hit.key
+  } catch {
+    /* 隐私模式或存储不可用时用默认画幅 */
+  }
+  return '16:9'
+}
 
 function cloneDoc(doc: Stage3dDoc): Stage3dDoc {
   return JSON.parse(JSON.stringify(doc)) as Stage3dDoc
@@ -61,8 +110,99 @@ export function useStage3dEditor() {
   const selection = ref<Stage3dSelection>(null)
   const transformMode = ref<Stage3dTransformMode>('translate')
   const cameraView = ref(false)
+  const aspect = ref<Stage3dAspectKey>(readStoredAspect())
+  const aspectOptions = STAGE3D_ASPECTS.map((a) => ({
+    value: a.key,
+    label: a.label,
+  }))
+  const aspectMeta = computed(
+    () =>
+      STAGE3D_ASPECTS.find((a) => a.key === aspect.value) ?? STAGE3D_ASPECTS[0],
+  )
 
   const lastRender = ref<{ id: number; name: string; url: string } | null>(null)
+
+  const history = ref<string[]>([])
+  const historyIdx = ref(-1)
+  let historyTimer: ReturnType<typeof setTimeout> | null = null
+  let restoringHistory = false
+
+  const canUndo = computed(() => historyIdx.value > 0)
+  const canRedo = computed(() => historyIdx.value < history.value.length - 1)
+
+  function resetHistory(): void {
+    if (historyTimer) {
+      clearTimeout(historyTimer)
+      historyTimer = null
+    }
+    history.value = doc.value ? [JSON.stringify(doc.value)] : []
+    historyIdx.value = doc.value ? 0 : -1
+  }
+
+  function commitPendingHistory(): void {
+    if (historyTimer) {
+      clearTimeout(historyTimer)
+      historyTimer = null
+    }
+    if (!doc.value) return
+    const snap = JSON.stringify(doc.value)
+    if (snap === history.value[historyIdx.value]) return
+    const next = history.value.slice(0, historyIdx.value + 1)
+    next.push(snap)
+    if (next.length > MAX_HISTORY) next.shift()
+    history.value = next
+    historyIdx.value = next.length - 1
+  }
+
+  function restoreHistory(idx: number): void {
+    const snap = history.value[idx]
+    if (snap === undefined || !doc.value) return
+    historyIdx.value = idx
+    restoringHistory = true
+    doc.value = JSON.parse(snap) as Stage3dDoc
+    const cur = selection.value
+    if (cur) {
+      const alive =
+        cur.kind === 'actor'
+          ? doc.value.actors.some((a) => a.id === cur.id)
+          : doc.value.cameras.some((c) => c.id === cur.id)
+      if (!alive) selection.value = null
+    }
+    void nextTick(() => {
+      restoringHistory = false
+    })
+  }
+
+  function undo(): void {
+    commitPendingHistory()
+    if (historyIdx.value <= 0) return
+    restoreHistory(historyIdx.value - 1)
+  }
+
+  function redo(): void {
+    // 防抖窗口内的新改动还没有入栈，此时重做分支已失效
+    if (historyTimer) return
+    if (historyIdx.value >= history.value.length - 1) return
+    restoreHistory(historyIdx.value + 1)
+  }
+
+  watch(
+    doc,
+    () => {
+      if (!doc.value || restoringHistory) return
+      if (historyTimer) clearTimeout(historyTimer)
+      historyTimer = setTimeout(commitPendingHistory, HISTORY_DEBOUNCE_MS)
+    },
+    { deep: true },
+  )
+
+  watch(aspect, (key) => {
+    try {
+      localStorage.setItem(ASPECT_STORAGE_KEY, key)
+    } catch {
+      /* 存储不可用时仅本次会话生效 */
+    }
+  })
 
   const dirty = computed(
     () =>
@@ -110,6 +250,7 @@ export function useStage3dEditor() {
       name.value = sr.stage.name
       savedSnapshot.value = snapshotOf(sr.stage.name, sr.stage.doc)
       models.value = mr.items
+      resetHistory()
     } catch (e) {
       err.value = e instanceof Error ? e.message : String(e)
     } finally {
@@ -153,7 +294,8 @@ export function useStage3dEditor() {
     }
     rendering.value = true
     try {
-      const photo = engine.renderPhoto(1280, 720)
+      const meta = aspectMeta.value
+      const photo = engine.renderPhoto(meta.width, meta.height)
       const r = await stage3dApi.render(stageId.value, {
         cameraId: cam.id,
         dataUrl: photo.dataUrl,
@@ -207,6 +349,31 @@ export function useStage3dEditor() {
     d.actors = d.actors.filter((a) => a.id !== id)
     if (selection.value?.kind === 'actor' && selection.value.id === id)
       selection.value = null
+  }
+
+  function duplicateActor(id: string): void {
+    const d = doc.value
+    if (!d) return
+    const src = d.actors.find((a) => a.id === id)
+    if (!src) return
+    if (d.actors.length >= 64) {
+      setNotice('角色数量已达上限（64）', true)
+      return
+    }
+    const copy = JSON.parse(JSON.stringify(src)) as Stage3dActor
+    copy.id = `actor-${Date.now().toString(36)}-${d.actors.length + 1}`
+    copy.name = `${src.name} 副本`.slice(0, 80)
+    copy.transform.position[0] =
+      Math.round((src.transform.position[0] + 0.6) * 1000) / 1000
+    d.actors.push(copy)
+    selection.value = { kind: 'actor', id: copy.id }
+  }
+
+  function removeSelected(): void {
+    const s = selection.value
+    if (!s) return
+    if (s.kind === 'actor') removeActor(s.id)
+    else removeCamera(s.id)
   }
 
   function addCamera(engine: Stage3dEngine): void {
@@ -267,7 +434,7 @@ export function useStage3dEditor() {
     const light: Stage3dLight = {
       type,
       color: '#ffffff',
-      intensity: type === 'ambient' ? 0.6 : 1.5,
+      intensity: LIGHT_DEFAULT_INTENSITY[type],
     }
     if (type !== 'ambient') light.position = [3, 5, 4]
     d.environment.lighting.push(light)
@@ -326,16 +493,25 @@ export function useStage3dEditor() {
     selection,
     transformMode,
     cameraView,
+    aspect,
+    aspectOptions,
+    aspectMeta,
     lastRender,
     dirty,
+    canUndo,
+    canRedo,
     selectedActor,
     selectedCamera,
     activeCamera,
     load,
     save,
     renderPhoto,
+    undo,
+    redo,
     addActor,
     removeActor,
+    duplicateActor,
+    removeSelected,
     addCamera,
     removeCamera,
     setActiveCamera,

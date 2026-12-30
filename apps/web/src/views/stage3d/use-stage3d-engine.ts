@@ -23,6 +23,7 @@ export interface Stage3dEngine {
   setSelection: (sel: Stage3dSelection) => void
   setTransformMode: (mode: Stage3dTransformMode) => void
   setCameraView: (on: boolean) => void
+  setViewAspect: (aspect: number) => void
   getPreviewPose: () => { position: Stage3dVec3; lookAt: Stage3dVec3 }
   renderPhoto: (
     width?: number,
@@ -32,6 +33,36 @@ export interface Stage3dEngine {
 }
 
 const DEG = Math.PI / 180
+
+export interface Stage3dRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/** 视口内居中内接指定宽高比的矩形；外壳取景框与引擎渲染矩形共用同一算法，保证所见即出图 */
+export function fitAspectRect(
+  viewW: number,
+  viewH: number,
+  aspect: number,
+): Stage3dRect {
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9
+  let w = Math.max(1, viewW)
+  let h = w / safeAspect
+  if (h > viewH) {
+    h = Math.max(1, viewH)
+    w = h * safeAspect
+  }
+  const rw = Math.round(w)
+  const rh = Math.round(h)
+  return {
+    x: Math.max(0, Math.round((viewW - rw) / 2)),
+    y: Math.max(0, Math.round((viewH - rh) / 2)),
+    w: rw,
+    h: rh,
+  }
+}
 
 function v3(a: Stage3dVec3): THREE.Vector3 {
   return new THREE.Vector3(a[0], a[1], a[2])
@@ -50,6 +81,15 @@ function disposeObject(root: THREE.Object3D): void {
     ).material
     if (Array.isArray(mat)) mat.forEach((m) => m.dispose())
     else if (mat) mat.dispose()
+  })
+}
+
+function enableMeshShadows(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      obj.castShadow = true
+      obj.receiveShadow = true
+    }
   })
 }
 
@@ -80,6 +120,7 @@ function buildMannequin(
   armR.position.set(0.36, 1.2, 0)
   armR.rotation.z = pose === 'custom' ? -1.2 : -0.16
   g.add(body, head, legL, legR, armL, armR)
+  enableMeshShadows(g)
   g.userData.mat = mat
   return g
 }
@@ -95,6 +136,7 @@ function buildCameraMarker(color: string): THREE.Group {
   })
   const cone = new THREE.Mesh(geo, mat)
   g.add(cone)
+  enableMeshShadows(g)
   g.userData.mat = mat
   return g
 }
@@ -110,6 +152,8 @@ export function createStage3dEngine(
     preserveDrawingBuffer: true,
   })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+  renderer.shadowMap.enabled = true
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap
   const dpr = renderer.getPixelRatio()
 
   const scene = new THREE.Scene()
@@ -170,6 +214,9 @@ export function createStage3dEngine(
   let doc: Stage3dDoc | null = null
   let selection: Stage3dSelection = null
   let cameraView = false
+  let viewAspect = 16 / 9
+  let viewW = 1
+  let viewH = 1
   let disposed = false
   let loadSeq = 0
 
@@ -201,6 +248,7 @@ export function createStage3dEngine(
         if (disposed || modelLoadTokens.get(actor.id) !== token) return
         const holder = new THREE.Group()
         holder.add(gltf.scene)
+        enableMeshShadows(gltf.scene)
         // 载入的模型与内置人台共用同一变换组：只替换子内容，保留 group 的 actorId 与变换
         for (const child of [...group.children]) {
           disposeObject(child)
@@ -308,6 +356,7 @@ export function createStage3dEngine(
       )
       plane.position.y = -0.002
       plane.name = 'ground-plane'
+      plane.receiveShadow = true
       const grid = new THREE.GridHelper(24, 24, 0x667085, 0x3b4252)
       grid.name = 'ground-grid'
       grid.position.y = 0.001
@@ -327,6 +376,8 @@ export function createStage3dEngine(
   function syncLights(next: Stage3dDoc): void {
     for (const child of [...lightsRoot.children]) {
       lightsRoot.remove(child)
+      const shadow = (child as { shadow?: { dispose: () => void } }).shadow
+      shadow?.dispose()
       disposeObject(child)
     }
     for (const l of next.environment.lighting) {
@@ -337,6 +388,17 @@ export function createStage3dEngine(
         const d = new THREE.DirectionalLight(l.color, l.intensity)
         const p = l.position ?? [4, 6, 5]
         d.position.set(p[0], p[1], p[2])
+        // 方向光投影出硬地面上的角色阴影，正交投影范围覆盖整块 24m 地面
+        d.castShadow = true
+        d.shadow.mapSize.set(2048, 2048)
+        d.shadow.camera.left = -14
+        d.shadow.camera.right = 14
+        d.shadow.camera.top = 14
+        d.shadow.camera.bottom = -14
+        d.shadow.camera.near = 0.5
+        d.shadow.camera.far = 80
+        d.shadow.camera.updateProjectionMatrix()
+        d.shadow.bias = -0.0005
         light = d
       } else {
         const p = new THREE.PointLight(l.color, l.intensity, 0, 2)
@@ -378,10 +440,12 @@ export function createStage3dEngine(
   function resize(): void {
     const w = Math.max(1, container.clientWidth)
     const h = Math.max(1, container.clientHeight)
+    viewW = w
+    viewH = h
     renderer.setSize(w, h, false)
     previewCamera.aspect = w / h
     previewCamera.updateProjectionMatrix()
-    shotCamera.aspect = w / h
+    shotCamera.aspect = viewAspect
     shotCamera.updateProjectionMatrix()
   }
   const ro = new ResizeObserver(() => resize())
@@ -428,12 +492,29 @@ export function createStage3dEngine(
   canvas.addEventListener('pointerdown', onPointerDown)
   canvas.addEventListener('pointerup', onPointerUp)
 
+  // 机位视角按画幅比在画布内居中渲染，画幅外由外壳取景遮罩遮住，所见即出图范围
+  function renderCameraView(): void {
+    const rect = fitAspectRect(viewW, viewH, viewAspect)
+    const glY = viewH - rect.y - rect.h
+    shotCamera.aspect = rect.w / Math.max(1, rect.h)
+    shotCamera.updateProjectionMatrix()
+    renderer.setScissorTest(true)
+    renderer.setViewport(rect.x, glY, rect.w, rect.h)
+    renderer.setScissor(rect.x, glY, rect.w, rect.h)
+    renderer.render(scene, shotCamera)
+    renderer.setScissorTest(false)
+  }
   let raf = 0
   function tick(): void {
     if (disposed) return
     raf = requestAnimationFrame(tick)
     if (!cameraView) orbit.update()
-    renderer.render(scene, cameraView ? shotCamera : previewCamera)
+    if (cameraView) {
+      renderCameraView()
+    } else {
+      renderer.setViewport(0, 0, viewW, viewH)
+      renderer.render(scene, previewCamera)
+    }
   }
   tick()
 
@@ -473,6 +554,11 @@ export function createStage3dEngine(
       else syncSelection()
       if (doc) syncShotCamera(doc)
     },
+    setViewAspect(aspect: number): void {
+      viewAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9
+      shotCamera.aspect = viewAspect
+      shotCamera.updateProjectionMatrix()
+    },
     getPreviewPose(): { position: Stage3dVec3; lookAt: Stage3dVec3 } {
       return {
         position: [
@@ -505,15 +591,22 @@ export function createStage3dEngine(
       const prevCamerasVisible = camerasRoot.visible
       transformHelper.visible = false
       camerasRoot.visible = false
+      renderer.setScissorTest(false)
       renderer.setPixelRatio(1)
       renderer.setSize(width, height, false)
+      renderer.setViewport(0, 0, width, height)
       renderer.render(scene, shotCamera)
       const dataUrl = renderer.domElement.toDataURL('image/png')
       renderer.setPixelRatio(dpr)
       resize()
       transformHelper.visible = prevHelperVisible
       camerasRoot.visible = prevCamerasVisible
-      renderer.render(scene, cameraView ? shotCamera : previewCamera)
+      if (cameraView) {
+        renderCameraView()
+      } else {
+        renderer.setViewport(0, 0, viewW, viewH)
+        renderer.render(scene, previewCamera)
+      }
       return { dataUrl, width, height }
     },
     dispose(): void {
@@ -528,6 +621,10 @@ export function createStage3dEngine(
       for (const group of [...actorsRoot.children, ...camerasRoot.children])
         disposeObject(group)
       disposeObject(groundRoot)
+      for (const child of [...lightsRoot.children]) {
+        const shadow = (child as { shadow?: { dispose: () => void } }).shadow
+        shadow?.dispose()
+      }
       disposeObject(lightsRoot)
       renderer.dispose()
     },

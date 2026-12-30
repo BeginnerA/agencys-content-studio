@@ -56,6 +56,25 @@
   color: var(--text);
 }
 
+.seg button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.aspect-select {
+  width: 186px;
+  min-width: 0;
+}
+
+.aspect-select :deep(.u-select-trigger) {
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
 .cur-cam {
   font-size: 12px;
 }
@@ -212,6 +231,19 @@
   height: 100%;
   display: block;
   touch-action: none;
+}
+
+.frame-mask {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.frame-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid rgb(255 255 255 / 40%);
+  box-shadow: 0 0 0 9999px #0b1020;
 }
 
 .view-badge {

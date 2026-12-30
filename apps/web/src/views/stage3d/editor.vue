@@ -3,13 +3,23 @@
  * 3D 导演台编辑器：左侧场景树 / 中部 WebGL 视口 / 右侧属性面板。
  * 舞台文档（doc）是唯一真源：所有属性编辑都改 doc，由引擎增量同步到三维场景。
  */
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
 import Select from '../../components/common/Select.vue'
 import type { Stage3dActor, Stage3dLight } from '../../lib/types'
-import { useStage3dEditor } from './use-stage3d-editor'
-import { createStage3dEngine, type Stage3dEngine } from './use-stage3d-engine'
+import {
+  LIGHT_DEFAULT_INTENSITY,
+  useStage3dEditor,
+  type Stage3dAspectKey,
+} from './use-stage3d-editor'
+import {
+  createStage3dEngine,
+  fitAspectRect,
+  type Stage3dEngine,
+  type Stage3dTransformMode,
+} from './use-stage3d-engine'
+import { useStage3dShortcuts } from './use-stage3d-shortcuts'
 
 const ed = useStage3dEditor()
 const {
@@ -27,16 +37,25 @@ const {
   selection,
   transformMode,
   cameraView,
+  aspect,
+  aspectOptions,
+  aspectMeta,
   lastRender,
   dirty,
+  canUndo,
+  canRedo,
   selectedActor,
   selectedCamera,
   activeCamera,
   load,
   save,
   renderPhoto,
+  undo,
+  redo,
   addActor,
   removeActor,
+  duplicateActor,
+  removeSelected,
   addCamera,
   removeCamera,
   setActiveCamera,
@@ -53,6 +72,23 @@ const viewportEl = ref<HTMLDivElement | null>(null)
 const canvasEl = ref<HTMLCanvasElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 let engine: Stage3dEngine | null = null
+let vpObserver: ResizeObserver | null = null
+const vpSize = ref({ w: 0, h: 0 })
+
+// 机位取景框与引擎渲染矩形共用 fitAspectRect，框内即实际出图范围
+const frameBoxStyle = computed(() => {
+  const r = fitAspectRect(
+    vpSize.value.w,
+    vpSize.value.h,
+    aspectMeta.value.ratio,
+  )
+  return {
+    left: `${r.x}px`,
+    top: `${r.y}px`,
+    width: `${r.w}px`,
+    height: `${r.h}px`,
+  }
+})
 
 const MODEL_OPTIONS = () => [
   { value: '', label: '内置人台' },
@@ -94,6 +130,15 @@ function initEngine(): void {
   engine.setTransformMode(transformMode.value)
   engine.setSelection(selection.value)
   engine.setCameraView(cameraView.value)
+  engine.setViewAspect(aspectMeta.value.ratio)
+  const vp = viewportEl.value
+  if (vp && !vpObserver) {
+    vpSize.value = { w: vp.clientWidth, h: vp.clientHeight }
+    vpObserver = new ResizeObserver(() => {
+      vpSize.value = { w: vp.clientWidth, h: vp.clientHeight }
+    })
+    vpObserver.observe(vp)
+  }
 }
 
 async function boot(): Promise<void> {
@@ -101,8 +146,25 @@ async function boot(): Promise<void> {
   if (!err.value) initEngine()
 }
 
+function setMode(mode: Stage3dTransformMode): void {
+  // 机位只有位置参与运动，旋转 / 缩放对机位无意义
+  if (selection.value?.kind === 'camera' && mode !== 'translate') return
+  transformMode.value = mode
+}
+
+useStage3dShortcuts({
+  dirty,
+  selection,
+  undo,
+  redo,
+  removeSelected,
+  setMode,
+})
+
 onMounted(() => void boot())
 onBeforeUnmount(() => {
+  vpObserver?.disconnect()
+  vpObserver = null
   engine?.dispose()
   engine = null
 })
@@ -122,6 +184,15 @@ watch(selection, (sel) => {
 })
 watch(transformMode, (m) => engine?.setTransformMode(m))
 watch(cameraView, (on) => engine?.setCameraView(on))
+watch(
+  () => aspectMeta.value.ratio,
+  (ratio) => engine?.setViewAspect(ratio),
+)
+
+function onAspectChange(value: Stage3dAspectKey): void {
+  const hit = aspectOptions.find((o) => o.value === value)
+  if (hit) aspect.value = value
+}
 
 function onSave(): void {
   void save()
@@ -153,6 +224,7 @@ function onModelChange(actor: Stage3dActor, value: string): void {
 
 function onLightType(light: Stage3dLight, value: Stage3dLight['type']): void {
   light.type = value
+  light.intensity = LIGHT_DEFAULT_INTENSITY[value]
   if (light.type !== 'ambient' && !light.position) light.position = [3, 5, 4]
   if (light.type === 'ambient') delete light.position
 }
@@ -192,26 +264,48 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
         <button
           type="button"
           :class="{ on: transformMode === 'translate' }"
-          title="移动选中对象"
-          @click="transformMode = 'translate'"
+          title="移动选中对象（W）"
+          @click="setMode('translate')"
         >
           移动
         </button>
         <button
           type="button"
           :class="{ on: transformMode === 'rotate' }"
-          title="旋转选中对象"
-          @click="transformMode = 'rotate'"
+          :disabled="selection?.kind === 'camera'"
+          title="旋转选中对象（E）"
+          @click="setMode('rotate')"
         >
           旋转
         </button>
         <button
           type="button"
           :class="{ on: transformMode === 'scale' }"
-          title="缩放选中对象"
-          @click="transformMode = 'scale'"
+          :disabled="selection?.kind === 'camera'"
+          title="缩放选中对象（R）"
+          @click="setMode('scale')"
         >
           缩放
+        </button>
+      </div>
+      <div class="seg" role="group" aria-label="撤销重做">
+        <button
+          type="button"
+          :disabled="!canUndo"
+          title="撤销（Ctrl+Z）"
+          aria-label="撤销"
+          @click="undo"
+        >
+          <Icon name="undo" :size="13" />
+        </button>
+        <button
+          type="button"
+          :disabled="!canRedo"
+          title="重做（Ctrl+Shift+Z）"
+          aria-label="重做"
+          @click="redo"
+        >
+          <Icon name="redo" :size="13" />
         </button>
       </div>
       <button
@@ -228,6 +322,13 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
         >当前机位：{{ activeCamera?.name ?? '无' }}</span
       >
       <div class="bar-right">
+        <Select
+          class="aspect-select"
+          :model-value="aspect"
+          :options="aspectOptions"
+          aria-label="出图画幅"
+          @change="onAspectChange"
+        />
         <button
           type="button"
           class="btn sm"
@@ -240,7 +341,7 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
           type="button"
           class="btn sm primary"
           :disabled="rendering"
-          title="从当前机位渲染一张 1280×720 静帧并登记为图片资产"
+          :title="`从当前机位按 ${aspectMeta.label} 渲染静帧并登记为图片资产`"
           @click="onPhoto"
         >
           <Icon name="photo" :size="13" /> {{ rendering ? '出图中…' : '拍照' }}
@@ -367,7 +468,8 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
             <Icon name="cube" :size="12" /> {{ m.name }}
           </div>
           <div class="muted tip">
-            渲染图在「机位视角」下点顶部「拍照」生成，直接进入资产库「图片」分类，可拖入画布与分镜。
+            渲染图在「机位视角」下点顶部「拍照」生成，直接进入资产库「图片」分类，可拖入画布与分镜。快捷键：W
+            移动 / E 旋转 / R 缩放 · Delete 删除 · Ctrl+Z 撤销。
           </div>
         </section>
       </aside>
@@ -375,8 +477,12 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
       <!-- 中：WebGL 视口 -->
       <div ref="viewportEl" class="s3d-viewport">
         <canvas ref="canvasEl" class="s3d-canvas" />
+        <div v-if="cameraView" class="frame-mask" aria-hidden="true">
+          <div class="frame-box" :style="frameBoxStyle" />
+        </div>
         <div v-if="cameraView && activeCamera" class="view-badge">
-          机位视角 · {{ activeCamera.name }}（fov {{ activeCamera.fov }}°）
+          机位视角 · {{ activeCamera.name }}（fov {{ activeCamera.fov }}° ·
+          {{ aspect }}）
         </div>
         <a
           v-if="lastRender"
@@ -465,13 +571,23 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
               />
             </div>
           </div>
-          <button
-            type="button"
-            class="btn sm danger"
-            @click="removeActor(selectedActor.id)"
-          >
-            <Icon name="trash" :size="13" /> 删除角色
-          </button>
+          <div class="btn-row">
+            <button
+              type="button"
+              class="btn sm"
+              title="复制一个同款角色并偏移放置"
+              @click="duplicateActor(selectedActor.id)"
+            >
+              <Icon name="copy" :size="13" /> 复制角色
+            </button>
+            <button
+              type="button"
+              class="btn sm danger"
+              @click="removeActor(selectedActor.id)"
+            >
+              <Icon name="trash" :size="13" /> 删除角色
+            </button>
+          </div>
         </section>
 
         <!-- 机位属性 -->
