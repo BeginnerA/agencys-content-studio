@@ -143,7 +143,7 @@ runsRoutes.get('/runs/:id', h(async (c) => {
   const resumeRetired = isEasyChainRun(run)
   // 终态失败/取消的 run 才谈续跑：详情同时给出续跑会落在哪个 run、哪些任务会被重置，
   // 前端据此解释「留在原运行」与「认领旧派生运行」两种恢复路径，不必自行推断。
-  const resumableStatus = ['failed', 'cancelled'].includes(run.status)
+  const resumableStatus = ['failed', 'cancelled', 'completed_awaiting_delivery'].includes(run.status)
   const tRows = resumableStatus
     ? await db
         .select({
@@ -199,7 +199,7 @@ runsRoutes.get('/runs/:id', h(async (c) => {
   }
   // 续跑目标预检：与 POST /runs/:id/resume 同一决策函数（只读）；前端不再自行推断 off/inherit/rerun。
   let continuityResume: ResumePreflight | { kind: 'blocked'; code: string } | undefined
-  if (['failed', 'cancelled'].includes(run.status)) {
+  if (['failed', 'cancelled', 'completed_awaiting_delivery'].includes(run.status)) {
     try {
       continuityResume = await previewContinuityResume(db, run)
     } catch (e) {
@@ -369,8 +369,8 @@ runsRoutes.post('/runs/:id/resume', h(async (c) => {
   }
   // 历史孤儿派生认领需要回绑创建会话：只有对话调度来源的 run 才可能持有会话。
   const creationSession = isCreationChatRun(src) ? await findCreationSessionForRun(src) : null
-  if (!['failed', 'cancelled'].includes(src.status)) {
-    throw new HttpError(400, 'bad_status', `仅 failed/cancelled 可续跑（当前 ${src.status}）；如需重跑请直接新建 run`)
+  if (!['failed', 'cancelled', 'completed_awaiting_delivery'].includes(src.status)) {
+    throw new HttpError(400, 'bad_status', `仅 failed/cancelled/completed_awaiting_delivery 可续跑（当前 ${src.status}）；如需重跑请直接新建 run`)
   }
   // 自主循环 run：工作区轮次名下的 run 交回工作区同链恢复（轮次与 run 一起回运行态）；
   // 旧自主循环 run 用同一 run 就地再入循环。通用续跑只认模板快照里的静态步骤，

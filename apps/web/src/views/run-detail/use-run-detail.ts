@@ -110,12 +110,22 @@ export function useRunDetail(deps: {
   )
   const canResume = computed(() => {
     const s = run.value?.status
-    return (s === 'failed' || s === 'cancelled') && !resumeRetired.value
+    return (
+      (s === 'failed' ||
+        s === 'cancelled' ||
+        s === 'completed_awaiting_delivery') &&
+      !resumeRetired.value
+    )
   })
   // 删除仅限终态（与服务端守卫同口径）；queued/running/waiting_input 先取消
   const canDelete = computed(() => {
     const s = run.value?.status
-    return s === 'completed' || s === 'failed' || s === 'cancelled'
+    return (
+      s === 'completed' ||
+      s === 'completed_awaiting_delivery' ||
+      s === 'failed' ||
+      s === 'cancelled'
+    )
   })
   // 轻松创作 run 且存在受理状态不明任务 → 节点级重试/级联入口收敛，引导回会话只读查看
   const resumeNeedsVerification = computed(

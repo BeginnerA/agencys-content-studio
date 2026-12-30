@@ -51,6 +51,9 @@ const waiting = computed(
   () => props.turn.status === 'waiting_user' && !!props.turn.pending,
 )
 const failed = computed(() => props.turn.status === 'failed')
+const awaitingDelivery = computed(
+  () => props.turn.status === 'completed_awaiting_delivery',
+)
 const cancelled = computed(() => props.turn.status === 'cancelled')
 const completed = computed(() => props.turn.status === 'completed')
 
@@ -521,6 +524,48 @@ onBeforeUnmount(() => {
         <!-- 已完成 -->
         <template v-else-if="completed">
           <div v-if="turn.summary" class="bubble">{{ turn.summary }}</div>
+          <details v-if="trace.length" class="trace-fold">
+            <summary class="fold-sum">
+              <Icon name="sparkles" :size="13" />
+              <span>过程 {{ trace.length }} 步</span>
+              <Icon class="fold-chev" name="chevron-down" :size="14" />
+            </summary>
+            <div class="trace">
+              <div
+                v-for="line in trace"
+                :key="line.callId"
+                class="tline"
+                :class="line.state"
+              >
+                <span class="tic" aria-hidden="true">
+                  <span v-if="line.state === 'fail'" class="mark bad">!</span>
+                  <span v-else class="mark ok">✓</span>
+                </span>
+                <span class="ttitle">{{ line.title }}</span>
+                <span v-if="line.brief" class="tbrief">{{ line.brief }}</span>
+                <span v-if="line.error" class="terr">{{ line.error }}</span>
+              </div>
+            </div>
+          </details>
+        </template>
+
+        <!-- 已完成待交付：成片已产出但交付收尾未完成 -->
+        <template v-else-if="awaitingDelivery">
+          <div class="bubble">
+            成片已产出，交付收尾未完成{{ turn.error ? `：${turn.error}` : '' }}
+          </div>
+          <div class="resume-row">
+            <button
+              class="btn sm primary"
+              type="button"
+              :disabled="resuming"
+              @click="emit('resume', turn.id)"
+            >
+              <Icon name="refresh" :size="13" />
+              {{ resuming ? '恢复中…' : '恢复' }}
+            </button>
+            <span class="resume-hint">也可在下方输入「继续」接着完成交付</span>
+          </div>
           <details v-if="trace.length" class="trace-fold">
             <summary class="fold-sum">
               <Icon name="sparkles" :size="13" />

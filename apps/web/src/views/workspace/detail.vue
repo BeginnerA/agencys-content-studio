@@ -60,7 +60,8 @@ const resumableLast = computed(
   () =>
     !!lastTurn.value &&
     (lastTurn.value.status === 'failed' ||
-      lastTurn.value.status === 'cancelled') &&
+      lastTurn.value.status === 'cancelled' ||
+      lastTurn.value.status === 'completed_awaiting_delivery') &&
     !busyRunning.value &&
     !waitingInput.value,
 )
@@ -72,6 +73,8 @@ const statusBadge = computed(() => {
     return { label: '制作中', tone: 'running' }
   if (d.session.status === 'waiting_user')
     return { label: '等你确认', tone: 'waiting_input' }
+  if (lastTurn.value?.status === 'completed_awaiting_delivery')
+    return { label: '已完成待交付', tone: 'completed_awaiting_delivery' }
   if (resumableLast.value) return { label: '已中断', tone: 'failed' }
   if (d.versions.length) return { label: '可继续修改', tone: 'completed' }
   return { label: '待开始', tone: 'pending' }
@@ -281,7 +284,9 @@ const composerPlaceholder = computed(() => {
   if (waitingInput.value) return '请先在左侧对话中回答或确认，再继续对话'
   if (busyRunning.value) return '正在制作中，完成后可继续提出修改…'
   if (resumableLast.value)
-    return '输入「继续」从断点恢复上次中断的制作，或直接描述新的修改'
+    return lastTurn.value?.status === 'completed_awaiting_delivery'
+      ? '输入「继续」完成成片交付，或直接描述新的修改'
+      : '输入「继续」从断点恢复上次中断的制作，或直接描述新的修改'
   if (!detail.value?.versions.length)
     return '描述你想做的内容，或回答助手的问题'
   return COMPOSER_HINTS[composerHintKey.value] ?? COMPOSER_HINT_FALLBACK

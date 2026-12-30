@@ -30,7 +30,8 @@ export const workspaceAnswerSchema = z.object({
   note: z.string().trim().max(2000).optional(),
 }).strict()
 
-export const TURN_STATUSES = ['queued', 'running', 'waiting_user', 'completed', 'failed', 'cancelled'] as const
+/** 终端状态：已完成待交付 = 本轮成片已产出但交付收尾未完成（如成片后模型请求失败），可按中断轮次恢复续跑 */
+export const TURN_STATUSES = ['queued', 'running', 'waiting_user', 'completed', 'completed_awaiting_delivery', 'failed', 'cancelled'] as const
 export type TurnStatus = (typeof TURN_STATUSES)[number]
 
 export const ACTIVE_TURN_STATUSES: readonly TurnStatus[] = ['queued', 'running', 'waiting_user']

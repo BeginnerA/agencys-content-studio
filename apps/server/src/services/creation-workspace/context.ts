@@ -173,9 +173,11 @@ export async function buildTurnMessages(input: BuildTurnMessagesInput): Promise<
     messages.push({ role: 'user', content: clip(turn.userContent, 1200) })
     const summary = turn.status === 'completed'
       ? turn.summary || '（已交付）'
-      : turn.status === 'failed'
-        ? `（上一轮未完成：${turn.error ?? '未知原因'}）`
-        : '（上一轮已取消）'
+      : turn.status === 'completed_awaiting_delivery'
+        ? `（上一轮成片已产出但交付收尾未完成：${turn.error ?? '未知原因'}）`
+        : turn.status === 'failed'
+          ? `（上一轮未完成：${turn.error ?? '未知原因'}）`
+          : '（上一轮已取消）'
     messages.push({ role: 'assistant', content: clip(summary, 900) })
   }
 

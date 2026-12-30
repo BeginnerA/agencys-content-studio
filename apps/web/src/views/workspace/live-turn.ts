@@ -287,6 +287,8 @@ export function turnStatusMeta(status: string | undefined): TurnStatusMeta {
   if (status === 'running') return { label: '进行中', tone: 'run' }
   if (status === 'waiting_user') return { label: '等你确认', tone: 'wait' }
   if (status === 'completed') return { label: '已完成', tone: 'ok' }
+  if (status === 'completed_awaiting_delivery')
+    return { label: '已完成待交付', tone: 'wait' }
   if (status === 'failed') return { label: '已中断', tone: 'bad' }
   if (status === 'cancelled') return { label: '已取消', tone: 'dim' }
   return { label: '待开始', tone: 'dim' }

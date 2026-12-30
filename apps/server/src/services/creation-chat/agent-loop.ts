@@ -6,7 +6,7 @@
  * 这里由宿主直接向已解析的 llm 端点发送 /chat/completions 请求；其余归属、预算、
  * 退场与能力判定全部复用既有服务真源，不新建第二套判定。
  */
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../../db'
 import { assets, pipelineRuns, projects, type PipelineRun } from '../../db/schema'
 import { resolveLlmEndpoint } from '../llm'
@@ -36,6 +36,19 @@ export function normalizeAgentLoopMaxSteps(maxSteps: number | undefined): number
 }
 
 export type AgentLoopTermination = 'delivered' | 'max_steps' | 'budget_blocked' | 'model_error'
+
+/** 指定运行名下已落库的成片资产：终态失败但成片已产出时据此改判「已完成待交付」而非失败 */
+export async function findFinalVideoAssetOfRuns(runIds: number[]): Promise<{ id: number } | null> {
+  const ids = runIds.filter((id) => Number.isInteger(id) && id > 0)
+  if (!ids.length) return null
+  const [row] = await db
+    .select({ id: assets.id })
+    .from(assets)
+    .where(and(inArray(assets.runId, ids), eq(assets.purpose, 'final_video'), isNull(assets.deletedAt)))
+    .orderBy(desc(assets.id))
+    .limit(1)
+  return row ?? null
+}
 
 const MODEL_REQUEST_ERROR_PREFIX = '模型请求失败'
 
@@ -281,6 +294,8 @@ export async function runAgentToolLoop<TCompat = undefined>(opts: AgentToolLoopO
       messages.push({
         role: 'assistant',
         content: response.content || null,
+        // thinking 模式供应商要求下一轮把本轮推理内容原样带回，丢了会被 400 拒绝
+        ...(typeof response.reasoningContent === 'string' ? { reasoning_content: response.reasoningContent } : {}),
         tool_calls: response.toolCalls.map((tc) => ({
           id: tc.id,
           type: 'function',
@@ -573,12 +588,15 @@ export async function executeAgentLoopAssembly(opts: AgentLoopAssemblyOptions): 
     error: core.error,
   }
   const finish = Date.now()
+  const delivered = finalTermination === 'delivered'
+  // 成片已产出而循环因模型请求等非交付原因终止：记「已完成待交付」，不再显示成失败
+  const awaitingDelivery = !delivered && (await findFinalVideoAssetOfRuns([run.id])) !== null
   const [updated] = await db
     .update(pipelineRuns)
     .set({
-      status: finalTermination === 'delivered' ? 'completed' : 'failed',
+      status: delivered ? 'completed' : awaitingDelivery ? 'completed_awaiting_delivery' : 'failed',
       summary: JSON.stringify(summary),
-      error: finalTermination === 'delivered' ? null : core.error,
+      error: delivered ? null : core.error,
       completedAt: finish,
       updatedAt: finish,
     })

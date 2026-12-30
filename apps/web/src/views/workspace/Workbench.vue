@@ -222,6 +222,7 @@ const THINK_TEXT: Record<string, string> = {
   queued: '已排队，马上开始…',
   running: '助手正在思考…',
   waiting_user: '等待你的确认，请在左侧对话中处理',
+  completed_awaiting_delivery: '成片已产出，等待交付',
   failed: '本轮未产出结果',
   cancelled: '本轮已取消',
   completed: '本轮没有执行步骤',

@@ -11,6 +11,7 @@ import {
   creationSessions,
   creationTurns,
   pipelineRuns,
+  pipelineSteps,
   type CreationSession,
   type CreationTurn,
   type PipelineRun,
@@ -23,7 +24,7 @@ import { assertBudgetAllows, BudgetBlockedError } from '../budget'
 import { recordLlmUsage } from '../usage'
 import { AGENT_TOOL_SCHEMAS } from '../creation-chat/agent-tool-schemas'
 import { agentLoopSpec, executeAgentTool, type AgentToolResult } from '../creation-chat/agent-tools'
-import { createAgentLoopRunRow } from '../creation-chat/agent-loop'
+import { createAgentLoopRunRow, findFinalVideoAssetOfRuns } from '../creation-chat/agent-loop'
 import {
   chatWithToolsStream,
   type ToolChannelEndpoint,
@@ -55,7 +56,7 @@ import {
 const log = createLogger('creation-workspace')
 
 const ALL_TOOL_SCHEMAS = [...AGENT_TOOL_SCHEMAS, ...WORKSPACE_TOOL_SCHEMAS]
-const TERMINAL: readonly TurnStatus[] = ['completed', 'failed', 'cancelled']
+const TERMINAL: readonly TurnStatus[] = ['completed', 'completed_awaiting_delivery', 'failed', 'cancelled']
 const RESTART_INTERRUPTED = '服务重启导致本轮中断，可点击「恢复」或发送「继续」从断点续跑'
 
 /** 循环状态快照：挂起续跑与诊断用；knownAssetIds 含当前版本资产，交付防伪据此判定 */
@@ -143,7 +144,10 @@ async function finalizeTurn(
         await tx
           .update(pipelineRuns)
           .set({
-            status: patch.status === 'completed' ? 'completed' : patch.status === 'failed' ? 'failed' : 'cancelled',
+            status:
+              patch.status === 'completed' || patch.status === 'completed_awaiting_delivery' || patch.status === 'failed'
+                ? patch.status
+                : 'cancelled',
             error: patch.error ?? null,
             completedAt: now,
             updatedAt: now,
@@ -164,11 +168,28 @@ async function completeTurn(turnId: number, sessionId: number, summary: string):
   if (changed) await appendWorkspaceEvent(turnId, sessionId, 'turn_finished', { status: 'completed', summary })
 }
 
+/** 失败收口的实际终态：本轮内置 run（含经 run_template 拉起的模板运行）已产出成片时记「已完成待交付」而非 failed */
+async function failedTerminalStatusOf(turn: Pick<CreationTurn, 'runId'>): Promise<TurnStatus> {
+  if (!turn.runId) return 'failed'
+  const markers = await db
+    .select({ output: pipelineSteps.output })
+    .from(pipelineSteps)
+    .where(and(eq(pipelineSteps.runId, turn.runId), eq(pipelineSteps.actionKey, 'run_template')))
+  const runIds: number[] = [turn.runId]
+  for (const marker of markers) {
+    const runId = Number(parseJson<Record<string, unknown>>(marker.output, {})['run_id'])
+    if (Number.isInteger(runId) && runId > 0 && !runIds.includes(runId)) runIds.push(runId)
+  }
+  return (await findFinalVideoAssetOfRuns(runIds)) !== null ? 'completed_awaiting_delivery' : 'failed'
+}
+
 export async function failTurn(turnId: number, sessionId: number, message: string): Promise<void> {
-  const changed = await finalizeTurn(turnId, sessionId, { status: 'failed', error: message })
+  const [row] = await db.select({ runId: creationTurns.runId }).from(creationTurns).where(eq(creationTurns.id, turnId)).limit(1)
+  const status = row ? await failedTerminalStatusOf(row) : 'failed'
+  const changed = await finalizeTurn(turnId, sessionId, { status, error: message })
   if (!changed) return
   await appendWorkspaceEvent(turnId, sessionId, 'error', { message })
-  await appendWorkspaceEvent(turnId, sessionId, 'turn_finished', { status: 'failed', error: message })
+  await appendWorkspaceEvent(turnId, sessionId, 'turn_finished', { status, error: message })
 }
 
 export async function settleCancelled(turnId: number, sessionId: number): Promise<void> {
@@ -680,6 +701,8 @@ export async function continueLoop(turnId: number, deps: WorkspaceTurnDeps): Pro
       active.messages.push({
         role: 'assistant',
         content: response.content || null,
+        // thinking 模式供应商要求下一轮把本轮推理内容原样带回，丢了会被 400 拒绝
+        ...(typeof response.reasoningContent === 'string' ? { reasoning_content: response.reasoningContent } : {}),
         tool_calls: response.toolCalls.map((tc) => ({
           id: tc.id,
           type: 'function',
@@ -723,13 +746,14 @@ export async function recoverWorkspaceTurns(): Promise<number> {
   const stale = await db.select().from(creationTurns).where(inArray(creationTurns.status, ['queued', 'running']))
   let count = 0
   for (const turn of stale) {
+    const status = await failedTerminalStatusOf(turn)
     const changed = await finalizeTurn(turn.id, turn.sessionId, {
-      status: 'failed',
+      status,
       error: RESTART_INTERRUPTED,
     })
     if (changed) {
       await appendWorkspaceEvent(turn.id, turn.sessionId, 'error', { message: RESTART_INTERRUPTED })
-      await appendWorkspaceEvent(turn.id, turn.sessionId, 'turn_finished', { status: 'failed', error: RESTART_INTERRUPTED })
+      await appendWorkspaceEvent(turn.id, turn.sessionId, 'turn_finished', { status, error: RESTART_INTERRUPTED })
       count += 1
     }
   }

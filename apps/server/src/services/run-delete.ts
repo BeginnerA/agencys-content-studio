@@ -25,7 +25,7 @@ import { rmSync } from 'node:fs'
 const log = createLogger('run-delete')
 
 /** 终态口径（与 batch.ts TERMINAL 一致）：仅终态可删 */
-export const TERMINAL_RUN_STATUSES = ['completed', 'failed', 'cancelled']
+export const TERMINAL_RUN_STATUSES = ['completed', 'completed_awaiting_delivery', 'failed', 'cancelled']
 
 // ===== 删除归属护栏（物理删除的默认拒绝面） =====
 /**

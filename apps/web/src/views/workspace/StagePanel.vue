@@ -112,6 +112,8 @@ const pendingTitle = computed(() => {
     return p?.question || p?.reason || p?.title || '等待你的确认'
   }
   if (turn.status === 'failed') return turn.error || '本轮未完成'
+  if (turn.status === 'completed_awaiting_delivery')
+    return '成片已产出，等待交付'
   if (turn.status === 'cancelled') return '本轮已取消'
   if (turn.status === 'queued') return '已排队，马上开始…'
   if (turn.status === 'completed')
@@ -124,7 +126,11 @@ const pendingSub = computed(() => {
   if (!turn) return ''
   const elapsed = fmtTurnElapsed(turn, props.now)
   if (turn.status === 'waiting_user') return `已等待 ${elapsed}`
-  if (turn.status === 'failed' || turn.status === 'cancelled') {
+  if (
+    turn.status === 'failed' ||
+    turn.status === 'cancelled' ||
+    turn.status === 'completed_awaiting_delivery'
+  ) {
     return `用时 ${elapsed}`
   }
   return `已用时 ${elapsed}${
@@ -142,6 +148,8 @@ const pendingNote = computed(() => {
     return '请在左侧对话中回答或确认，处理后这里会自动继续。'
   if (status === 'failed')
     return '可在左侧对话点「恢复」或发送「继续」，从断点接着做；已产出的中间结果也会保留。'
+  if (status === 'completed_awaiting_delivery')
+    return '成片已留在本轮产物中，可在左侧对话点「恢复」或发送「继续」完成交付。'
   if (status === 'cancelled')
     return '可在左侧对话重新描述要改的内容，或点「恢复」继续。'
   if (status === 'queued') return '排到后立即开始，过程结果会实时出现在这里。'

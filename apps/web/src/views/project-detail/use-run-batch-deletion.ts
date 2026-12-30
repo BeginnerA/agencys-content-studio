@@ -16,7 +16,12 @@ import { runStatus } from '../../lib/format'
 import type { Batch, Run } from '../../lib/types'
 import type SeriesBoard from '../../components/project/SeriesBoard.vue'
 
-const RUN_TERMINAL = ['completed', 'failed', 'cancelled']
+const RUN_TERMINAL = [
+  'completed',
+  'completed_awaiting_delivery',
+  'failed',
+  'cancelled',
+]
 
 export function useRunBatchDeletion(deps: {
   seriesRef: Ref<InstanceType<typeof SeriesBoard> | null>

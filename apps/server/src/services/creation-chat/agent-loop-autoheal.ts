@@ -3,15 +3,16 @@
  * 复用同一 run 行与 runId，把上一轮失败事实带进上下文后继续由模型改道完成；
  * 规划轮来源的 run 交付成功时走幂等落账，不重复绑定会话或重复转项目状态。
  */
-import { eq } from 'drizzle-orm'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../../db'
-import { pipelineRuns, type PipelineRun } from '../../db/schema'
+import { assets, pipelineRuns, type PipelineRun } from '../../db/schema'
 import { AUTO_HEAL_LOG_KEY, trimAutoHealLog } from '../internal-run-keys'
 import { resumeClaimWrite } from '../run-resume'
 import { emitStudioEvent } from '../events'
 import {
   AGENT_LOOP_DEFAULT_MAX_STEPS,
   executeAgentLoopAssembly,
+  findFinalVideoAssetOfRuns,
   normalizeAgentLoopMaxSteps,
   type AgentLoopSummary,
   type AgentLoopTermination,
@@ -113,6 +114,14 @@ export async function revertAgentLoopReentry(claimed: PipelineRun, err: unknown)
         failedAt: markedFailedAt,
         previousError: typeof last.previousError === 'string' ? last.previousError : run.error,
       }
+      const [finalVideo] =
+        run.status === 'running'
+          ? await tx
+              .select({ id: assets.id })
+              .from(assets)
+              .where(and(inArray(assets.runId, [run.id]), eq(assets.purpose, 'final_video'), isNull(assets.deletedAt)))
+              .limit(1)
+          : []
       await tx
         .update(pipelineRuns)
         .set({
@@ -123,7 +132,11 @@ export async function revertAgentLoopReentry(claimed: PipelineRun, err: unknown)
             [AUTO_HEAL_LOG_KEY]: trimAutoHealLog([...entries.slice(0, -1), stop]),
           }),
           ...(run.status === 'running'
-            ? { status: 'failed', error: `自愈再入失败：${message}`, completedAt: now }
+            ? {
+                status: finalVideo ? 'completed_awaiting_delivery' : 'failed',
+                error: `自愈再入失败：${message}`,
+                completedAt: now,
+              }
             : {}),
           updatedAt: now,
         })

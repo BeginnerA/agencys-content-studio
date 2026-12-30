@@ -31,6 +31,8 @@ export interface ToolChannelResponse {
   toolCalls: ToolChannelToolCall[]
   usage: ToolChannelUsage | null
   finishReason: string | null
+  /** thinking 模式供应商返回的推理内容：多轮工具调用下一轮请求必须原样带回，缺省为 null/undefined */
+  reasoningContent?: string | null
 }
 
 export interface ToolChannelOptions {
@@ -45,10 +47,12 @@ interface RawCompletion {
   choices?: Array<{
     message?: {
       content?: string | null
+      reasoning_content?: string | null
       tool_calls?: Array<{ id?: string; content?: unknown; function?: { name?: string; arguments?: string } }>
     }
     delta?: {
       content?: string | null
+      reasoning_content?: string | null
       tool_calls?: Array<{
         index?: number
         id?: string
@@ -80,6 +84,7 @@ function responseOfJson(data: RawCompletion): ToolChannelResponse {
     toolCalls,
     usage: usageOf(data),
     finishReason: typeof choice?.finish_reason === 'string' ? choice.finish_reason : null,
+    reasoningContent: typeof message.reasoning_content === 'string' ? message.reasoning_content : null,
   }
 }
 
@@ -205,6 +210,7 @@ export async function chatWithToolsStream(
     const decoder = new TextDecoder()
     let buffer = ''
     let content = ''
+    let reasoningContent: string | null = null
     const calls = new Map<number, { id: string; name: string; arguments: string }>()
     let usage: ToolChannelUsage | null = null
     let finishReason: string | null = null
@@ -237,6 +243,9 @@ export async function chatWithToolsStream(
           content += delta.content
           if (onDelta) onDelta(delta.content)
         }
+        if (typeof delta.reasoning_content === 'string') {
+          reasoningContent = (reasoningContent ?? '') + delta.reasoning_content
+        }
         if (Array.isArray(delta.tool_calls)) {
           for (const tc of delta.tool_calls) {
             const index = Number.isInteger(tc.index) ? Number(tc.index) : 0
@@ -261,7 +270,7 @@ export async function chatWithToolsStream(
         name: call.name,
         arguments: call.arguments || '{}',
       }))
-    return { content, toolCalls, usage, finishReason }
+    return { content, toolCalls, usage, finishReason, reasoningContent }
   } finally {
     cleanup()
   }

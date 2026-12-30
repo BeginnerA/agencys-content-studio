@@ -11,7 +11,7 @@ import { creationWrite, sessionRow } from '../creation-chat/store'
 import { WORKSPACE_RUNTIME_VERSION } from './contract'
 import { runWorkspaceTurn, activeDone, type WorkspaceTurnDeps } from './runner'
 
-const RESUMABLE_TURN_STATUSES: readonly string[] = ['failed', 'cancelled']
+const RESUMABLE_TURN_STATUSES: readonly string[] = ['failed', 'cancelled', 'completed_awaiting_delivery']
 const ACTIVE_TURN_STATUSES: readonly string[] = ['queued', 'running', 'waiting_user']
 
 export interface ResumeTurnInput {

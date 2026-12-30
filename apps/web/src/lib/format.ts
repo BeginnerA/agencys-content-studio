@@ -80,6 +80,7 @@ const RUN_TEXT: Record<RunStatus, string> = {
   running: '运行中',
   waiting_input: '待审阅',
   completed: '已完成',
+  completed_awaiting_delivery: '已完成待交付',
   failed: '失败',
   cancelled: '已取消',
 }

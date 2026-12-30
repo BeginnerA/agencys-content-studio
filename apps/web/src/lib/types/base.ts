@@ -2,7 +2,13 @@
 import type { BudgetGuard } from './creation-diagnosis'
 
 export type RunStatus =
-  'queued' | 'running' | 'waiting_input' | 'completed' | 'failed' | 'cancelled'
+  | 'queued'
+  | 'running'
+  | 'waiting_input'
+  | 'completed'
+  | 'completed_awaiting_delivery'
+  | 'failed'
+  | 'cancelled'
 export type StepStatus =
   | 'pending'
   | 'running'

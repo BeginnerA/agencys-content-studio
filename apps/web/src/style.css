@@ -175,6 +175,13 @@ a.chip:hover {
   border-color: rgb(34 197 94 / 24%);
 }
 
+/* 已完成待交付：成片已产出但交付收尾未完成，用 warn 色提示可恢复续跑 */
+.badge.completed_awaiting_delivery {
+  background: var(--warn-weak);
+  color: var(--warn);
+  border-color: rgb(245 158 11 / 26%);
+}
+
 .badge.running,
 .badge.processing {
   background: var(--run-weak);

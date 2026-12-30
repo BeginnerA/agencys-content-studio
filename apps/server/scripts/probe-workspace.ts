@@ -17,19 +17,20 @@ async function main(): Promise<void> {
 
   const { db, initDb } = await import('../src/db')
   const { and, asc, eq } = await import('drizzle-orm')
-  const { assets, creationSessions, creationTurnEvents, creationTurns, creationVersions, pipelineRuns, projects, usageRecords } = await import('../src/db/schema')
+  const { assets, creationSessions, creationTurnEvents, creationTurns, creationVersions, pipelineRuns, pipelineSteps, projects, usageRecords } = await import('../src/db/schema')
   const { writeTextAsset } = await import('../src/services/storage')
   const engine = await import('../src/services/creation-workspace/turn-engine')
   const reader = await import('../src/services/creation-workspace/read')
 
   await initDb()
 
-  type ScriptStep = { content?: string; toolCalls?: Array<{ id: string; name: string; arguments: string }> }
+  type ScriptStep = { content?: string; toolCalls?: Array<{ id: string; name: string; arguments: string }>; reasoningContent?: string }
   interface ChatCall {
     content: string
     toolCalls: Array<{ id: string; name: string; arguments: string }>
     usage: { promptTokens: number; completionTokens: number; totalTokens: number } | null
     finishReason: string | null
+    reasoningContent?: string | null
   }
   function scriptedChat(steps: ScriptStep[]) {
     const calls: Array<Array<Record<string, unknown>>> = []
@@ -49,6 +50,7 @@ async function main(): Promise<void> {
         toolCalls: (step.toolCalls ?? []).map((tc) => ({ ...tc })),
         usage: { promptTokens: 12, completionTokens: 6, totalTokens: 18 },
         finishReason: step.toolCalls?.length ? 'tool_calls' : 'stop',
+        reasoningContent: step.reasoningContent ?? null,
       }
     }
     return { chat, calls, deltas }
@@ -103,7 +105,7 @@ async function main(): Promise<void> {
   let turn1Id = 0
   let turn2Id = 0
 
-  const sections: string[] = ['prepare', 'deliver', 'modify', 'reject-and-validate', 'cancel-and-read', 'multi-tool', 'run-finalize', 'routes', 'recover', 'continue-command', 'resume', 'delete']
+  const sections: string[] = ['prepare', 'deliver', 'modify', 'reject-and-validate', 'cancel-and-read', 'multi-tool', 'awaiting-delivery', 'run-finalize', 'routes', 'recover', 'continue-command', 'resume', 'delete']
   const runners: Record<string, () => Promise<void>> = {
     async prepare() {
       const again = await engine.prepareWorkspace({
@@ -326,6 +328,94 @@ async function main(): Promise<void> {
       check(nextMsgs.includes('继续') && nextMsgs.includes('"tool_call_id":"mt2"'), '续跑请求带回答结果与该批剩余调用的回执')
       const [done] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
       check(done?.status === 'completed' && done?.summary === '好，按你的选择继续。', '多工具同批挂起后能正常续跑收口')
+    },
+
+    async 'awaiting-delivery'() {
+      // 独立会话隔离用例，避免新版本改写共享会话的当前版本资产集
+      const isolated = await engine.prepareWorkspace({ content: '成片已产出后模型请求失败', requestKey: 'probe_ws_prepare_awaiting' })
+      const awaitingSessionId = isolated.sessionId
+      const awaitingProjectId = isolated.projectId
+      // 成片已产出后模型请求失败：轮次与内置 run 记「已完成待交付」，保留失败原因且不自动建版本
+      const deliverScript = scriptedChat([{ reasoningContent: '推断：照片可以直接拼成成片。', toolCalls: [toolCall('aw1', 'compose', {})] }])
+      const awaitingAssetIds: number[] = []
+      const fakeTool = async (turn: { id: number }, name: string) => {
+        if (name === 'compose') {
+          const [turnRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, turn.id))
+          const nowMs = Date.now()
+          const [asset] = await db
+            .insert(assets)
+            .values({
+              projectId: awaitingProjectId,
+              runId: turnRow?.runId ?? null,
+              kind: 'video',
+              purpose: 'final_video',
+              name: '待交付成片.mp4',
+              mime: 'video/mp4',
+              createdAt: nowMs,
+              updatedAt: nowMs,
+            })
+            .returning()
+          awaitingAssetIds.push(asset!.id)
+          return { ok: true as const, asset_ids: [asset!.id], step_id: 3 }
+        }
+        return { ok: false as const, error: { code: 'unexpected_tool', message: `探针未预期工具 ${name}` }, step_attribution: 'not_created' as const }
+      }
+      const started = await engine.startTurn({ sessionId: awaitingSessionId, content: '合成成片后模型请求失败', requestKey: 'probe_ws_turn_awaiting' }, { chat: deliverScript.chat as never, resolveEndpoint: fakeEndpoint, executeTool: fakeTool as never })
+      await started.done
+      const [turn] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
+      const [runRow] = await db
+        .select()
+        .from(pipelineRuns)
+        .where(eq(pipelineRuns.id, turn?.runId ?? 0))
+      check(turn?.status === 'completed_awaiting_delivery' && runRow?.status === 'completed_awaiting_delivery', '成片已产出后模型请求失败：轮次与内置 run 终态记已完成待交付而非 failed')
+      check((turn?.error ?? '').includes('假模型脚本已耗尽'), '已完成待交付保留失败原因（交付收尾为何中断）')
+      const secondCall = JSON.stringify(deliverScript.calls[1] ?? [])
+      check(secondCall.includes('"reasoning_content":"推断：照片可以直接拼成成片。"'), 'thinking 模式推理内容随助手消息回传给下一轮请求')
+      const detailAfterAwaiting = (await reader.workspaceDetail(awaitingSessionId)) as { versions: Array<{ id: number }> }
+      check(detailAfterAwaiting.versions.length === 0, '已完成待交付不自动建版本（交付仍待续跑完成）')
+
+      // 待交付轮次可恢复续跑：补一次交付收尾后同一轮次收口 completed 并建出新版本
+      const runMod = await import('../src/services/creation-workspace/resume')
+      const finishScript = scriptedChat([{ toolCalls: [toolCall('aw2', 'present_result', { summary: '成片交付收尾完成', asset_ids: awaitingAssetIds })] }])
+      const resumed = await runMod.resumeTurn({ sessionId: awaitingSessionId, turnId: started.turnId }, { chat: finishScript.chat as never, resolveEndpoint: fakeEndpoint })
+      check(resumed.duplicate === false && resumed.turnId === started.turnId, '待交付轮次可原轮恢复（不新建轮次）')
+      await resumed.done
+      const [doneTurn] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
+      const [doneRun] = await db
+        .select()
+        .from(pipelineRuns)
+        .where(eq(pipelineRuns.id, turn?.runId ?? 0))
+      const detailAfterFinish = (await reader.workspaceDetail(awaitingSessionId)) as { versions: Array<{ id: number }> }
+      check(doneTurn?.status === 'completed' && doneRun?.status === 'completed' && detailAfterFinish.versions.length === 1, '待交付轮次恢复续跑后正常收口 completed 并建出新版本')
+      const finishCall = JSON.stringify(finishScript.calls[0] ?? [])
+      check(finishCall.includes('"reasoning_content":"推断：照片可以直接拼成成片。"'), '恢复续跑沿用落库消息链，推理内容随链保留')
+
+      // 模板运行分支：成片挂在 run_template 拉起的模板运行名下时同样判已完成待交付
+      const tplNow = Date.now()
+      const [agentRun] = await db
+        .insert(pipelineRuns)
+        .values({ projectId: awaitingProjectId, templateKey: 'agent-loop', chainKind: 'route', status: 'running', input: JSON.stringify({ goal: '模板成片后失败' }), createdAt: tplNow, updatedAt: tplNow })
+        .returning()
+      const [tplRun] = await db.insert(pipelineRuns).values({ projectId: awaitingProjectId, templateKey: 'photo-montage', chainKind: 'route', status: 'completed', input: '{}', createdAt: tplNow, updatedAt: tplNow }).returning()
+      await db.insert(pipelineSteps).values({
+        runId: agentRun!.id,
+        seq: 1,
+        stepKey: 'run_template:probe-tpl',
+        actionKey: 'run_template',
+        status: 'succeeded',
+        input: '{}',
+        output: JSON.stringify({ run_id: tplRun!.id, template_key: 'photo-montage' }),
+        attempts: 1,
+        createdAt: tplNow,
+        updatedAt: tplNow,
+      })
+      await db.insert(assets).values({ projectId: awaitingProjectId, runId: tplRun!.id, kind: 'video', purpose: 'final_video', name: '模板成片.mp4', mime: 'video/mp4', createdAt: tplNow, updatedAt: tplNow })
+      const [tplTurn] = await db.insert(creationTurns).values({ sessionId: awaitingSessionId, requestKey: 'probe_ws_turn_template_awaiting', userContent: '模板成片后失败', status: 'running', runId: agentRun!.id, createdAt: tplNow, updatedAt: tplNow }).returning()
+      const { failTurn } = await import('../src/services/creation-workspace/runner')
+      await failTurn(tplTurn!.id, awaitingSessionId, '模型请求失败：假模型脚本已耗尽')
+      const [tplTurnDone] = await db.select().from(creationTurns).where(eq(creationTurns.id, tplTurn!.id))
+      const [tplRunDone] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, agentRun!.id))
+      check(tplTurnDone?.status === 'completed_awaiting_delivery' && tplRunDone?.status === 'completed_awaiting_delivery', 'run_template 拉起的模板运行已有成片时同样判已完成待交付')
     },
 
     async 'run-finalize'() {

@@ -35,8 +35,10 @@ export type Reply = {
   content?: string | null
   tool_calls?: ToolCallArg[]
   usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number }
+  /** thinking 模式下的推理内容：随响应返回，下轮请求必须原样带回 */
+  reasoning_content?: string
 }
-export type ChatMessage = { role: string; content?: unknown; tool_calls?: Array<{ id: string; function: { name: string } }> }
+export type ChatMessage = { role: string; content?: unknown; reasoning_content?: string; tool_calls?: Array<{ id: string; function: { name: string } }> }
 
 export const OUTER_TEXT = '这是自主循环生成的口播稿。'
 export const PROMPT_TEXT = '写一句口播稿'
@@ -99,7 +101,16 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
         function: { name: tc.name, arguments: JSON.stringify(tc.args ?? {}) },
       }))
       return Response.json({
-        choices: [{ message: { content: reply.content ?? null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) }, finish_reason: toolCalls.length ? 'tool_calls' : 'stop' }],
+        choices: [
+          {
+            message: {
+              content: reply.content ?? null,
+              ...(reply.reasoning_content !== undefined ? { reasoning_content: reply.reasoning_content } : {}),
+              ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+            },
+            finish_reason: toolCalls.length ? 'tool_calls' : 'stop',
+          },
+        ],
         ...(reply.usage ? { usage: reply.usage } : {}),
       })
     }

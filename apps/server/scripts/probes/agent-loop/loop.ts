@@ -267,6 +267,29 @@ export async function runLoop(checker: Checker): Promise<void> {
   const crossShots = (await db.select().from(assets).where(eq(assets.runId, crossRunId))).filter((r) => r.purpose === 'agent_shots')
   check(crossRunId !== reuseRunId && crossShots.length === 1 && crossShots[0]?.id !== reuseShots[0]?.id && crossShots[0]?.sha256 === reuseShots[0]?.sha256, '跨 run 同内容重新建行不串用（同指纹但新行且归属本 run）')
 
+  // 推理内容回传 + 成片已产出后模型请求失败的终态：已完成待交付（不是 failed）
+  resetStub()
+  const pidAwait = await mkProject('probe-agent-loop-awaiting-delivery')
+  const { createAgentLoopRunRow, executeAgentLoopAssembly } = await import('../../../src/services/creation-chat/agent-loop')
+  const seededRun = await createAgentLoopRunRow({ projectId: pidAwait, goal: '成片产出后模型请求失败' })
+  const seededNow = Date.now()
+  await db.insert(assets).values({ projectId: pidAwait, runId: seededRun.id, kind: 'video', purpose: 'final_video', name: '成片.mp4', mime: 'video/mp4', createdAt: seededNow, updatedAt: seededNow })
+  let awaitCalls = 0
+  stub.outerHandler = () => {
+    awaitCalls += 1
+    if (awaitCalls === 1) return { tool_calls: [tool('list_project_assets', {}, 'aw1')], reasoning_content: '先盘点项目素材' }
+    throw new Error('脚本化外层模型已无可用回复')
+  }
+  const awaitRes = await executeAgentLoopAssembly({ projectId: pidAwait, goal: '成片产出后模型请求失败', maxSteps: 3, existingRun: seededRun, notifyOnSettle: false })
+  const [awaitRunRow] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, seededRun.id))
+  check(awaitRunRow?.status === 'completed_awaiting_delivery' && awaitRes.summary.termination === 'model_error', '成片已产出后模型请求失败：run 终态记已完成待交付而非 failed')
+  const awaitOuter = outerRequests()
+  const secondAwaitMsgs = (awaitOuter[1]?.body.messages ?? []) as ChatMessage[]
+  check(
+    secondAwaitMsgs.some((m) => m.role === 'assistant' && m.reasoning_content === '先盘点项目素材'),
+    'thinking 模式推理内容随助手消息原样回传给下一轮请求',
+  )
+
   // 固定规则表接管自主循环终态：命中步数上限只留可见中文跳过原因，不入环、不派生重跑
   const runId = Number(maxRun.id)
   await db
