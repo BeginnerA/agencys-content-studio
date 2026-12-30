@@ -19,7 +19,8 @@ scene: produce
 next: [review-restock]
 
 # ── 启动表单：使用者点「启动流水线」时先填的东西 ──
-# 下面十种字段类型各留一份示例，用不到的整项删掉即可；只有 idea 必填。
+# 下面 10 个字段用到 8 种类型（合法类型共 9 种，publications 只在复盘回灌里用，这里不示例），
+# 用不到的整项删掉即可；只有 idea 必填。
 # select / multi_select 还能配 option_labels（存英文、显示中文），写法见「字段速查」。
 inputs:
   - key: idea
