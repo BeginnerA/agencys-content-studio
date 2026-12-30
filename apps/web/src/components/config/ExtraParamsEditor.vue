@@ -250,15 +250,23 @@ defineExpose({ buildExtra, managedKeys })
         ></textarea>
       </label>
 
-      <!-- 数字 / 文本 -->
+      <!-- 数字 / 文本：type 写成盘上字面量，绑定出来的形态静态读源看不见 -->
       <label v-else class="xin">
         <span class="xlab"
           >{{ f.label }}<em v-if="f.required" class="req">必填</em
           ><FieldHelp v-if="f.help" :text="f.help"
         /></span>
         <input
+          v-if="f.type === 'number'"
           v-model="strVals[f.key]"
-          :type="f.type === 'number' ? 'number' : 'text'"
+          type="number"
+          :placeholder="f.placeholder || ''"
+          @input="markDirty(f.key)"
+        />
+        <input
+          v-else
+          v-model="strVals[f.key]"
+          type="text"
           :placeholder="f.placeholder || ''"
           @input="markDirty(f.key)"
         />

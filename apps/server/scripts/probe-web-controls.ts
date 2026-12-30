@@ -16,8 +16,9 @@
  *     枚数必须与实测完全相等：多一枚判红（新增回退），少一枚也判红（已收敛就得当场删行），
  *     所以额度只减不增。每档另需一句非空裁定，说明这块存量凭什么存在。
  *
- * 静态读源看不出的形态：type 由绑定表达式给出的输入框（可绑出 date）。这类单独计枚为
- * input-bound-type，靠逐枚点名而不是靠值判定，免得「改成绑定写法」就能绕过形态面。
+ * 静态读源看不出的形态：type 由绑定表达式给出的输入框（可绑出 date）。这类曾按枚点名，现已全部
+ * 改写为字面量分支或改挂 DatePicker，因此收进零容忍档：要么形态静态可见，要么不给你绑定写法。
+ * 「把 type 改成绑定表达式」不再是绕开日期控件闸的出路。
  *
  * --report 只打实测清单不做判定，基线必须由该档产出、不手抄。两档都认 ACS_CONTROLS_SRC
  * 指向的快照目录：工作树里混着别人未提交的播放器改造时，把台账归因到已提交内容，别把中间态冻进基线。
@@ -75,8 +76,8 @@ const FORM_RULES: FormRule[] = [
   { key: 'native-meter', text: '原生进度/度量条', tolerance: 'zero', match: (t) => t === 'progress' || t === 'meter' },
   {
     key: 'input-bound-type',
-    text: '绑定 type 的输入框（静态不可判，逐枚点名）',
-    tolerance: 'ledger',
+    text: '绑定 type 的输入框（静态不可判，改写字面量分支或挂共享件）',
+    tolerance: 'zero',
     match: (t, a) => t === 'input' && hasAttr(a, 'type') && !staticType(a),
   },
 ]
@@ -84,7 +85,6 @@ const FORM_RULES: FormRule[] = [
 /** 存量登记档凭什么存在 —— 逐形态一句裁定，写不出理由的形态就该收进零容忍档 */
 const KEY_VERDICTS: Record<string, string> = {
   'native-range': '留下的三枚都是重绘后的实现本体，不是宿主：两台播放器共用同一条进度轨样式，第三枚是共享滑杆 RangeField（原生 range 作引擎，外观与键盘契约由它一处给全）。宿主一律改挂 RangeField，别处再出现一枚原生滑杆就是绕开共享件。',
-  'input-bound-type': 'type 来自绑定表达式，静态读源看不出真形态；其中立项信息面板能绑出 date，所以这类必须逐枚点名，否则改成绑定写法就绕过了形态判定面。',
 }
 
 const SCAN_TAGS = new Set(['audio', 'video', 'select', 'input', 'dialog', 'progress', 'meter'])
@@ -183,9 +183,6 @@ const BASELINE: Array<{ rel: string; key: string; count: number }> = [
   { rel: 'components/common/AudioPlayer.vue', key: 'native-range', count: 1 },
   { rel: 'components/common/RangeField.vue', key: 'native-range', count: 1 },
   { rel: 'components/common/VideoPlayer.vue', key: 'native-range', count: 1 },
-  { rel: 'components/config/ExtraParamsEditor.vue', key: 'input-bound-type', count: 1 },
-  { rel: 'components/project/OneLinerPanel.vue', key: 'input-bound-type', count: 1 },
-  { rel: 'views/run-detail/RunParamField.vue', key: 'input-bound-type', count: 1 },
 ]
 
 const main = async (): Promise<void> => {
@@ -248,8 +245,10 @@ const main = async (): Promise<void> => {
     check(viewOf('<RangeField v-model="x" :max="1" />').length === 0, '行为判据：改挂站内滑杆共享件后宿主不计枚（收敛有路可走，不是只能把行删掉）')
     check(viewOf('<input type="number" v-model.number="x" />').length === 0, '行为判据：数字输入框不算回退（站内无对应共享件）')
     check(viewOf('<input type="date" v-model="d" />').join(',') === 'native-datetime', '行为判据：原生日期框点名（零容忍档当场拦下）')
-    check(viewOf('<input :type="kind" v-model="v" />').join(',') === 'input-bound-type', '行为判据：绑定 type 静态不可判，单独计枚不放过')
+    check(viewOf('<input :type="kind" v-model="v" />').join(',') === 'input-bound-type', '行为判据：绑定 type 静态不可判，零容忍档当场拦下')
     check(viewOf("<input :type=\"k === 'd' ? 'date' : 'text'\" />").join(',') === 'input-bound-type', '行为判据：绑定表达式内含引号与 > 号时仍取到整段标签，且不把三元分支当静态 type')
+    check(viewOf('<input v-if="n" type="number" /><input v-else type="text" />').length === 0, '行为判据：按字面量拆分支即静态可见，不再计枚（收口的出路是把 type 写回盘上）')
+    check(viewOf('<DatePicker v-model="d" :aria-label="t" />').length === 0, '行为判据：日期改挂站内 DatePicker 不计枚（零容忍档不是只能把控件删掉）')
     check(viewOf('<dialog open><p>x</p></dialog>').join(',') === 'native-dialog', '行为判据：原生对话框被点名')
     check(viewOf('<Select v-model="x" :options="o" />').length === 0, '行为判据：共享下拉组件不算原生 select（标签名大小写不合并）')
     check(viewOf('<video controls /><VideoThumb />').length === 1, '行为判据：驼峰命名的视频组件不被计入原生控件枚数')

@@ -57,6 +57,11 @@ function onPick(raw: string): void {
   forcedCustom.value = false
   emit('update:modelValue', raw)
 }
+
+/** 输入框逐键上抛原始字符串（含空串）：数字换算与「清除覆盖」判定都在父级提交前做 */
+function onTyped(e: Event): void {
+  emit('update:modelValue', String((e.target as HTMLInputElement).value))
+}
 </script>
 
 <template>
@@ -86,12 +91,7 @@ function onPick(raw: string): void {
         type="text"
         :list="`pp-voice-${field.key}`"
         :placeholder="ctx.placeholder || '从候选选择或手输声线'"
-        @input="
-          emit(
-            'update:modelValue',
-            String(($event.target as HTMLInputElement).value),
-          )
-        "
+        @input="onTyped"
       />
       <datalist :id="`pp-voice-${field.key}`">
         <option
@@ -111,12 +111,7 @@ function onPick(raw: string): void {
         :max="ctx.max"
         :step="ctx.step ?? 1"
         :placeholder="ctx.placeholder"
-        @input="
-          emit(
-            'update:modelValue',
-            String(($event.target as HTMLInputElement).value),
-          )
-        "
+        @input="onTyped"
       />
     </template>
 
@@ -127,20 +122,23 @@ function onPick(raw: string): void {
         :options="selectOptions"
         @change="onPick"
       />
+      <!-- 数字与文本各写一枚字面量 type：绑定出来的形态静态读源看不见，控件判定面会整体失效 -->
       <input
-        v-if="plan.input"
+        v-if="plan.input && numericInput"
         :value="modelValue"
-        :type="numericInput ? 'number' : 'text'"
-        :min="numericInput ? ctx.min : undefined"
-        :max="numericInput ? ctx.max : undefined"
-        :step="numericInput ? (ctx.step ?? 0.1) : undefined"
+        type="number"
+        :min="ctx.min"
+        :max="ctx.max"
+        :step="ctx.step ?? 0.1"
         :placeholder="ctx.placeholder"
-        @input="
-          emit(
-            'update:modelValue',
-            String(($event.target as HTMLInputElement).value),
-          )
-        "
+        @input="onTyped"
+      />
+      <input
+        v-else-if="plan.input"
+        :value="modelValue"
+        type="text"
+        :placeholder="ctx.placeholder"
+        @input="onTyped"
       />
     </template>
 

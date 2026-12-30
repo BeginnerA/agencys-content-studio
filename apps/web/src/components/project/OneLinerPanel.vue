@@ -22,6 +22,7 @@ import {
   genderEchoSuffix,
   isGhostInstanceVoice,
 } from '../../lib/voice-echo'
+import DatePicker from '../common/DatePicker.vue'
 import Icon from '../common/Icon.vue'
 import Select from '../common/Select.vue'
 
@@ -181,6 +182,14 @@ function onPickField(f: OneLinerField, raw: unknown): void {
   answers.value[f.key] = raw
 }
 
+/**
+ * label 的指向：日期一支改挂 DatePicker 后本体是按钮，id 只会落到它外层容器，
+ * for 指过去是条断链——该形态靠 aria-label 命名，不再挂 for。
+ */
+function labelForOf(f: OneLinerField): string | undefined {
+  return f.kind === 'date' ? undefined : `ol-${f.key}`
+}
+
 function seed(): void {
   if (!parsed.value) return
   emit('seed', {
@@ -279,7 +288,7 @@ watch(
       <!-- 待补字段（素材类不在面板里代选） -->
       <div v-if="askFields.length" class="ol-fields">
         <div v-for="f in askFields" :key="f.key" class="fld">
-          <label :for="`ol-${f.key}`">{{ f.label }}</label>
+          <label :for="labelForOf(f)">{{ f.label }}</label>
           <Select
             v-if="f.kind === 'select'"
             :id="`ol-${f.key}`"
@@ -321,16 +330,25 @@ watch(
               onPickField(f, ($event.target as HTMLInputElement).checked)
             "
           />
+          <DatePicker
+            v-else-if="f.kind === 'date'"
+            :model-value="String(answers[f.key] ?? '')"
+            :aria-label="f.label"
+            placeholder="选择日期"
+            @update:model-value="(v: string) => onPickField(f, v)"
+          />
+          <!-- 数字与文本各写一枚字面量 type：绑定出来的形态静态读源看不见，控件判定面会整体失效 -->
+          <input
+            v-else-if="f.kind === 'int' || f.kind === 'float'"
+            :id="`ol-${f.key}`"
+            type="number"
+            :value="(answers[f.key] as string | number | undefined) ?? ''"
+            @input="onPickField(f, ($event.target as HTMLInputElement).value)"
+          />
           <input
             v-else
             :id="`ol-${f.key}`"
-            :type="
-              f.kind === 'int' || f.kind === 'float'
-                ? 'number'
-                : f.kind === 'date'
-                  ? 'date'
-                  : 'text'
-            "
+            type="text"
             :value="(answers[f.key] as string | number | undefined) ?? ''"
             @input="onPickField(f, ($event.target as HTMLInputElement).value)"
           />
