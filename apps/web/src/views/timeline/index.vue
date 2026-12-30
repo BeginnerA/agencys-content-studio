@@ -10,12 +10,7 @@ import Select from '../../components/common/Select.vue'
 import { projectApi, runApi, seriesApi, timelineApi } from '../../lib/api'
 import { confirmDialog } from '../../lib/confirm'
 import { fmtTime } from '../../lib/format'
-import type {
-  EditDocumentSummary,
-  EditRenderStatus,
-  Episode,
-  Run,
-} from '../../lib/types'
+import type { EditDocumentSummary, Episode, Run } from '../../lib/types'
 
 const route = useRoute()
 const router = useRouter()
@@ -124,9 +119,10 @@ function onCoverError(id: number): void {
   brokenCovers.value[id] = true
 }
 
-function statusLabel(s: EditRenderStatus): string {
+function statusLabel(d: EditDocumentSummary): string {
+  const s = d.renderStatus
   if (s === 'rendering') return '渲染中'
-  if (s === 'ready') return '已渲染'
+  if (s === 'ready') return d.renderStale ? '成片已过期' : '已渲染'
   if (s === 'failed') return '渲染失败'
   return '未渲染'
 }
@@ -438,9 +434,14 @@ watch(episodeFilter, () => void load())
               :to="`/projects/${projectId}/timeline/${d.id}`"
               >{{ d.name }}</RouterLink
             >
-            <span class="doc-state" :class="d.renderStatus">{{
-              statusLabel(d.renderStatus)
-            }}</span>
+            <span
+              class="doc-state"
+              :class="[
+                d.renderStatus,
+                { stale: d.renderStatus === 'ready' && d.renderStale },
+              ]"
+              >{{ statusLabel(d) }}</span
+            >
           </div>
           <div class="doc-tools">
             <button

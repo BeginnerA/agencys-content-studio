@@ -3,10 +3,12 @@
  * 剪辑阶段页：按集定位带合成步骤的运行，展示镜头序列轨、合成配置、成片预览与导出。
  * 只做「按镜头序列的合成台」，不提供自由时间轴多轨编辑；重排 / 增删镜头去分镜阶段。
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
 import ProjectStageNav from '../../components/project/ProjectStageNav.vue'
 import ShotSfxModal from '../../components/shot/ShotSfxModal.vue'
+import { timelineApi } from '../../lib/api'
 import { runStatus } from '../../lib/format'
 import { episodeStatus, useStageData } from './use-stage-data'
 import { useEditStage } from './use-edit-stage'
@@ -100,6 +102,28 @@ async function refresh(): Promise<void> {
   await load()
   await reload()
 }
+
+const router = useRouter()
+const multiBusy = ref(false)
+const multiErr = ref('')
+
+async function importToTimeline(): Promise<void> {
+  const rid = runId.value
+  if (rid == null || multiBusy.value) return
+  multiBusy.value = true
+  multiErr.value = ''
+  try {
+    const r = await timelineApi.fromRun(projectId.value, {
+      runId: rid,
+      episodeId: selectedEpisode.value?.id ?? null,
+    })
+    await router.push(`/projects/${projectId.value}/timeline/${r.document.id}`)
+  } catch (e) {
+    multiErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    multiBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -120,6 +144,24 @@ async function refresh(): Promise<void> {
         <span v-else-if="loaded" class="muted stage-sub">尚未建立剧集</span>
       </div>
       <div class="stage-h-actions">
+        <RouterLink
+          class="btn sm"
+          :to="`/projects/${projectId}/timeline`"
+          title="打开多轨剪辑文档列表"
+        >
+          <Icon name="layers" :size="14" /> 多轨剪辑
+        </RouterLink>
+        <button
+          v-if="runId"
+          type="button"
+          class="btn sm primary"
+          :disabled="multiBusy"
+          title="把本运行成片的时间轴导入为可编辑的多轨剪辑文档并打开"
+          @click="importToTimeline"
+        >
+          <Icon name="layers" :size="14" />
+          {{ multiBusy ? '导入中…' : '导入多轨剪辑' }}
+        </button>
         <button
           type="button"
           class="btn sm quiet"
@@ -130,6 +172,10 @@ async function refresh(): Promise<void> {
           {{ loading || runLoading || boardLoading ? '刷新中…' : '刷新' }}
         </button>
       </div>
+    </div>
+
+    <div v-if="multiErr" class="stage-err" role="alert">
+      <Icon name="alert" :size="14" /> {{ multiErr }}
     </div>
 
     <div v-if="err && loaded" class="stage-err" role="alert">

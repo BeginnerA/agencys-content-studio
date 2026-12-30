@@ -3,7 +3,7 @@
  * 时间轴画布：时间标尺 + 播放头 + 左侧轨道头 + 右侧片段块。
  * 拖拽/拉边只负责指针换算，几何约束与命令由编辑器传入的 beginClipDrag / dragClipBy / endClipDrag 执行。
  */
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import type {
   Asset,
@@ -26,6 +26,7 @@ const props = defineProps<{
   fps: number
   assets: Record<number, Asset>
   playhead: number
+  playing: boolean
   pxPerSec: number
   selection: { trackId: string; clipId: string } | null
   dragging: { trackId: string; clipId: string; mode: DragMode } | null
@@ -45,6 +46,7 @@ const emit = defineEmits<{
   renameTrack: [trackId: string, name: string]
   toggleMute: [trackId: string]
   toggleLock: [trackId: string]
+  fitZoom: [px: number]
 }>()
 
 const scrollEl = ref<HTMLDivElement | null>(null)
@@ -92,12 +94,55 @@ function tickLabel(sec: number): string {
   return Number.isInteger(sec) ? `${sec}s` : `${sec.toFixed(1)}s`
 }
 
-function clipStyle(clip: EditClip) {
-  return {
+function clipThumb(track: EditTrack, clip: EditClip): string | null {
+  if (track.kind === 'audio' || track.kind === 'text') return null
+  const asset = clip.assetId !== null ? props.assets[clip.assetId] : undefined
+  if (!asset) return null
+  return asset.urls.thumb ?? (asset.kind === 'image' ? asset.urls.file : null)
+}
+
+function clipStyle(track: EditTrack, clip: EditClip): Record<string, string> {
+  const style: Record<string, string> = {
     left: `${clip.startSec * props.pxPerSec}px`,
     width: `${Math.max(6, clipDur(clip) * props.pxPerSec)}px`,
   }
+  const thumb = clipThumb(track, clip)
+  if (thumb) {
+    style['backgroundImage'] =
+      `linear-gradient(rgb(15 23 42 / 45%), rgb(15 23 42 / 55%)), url("${thumb}")`
+    style['backgroundSize'] = 'cover'
+    style['backgroundPosition'] = 'center'
+    style['backgroundColor'] = '#1e293b'
+  }
+  return style
 }
+
+/** 缩放以适应整个时间轴（按当前滚动窗宽度反算每秒像素；空文档按 10s 保底） */
+function fitZoom(): void {
+  const el = scrollEl.value
+  if (!el) return
+  const usable = Math.max(200, el.clientWidth - 16)
+  const span = Math.max(totalSec.value > 0 ? totalSec.value + 0.5 : 10)
+  emit('fitZoom', Math.max(10, Math.min(300, Math.floor(usable / span))))
+}
+
+defineExpose({ fitZoom })
+
+// 播放时让播放头保持在可视区：越出右缘或左缘时按 20% 视口滚过去
+watch(
+  () => props.playhead,
+  (sec) => {
+    if (!props.playing) return
+    const el = scrollEl.value
+    if (!el) return
+    const x = sec * props.pxPerSec
+    const left = el.scrollLeft
+    const right = left + el.clientWidth
+    if (x < left + 16 || x > right - 40) {
+      el.scrollLeft = Math.max(0, x - el.clientWidth * 0.2)
+    }
+  },
+)
 
 function clipText(track: EditTrack, clip: EditClip): string {
   if (track.kind === 'text') return clip.text?.trim() || '（空字幕）'
@@ -340,7 +385,7 @@ onBeforeUnmount(() => {
                   muted: t.muted,
                 },
               ]"
-              :style="clipStyle(c)"
+              :style="clipStyle(t, c)"
               :title="`${c.id} · ${clipDur(c).toFixed(2)}s`"
               @pointerdown="onClipPointerDown($event, t, c, 'move')"
             >

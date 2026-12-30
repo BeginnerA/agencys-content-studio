@@ -5,6 +5,7 @@ import { exportApi } from '../../lib/api'
 import { fmtSize } from '../../lib/format'
 import AssetLibraryList from './AssetLibraryList.vue'
 import AssetLibraryToolbar from './AssetLibraryToolbar.vue'
+import AddToTimelineModal from './AddToTimelineModal.vue'
 import EpisodeAssignModal from './EpisodeAssignModal.vue'
 import StylePresetModal from './StylePresetModal.vue'
 import { useAssetLibrary } from './use-asset-library'
@@ -13,6 +14,7 @@ import type { LibraryShell } from './use-library-shell'
 const props = defineProps<{ shell: LibraryShell }>()
 const s = useAssetLibrary(props.shell)
 const {
+  projectId,
   category,
   episode,
   q,
@@ -42,6 +44,7 @@ const {
   presetErr,
   showPresetModal,
   showAssign,
+  showTimeline,
   notice,
   exporting,
   exportErr,
@@ -72,11 +75,29 @@ const {
   closePresetModal,
   openAssignModal,
   closeAssignModal,
+  openTimelineModal,
+  closeTimelineModal,
   savePresets,
   pickAspect,
   runExport,
   onAssignDone,
 } = s
+
+const mediaSelectedCount = computed(
+  () =>
+    selectedItems.value.filter(
+      (it) =>
+        it.kind === 'asset' &&
+        !!it.asset &&
+        (it.asset.kind === 'image' ||
+          it.asset.kind === 'video' ||
+          it.asset.kind === 'audio'),
+    ).length,
+)
+
+function onTimelineDone(summary: string): void {
+  s.onTimelineDone(summary)
+}
 
 const episodeButtons = computed(() => {
   if (result.value) {
@@ -284,6 +305,19 @@ function closePinErr(): void {
             <button
               type="button"
               class="btn sm"
+              :disabled="mediaSelectedCount === 0"
+              :title="
+                mediaSelectedCount === 0
+                  ? '先勾选图片 / 视频 / 音频资产'
+                  : '把所选图片 / 视频 / 音频追加到多轨剪辑时间轴'
+              "
+              @click="openTimelineModal"
+            >
+              <Icon name="layers" :size="14" /> 加入时间轴
+            </button>
+            <button
+              type="button"
+              class="btn sm"
               :disabled="selectedItems.length === 0"
               @click="clearSelection"
             >
@@ -404,6 +438,14 @@ function closePinErr(): void {
       @close="closeAssignModal"
       @done="onAssignDone"
       @retry-episodes="loadEpisodes"
+    />
+    <AddToTimelineModal
+      v-if="showTimeline && mediaSelectedCount > 0"
+      :project-id="projectId"
+      :items="selectedItems"
+      :default-episode-id="episode"
+      @close="closeTimelineModal"
+      @done="onTimelineDone"
     />
   </div>
 </template>

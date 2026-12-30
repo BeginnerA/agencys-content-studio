@@ -37,6 +37,8 @@ const {
   renderStatus,
   renderAssetId,
   renderError,
+  renderDocRev,
+  renderStale,
   renderBusy,
   exporting,
   exportIncludeMedia,
@@ -46,6 +48,7 @@ const {
   fps,
   width,
   height,
+  rev,
   dirty,
   totalSec,
   canUndo,
@@ -102,12 +105,27 @@ const renderDownloadUrl = computed(() =>
     ? `/api/v1/assets/${renderAssetId.value}/file?download=1`
     : '',
 )
+const timelineRef = ref<InstanceType<typeof TimelineCanvas> | null>(null)
+
+function fitZoom(): void {
+  timelineRef.value?.fitZoom()
+}
+
 const statusText = computed(() => {
   if (renderStatus.value === 'rendering') return '渲染中…'
-  if (renderStatus.value === 'ready') return '渲染完成'
+  if (renderStatus.value === 'ready') {
+    if (renderStale.value) {
+      return `成片已过期：成片对应 rev ${renderDocRev.value ?? '?'}，当前文档 rev ${rev.value}，可重新渲染`
+    }
+    return '渲染完成'
+  }
   if (renderStatus.value === 'failed')
     return `渲染失败：${renderError.value ?? '未知原因'}`
   return '尚未渲染'
+})
+const renderButtonText = computed(() => {
+  if (renderBusy.value || renderStatus.value === 'rendering') return '渲染中…'
+  return renderStale.value ? '重新渲染' : '渲染成片'
 })
 
 function onNameChange(ev: Event): void {
@@ -213,6 +231,22 @@ function onKeyDown(e: KeyboardEvent): void {
     clearSelection()
     return
   }
+  if (!mod && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    e.preventDefault()
+    const step = e.shiftKey ? 1 : 1 / fps.value
+    seek(playhead.value + (e.key === 'ArrowRight' ? step : -step))
+    return
+  }
+  if (!mod && e.key === 'Home') {
+    e.preventDefault()
+    seek(0)
+    return
+  }
+  if (!mod && e.key === 'End') {
+    e.preventDefault()
+    seek(totalSec.value)
+    return
+  }
   if (!mod && key === 's') {
     e.preventDefault()
     splitAtPlayhead()
@@ -301,15 +335,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown))
           @click="startRender"
         >
           <Icon name="bolt" :size="14" />
-          {{
-            renderBusy || renderStatus === 'rendering' ? '渲染中…' : '渲染成片'
-          }}
+          {{ renderButtonText }}
         </button>
         <a
           v-if="renderStatus === 'ready' && renderAssetId"
           class="btn sm"
           :href="renderDownloadUrl"
-          title="下载成片"
+          :title="renderStale ? '下载上一版成片（文档已修改）' : '下载成片'"
         >
           <Icon name="download" :size="13" /> 下载
         </a>
@@ -399,9 +431,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown))
               >
                 <Icon name="zoom-in" :size="13" />
               </button>
+              <button
+                type="button"
+                class="btn sm"
+                title="缩放以适应整个时间轴"
+                aria-label="适应全部时间轴"
+                @click="fitZoom"
+              >
+                <Icon name="arrange" :size="13" />
+              </button>
             </div>
           </div>
-          <div class="tl-render-line">
+          <div class="tl-render-line" :class="{ stale: renderStale }">
             <span class="muted">{{ statusText }}</span>
             <a
               v-if="renderStatus === 'ready' && renderAssetId"
@@ -468,11 +509,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown))
       </div>
 
       <TimelineCanvas
+        ref="timelineRef"
         class="tl-canvas-panel panel"
         :doc="doc"
         :fps="fps"
         :assets="assetMap"
         :playhead="playhead"
+        :playing="playing"
         :px-per-sec="pxPerSec"
         :selection="selection"
         :dragging="dragging"
@@ -482,6 +525,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown))
         @select="select"
         @clear-selection="clearSelection"
         @seek="seek"
+        @fit-zoom="setZoom"
         @pick-asset="openPicker"
         @add-text="onAddText"
         @add-track="addTrack"

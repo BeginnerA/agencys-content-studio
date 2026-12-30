@@ -321,6 +321,14 @@
   background: var(--bad);
 }
 
+.doc-state.stale {
+  color: var(--warn);
+}
+
+.doc-state.stale::before {
+  background: var(--warn);
+}
+
 @keyframes tl-blink {
   50% {
     opacity: 0.3;

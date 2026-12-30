@@ -207,6 +207,10 @@ input.tl-doc-name:focus {
   font-size: 12.5px;
 }
 
+.tl-render-line.stale .muted {
+  color: var(--warn);
+}
+
 .tl-export {
   display: flex;
   align-items: center;
@@ -304,6 +308,10 @@ input.tl-doc-name:focus {
 
 .pv-text.top {
   top: 6%;
+}
+
+.pv-audio {
+  display: none;
 }
 
 /* ---------- 属性面板 ---------- */
@@ -742,12 +750,14 @@ input.tl-name:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
   padding-right: 4px;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 60%);
 }
 
 .tl-clip-dur {
   font-size: 10.5px;
   opacity: 0.85;
   font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 60%);
 }
 
 .tl-handle {

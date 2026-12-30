@@ -67,6 +67,10 @@ export interface EditDocumentSummary {
   renderStatus: EditRenderStatus
   renderAssetId: number | null
   renderError: string | null
+  /** 成片产物对应的文档版本（params.docRev）；无成片或旧产物未记版本为 null */
+  renderDocRev: number | null
+  /** 成片是否已落后于当前文档版本 */
+  renderStale: boolean
   /** 卡片封面资产 id（服务端派生）：已渲染产物优先，否则时间轴上最早的一帧画面素材；无画面可取为 null */
   coverAssetId: number | null
   trackCount: number
@@ -86,6 +90,8 @@ export interface EditRenderStatusView {
   renderAssetId: number | null
   renderError: string | null
   docRev: number
+  renderDocRev: number | null
+  renderStale: boolean
 }
 
 export interface EditExchangeResult {

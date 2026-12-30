@@ -135,6 +135,7 @@ export function useAssetLibrary(
   const presetErr = ref('')
   const showPresetModal = ref(false)
   const showAssign = ref(false)
+  const showTimeline = ref(false)
 
   const exporting = ref(false)
   const exportErr = ref('')
@@ -406,6 +407,20 @@ export function useAssetLibrary(
     showAssign.value = false
   }
 
+  function openTimelineModal(): void {
+    if (selectedItems.value.length === 0) return
+    showTimeline.value = true
+  }
+
+  function closeTimelineModal(): void {
+    showTimeline.value = false
+  }
+
+  function onTimelineDone(summary: string): void {
+    showTimeline.value = false
+    notice.value = summary
+  }
+
   async function savePresets(ids: number[]): Promise<void> {
     if (presetSaving.value) return
     presetSaving.value = true
@@ -541,6 +556,7 @@ export function useAssetLibrary(
     presetErr,
     showPresetModal,
     showAssign,
+    showTimeline,
     notice,
     exporting,
     exportErr,
@@ -572,6 +588,9 @@ export function useAssetLibrary(
     closePresetModal,
     openAssignModal,
     closeAssignModal,
+    openTimelineModal,
+    closeTimelineModal,
+    onTimelineDone,
     savePresets,
     saveAspect,
     pickAspect,

@@ -17,7 +17,7 @@ import { absPathOf, ensureProjectDirs, registerAsset, relPathOf, sha256File } fr
 import { buildMultiTrackArgs, type MultiTrackAssetKind, type MultiTrackAssetMap } from './args'
 import { docClipCount, docTotalSec, parseEditDoc, type EditDoc } from './doc'
 import { EditTimelineError } from './errors'
-import { toDocumentView, type EditDocumentView, type EditRenderStatus } from './index'
+import { toDocumentView, renderDocRevFromParams, type EditDocumentView, type EditRenderStatus } from './index'
 
 const log = createLogger('edit-timeline')
 
@@ -27,6 +27,10 @@ export interface EditRenderStatusView {
   renderAssetId: number | null
   renderError: string | null
   docRev: number
+  /** 成片对应的文档版本（产物 params.docRev）；无成片或旧产物未记版本为 null */
+  renderDocRev: number | null
+  /** 成片是否落后于当前文档版本 */
+  renderStale: boolean
 }
 
 function normalizeRenderStatus(raw: string): EditRenderStatus {
@@ -215,12 +219,22 @@ export async function startRender(docId: number): Promise<EditDocumentView> {
 export async function getRenderStatus(docId: number): Promise<EditRenderStatusView | null> {
   const row = (await db.select().from(editDocuments).where(eq(editDocuments.id, docId)).limit(1))[0]
   if (!row) return null
+  const status = normalizeRenderStatus(row.renderStatus)
+  let renderDocRev: number | null = null
+  if (row.renderAssetId !== null) {
+    const assetRow = (
+      await db.select({ params: assets.params }).from(assets).where(eq(assets.id, row.renderAssetId)).limit(1)
+    )[0]
+    renderDocRev = renderDocRevFromParams(assetRow?.params)
+  }
   return {
     id: row.id,
-    renderStatus: normalizeRenderStatus(row.renderStatus),
+    renderStatus: status,
     renderAssetId: row.renderAssetId,
     renderError: row.renderError,
     docRev: row.docRev,
+    renderDocRev,
+    renderStale: status === 'ready' && renderDocRev !== null && renderDocRev !== row.docRev,
   }
 }
 

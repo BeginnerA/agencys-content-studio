@@ -255,3 +255,71 @@ export function fmtShortTime(sec: number): string {
   const rest = s - m * 60
   return `${m}:${rest.toFixed(2).padStart(5, '0')}`
 }
+
+export interface AppendMediaItem {
+  assetId: number
+  kind: string
+  duration: number | null
+}
+
+export interface AppendMediaResult {
+  doc: EditDoc
+  added: number
+  skipped: number
+  trackId: string
+}
+
+/**
+ * 把一组资产按顺序追加到目标类型的轨道尾部（选第一条未锁定同类型轨；没有则新建一条）。
+ * 仅接收与轨道类型兼容的素材（视频/叠加轨收图片与视频，音频轨收音频），其余计入 skipped。
+ * 返回新文档副本，不修改入参。
+ */
+export function appendMediaClips(
+  doc: EditDoc,
+  fps: number,
+  items: AppendMediaItem[],
+  trackKind: 'video' | 'overlay' | 'audio',
+): AppendMediaResult {
+  const next = JSON.parse(JSON.stringify(doc)) as EditDoc
+  const compatible = items.filter((it) =>
+    assetAllowedOnTrack(trackKind, it.kind),
+  )
+  if (compatible.length === 0) {
+    return { doc: next, added: 0, skipped: items.length, trackId: '' }
+  }
+  let track = next.tracks.find((t) => t.kind === trackKind && !t.locked)
+  if (!track) {
+    const same = next.tracks.filter((t) => t.kind === trackKind).length
+    const base = defaultTrackName(trackKind)
+    track = {
+      id: `track-${trackKind}-${Date.now().toString(36)}-${same + 1}`,
+      kind: trackKind,
+      name: same > 0 ? `${base} ${same + 1}` : base,
+      muted: false,
+      locked: false,
+      clips: [],
+    }
+    next.tracks.push(track)
+  }
+  const minDur = fps > 0 ? 1 / fps : 0.04
+  let cursor = track.clips.reduce((m, c) => Math.max(m, clipEnd(c)), 0)
+  const stamp = Date.now().toString(36)
+  let added = 0
+  compatible.forEach((it, i) => {
+    const dur = Math.max(
+      minDur,
+      snapSec(defaultClipDuration(it.kind, it.duration), fps),
+    )
+    const start = snapSec(cursor, fps)
+    track!.clips.push({
+      id: `clip-${stamp}-${i}`,
+      assetId: it.assetId,
+      startSec: start,
+      inSec: 0,
+      outSec: dur,
+    })
+    cursor = start + dur
+    added += 1
+  })
+  return { doc: next, added, skipped: items.length - added, trackId: track.id }
+}

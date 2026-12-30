@@ -2,9 +2,9 @@
  * 多轨剪辑文档服务：列表 / 新建（空文档或标准四轨模板）/ 读取 / 保存（乐观并发）/ 删除。
  * 文档内容（tracks/clips）由 doc.ts 的 Zod 契约校验并按 fps 做帧对齐；本服务不产生任何供应商调用与用量。
  */
-import { and, desc, eq } from 'drizzle-orm'
+import { and, desc, eq, inArray } from 'drizzle-orm'
 import { db } from '../../db'
-import { editDocuments, episodes, pipelineRuns, type EditDocumentRow } from '../../db/schema'
+import { assets, editDocuments, episodes, pipelineRuns, type EditDocumentRow } from '../../db/schema'
 import { parseJsonColumn } from '../json-column'
 import {
   defaultEditDoc,
@@ -37,6 +37,10 @@ export interface EditDocumentSummary {
   renderStatus: EditRenderStatus
   renderAssetId: number | null
   renderError: string | null
+  /** 成片产物对应的文档版本（取自产物 params.docRev）；无成片或旧产物未记版本为 null */
+  renderDocRev: number | null
+  /** 成片是否已落后于当前文档版本（仅 ready 且版本可证不同才为 true） */
+  renderStale: boolean
   /** 卡片封面资产 id：已渲染产物优先，否则取时间轴上最早的一帧画面素材；无画面可取为 null */
   coverAssetId: number | null
   trackCount: number
@@ -61,7 +65,31 @@ function readRowDoc(row: EditDocumentRow): { doc: EditDoc; trackCount: number; c
   return { doc, trackCount: doc.tracks.length, clipCount: docClipCount(doc), totalSec: docTotalSec(doc) }
 }
 
-export function toDocumentSummary(row: EditDocumentRow): EditDocumentSummary {
+/** 从成片资产 params JSON 读取渲染时的文档版本号 */
+export function renderDocRevFromParams(raw: string | null | undefined): number | null {
+  if (!raw) return null
+  const parsed = parseJsonColumn<unknown>(raw, null)
+  const rev = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>)['docRev'] : null
+  return typeof rev === 'number' && Number.isInteger(rev) && rev >= 0 ? rev : null
+}
+
+/** 批量取各文档成片对应的文档版本（按 renderAssetId 查产物 params） */
+export async function loadRenderDocRevs(rows: EditDocumentRow[]): Promise<Map<number, number | null>> {
+  const assetIds = [...new Set(rows.map((r) => r.renderAssetId).filter((x): x is number => typeof x === 'number' && x > 0))]
+  const byAsset = new Map<number, number | null>()
+  if (assetIds.length > 0) {
+    const assetRows = await db
+      .select({ id: assets.id, params: assets.params })
+      .from(assets)
+      .where(inArray(assets.id, assetIds))
+    for (const a of assetRows) byAsset.set(a.id, renderDocRevFromParams(a.params))
+  }
+  const out = new Map<number, number | null>()
+  for (const row of rows) out.set(row.id, row.renderAssetId !== null ? (byAsset.get(row.renderAssetId) ?? null) : null)
+  return out
+}
+
+export function toDocumentSummary(row: EditDocumentRow, renderDocRev: number | null = null): EditDocumentSummary {
   const meta = readRowDoc(row)
   const status = normalizeRenderStatus(row.renderStatus)
   return {
@@ -77,6 +105,8 @@ export function toDocumentSummary(row: EditDocumentRow): EditDocumentSummary {
     renderStatus: status,
     renderAssetId: row.renderAssetId,
     renderError: row.renderError,
+    renderDocRev,
+    renderStale: status === 'ready' && renderDocRev !== null && renderDocRev !== row.docRev,
     // 渲染完成时成片就是这一版文档的画面，直接用它；其余状态回落到源素材的首帧画面，
     // 免得未渲染的文档整排空占位（渲染失败/进行中的产物可能是上一版的，不作为封面）
     coverAssetId:
@@ -91,9 +121,9 @@ export function toDocumentSummary(row: EditDocumentRow): EditDocumentSummary {
   }
 }
 
-export function toDocumentView(row: EditDocumentRow): EditDocumentView {
+export function toDocumentView(row: EditDocumentRow, renderDocRev: number | null = null): EditDocumentView {
   const meta = readRowDoc(row)
-  return { ...toDocumentSummary(row), doc: meta.doc }
+  return { ...toDocumentSummary(row, renderDocRev), doc: meta.doc }
 }
 
 export function cleanDocName(raw: unknown, fallback: string): string {
@@ -162,7 +192,8 @@ export async function listDocuments(projectId: number, episodeId?: number | null
     .from(editDocuments)
     .where(where)
     .orderBy(desc(editDocuments.updatedAt), desc(editDocuments.id))
-  return rows.map(toDocumentSummary)
+  const revs = await loadRenderDocRevs(rows)
+  return rows.map((row) => toDocumentSummary(row, revs.get(row.id) ?? null))
 }
 
 export interface CreateDocumentInput {
@@ -226,7 +257,9 @@ export async function createDocument(projectId: number, input: CreateDocumentInp
 
 export async function getDocument(docId: number): Promise<EditDocumentView | null> {
   const rows = await db.select().from(editDocuments).where(eq(editDocuments.id, docId)).limit(1)
-  return rows[0] ? toDocumentView(rows[0]) : null
+  if (!rows[0]) return null
+  const revs = await loadRenderDocRevs(rows)
+  return toDocumentView(rows[0], revs.get(rows[0].id) ?? null)
 }
 
 export interface UpdateDocumentPatch {
@@ -257,7 +290,9 @@ export async function updateDocument(docId: number, patch: UpdateDocumentPatch):
   }
   if (!hasDoc) {
     const rows = await db.update(editDocuments).set(sets).where(eq(editDocuments.id, docId)).returning()
-    return rows[0] ? toDocumentView(rows[0]) : null
+    if (!rows[0]) return null
+    const revs = await loadRenderDocRevs(rows)
+    return toDocumentView(rows[0], revs.get(rows[0].id) ?? null)
   }
 
   const revRaw = patch.rev
@@ -272,7 +307,10 @@ export async function updateDocument(docId: number, patch: UpdateDocumentPatch):
     .set(sets)
     .where(and(eq(editDocuments.id, docId), eq(editDocuments.docRev, revRaw)))
     .returning()
-  if (rows[0]) return toDocumentView(rows[0])
+  if (rows[0]) {
+    const revs = await loadRenderDocRevs(rows)
+    return toDocumentView(rows[0], revs.get(rows[0].id) ?? null)
+  }
   const latest = (await db.select().from(editDocuments).where(eq(editDocuments.id, docId)).limit(1))[0]
   if (!latest) return null
   throw new EditTimelineError(409, 'rev_conflict', `文档已被更新（当前 rev=${latest.docRev}，提交 rev=${revRaw}），请重新拉取后再保存`)

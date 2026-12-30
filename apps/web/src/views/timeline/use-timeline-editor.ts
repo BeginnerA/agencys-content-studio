@@ -84,6 +84,13 @@ export function useTimelineEditor() {
   const renderStatus = ref<EditRenderStatus>('idle')
   const renderAssetId = ref<number | null>(null)
   const renderError = ref<string | null>(null)
+  const renderDocRev = ref<number | null>(null)
+  const renderStale = computed(
+    () =>
+      renderStatus.value === 'ready' &&
+      renderDocRev.value !== null &&
+      renderDocRev.value !== rev.value,
+  )
   const renderBusy = ref(false)
   const exporting = ref<'' | 'fcpxml' | 'edl' | 'otio'>('')
   const exportIncludeMedia = ref(true)
@@ -106,12 +113,13 @@ export function useTimelineEditor() {
   function applyRenderMeta(
     view: Pick<
       EditDocumentView,
-      'renderStatus' | 'renderAssetId' | 'renderError'
+      'renderStatus' | 'renderAssetId' | 'renderError' | 'renderDocRev'
     >,
   ): void {
     renderStatus.value = view.renderStatus
     renderAssetId.value = view.renderAssetId
     renderError.value = view.renderError
+    renderDocRev.value = view.renderDocRev ?? null
   }
 
   async function loadAssets(): Promise<void> {
@@ -381,6 +389,7 @@ export function useTimelineEditor() {
       renderStatus.value = st.renderStatus
       renderAssetId.value = st.renderAssetId
       renderError.value = st.renderError
+      renderDocRev.value = st.renderDocRev ?? null
       if (st.renderStatus === 'rendering') schedulePoll()
       else if (st.renderStatus === 'ready') setNotice('渲染完成，可下载成片')
       else if (st.renderStatus === 'failed')
@@ -481,6 +490,8 @@ export function useTimelineEditor() {
     renderStatus,
     renderAssetId,
     renderError,
+    renderDocRev,
+    renderStale,
     renderBusy,
     exporting,
     exportIncludeMedia,

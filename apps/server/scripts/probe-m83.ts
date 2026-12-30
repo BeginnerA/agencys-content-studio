@@ -147,7 +147,7 @@ async function main(): Promise<void> {
         check(emptyList.status === 200 && Array.isArray(emptyList.body?.items) && emptyList.body.items.length === 0, `新项目剪辑文档列表为空（实得 ${JSON.stringify(emptyList.body)}）`)
 
         const d1 = await mkDoc(pid, { name: '空文档' })
-        check(d1.projectId === pid && d1.name === '空文档' && d1.docRev === 0 && d1.renderStatus === 'idle' && d1.trackCount === 0 && d1.clipCount === 0 && d1.totalSec === 0, `新建空文档回传默认状态（实得 ${JSON.stringify(d1)}）`)
+        check(d1.projectId === pid && d1.name === '空文档' && d1.docRev === 0 && d1.renderStatus === 'idle' && d1.renderDocRev === null && d1.renderStale === false && d1.trackCount === 0 && d1.clipCount === 0 && d1.totalSec === 0, `新建空文档回传默认状态（实得 ${JSON.stringify(d1)}）`)
         check(d1.doc?.version === 1 && Array.isArray(d1.doc?.tracks) && d1.doc.tracks.length === 0 && d1.fps === 25 && d1.width === 1080 && d1.height === 1920, '默认文档 version=1 / 空轨 / 25fps / 1080x1920')
 
         const std = await mkDoc(pid, { name: '标准模板', template: 'standard', episodeId: epId })
@@ -483,6 +483,14 @@ async function main(): Promise<void> {
         check(probed !== null && Math.abs(probed - 2) < 0.35, `ffprobe 实测成片时长约 2s（实得 ${probed}）`)
         const listed = await jreq('GET', `/api/v1/edit-documents/${doc.id}`)
         check(listed.status === 200 && listed.body?.document?.renderStatus === 'ready' && listed.body?.document?.renderAssetId === assetId, '文档读回渲染状态与产物资产 id')
+        check(done?.body?.renderDocRev === 0 && done.body?.renderStale === false && listed.body?.document?.renderDocRev === 0 && listed.body?.document?.renderStale === false, `成片版本对账：初渲 renderDocRev=0 且未过期（实得 status=${JSON.stringify({ s: done?.body?.renderDocRev, ss: done?.body?.renderStale, d: listed.body?.document?.renderDocRev, ds: listed.body?.document?.renderStale })}）`)
+        const savedAfterRender = await jreq('PATCH', `/api/v1/edit-documents/${doc.id}`, { doc: listed.body.document.doc, rev: 0 })
+        check(savedAfterRender.status === 200 && savedAfterRender.body?.document?.docRev === 1 && savedAfterRender.body?.document?.renderDocRev === 0 && savedAfterRender.body?.document?.renderStale === true, `保存新版本后成片标记过期（实得 ${JSON.stringify({ rev: savedAfterRender.body?.document?.docRev, rdr: savedAfterRender.body?.document?.renderDocRev, stale: savedAfterRender.body?.document?.renderStale })}）`)
+        const staleStatus = await jreq('GET', `/api/v1/edit-documents/${doc.id}/render-status`)
+        check(staleStatus.status === 200 && staleStatus.body?.docRev === 1 && staleStatus.body?.renderDocRev === 0 && staleStatus.body?.renderStale === true && staleStatus.body?.renderAssetId === assetId, '渲染状态接口同步回显成片版本与过期态')
+        const staleList = await jreq('GET', `/api/v1/projects/${pid}/edit-documents`)
+        const staleItem = (staleList.body?.items ?? []).find((x: any) => x.id === doc.id)
+        check(staleItem?.renderStale === true && staleItem?.renderDocRev === 0 && staleItem?.coverAssetId === assetId, '列表摘要同步回显成片过期但与封面仍取成片')
 
         const badDoc = await mkDoc(pid, {
           name: '缺资产',
