@@ -28,6 +28,8 @@ export function useWorkspace() {
     loading: false,
     error: '',
     sending: false,
+    /** 被拒绝的那句话其实已被服务端记进本轮补充账：输入框据此清空，避免用户重复发同一条补充 */
+    noteRecorded: false,
     resumingTurnId: null as number | null,
     attachments: [] as WorkspaceAttachmentItem[],
     liveText: {} as Record<number, string>,
@@ -235,6 +237,7 @@ export function useWorkspace() {
       .map((a) => a.assetId!)
     state.sending = true
     state.error = ''
+    state.noteRecorded = false
     try {
       const res = await workspaceApi.startTurn(sessionId, {
         content: text,
@@ -247,6 +250,8 @@ export function useWorkspace() {
       return true
     } catch (e) {
       state.error = errText(e)
+      state.noteRecorded =
+        e instanceof ApiError && e.extra['noteRecorded'] === true
       return false
     } finally {
       state.sending = false
@@ -274,7 +279,12 @@ export function useWorkspace() {
   async function answer(
     turnId: number,
     callId: string,
-    payload: { answer?: string; approved?: boolean; note?: string },
+    payload: {
+      answer?: string
+      approved?: boolean
+      note?: string
+      textOverride?: string
+    },
   ): Promise<boolean> {
     if (!sessionId) return false
     state.error = ''

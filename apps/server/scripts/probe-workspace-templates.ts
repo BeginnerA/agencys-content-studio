@@ -336,6 +336,34 @@ async function main(): Promise<void> {
       )
       const rejectFinish = rejectEvents.find((e) => e.type === 'tool_finished' && e.payload.callId === 'gate2-start')
       check(rejectFinish?.payload.ok === false && String(rejectFinish?.payload.error ?? '').includes('人工审阅未接受'), '驳回后 tool_finished 标明失败原因')
+
+      // 第三条闸门 run：批准时改写待审文本（textOverride）并把决定/附言交给模型（gate_decision）
+      const overrideText = '审阅时改写后的口播稿正文'
+      const overrideNote = '批注：语速放慢一点'
+      const overrideScript = scriptedChat([{ toolCalls: [call('gate3-start', 'run_template', { template_key: 'probe-ws-template-gate', input: { brief: '闸门稿件丙', probe_ghost_key: '模型自己造的输入键' } })] }, { content: '已按改写稿继续。' }])
+      const overrideStart = await engine.startTurn({ sessionId, content: '再来一版改好的', requestKey: 'probe_wst_turn_gate3_start' }, { chat: overrideScript.chat as never, resolveEndpoint: fakeEndpoint })
+      await overrideStart.done
+      const runsAfterThird = await templateRunsOf(projectId)
+      const gateRun3 = runsAfterThird[runsAfterThird.length - 1]!
+      check(gateRun3.id !== gateRun2.id && gateRun3.status === 'waiting_input', '第三条模板 run 停在审阅闸')
+      const [overrideRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, overrideStart.turnId))
+      const pending3 = JSON.parse(overrideRow?.pendingPayload ?? '{}') as { callId?: string }
+      const overrideResume = await engine.answerTurn({ sessionId, turnId: overrideStart.turnId, callId: pending3.callId ?? '', approved: true, note: overrideNote, textOverride: overrideText }, { chat: overrideScript.chat as never, resolveEndpoint: fakeEndpoint })
+      await overrideResume.done
+      const [overrideDone] = await db.select().from(creationTurns).where(eq(creationTurns.id, overrideStart.turnId))
+      check(overrideDone?.status === 'completed', '改写文本后批准本轮续跑收口')
+      const [overrideRun] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, gateRun3.id))
+      check(overrideRun?.status === 'completed', '改写文本后批准模板 run 走到 completed')
+      const [overrideStep] = await db.select().from(pipelineSteps).where(eq(pipelineSteps.runId, gateRun3.id))
+      const overrideIds = (JSON.parse(overrideStep?.output ?? '{}').asset_ids ?? []) as number[]
+      const { readTextAsset } = await import('../src/services/storage')
+      const overrideBody = overrideIds[0] ? await readTextAsset(overrideIds[0]) : ''
+      check(overrideIds.length === 1 && overrideBody === overrideText, `对话里改写待审文本后批准，运行内该资产正文等于改写值（实得正文前字：${overrideBody.slice(0, 24)}）`)
+      const overrideReceipt = toolResultsOf(overrideDone!).find((r) => r.status === 'completed') as { gate_decision?: { approved?: boolean; note?: string }; ignored_keys?: unknown[] } | undefined
+      check(overrideReceipt?.gate_decision?.approved === true && overrideReceipt?.gate_decision?.note === overrideNote, '批准附言随 gate_decision 回到工具回执（进模型消息链）')
+      // 运行停在闸门时当次回执不交给模型，未声明键的披露必须随状态存住、回填时补回；否则模型会以为这项要求已生效
+      check(Array.isArray(overrideReceipt?.ignored_keys) && overrideReceipt!.ignored_keys!.includes('probe_ghost_key'), `停在审阅闸的运行被丢弃的未声明输入键随回填回执交代给模型（实得 ${JSON.stringify(overrideReceipt?.ignored_keys ?? null)}）`)
+      check(JSON.stringify(overrideDone?.loopState ?? '').includes(overrideNote), '批准附言进了模型消息链（loopState）')
     },
   }
 

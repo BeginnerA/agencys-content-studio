@@ -101,8 +101,33 @@ export interface StartedTurn {
   done: Promise<void>
 }
 
+/** 发起轮次的写事务结论：要么拿到本轮行，要么发现上一轮还挂在待回答上（此时把这句话记到那一轮，而不是新起一轮） */
+type StartOutcome = { turn: { id: number }; duplicate: boolean } | { waitingTurnId: number }
+
+/** 卡片挂起期间收到的补充话写进本轮状态：只在轮次仍停在 waiting_user 时落笔，抢不过回答就不写——
+ *  续跑已经开始再改 loopState 会和循环自身的写入互相覆盖，那种情况下宁可如实拒绝这条消息。 */
+async function recordPendingNote(turnId: number, content: string): Promise<string | null> {
+  const text = content.trim().slice(0, 4000)
+  if (!text) return null
+  return creationWrite(() =>
+    db.transaction(async (tx) => {
+      const [turn] = await tx.select().from(creationTurns).where(eq(creationTurns.id, turnId)).limit(1)
+      if (!turn || turn.status !== 'waiting_user') return null
+      const state = parseJson<LoopState | null>(turn.loopState, null)
+      if (!state || !Array.isArray(state.messages)) return null
+      state.pendingNotes = [...(state.pendingNotes ?? []), text]
+      await tx
+        .update(creationTurns)
+        .set({ loopState: JSON.stringify(state), updatedAt: Date.now() })
+        .where(eq(creationTurns.id, turnId))
+      return text
+    }),
+  )
+}
+
 /** 发起一轮：落 turn（queued）+ 会话 working，立即返回；循环在后台执行。
- *  内容只是「继续」类指令且没有附带新素材时，最近一轮若停在未完成中断上就原地恢复它，不另起新轮次。 */
+ *  内容只是「继续」类指令且没有附带新素材时，最近一轮若停在未完成中断上就原地恢复它，不另起新轮次。
+ *  上一轮停在待回答上时不起新轮次，但这句话会记到那一轮的状态与时间线上，回答卡片时随消息链带给助手。 */
 export async function startTurn(input: StartTurnInput, deps: WorkspaceTurnDeps = {}): Promise<StartedTurn> {
   const session0 = await sessionRow(input.sessionId)
   if (session0.runtimeVersion !== WORKSPACE_RUNTIME_VERSION) {
@@ -111,10 +136,14 @@ export async function startTurn(input: StartTurnInput, deps: WorkspaceTurnDeps =
   const attachmentIds = [...new Set(input.attachmentIds ?? [])]
   if (!attachmentIds.length && isContinueCommand(input.content)) {
     const resumed = await resumeLatestInterruptedTurn(input.sessionId, deps)
-    if (resumed) return { turnId: resumed.turnId, duplicate: resumed.duplicate, done: resumed.done }
+    if (resumed) {
+      // 「继续」原地复用旧轮次，不另起新轮次：这句话本身也要在时间线留痕，否则用户回头看不到自己说过继续
+      await appendWorkspaceEvent(resumed.turnId, input.sessionId, 'user_message', { content: input.content, resumed: true })
+      return { turnId: resumed.turnId, duplicate: resumed.duplicate, done: resumed.done }
+    }
   }
-  const created = await creationWrite(() =>
-    db.transaction(async (tx) => {
+  const created = await creationWrite<StartOutcome>(() =>
+    db.transaction(async (tx): Promise<StartOutcome> => {
       const [dup] = await tx
         .select()
         .from(creationTurns)
@@ -126,9 +155,8 @@ export async function startTurn(input: StartTurnInput, deps: WorkspaceTurnDeps =
       if (session.activeTurnId) {
         const [active] = await tx.select().from(creationTurns).where(eq(creationTurns.id, session.activeTurnId)).limit(1)
         if (active && isActiveTurnStatus(active.status)) {
-          if (active.status === 'waiting_user') {
-            throw new CreationError('awaiting_answer', '上一轮还在等你回答或确认，请先处理后再发新消息', 409)
-          }
+          // 挂起中发来的消息不再整条丢弃：把这句话记在这一轮的状态上，回答卡片时随消息链交给助手；仍不起新轮次。
+          if (active.status === 'waiting_user') return { waitingTurnId: active.id }
           throw new CreationError('busy', '上一轮还在制作中，请稍候或先取消', 409)
         }
       }
@@ -163,6 +191,19 @@ export async function startTurn(input: StartTurnInput, deps: WorkspaceTurnDeps =
       return { turn: turn!, duplicate: false }
     }),
   )
+  if ('waitingTurnId' in created) {
+    // 卡片还挂着时的补充话只接纯文本：参考素材要落成本轮附件必须新开一轮，混着记会让「说了什么」与「带了什么」对不上
+    if (attachmentIds.length) {
+      throw new CreationError('awaiting_answer', '上一轮还在等你回答或确认；带参考素材的消息请等卡片处理完再发', 409)
+    }
+    const recorded = await recordPendingNote(created.waitingTurnId, input.content)
+    if (recorded) {
+      await appendWorkspaceEvent(created.waitingTurnId, input.sessionId, 'user_message', { content: recorded, supplement: true })
+      // noteRecorded 是给前端的机器可读字段：这句话已经落账，输入框该清空——按中文文案判断等于把契约写在句子里
+      throw new CreationError('awaiting_answer', '上一轮还在等你回答或确认；这句话已记在本轮上，回答卡片时会一起带给助手', 409, { noteRecorded: true })
+    }
+    throw new CreationError('awaiting_answer', '上一轮还在等你回答或确认，请先处理后再发新消息', 409)
+  }
   if (created.duplicate) {
     const pending = activeDone.get(created.turn.id)
     return { turnId: created.turn.id, duplicate: true, done: pending ?? Promise.resolve() }
@@ -183,8 +224,10 @@ export interface AnswerTurnInput {
   callId: string
   answer?: string
   approved?: boolean
-  /** 审阅闸驳回意见（仅 pendingKind=gate 时可带） */
+  /** 审阅闸驳回意见或批准附言（仅 pendingKind=gate 时可带） */
   note?: string
+  /** 审阅闸批准时改写待审文本产物（仅 pendingKind=gate 且 approved=true 时生效） */
+  textOverride?: string
 }
 
 /** 回答挂起项（提问 / 改动批准 / 模板审阅闸）：追加 tool result 或落实审阅决定后原轮续跑 */
@@ -195,6 +238,7 @@ export async function answerTurn(input: AnswerTurnInput, deps: WorkspaceTurnDeps
   const prePending = parseJson<Record<string, unknown> | null>(preRow.pendingPayload, null)
   if (!prePending || String(prePending.callId ?? '') !== input.callId) throw new CreationError('pending_mismatch', '要回答的问题已变化，请刷新后重试', 409)
   const gateNote = typeof input.note === 'string' ? input.note.trim().slice(0, 2000) : ''
+  const gateTextOverride = typeof input.textOverride === 'string' && input.textOverride.trim() ? input.textOverride : ''
   let gateTarget: { runId: number; stepKey: string; approved: boolean } | null = null
   if (preRow.pendingKind === 'gate') {
     if (typeof input.approved !== 'boolean') throw new CreationError('bad_answer', '请明确批准或驳回这次审阅', 422)
@@ -247,6 +291,9 @@ export async function answerTurn(input: AnswerTurnInput, deps: WorkspaceTurnDeps
           state.messages.push({ role: 'tool', tool_call_id: input.callId, content: toolContent })
         }
       }
+      if (turn.pendingKind === 'gate' && state.awaitingGate) {
+        state.awaitingGate.decision = { approved: input.approved === true, ...(gateNote ? { note: gateNote } : {}) }
+      }
       if (turn.pendingKind === 'approval' && input.approved === true) {
         const approved = approvedTargetsOf(pending)
         if (approved.length) {
@@ -278,7 +325,13 @@ export async function answerTurn(input: AnswerTurnInput, deps: WorkspaceTurnDeps
   // 与未提交的写事务并发会在本地同步 sqlite 上互等冻住事件循环（busy 超时后整条链才报错）
   if (outcome.kind === 'gate' && gateTarget) {
     try {
-      await applyTemplateGateDecision(gateTarget.runId, gateTarget.stepKey, gateTarget.approved ? 'approve' : 'reject', gateNote)
+      await applyTemplateGateDecision(
+        gateTarget.runId,
+        gateTarget.stepKey,
+        gateTarget.approved ? 'approve' : 'reject',
+        gateNote,
+        gateTarget.approved ? gateTextOverride : '',
+      )
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       await failTurn(input.turnId, input.sessionId, `审阅决定未生效：${msg}`)

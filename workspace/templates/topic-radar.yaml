@@ -22,7 +22,7 @@ inputs:
     kind: int
     required: false
     default: 12
-    range: { min: 1 }
+    range: { min: 1, max: 50 }
   - key: materials
     label: 热点素材（选填，md/txt：热榜摘录/新闻摘要/社区讨论）
     kind: files

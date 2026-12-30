@@ -15,7 +15,7 @@ export interface TraceLine {
 
 export interface HistoryBlock {
   key: string
-  kind: 'narration' | 'ask' | 'change' | 'gate'
+  kind: 'narration' | 'ask' | 'change' | 'gate' | 'note'
   text?: string
   question?: string
   answer?: string
@@ -25,6 +25,8 @@ export interface HistoryBlock {
   targets?: Array<{ shot_id: string; field: string; from: string; to: string }>
   notes?: string[]
   approved?: boolean
+  /** note 块的说法标签：区分「等卡片时补充的话」与「原地续跑时说的继续」 */
+  tag?: string
 }
 
 const FIELD_LABELS: Record<string, string> = {
@@ -83,7 +85,7 @@ export function buildTrace(
   })
 }
 
-/** 按事件顺序还原对话过程：叙述、已完成的提问与回答、已裁剪过的改动预览与模板审阅闸（含决定结果） */
+/** 按事件顺序还原对话过程：叙述、已完成的提问与回答、已裁剪过的改动预览与模板审阅闸（含决定结果），以及卡片挂起期间补充的话 */
 export function buildHistoryBlocks(
   events: WorkspaceEvent[],
   pendingCallId: string,
@@ -113,6 +115,23 @@ export function buildHistoryBlocks(
       const text =
         typeof ev.payload.text === 'string' ? ev.payload.text.trim() : ''
       if (text) blocks.push({ key: `n${ev.seq}`, kind: 'narration', text })
+      continue
+    }
+    if (ev.type === 'user_message') {
+      // 开场那句已经在轮次气泡里显示过，这里只补「卡片挂着时补充的话」与「原地续跑时说的继续」两种后来才说的话
+      const text =
+        typeof ev.payload.content === 'string' ? ev.payload.content.trim() : ''
+      if (!text) continue
+      if (ev.payload.supplement === true) {
+        blocks.push({
+          key: `u${ev.seq}`,
+          kind: 'note',
+          text,
+          tag: '等卡片时补充',
+        })
+      } else if (ev.payload.resumed === true) {
+        blocks.push({ key: `u${ev.seq}`, kind: 'note', text, tag: '你说了' })
+      }
       continue
     }
     if (ev.type === 'ask_user') {

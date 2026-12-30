@@ -26,7 +26,7 @@ inputs:
     required: true
     range: { min: 1 }
   - key: motion
-    label: 镜头 AI 动效（true=ai_video 真实出片；false=静态图合成，M1 路径）
+    label: 镜头 AI 动效（true=ai_video 真实出片；false=静态图合成）
     kind: bool
     required: false
     default: false

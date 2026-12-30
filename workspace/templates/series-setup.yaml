@@ -16,7 +16,7 @@ inputs:
     kind: int
     required: false
     default: 12
-    range: { min: 1 }
+    range: { min: 1, max: 60 }
   - key: plan_doc
     label: 策划案素材（选填，md/txt：创作策划输出/人设参考）
     kind: files

@@ -86,7 +86,7 @@ steps:
       prompt_inline: 围绕「{idea}」为{platform}写一篇约 {duration_sec} 秒的口播稿，先给三句钩子，再给三段正文。
       output_purpose: script
       name_tpl: "draft.md"
-    # 人工闸：批准才继续花配额，驳回可附修改意见重跑；gate.when 让它可以被上面的开关关掉。
+    # 人工闸：被闸这步的产物已产出并保留，批准后才继续后续步骤；驳回可附修改意见重跑；gate.when 让它可以被上面的开关关掉。
     gate:
       mode: required
       message: 初稿写好了，看完批准就进入下一步；驳回可写修改意见。

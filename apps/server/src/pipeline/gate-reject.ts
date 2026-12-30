@@ -87,7 +87,7 @@ export async function rejectGateStep(
     },
   }
   if (templateForRun(run).steps.find((s) => s.key === step.stepKey)?.gate?.reject === 'stop') {
-    const error = '人工审阅未接受；成果已保留，请选择局部返修或本地重合成后重新审阅'
+    const error = '人工审阅未接受；成果已保留。可在运行详情页做局部返修/本地重合成后再审，或按意见调整后重跑本模板'
     await db.transaction(async (tx) => {
       await tx.update(pipelineSteps).set({ status: 'failed', output: JSON.stringify(output), error, completedAt: t, updatedAt: t }).where(eq(pipelineSteps.id, step.id))
       await tx.update(pipelineRuns).set({ status: 'failed', currentStepKey: step.stepKey, error, completedAt: t, updatedAt: t }).where(eq(pipelineRuns.id, run.id))

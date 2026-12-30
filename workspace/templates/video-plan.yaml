@@ -22,7 +22,7 @@ inputs:
     kind: int
     required: false
     default: 12
-    range: { min: 1 }
+    range: { min: 1, max: 60 }
   - key: materials
     label: 参考素材（选填，md/txt：世界观/人设/竞品分析/点单方向）
     kind: files

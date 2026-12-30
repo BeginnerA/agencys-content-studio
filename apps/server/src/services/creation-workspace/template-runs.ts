@@ -29,14 +29,12 @@ import type { AgentToolResult } from '../creation-chat/agent-tools'
 import { stepDisplayTitle } from '../creation-chat/agent-tool-schemas'
 import { fail } from './workspace-actions'
 import { workspaceToolTitle } from './workspace-tools'
+import { WORKSPACE_WAIT_DEFAULT_SECONDS, WORKSPACE_WAIT_MAX_SECONDS } from './contract'
 
 const log = createLogger('creation-workspace:template-runs')
 
 const TERMINAL_STATUSES: readonly string[] = ['completed', 'failed', 'cancelled']
 const ACTIVE_STATUSES = ['queued', 'running', 'waiting_input'] as const
-/** 工具调用内默认等待上限：到点仍未稳定就交回模型，由模型再调 wait_run 继续等 */
-const DEFAULT_WAIT_SECONDS = 300
-const MAX_WAIT_SECONDS = 600
 const DEFAULT_POLL_MS = 250
 
 export interface TemplateRunContext {
@@ -203,7 +201,7 @@ function cancelledResult(runId: number): AgentToolResult {
 export async function waitTemplateRunOutcome(
   ctx: TemplateRunContext,
   runId: number,
-  timeoutSeconds = DEFAULT_WAIT_SECONDS,
+  timeoutSeconds = WORKSPACE_WAIT_DEFAULT_SECONDS,
 ): Promise<{ stoppedByCancel: boolean; described: Record<string, unknown> | null }> {
   const waited = await waitUntilStable(ctx, runId, timeoutSeconds)
   if (waited.stoppedByCancel) return { stoppedByCancel: true, described: null }
@@ -212,9 +210,21 @@ export async function waitTemplateRunOutcome(
 }
 
 /** 在人工审阅闸上落用户的决定（由 answerTurn 在收集到审阅卡答复后调用；模型侧没有这条通道） */
-export async function applyTemplateGateDecision(runId: number, stepKey: string, decision: 'approve' | 'reject', note: string): Promise<void> {
-  if (decision === 'approve') await engine.approveGate(runId, stepKey, note ? { note } : {})
-  else await engine.rejectGate(runId, stepKey, note ? { note } : {})
+export async function applyTemplateGateDecision(
+  runId: number,
+  stepKey: string,
+  decision: 'approve' | 'reject',
+  note: string,
+  textOverride = '',
+): Promise<void> {
+  if (decision === 'approve') {
+    await engine.approveGate(runId, stepKey, {
+      ...(note ? { note } : {}),
+      ...(textOverride ? { textOverride } : {}),
+    })
+  } else {
+    await engine.rejectGate(runId, stepKey, note ? { note } : {})
+  }
 }
 
 async function findRunTemplateMarker(agentRunId: number, markerKey: string): Promise<{ id: number; output: string | null } | null> {
@@ -242,6 +252,11 @@ export async function runTemplateAction(ctx: TemplateRunContext, args: Record<st
   }
   const input: Record<string, unknown> = { ...((rawInput ?? {}) as Record<string, unknown>) }
   const template = loadTemplate(templateKey)
+  // 未声明的输入键会在归一化阶段被丢弃（不报错）；回执点名这些键，模型才知道哪些要求没被采纳
+  const declaredKeys = new Set(template.inputs.map((def) => def.key))
+  const ignoredKeys = Object.keys(input).filter((key) => !key.startsWith('_') && !declaredKeys.has(key))
+  const withIgnored = (receipt: Record<string, unknown>): Record<string, unknown> =>
+    ignoredKeys.length ? { ...receipt, ignored_keys: ignoredKeys } : receipt
   for (const def of template.inputs) {
     if (def.kind !== 'files') continue
     const value = input[def.key]
@@ -259,10 +274,10 @@ export async function runTemplateAction(ctx: TemplateRunContext, args: Record<st
   const existingMarker = markerKey && ctx.agentRunId ? await findRunTemplateMarker(ctx.agentRunId, markerKey) : null
   const priorRunId = existingMarker ? positiveInt(parseJsonObject(existingMarker.output)['run_id']) : null
   if (priorRunId) {
-    const outcome = await waitTemplateRunOutcome(ctx, priorRunId, DEFAULT_WAIT_SECONDS)
+    const outcome = await waitTemplateRunOutcome(ctx, priorRunId, WORKSPACE_WAIT_DEFAULT_SECONDS)
     if (outcome.stoppedByCancel) return cancelledResult(priorRunId)
     if (!outcome.described) return fail('run_not_found', `模板运行 #${priorRunId} 在等待期间已不存在`)
-    return { ...outcome.described, idempotent_replay: true } as unknown as AgentToolResult
+    return { ...withIgnored(outcome.described), idempotent_replay: true } as unknown as AgentToolResult
   }
   // 同一项目已有在途模板运行时拒绝再开一条：避免模型重复启动把同一次制作打两遍费
   const inFlight = await db
@@ -324,10 +339,10 @@ export async function runTemplateAction(ctx: TemplateRunContext, args: Record<st
     throw error
   }
   engine.startRun(run.id)
-  const outcome = await waitTemplateRunOutcome(ctx, run.id, DEFAULT_WAIT_SECONDS)
+  const outcome = await waitTemplateRunOutcome(ctx, run.id, WORKSPACE_WAIT_DEFAULT_SECONDS)
   if (outcome.stoppedByCancel) return cancelledResult(run.id)
   if (!outcome.described) return fail('run_not_found', `模板运行 #${run.id} 在等待期间已不存在`)
-  return outcome.described as unknown as AgentToolResult
+  return withIgnored(outcome.described) as unknown as AgentToolResult
 }
 
 /** 等待已有模板运行推进：阻塞到稳定点、审阅闸或等待超时后把当前状态与产物编号交回模型 */
@@ -338,7 +353,7 @@ export async function waitRunAction(ctx: TemplateRunContext, args: Record<string
   if (!row || row.projectId !== ctx.session.projectId) return fail('run_not_found', `运行 #${runId} 不存在或不属于本项目`)
   if (row.templateKey === AGENT_LOOP_KIND) return fail('bad_run', 'run_id 需取自 run_template 的返回，不能是对话自身的运行编号')
   const rawTimeout = Number(args['timeout_seconds'])
-  const timeoutSeconds = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(Math.floor(rawTimeout), MAX_WAIT_SECONDS) : DEFAULT_WAIT_SECONDS
+  const timeoutSeconds = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(Math.floor(rawTimeout), WORKSPACE_WAIT_MAX_SECONDS) : WORKSPACE_WAIT_DEFAULT_SECONDS
   const outcome = await waitTemplateRunOutcome(ctx, runId, timeoutSeconds)
   if (outcome.stoppedByCancel) return cancelledResult(runId)
   if (!outcome.described) return fail('run_not_found', `运行 #${runId} 在等待期间已不存在`)

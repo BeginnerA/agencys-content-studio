@@ -5,8 +5,10 @@
  * 以 pipeline loader 全量加载 workspace/templates/*.yaml，逐份纯文本校验（不落盘、不执行、不触网）：
  *   - errors（致命）：YAML 语法 / 结构 / key 非法 / action 未注册（KNOWN_ACTIONS）/
  *     defaults 块的登记字段越域（画质档写成 WxH 等，判定与项目设置同源，由 loader 一并给出）/
- *     连续性声明（非法 role、多目标/batch 目标、目标输入缺声明、渲染上限只能下调）
- *   - warnings（非致命）：prompt_tpl 提示词文件缺失 / next 引用模板不存在（编辑期放行，运行时才致命）
+ *     连续性声明（非法 role、多目标/batch 目标、目标输入缺声明、渲染上限只能下调）/
+ *     数值输入缺 range.max（仅出厂模板判错，见闸三）
+ *   - warnings（非致命）：prompt_tpl 提示词文件缺失 / next 引用模板不存在（编辑期放行，运行时才致命）/
+ *     用户草稿里的数值输入缺 range.max
  * 任一 errors → 退出码非零（CI 阻断）；warnings 仅打印不阻断。
  *
  * 逐份校验只回答「现存的模板合不合法」，整批模板被删时它反而是绿的（没有文件可校验，错误数为 0）。
@@ -16,8 +18,12 @@
  *         显式打印跳过，不静默计入通过。
  *   闸二 引用闭包：代码里被当作模板 key 使用的位置 + 模板之间的 next/review_variant 指针，
  *         其目标必须落盘；这条不依赖 git，出厂资产脱离版本库分发时仍然生效。
+ *   闸三 花钱上界：int / float 输入都必须声明 range.max——这类数值直接决定付费调用的条数与时长
+ *         （配图张数、每镜秒数、规划集数），缺上限时一次误填就能把额度放大跑空。出厂模板判错，
+ *         用户草稿判警告；不参与放大的字段（期号/集号这类序号）进 COST_CAP_EXEMPTIONS 写理由豁免，
+ *         台账里没被用到的行同样判错——补完就删，不让豁免名单慢慢变成后门。
  *
- * 本文件同时被探针以模块方式导入（continuityTemplateErrors），
+ * 本文件同时被探针以模块方式导入（continuityTemplateErrors / uncappedNumericInputs / COST_CAP_EXEMPTIONS），
  * main() 仅在直接执行本脚本时运行（import.meta.url 主模块判定）。
  */
 import { spawnSync } from 'node:child_process'
@@ -65,6 +71,22 @@ export function continuityTemplateErrors(template: Template): string[] {
     errors.push('defaults.continuity.max_render_chars 只能下调且需为正整数（硬上限 24000）')
   }
   return errors
+}
+
+/**
+ * 花钱上界豁免台账：键为 `模板 key.输入 key`，值写「为什么这个字段不用收上限」。
+ * 数值输入决定了付费调用的条数与时长，出厂模板必须声明 range.max；只有**不参与逐条放大**的字段才登记进来。
+ * 台账里的每一行都必须在盘上仍对应一个缺 max 的输入：补上上限后没删行同样判错，
+ * 免得名单随时间沉积成后门。本名单同时被模板输入探针按模块导入，用于核对每一行指向的模板与输入真实存在。
+ */
+export const COST_CAP_EXEMPTIONS: Record<string, string> = {
+  'match-day-brief.episode_no': '期号默认由发布日期推导（形如 20261230），既不放大付费条数，写死上限只会挡住自动取值',
+  'mengbao-episode.episode_number': '集号是连续性台账里的序号，逐条费用不随它变化',
+}
+
+/** 未声明 range.max 的 int / float 输入键（按声明顺序） */
+export function uncappedNumericInputs(template: Template): string[] {
+  return template.inputs.filter((i) => (i.kind === 'int' || i.kind === 'float') && typeof i.range?.max !== 'number').map((i) => i.key)
 }
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
@@ -214,6 +236,10 @@ function main(): void {
   let errorCount = 0
   let warnCount = 0
   let stepCount = 0
+  let numericInputCount = 0
+  let costCapBuiltinFlagged = 0
+  let costCapDraftFlagged = 0
+  const costCapExemptionHits = new Set<string>()
 
   for (const key of [...onDisk].sort()) {
     const name = fileByKey.get(key) ?? `${key}.yaml`
@@ -242,6 +268,25 @@ function main(): void {
       if (rv && !onDisk.has(rv)) {
         errs.push(`模板 ${key} 声明 review_variant「${rv}」，但该模板不在磁盘上（勾选审阅后执行会直接找不到模板）`)
       }
+      // 花钱上界：int / float 输入的取值直接决定付费调用的条数与时长，缺上限时一次误填就能把额度跑空。
+      // 命中明细随本模板的 ❌ / ⚠️ 行输出，闸三整批判定在循环后汇总。
+      numericInputCount += res.template.inputs.filter((i) => i.kind === 'int' || i.kind === 'float').length
+      for (const ik of uncappedNumericInputs(res.template)) {
+        const ledgerKey = `${key}.${ik}`
+        const reason = COST_CAP_EXEMPTIONS[ledgerKey]
+        if (reason) {
+          costCapExemptionHits.add(ledgerKey)
+          continue
+        }
+        const finding = `数值输入「${ik}」未声明 range.max（该取值直接放大付费调用；确实不参与放大的字段进 COST_CAP_EXEMPTIONS 写理由）`
+        if (flags.builtin) {
+          errs.push(finding)
+          costCapBuiltinFlagged += 1
+        } else {
+          warns = [...warns, finding]
+          costCapDraftFlagged += 1
+        }
+      }
     }
     if (errs.length) {
       errorCount += errs.length
@@ -255,6 +300,19 @@ function main(): void {
       console.log(`✅ ${key}（${res.template?.steps.length ?? '?'} 步）`)
     }
   }
+
+  // ---------- 闸三 · 花钱上界（整批判定）----------
+  console.log('—— 闸三 · 花钱上界（int / float 输入必须声明 range.max）——')
+  if (numericInputCount === 0) {
+    gateErrors.push('花钱上界闸一个 int / float 输入都没扫到，扫描判据已失效（检查模板目录是否被换空、inputs 解析是否改名）')
+    console.log('❌ 数值输入命中 0 个，本闸空转')
+  }
+  const staleExemptions = Object.keys(COST_CAP_EXEMPTIONS).filter((k) => !costCapExemptionHits.has(k))
+  for (const k of staleExemptions) {
+    gateErrors.push(`花钱上界豁免台账里的「${k}」已无对应的缺 range.max 输入（该输入已收口或键名改了）→ 删掉这行豁免`)
+  }
+  console.log(costCapBuiltinFlagged === 0 && staleExemptions.length === 0 ? `✅ 数值输入 ${numericInputCount} 个：出厂模板无缺上限项，草稿缺上限 ${costCapDraftFlagged} 个（按警告放行），豁免命中 ${costCapExemptionHits.size} / ${Object.keys(COST_CAP_EXEMPTIONS).length} 条` : `❌ 出厂模板缺 range.max 的数值输入 ${costCapBuiltinFlagged} 个（明细见上方各模板行），草稿另有 ${costCapDraftFlagged} 个，豁免台账失效 ${staleExemptions.length} 条：${staleExemptions.join('、') || '无'}`)
+  console.log('GATE3=ACTIVE')
 
   const allErrors = gateErrors.length + errorCount
   if (gateErrors.length) {

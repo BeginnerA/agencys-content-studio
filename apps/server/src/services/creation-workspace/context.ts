@@ -164,7 +164,7 @@ export async function buildTurnMessages(input: BuildTurnMessagesInput): Promise<
   const catalog = buildTemplateCatalog()
   if (catalog.length) {
     systemParts.push(
-      `【可调度模板目录】用 run_template 制作时 template_key 必须逐字取自下列 key，input 的键必须取自该模板的「输入」声明（未声明的键会被拒绝，未写的键取默认值）：\n${renderCatalogForPrompt(catalog)}`,
+      `【可调度模板目录】用 run_template 制作时 template_key 必须逐字取自下列 key，input 的键必须取自该模板的「输入」声明（未声明的键会被忽略、不会报错，回执的 ignored_keys 会列出被丢弃的键；未写的键取默认值）：\n${renderCatalogForPrompt(catalog)}`,
     )
   }
   if (memoryContext) systemParts.push(memoryContext)

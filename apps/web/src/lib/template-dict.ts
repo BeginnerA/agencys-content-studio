@@ -177,6 +177,11 @@ export const HELP_GROUPS: HelpGroup[] = [
         example: 'true',
       },
       {
+        name: 'require_any',
+        desc: '「至少填一项」的输入键组（如照片与视频片段二选一）：组内全部留空时启动即拒绝。用在两项各自都不必填、但全空又必然跑不成的场景——两个都写 required 会把只给一边的用法挡死，都不写又能什么都不传就启动、到合成步骤才失败',
+        example: 'require_any: [photos, clips]',
+      },
+      {
         name: 'review_variant',
         desc: '历史兼容字段：曾用于轻松创作批准链，指向一个「同结构但带审阅闸门」的变体模板；批准链已下线，出厂模板都不再使用此字段，新建模板一般不用写',
         example: 'quick-video',
@@ -316,7 +321,7 @@ export const HELP_GROUPS: HelpGroup[] = [
       },
       {
         name: 'gate',
-        desc: '人工审阅闸门：执行前暂停，等你在 Web 上批准 / 驳回 / 跳过。必写 mode: required 与 message（提示语，支持内插）',
+        desc: '人工审阅闸门：这一步的动作跑完之后挂起，等你在 Web 上批准 / 驳回 / 跳过——不是执行前拦截。挂起期间后续步骤一律不启动，所以要把一次付费调用挡在门外，闸得设在它前一步（跑完便宜的提示词、拦住后面的出图）。必写 mode: required 与 message（提示语，支持内插）',
         example: 'mode: required, message: 请审阅脚本…',
       },
       {

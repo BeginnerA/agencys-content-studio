@@ -309,7 +309,16 @@ export function inputVisible(def: TemplateInputDef, input: Record<string, unknow
   return evalWhenOp(parseWhenExpr(def.visible_when), { runInput: input, stepOutputs: new Map() })
 }
 
-/** 校验启动输入满足模板 inputs 声明（run 启动前调用，抛错含模板约束）；不可见输入先剔除再校验 */
+/** 「没填」判定：缺值、纯空白串、空数组都算没给——files/publications 传空列表等于没选素材 */
+function inputUnfilled(v: unknown): boolean {
+  if (v === undefined || v === null) return true
+  if (typeof v === 'string') return !v.trim()
+  if (Array.isArray(v)) return v.length === 0
+  return false
+}
+
+/** 校验启动输入满足模板 inputs 声明（run 启动前调用，抛错含模板约束）；不可见输入先剔除再校验。
+ *  一次抛全所有问题：只报第一条时用户要来回改好几轮才知道表单填错了几处。 */
 export function validateRunInput(tpl: Template, input: Record<string, unknown>): void {
   applyInputDefaults(tpl, input)
   applyAutoInputs(tpl, input)
@@ -317,42 +326,51 @@ export function validateRunInput(tpl: Template, input: Record<string, unknown>):
   for (const [key, vis] of visible) {
     if (!vis) delete input[key]
   }
+  const problems: string[] = []
   for (const def of tpl.inputs) {
     if (!visible.get(def.key)) continue
     const v = input[def.key]
-    if (v === undefined || v === null || v === '') {
-      if (def.required) throw new Error(`输入「${def.label ?? def.key}」为必填`)
+    const label = def.label ?? def.key
+    if (inputUnfilled(v)) {
+      if (def.required) problems.push(`输入「${label}」为必填`)
       continue
     }
     if (def.kind === 'int' && !Number.isInteger(v)) {
-      throw new Error(`输入「${def.label ?? def.key}」需为整数`)
+      problems.push(`输入「${label}」需为整数`)
     }
     if (def.kind === 'float' && !(typeof v === 'number' && Number.isFinite(v))) {
-      throw new Error(`输入「${def.label ?? def.key}」需为数字`)
+      problems.push(`输入「${label}」需为数字`)
     }
     // 值域收敛（fail-fast 不 clamp）：与 select 候选项同口径，越界是非法输入而不是「帮你改小」
     if ((def.kind === 'int' || def.kind === 'float') && def.range && rangeViolation(def.range, v as number)) {
-      throw new Error(`输入「${def.label ?? def.key}」超出值域（${formatInputRange(def.range)}；实得 ${String(v)}）`)
+      problems.push(`输入「${label}」超出值域（${formatInputRange(def.range)}；实得 ${String(v)}）`)
     }
     if (def.kind === 'bool' && typeof v !== 'boolean') {
-      throw new Error(`输入「${def.label ?? def.key}」需为布尔（true/false）`)
+      problems.push(`输入「${label}」需为布尔（true/false）`)
     }
     if (def.kind === 'date' && !isValidDateInput(v)) {
-      throw new Error(`输入「${def.label ?? def.key}」需为日期（YYYY-MM-DD）`)
+      problems.push(`输入「${label}」需为日期（YYYY-MM-DD）`)
     }
     // 候选项收敛（fail-fast 不 clamp）：非 options 内的值属非法输入，与 int/bool 同口径拒绝
     if (def.kind === 'select' && (typeof v !== 'string' || !def.options?.includes(v))) {
-      throw new Error(`输入「${def.label ?? def.key}」取值需在候选项内（${def.options?.join(' / ')}）`)
+      problems.push(`输入「${label}」取值需在候选项内（${def.options?.join(' / ')}）`)
     }
     if (def.kind === 'multi_select' && (!Array.isArray(v) || !v.every((x) => typeof x === 'string' && def.options?.includes(x)))) {
-      throw new Error(`输入「${def.label ?? def.key}」需为候选项数组（可选：${def.options?.join(' / ')}）`)
+      problems.push(`输入「${label}」需为候选项数组（可选：${def.options?.join(' / ')}）`)
+    }
+  }
+  // 跨字段必填：组内一项都没填才拒（可见性已在上面剔除，隐藏的输入不算填过）
+  if (tpl.require_any?.length) {
+    if (tpl.require_any.every((key) => inputUnfilled(input[key]))) {
+      const labels = tpl.require_any.map((key) => tpl.inputs.find((def) => def.key === key)?.label ?? key)
+      problems.push(`输入「${labels.join(' / ')}」至少需填一项`)
     }
   }
   // 防未知键注入
   const allowed = new Set(tpl.inputs.map((i) => i.key))
-  for (const k of Object.keys(input)) {
-    if (!allowed.has(k)) throw new Error(`未知输入键 ${k}（模板允许: ${[...allowed].join(', ')}）`)
-  }
+  const unknown = Object.keys(input).filter((k) => !allowed.has(k))
+  if (unknown.length) problems.push(`未知输入键 ${unknown.join('、')}（模板允许: ${[...allowed].join(', ')}）`)
+  if (problems.length) throw new Error(problems.join('；'))
 }
 
 /** 资产 id 数组合法性：全部属于该项目且存在 → 原样；否则抛错 */

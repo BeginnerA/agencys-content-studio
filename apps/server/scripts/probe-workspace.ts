@@ -1,7 +1,7 @@
 /**
  * 对话工作区探针：真库隔离环境 + 注入假模型通道与假工具执行（零网络、零计费）。
  * 覆盖：准备会话幂等、发起轮次立即返回与后台收口、ask_user 挂起与回答续跑、
- * present_result 防伪与版本创建、propose_changes 挂起与批准/拒绝、并发轮次拒绝、取消、启动恢复与读模型回放、
+ * present_result 防伪与版本创建、propose_changes 挂起与批准/拒绝、并发轮次拒绝、挂起期间补充的话记账并随消息链进模型、取消、启动恢复与读模型回放、
  * 条目级删除（同主回收影子项目 / 异主归属闸零写入与旧入口降级口径 / 在途轮次与在途 run 拒绝 / 已立项只删对话 / 旧版会话挡下）。
  * 手动执行：cd apps/server && npx tsx scripts/probe-workspace.ts
  */
@@ -105,7 +105,7 @@ async function main(): Promise<void> {
   let turn1Id = 0
   let turn2Id = 0
 
-  const sections: string[] = ['prepare', 'deliver', 'modify', 'reject-and-validate', 'cancel-and-read', 'multi-tool', 'awaiting-delivery', 'run-finalize', 'routes', 'recover', 'continue-command', 'resume', 'delete']
+  const sections: string[] = ['prepare', 'deliver', 'modify', 'reject-and-validate', 'cancel-and-read', 'multi-tool', 'awaiting-delivery', 'run-finalize', 'routes', 'recover', 'continue-command', 'pending-note', 'resume', 'delete']
   const runners: Record<string, () => Promise<void>> = {
     async prepare() {
       const again = await engine.prepareWorkspace({
@@ -513,6 +513,87 @@ async function main(): Promise<void> {
       const falseHits = shouldNot.filter((t) => isContinueCommand(t))
       check(missed.length === 0, `「继续」类指令全部识别为恢复（漏判：${missed.join(' / ') || '无'}）`)
       check(falseHits.length === 0, `带新指令或其它含义的句子不误判为恢复（误判：${falseHits.join(' / ') || '无'}）`)
+    },
+
+    async 'pending-note'() {
+      // 卡片挂着时用户又说了话：这句话不能整条丢弃，回答时要随消息链带给助手，时间线上也要看得见
+      const prepared = await engine.prepareWorkspace({ content: '挂起期间补充用例', requestKey: 'probe_ws_prepare_pending_note' })
+      const sid = prepared.sessionId
+      const script = scriptedChat([{ toolCalls: [toolCall('pn1', 'ask_user', { question: '要几秒？', options: ['15', '30'] })] }, { content: '收到，片尾加字幕。' }])
+      const started = await engine.startTurn({ sessionId: sid, content: '做一条咖啡短视频', requestKey: 'probe_ws_pending_note_turn' }, { chat: script.chat as never, resolveEndpoint: fakeEndpoint })
+      await started.done
+      const [waitRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
+      const pending = JSON.parse(waitRow?.pendingPayload ?? 'null') as { callId?: string } | null
+      check(waitRow?.status === 'waiting_user' && !!pending?.callId, '提问挂起后本轮停在 waiting_user（补充话用例的前置）')
+      const noteTexts = ['片尾加上字幕', '字幕用白色描边']
+      const noteErrors: string[] = []
+      const noteFlagErrors: string[] = []
+      for (const [i, text] of noteTexts.entries()) {
+        try {
+          await engine.startTurn({ sessionId: sid, content: text, requestKey: `probe_ws_pending_note_msg_${i}` }, { chat: scriptedChat([]).chat as never, resolveEndpoint: fakeEndpoint })
+          noteErrors.push(`${text}：未拒绝`)
+        } catch (error) {
+          const err = error as { code?: string; message?: string; extra?: Record<string, unknown> }
+          if (err.code !== 'awaiting_answer') noteErrors.push(`${text}：${err.code ?? '未知错误'}`)
+          else if (!err.message?.includes('这句话已记在本轮上')) noteErrors.push(`${text}：拒绝文案未说明已记录（${err.message}）`)
+          else if (err.extra?.noteRecorded !== true) noteFlagErrors.push(`${text}：实得 ${JSON.stringify(err.extra ?? null)}`)
+        }
+      }
+      check(noteErrors.length === 0, `挂起期间每条补充话都被接住并说明「已记在本轮上」（问题：${noteErrors.join(' / ') || '无'}）`)
+      check(noteFlagErrors.length === 0, `落账的拒绝带机器可读字段 noteRecorded，前端据此清空输入框（问题：${noteFlagErrors.join(' / ') || '无'}）`)
+      const [afterNotes] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
+      const stateAfterNotes = JSON.parse(afterNotes?.loopState ?? 'null') as { pendingNotes?: string[] } | null
+      check(JSON.stringify(stateAfterNotes?.pendingNotes ?? []) === JSON.stringify(noteTexts), `补充话按发送顺序攒进本轮状态（实得 ${JSON.stringify(stateAfterNotes?.pendingNotes ?? [])}）`)
+      const noteEvents = await db.select().from(creationTurnEvents).where(eq(creationTurnEvents.turnId, started.turnId)).orderBy(asc(creationTurnEvents.seq))
+      const supplements = noteEvents.filter((e) => e.type === 'user_message' && (JSON.parse(e.payload ?? '{}') as { supplement?: boolean }).supplement === true).map((e) => String((JSON.parse(e.payload ?? '{}') as { content?: string }).content ?? ''))
+      check(supplements.length === 2 && supplements[0] === noteTexts[0] && supplements[1] === noteTexts[1], '每条补充话都落了一枚 supplement 标记的 user_message 事件（时间线可见）')
+      const turnCount = await db.select().from(creationTurns).where(eq(creationTurns.sessionId, sid))
+      check(turnCount.length === 1, `补充话不另起轮次（该会话轮次数 ${turnCount.length}）`)
+      // 带参考素材的补充没法只记账：附件必须新开一轮才能挂到轮次上，混记会让「说了什么」与「带了什么」对不上
+      let attachError = '<未拒绝>'
+      let attachExtra: Record<string, unknown> | undefined
+      try {
+        await engine.startTurn({ sessionId: sid, content: '参考这张图', requestKey: 'probe_ws_pending_note_attach', attachmentIds: [videoId] }, { chat: scriptedChat([]).chat as never, resolveEndpoint: fakeEndpoint })
+        attachError = '<未拒绝>'
+      } catch (error) {
+        const err = error as { message?: string; extra?: Record<string, unknown> }
+        attachError = err.message ?? '<未知错误>'
+        attachExtra = err.extra
+      }
+      check(attachError.includes('带参考素材'), `挂起期间带素材的消息换成专用拒绝文案（实得「${attachError}」）`)
+      check(attachExtra?.noteRecorded !== true, `带素材的这句没落账，拒绝体里就不带 noteRecorded（带了会让前端误清输入框、素材与文字一起丢；实得 ${JSON.stringify(attachExtra ?? null)}）`)
+      const [stillWaiting] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
+      const stateStill = JSON.parse(stillWaiting?.loopState ?? 'null') as { pendingNotes?: string[] } | null
+      check(JSON.stringify(stateStill?.pendingNotes ?? []) === JSON.stringify(noteTexts), '带素材的消息没有误记进补充账上（仍是原来两句）')
+      const answered = await engine.answerTurn({ sessionId: sid, turnId: started.turnId, callId: pending!.callId!, answer: '30 秒' }, { chat: script.chat as never, resolveEndpoint: fakeEndpoint })
+      await answered.done
+      const chain = (script.calls[1] ?? []) as Array<{ role?: string; tool_call_id?: string; content?: string }>
+      const receiptIndex = chain.findIndex((m) => m.role === 'tool' && m.tool_call_id === 'pn1')
+      const noteIndex = chain.findIndex((m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('等他处理卡片期间又说了这些'))
+      check(receiptIndex >= 0 && noteIndex > receiptIndex, `补充话排在被回答那条工具回执之后进链（回执 #${receiptIndex}，补充 #${noteIndex}；插在中间会被通道判成非法消息序列）`)
+      const noteMessage = noteIndex >= 0 ? String(chain[noteIndex]?.content ?? '') : ''
+      check(
+        noteTexts.every((t) => noteMessage.includes(t)),
+        `两句补充话都带进模型消息（实得「${noteMessage.replace(/\n/g, ' / ')}」）`,
+      )
+      const [noteDone] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
+      const stateDone = JSON.parse(noteDone?.loopState ?? 'null') as { pendingNotes?: string[] } | null
+      check((stateDone?.pendingNotes ?? []).length === 0, `补充话进链后本轮状态已清空（残留 ${JSON.stringify(stateDone?.pendingNotes ?? [])}）`)
+      check(noteDone?.status === 'completed', '补充话进链后本轮正常收口')
+      // 负例：轮次已结束后再发消息属新轮次，不得复用补充账
+      const next = await engine.startTurn({ sessionId: sid, content: '再来一条竖版的', requestKey: 'probe_ws_pending_note_next' }, { chat: scriptedChat([{ content: '新轮次已起。' }]).chat as never, resolveEndpoint: fakeEndpoint })
+      await next.done
+      check(next.turnId !== started.turnId && !next.duplicate, '轮次结束后的新消息起新轮次（补充账只在挂起期间生效）')
+      // 字段名横跨三处：服务端吐（上面的行为针已证）、前端读它、输入框按它清空。后两处改个名不会让任何行为探针变红，只能在这里配对钉住
+      const { lexSource } = await import('./lex-source')
+      const { readFileSync } = await import('node:fs')
+      const { join } = await import('node:path')
+      const { REPO_ROOT } = await import('./probe-lib')
+      const clientSrc = lexSource(readFileSync(join(REPO_ROOT, 'apps/web/src/views/workspace/use-workspace.ts'), 'utf8')).code
+      const viewSrc = lexSource(readFileSync(join(REPO_ROOT, 'apps/web/src/views/workspace/detail.vue'), 'utf8')).code
+      const clientReads = /extra\s*(?:\.\s*noteRecorded|\[\s*['"]noteRecorded['"]\s*\])/.test(clientSrc)
+      const viewClears = /state\.noteRecorded[\s\S]{0,40}draft\.value\s*=\s*['"]['"]/.test(viewSrc)
+      check(clientReads && viewClears, `前端读的服务端字段名与提交后清草稿的判据都在册（读字段 ${clientReads} / 清草稿 ${viewClears}）`)
     },
 
     async resume() {

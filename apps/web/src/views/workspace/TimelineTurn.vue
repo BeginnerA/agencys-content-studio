@@ -41,7 +41,12 @@ const emit = defineEmits<{
     e: 'answer',
     turnId: number,
     callId: string,
-    payload: { answer?: string; approved?: boolean; note?: string },
+    payload: {
+      answer?: string
+      approved?: boolean
+      note?: string
+      textOverride?: string
+    },
   ): void
   (e: 'cancel', turnId: number): void
   (e: 'resume', turnId: number): void
@@ -100,12 +105,17 @@ const waitingHint = computed(() => {
 const freeAnswer = ref('')
 const answering = ref(false)
 const gateNote = ref('')
+/** 审阅闸待审文本：原件与用户改写稿（只在预览产物是文本时可编辑） */
+const gateTextOriginal = ref<string | null>(null)
+const gateTextDraft = ref('')
 watch(
   () => props.turn.pending?.callId,
   () => {
     answering.value = false
     freeAnswer.value = ''
     gateNote.value = ''
+    gateTextOriginal.value = null
+    gateTextDraft.value = ''
   },
 )
 
@@ -126,10 +136,16 @@ function decideGate(approved: boolean): void {
   const pending = props.turn.pending
   if (!pending || answering.value) return
   answering.value = true
-  const note = approved ? '' : gateNote.value.trim()
+  const note = gateNote.value.trim()
+  const changed =
+    gateTextOriginal.value !== null &&
+    gateTextDraft.value !== gateTextOriginal.value
+  const textOverride =
+    approved && changed && gateTextDraft.value.trim() ? gateTextDraft.value : ''
   emit('answer', props.turn.id, pending.callId, {
     approved,
     ...(note ? { note } : {}),
+    ...(textOverride ? { textOverride } : {}),
   })
 }
 
@@ -151,10 +167,21 @@ watch(
         : undefined
     const req = ++gatePreviewReq
     gatePreviewAsset.value = null
+    gateTextOriginal.value = null
+    gateTextDraft.value = ''
     if (!first) return
     try {
       const res = await assetApi.detail(first)
-      if (req === gatePreviewReq) gatePreviewAsset.value = res.asset
+      if (req !== gatePreviewReq) return
+      gatePreviewAsset.value = res.asset
+      if (res.asset.kind === 'text') {
+        const textRes = await fetch(res.asset.urls.file)
+        if (req === gatePreviewReq && textRes.ok) {
+          const text = await textRes.text()
+          gateTextOriginal.value = text
+          gateTextDraft.value = text
+        }
+      }
     } catch {
       /* 预览资产取不到：卡片仍可批准/驳回 */
     }
@@ -317,7 +344,7 @@ onBeforeUnmount(() => {
           <span class="who-time mono">{{ fmtTime(turnTime) }}</span>
         </div>
 
-        <!-- 过程回顾：叙述、已回答的提问、已决定的改动预览（挂起中的当前卡片由下方交互模板渲染） -->
+        <!-- 过程回顾：叙述、已回答的提问、卡片挂起期间补充的话、已决定的改动预览（挂起中的当前卡片由下方交互模板渲染） -->
         <div v-if="historyBlocks.length" class="hist">
           <template v-for="b in historyBlocks" :key="b.key">
             <div v-if="b.kind === 'narration'" class="bubble hist-narr">
@@ -367,7 +394,11 @@ onBeforeUnmount(() => {
                 </p>
               </div>
             </template>
-            <template v-else>
+            <div v-else-if="b.kind === 'note'" class="hist-note">
+              <span class="hn-tag">{{ b.tag || '你又说了' }}</span>
+              <span>{{ b.text }}</span>
+            </div>
+            <template v-else-if="b.kind === 'gate'">
               <div class="bubble">{{ b.reason }}</div>
               <div class="hist-answer">
                 <span class="ha-tag">{{ b.title || '人工审阅' }}</span>
@@ -554,12 +585,24 @@ onBeforeUnmount(() => {
               本次审阅没有可预览的产物。
             </p>
             <p v-else class="cc-note">预览加载中…</p>
+            <details v-if="gateTextOriginal !== null" class="gate-edit">
+              <summary>
+                审阅修改（可选：改完批准即以改后的内容定稿，不改则原样通过）
+              </summary>
+              <textarea
+                v-model="gateTextDraft"
+                class="free-input gate-editor"
+                rows="8"
+                maxlength="100000"
+                :disabled="answering"
+              />
+            </details>
             <div class="gate-note">
               <input
                 v-model="gateNote"
                 class="free-input"
                 type="text"
-                placeholder="驳回意见（选填，仅驳回时带上）"
+                placeholder="审阅意见（选填，批准或驳回都会带给助手）"
                 maxlength="2000"
                 :disabled="answering"
               />

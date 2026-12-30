@@ -60,7 +60,7 @@ inputs:
     kind: int
     required: false
     default: 90
-    range: { min: 1 }
+    range: { min: 1, max: 600 }
   - key: cps
     label: 目标语速（字/秒，用于把秒数折算成每段字数）
     kind: float
@@ -72,7 +72,7 @@ inputs:
     kind: int
     required: false
     default: 2
-    range: { min: 0 }
+    range: { min: 0, max: 600 }
   - key: with_motion
     label: 图生视频（false=静态底图逐镜出图，省额度但人物不动）
     kind: bool

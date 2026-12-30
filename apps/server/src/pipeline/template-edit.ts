@@ -49,6 +49,7 @@ export function serializeTemplate(tpl: Template, opts?: SerializeOptions): strin
     if (d.auto !== undefined) o['auto'] = d.auto
     return o
   })
+  if (tpl.require_any !== undefined) doc['require_any'] = [...tpl.require_any]
   if (tpl.defaults !== undefined && Object.keys(tpl.defaults).length > 0) doc['defaults'] = tpl.defaults
   doc['steps'] = tpl.steps.map(serializeStep)
   return stringifyYaml(doc, { lineWidth: 0 })
@@ -58,6 +59,8 @@ export function serializeTemplate(tpl: Template, opts?: SerializeOptions): strin
 function serializeStep(s: TemplateStepDef): Record<string, unknown> {
   const o: Record<string, unknown> = { key: s.key, action: s.action, title: s.title }
   if (s.after !== undefined) o['after'] = [...s.after]
+  // 可选上游全被跳过后的传播语义：丢了它，副本会把「继续跑」变回历史默认（整链判跳过）
+  if (s.after_skipped !== undefined) o['after_skipped'] = s.after_skipped
   if (s.when !== undefined) o['when'] = Array.isArray(s.when) ? [...s.when] : s.when
   if (s.when_any !== undefined) o['when_any'] = [...s.when_any]
   o['inputs'] = s.inputs
@@ -65,6 +68,8 @@ function serializeStep(s: TemplateStepDef): Record<string, unknown> {
   if (s.gate !== undefined) {
     const g: Record<string, unknown> = { mode: s.gate.mode, message: s.gate.message }
     if (s.gate.skip_label !== undefined) g['skip_label'] = s.gate.skip_label
+    // 停止型闸门：丢了 reject 就把「驳回即整条停」降级成默认的「驳回后整步重跑」，还能被免审跳过
+    if (s.gate.reject !== undefined) g['reject'] = s.gate.reject
     if (s.gate.when !== undefined) g['when'] = Array.isArray(s.gate.when) ? [...s.gate.when] : s.gate.when
     o['gate'] = g
   }

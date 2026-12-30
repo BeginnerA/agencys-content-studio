@@ -100,6 +100,14 @@ export function assetIdsFromResult(result: Record<string, unknown>): number[] {
       if (row && typeof row === 'object') add((row as { id?: unknown }).id)
     }
   }
+  // 模板运行回执把产物按步骤分组（steps[*].asset_ids）：顶层没汇总到时也要能取到
+  if (Array.isArray(result.steps)) {
+    for (const step of result.steps) {
+      if (step && typeof step === 'object' && Array.isArray((step as { asset_ids?: unknown }).asset_ids)) {
+        for (const id of (step as { asset_ids: unknown[] }).asset_ids) add(id)
+      }
+    }
+  }
   add(result.asset_id)
   return [...new Set(ids)]
 }
@@ -189,7 +197,7 @@ export async function presentResultAction(
   if (unknown.length) {
     return fail(
       'invalid_delivery',
-      `资产编号 ${unknown.map((id) => `#${id}`).join('、')} 不是本轮工具真实返回过或当前版本已有的编号，不能作为交付产物`,
+      `资产编号 ${unknown.map((id) => `#${id}`).join('、')} 不在本轮工具回执返回过、也不在当前版本已有的编号里，不能作为交付产物；若它是本项目早先产出的产物，先调用 list_project_assets 取回编号再交付`,
     )
   }
   const rows = await db

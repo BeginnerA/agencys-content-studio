@@ -48,6 +48,7 @@ export const workspaceApi = {
       answer?: string
       approved?: boolean
       note?: string
+      textOverride?: string
     },
   ) => api.post<{ ok: boolean }>(`${BASE}/${id}/turns/${turnId}/answer`, body),
   cancel: (id: number, turnId: number) =>

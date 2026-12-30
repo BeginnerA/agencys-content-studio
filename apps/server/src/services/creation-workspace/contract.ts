@@ -10,6 +10,10 @@ export const WORKSPACE_RUNTIME_VERSION = 2
 /** 单轮允许的最大工具步数（超过即按失败收口并在对话里说明） */
 export const WORKSPACE_MAX_STEPS = 30
 
+/** 模板运行工具（run_template / wait_run）单次等待的缺省秒数与上限：工具说明与执行期共用同一对数字 */
+export const WORKSPACE_WAIT_DEFAULT_SECONDS = 300
+export const WORKSPACE_WAIT_MAX_SECONDS = 600
+
 export const requestKeySchema = z.string().min(6).max(120).regex(/^[a-zA-Z0-9_-]+$/)
 
 export const workspacePrepareSchema = z.object({
@@ -28,6 +32,7 @@ export const workspaceAnswerSchema = z.object({
   answer: z.string().trim().max(4000).optional(),
   approved: z.boolean().optional(),
   note: z.string().trim().max(2000).optional(),
+  textOverride: z.string().max(100000).optional(),
 }).strict()
 
 /** 终端状态：已完成待交付 = 本轮成片已产出但交付收尾未完成（如成片后模型请求失败），可按中断轮次恢复续跑 */

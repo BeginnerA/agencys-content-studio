@@ -15,8 +15,19 @@
  *      未声明或非数字输入，以及 defaults 顶层旧键上的引用（那条读侧按字面量取用）；引用串经
  *      serializeTemplate 往返不变；运行期闸门外的引用与取到非数字抛错，输入未填则整位消失回落上层；
  *      无引用 defaults 逐字等价。
+ *   ⑧ 跨字段必填 require_any：加载期拒畸形形态（非数组 / 不足两项 / 重复 / 引用未声明键），启动期组内
+ *      全空即拒、只给一边照常放行；「没填」按取值形状判定（缺值 / 纯空白串 / 空数组），单键 required
+ *      用同一把尺；多处填错一次全部报出，不再让用户来回改好几轮。
+ *   ⑨ 花钱上界：出厂模板的 int / float 输入都带 range.max——这些取值直接决定付费调用的条数与时长；
+ *      确实不参与放大的序号字段进豁免台账并写理由，台账里指向不存在的模板/输入或已收口的行判红。
+ *      付费出图步之前设有停止型闸门（闸门挂在动作之后，所以拦的是它后面那一步）。
+ *   ⑩ 受控写面零丢字段：类型里声明的每一项都必须被序列化器写出——require_any / after_skipped /
+ *      gate.reject 都曾漏写，编辑副本因此悄悄改语义且不报错。
  */
-import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { isolatedEnv, makeChecker, REPO_ROOT, runSections, type Checker } from './probe-lib'
+import { lexSource } from './lex-source'
 
 const { cleanup } = isolatedEnv('tmplinputs', { bridge: ['templates'] })
 
@@ -24,6 +35,19 @@ const { createLogger } = await import('../src/logger')
 const log = createLogger('probe-template-inputs')
 const checker: Checker = makeChecker(log)
 const check = checker.check
+
+/** 「不该抛」的针：异常要落成一条带针名的 FAIL。裸调用抛错会打断整节，节级 FAIL 行里没有判据名，变异自证时无从归因 */
+function noThrow<T>(label: string, fn: () => T): T | undefined {
+  let err = ''
+  let out: T | undefined
+  try {
+    out = fn()
+  } catch (e) {
+    err = String((e as Error).message)
+  }
+  check(!err, `${label}（${err ? '实得抛错：' + err : '未抛错'}）`)
+  return out
+}
 
 /** 最小合法模板 YAML（inputs 可替换） */
 const yamlWith = (inputs: string): string => `key: probe-t
@@ -46,7 +70,7 @@ await runSections({
   title: 'TMPL-INPUTS',
   checker,
   cleanup,
-  sections: ['schema', 'runinput', 'serialize', 'range', 'paramsref', 'defaultsref', 'layers'],
+  sections: ['schema', 'runinput', 'serialize', 'range', 'costcap', 'paramsref', 'defaultsref', 'layers'],
   runners: {
     schema: async () => {
       const { validateTemplateText } = await import('../src/pipeline/loader')
@@ -121,6 +145,19 @@ await runSections({
 `),
       )
       check(!autoBad.ok && autoBad.errors.some((e) => e.includes('auto')), 'auto 非法枚举 → 报错')
+
+      // 跨字段「至少填一项」的加载期形状：形态错了必须在保存模板时就拒，否则到启动校验才发现（甚至根本不触发）
+      const twoInputs = `  - key: photos\n    kind: files\n    required: false\n  - key: clips\n    kind: files\n    required: false\n`
+      const ra = (list: string, inputs: string = twoInputs): ReturnType<typeof validateTemplateText> => validateTemplateText(yamlWith(inputs).replace(/^steps:/m, `require_any: ${list}\nsteps:`))
+      const raOk = ra('[photos, clips]')
+      check(raOk.ok && JSON.stringify(raOk.template?.require_any) === JSON.stringify(['photos', 'clips']), `合法 require_any 通过并保留（${raOk.errors.join('；') || '无错'}）`)
+      check(!ra('photos, clips').ok, 'require_any 写成裸串（非数组）→ 报错')
+      check(!ra('[photos]').ok, 'require_any 只有一项 → 报错（单项该写 required）')
+      check(!ra('[photos, photos]').ok, 'require_any 重复键 → 报错')
+      check(!ra('[photos, nope]').ok, 'require_any 引用未声明输入 → 报错')
+      check(!ra('[]').ok, 'require_any 写成空数组 → 报错（等价于没写，却是拼错的信号）')
+      const raNoField = validateTemplateText(yamlWith(twoInputs))
+      check(raNoField.ok && raNoField.template?.require_any === undefined, '未声明 require_any → 加载产物不凭空长字段（零漂移）')
     },
     runinput: async () => {
       const { validateRunInput } = await import('../src/pipeline/refs')
@@ -148,7 +185,7 @@ await runSections({
       check(manualMissing, '手动模式缺素材 → 触发必填（可见必填照常生效）')
 
       const manual = { mode: 'manual', materials: [1], match: '残留值', publish_date: '2026-12-09' } as Record<string, unknown>
-      validateRunInput(tpl, manual)
+      noThrow('手动模式合法输入照常放行', () => validateRunInput(tpl, manual))
       check(!('match' in manual), '手动模式：自动模式的必填项（隐藏）不强制，且残留值被剔除')
       check(manual['ep'] === 20261209, 'date_compact 取发布日期（2026-12-09 → 20261209）')
       check(Array.isArray(manual['materials']), '可见字段保留')
@@ -162,24 +199,102 @@ await runSections({
       check(autoMissing, '自动模式缺赛事 → 触发必填')
 
       const auto = { mode: 'auto', match: '意甲 A vs B', materials: [1] } as Record<string, unknown>
-      validateRunInput(tpl, auto)
+      noThrow('自动模式合法输入照常放行', () => validateRunInput(tpl, auto))
       check(!('materials' in auto), '自动模式：手动素材键被剔除（不参与运行）')
 
       const explicit = { mode: 'manual', materials: [1], ep: 7 } as Record<string, unknown>
-      validateRunInput(tpl, explicit)
+      noThrow('显式期号输入照常放行', () => validateRunInput(tpl, explicit))
       check(explicit['ep'] === 7, '显式期号不被自动值覆盖')
 
       const today = new Date()
       const expectedToday = Number(`${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, '0')}${String(today.getDate()).padStart(2, '0')}`)
       const noDate = { mode: 'manual', materials: [1] } as Record<string, unknown>
-      validateRunInput(tpl, noDate)
+      noThrow('缺发布日期输入照常放行', () => validateRunInput(tpl, noDate))
       check(noDate['ep'] === expectedToday, `无发布日期 → 取当天（${expectedToday}）`)
 
       const tsTpl = { ...tpl, inputs: [...tpl.inputs.slice(0, 4), { key: 'ep', kind: 'int' as const, required: false, auto: 'timestamp' as const }] }
       const ts = { mode: 'manual', materials: [1] } as Record<string, unknown>
-      validateRunInput(tsTpl, ts)
+      noThrow('timestamp 取值输入照常放行', () => validateRunInput(tsTpl, ts))
       const nowSec = Math.floor(Date.now() / 1000)
       check(typeof ts['ep'] === 'number' && Math.abs((ts['ep'] as number) - nowSec) <= 60, 'timestamp 取 epoch 秒')
+
+      /* 一次报全：只报第一条时，用户要来回改好几轮才知道表单错了几处 */
+      let multiErr = ''
+      try {
+        validateRunInput(tpl, { mode: 'manual', publish_date: '2026/12/30', extra_key: 1 })
+      } catch (e) {
+        multiErr = String((e as Error).message)
+      }
+      const parts = multiErr
+        .split('；')
+        .map((p) => p.trim())
+        .filter(Boolean)
+      check(parts.length >= 3 && multiErr.includes('需为日期') && multiErr.includes('为必填') && multiErr.includes('未知输入键'), `日期格式错 + 必填缺失 + 未知键一次全部报出（读到 ${parts.length} 条：${multiErr || '未拒'}）`)
+
+      /* 跨字段「至少填一项」：单边放行、全空拒绝，且「没填」按取值形状判定 */
+      const eitherTpl = {
+        key: 'probe-either',
+        version: 1,
+        name: '二选一',
+        genre: 'other',
+        inputs: [
+          { key: 'photos', label: '照片', kind: 'files' as const, required: false },
+          { key: 'clips', label: '视频片段', kind: 'files' as const, required: false },
+        ],
+        require_any: ['photos', 'clips'],
+        steps: [{ key: 's1', action: 'literal', title: '单步', inputs: {} }],
+      } as unknown as import('../src/pipeline/types').Template
+      let eitherErr = ''
+      try {
+        validateRunInput(eitherTpl, {})
+      } catch (e) {
+        eitherErr = String((e as Error).message)
+      }
+      check(eitherErr.includes('至少需填一项') && eitherErr.includes('照片 / 视频片段'), `两组皆空被拒且点名两个标签（${eitherErr || '未拒'}）`)
+      const onlyPhotos = { photos: [11], clips: [] } as Record<string, unknown>
+      noThrow('二选一：只给照片即放行', () => validateRunInput(eitherTpl, onlyPhotos))
+      check((onlyPhotos['photos'] as number[]).length === 1, '只给照片照常放行（二选一不得把单边用法挡死）')
+      for (const [shape, payload] of [
+        ['空数组', { photos: [], clips: [] }],
+        ['纯空白串', { photos: '   ', clips: '' }],
+      ] as Array<[string, Record<string, unknown>]>) {
+        let unfilledErr = ''
+        try {
+          validateRunInput(eitherTpl, payload)
+        } catch (e) {
+          unfilledErr = String((e as Error).message)
+        }
+        check(unfilledErr.includes('至少需填一项'), `组内两项都是${shape} → 按没填处理（${unfilledErr || '未拒'}）`)
+      }
+      let emptyRequiredErr = ''
+      try {
+        validateRunInput(tpl, { mode: 'manual', materials: [] })
+      } catch (e) {
+        emptyRequiredErr = String((e as Error).message)
+      }
+      check(emptyRequiredErr.includes('为必填'), `单键 required 与组内必填同一把尺：必填 files 传空数组也判没给（${emptyRequiredErr || '未拒'}）`)
+      const eitherHidden = {
+        ...eitherTpl,
+        inputs: [
+          { key: 'mode', kind: 'select' as const, required: false, options: ['a', 'b'] },
+          { key: 'photos', label: '照片', kind: 'files' as const, required: false, visible_when: 'input.mode == a' },
+          { key: 'clips', label: '视频片段', kind: 'files' as const, required: false, visible_when: 'input.mode == b' },
+        ],
+      } as unknown as import('../src/pipeline/types').Template
+      let hiddenErr = ''
+      try {
+        validateRunInput(eitherHidden, { mode: 'a', clips: [3] })
+      } catch (e) {
+        hiddenErr = String((e as Error).message)
+      }
+      check(hiddenErr.includes('至少需填一项'), '隐藏输入被剔除后不参与组内必填（只传隐藏的 clips 仍算全空）')
+      let visiblePass = ''
+      try {
+        validateRunInput(eitherHidden, { mode: 'a', photos: [1] })
+      } catch (e) {
+        visiblePass = String((e as Error).message)
+      }
+      check(!visiblePass, `可见项填了即放行（组内判定跟随可见性；实得「${visiblePass || '未拒'}」）`)
     },
     serialize: async () => {
       const { serializeTemplate } = await import('../src/pipeline/template-edit')
@@ -213,6 +328,69 @@ await runSections({
       check(!plainText.includes('visible_when') && !plainText.includes('auto:'), '未声明新字段 → 回写不新增键（零漂移）')
       const { validateTemplateText } = await import('../src/pipeline/loader')
       check(validateTemplateText(text.replace('key: probe-t', 'key: probe-t2')).ok, '回写产物可被加载器重新接受（可逆）')
+
+      /* 全字段回写：受控写面漏一个字段，编辑副本就悄悄换语义（且不报错） */
+      const full = {
+        key: 'probe-full',
+        version: 1,
+        name: '全字段',
+        description: '覆盖式回写夹具',
+        genre: 'other',
+        scene: 'produce',
+        next: ['review-restock'],
+        require_any: ['a', 'b'],
+        inputs: [
+          { key: 'a', label: '甲', kind: 'files' as const, required: false, accept: ['.png'] },
+          { key: 'b', label: '乙', kind: 'files' as const, required: false },
+          { key: 'n', kind: 'int' as const, required: false, default: 3, range: { min: 1, max: 9 }, visible_when: 'input.a exists' },
+        ],
+        defaults: { llm: { temperature: 0.5 } },
+        steps: [
+          // 停止型闸门与「免审跳过」互斥（同时出现加载器判非法），两种闸门字段拆到两步各自覆盖
+          { key: 's1', action: 'literal', title: 't1', inputs: {}, gate: { mode: 'required' as const, message: 'm', skip_label: 'sk', when: 'input.a exists' } },
+          {
+            key: 's2',
+            action: 'literal',
+            title: 't2',
+            inputs: {},
+            after: ['s1'],
+            after_skipped: 'continue' as const,
+            gate: { mode: 'required' as const, message: 'm2', reject: 'stop' as const },
+          },
+        ],
+      } as unknown as import('../src/pipeline/types').Template
+      const fullText = serializeTemplate(full)
+      const reparsed = validateTemplateText(fullText, 'probe-full')
+      check(reparsed.ok, `全字段模板回写后仍可加载（${reparsed.errors.join('；') || '无错'}）`)
+      check(JSON.stringify(reparsed.template?.require_any) === JSON.stringify(['a', 'b']), '回写保留 require_any（丢了等于悄悄放宽启动闸）')
+      check(reparsed.template?.steps[1]?.after_skipped === 'continue', '回写保留 after_skipped（丢了会让可选上游全跳过时整链判跳过）')
+      check(reparsed.template?.steps[1]?.gate?.reject === 'stop', '回写保留 gate.reject（丢了停止型闸门就降级成可重跑、可免审跳过）')
+      check(reparsed.template?.steps[0]?.gate?.skip_label === 'sk', '回写保留 gate.skip_label（丢了驳回侧按钮回落默认文案）')
+      check(reparsed.template?.steps[0]?.gate?.when === 'input.a exists', '回写保留 gate.when（丢了闸门从按条件挂起变成每轮必挂）')
+
+      /* 自动覆盖网：类型里声明的字段名必须出现在序列化器里——新加字段忘了回写时，这条先判红，
+         不必等有人恰好把它写进上面的夹具 */
+      const typesSrc = lexSource(readFileSync(join(REPO_ROOT, 'apps/server/src/pipeline/types.ts'), 'utf8')).code
+      const editSrc = lexSource(readFileSync(join(REPO_ROOT, 'apps/server/src/pipeline/template-edit.ts'), 'utf8')).code
+      const ifaceFields = (name: string): string[] => {
+        const body = new RegExp(`export interface ${name} \\{([\\s\\S]*?)\\n\\}`).exec(typesSrc)?.[1] ?? ''
+        return [...body.matchAll(/^ {2}([A-Za-z_]\w*)\??:/gm)].map((m) => m[1]!)
+      }
+      // 只看序列化器函数体：整文件扫会把编辑白名单里的同名字段（after / title）也算成「已写出」，针就空了
+      const serStart = editSrc.indexOf('export function serializeTemplate')
+      const serEnd = editSrc.indexOf('export interface TemplateStepEdit', serStart)
+      const serBody = serStart > 0 && serEnd > serStart ? editSrc.slice(serStart, serEnd) : ''
+      check(serBody.length >= 800, `序列化器函数体可定位（起点 ${serStart} / 终点 ${serEnd} / 切片 ${serBody.length} 字符）`)
+      const emitted = new Set([...serBody.matchAll(/\[\s*['"]([A-Za-z_]\w*)['"]\s*\]|([A-Za-z_]\w*)\s*:/g)].map((m) => m[1] ?? m[2]!))
+      for (const [iface, fields] of [
+        ['Template', ifaceFields('Template')],
+        ['TemplateInputDef', ifaceFields('TemplateInputDef')],
+        ['TemplateStepDef', ifaceFields('TemplateStepDef')],
+        ['TemplateGate', ifaceFields('TemplateGate')],
+      ] as Array<[string, string[]]>) {
+        const dropped = fields.filter((f) => !emitted.has(f))
+        check(fields.length >= 4 && dropped.length === 0, `${iface} 每个字段都被序列化器写出（字段 ${fields.length} 个；漏写：${dropped.join('/') || '无'}）`)
+      }
     },
     range: async () => {
       const { validateTemplateText, loadTemplate } = await import('../src/pipeline/loader')
@@ -263,7 +441,7 @@ await runSections({
         steps: [{ key: 's1', action: 'literal', title: '单步', inputs: {} }],
       } as unknown as import('../src/pipeline/types').Template
       const boundary = { seg: 45, pace: 1.5 } as Record<string, unknown>
-      validateRunInput(tpl, boundary)
+      noThrow('闭区间边界值放行', () => validateRunInput(tpl, boundary))
       check(boundary['seg'] === 45 && boundary['pace'] === 1.5, '闭区间边界值放行（max=45 / min=1.5）')
       let tooHigh = ''
       try {
@@ -280,7 +458,7 @@ await runSections({
       }
       check(tooLow.includes('超出值域') && tooLow.includes('1.5~10'), `浮点越下界被拒（${tooLow || '未拒'}）`)
       const filled = {} as Record<string, unknown>
-      validateRunInput(tpl, filled)
+      noThrow('未填回落默认值放行', () => validateRunInput(tpl, filled))
       check(filled['seg'] === 14 && filled['pace'] === 5.1, '未填走模板默认值（默认值在值域内照常回填）')
 
       // 真实模板 + 真实建 run 前校验：越界在创建 run 前抛 bad_input
@@ -315,6 +493,70 @@ await runSections({
       check(text.includes('range:') && text.includes('min: 1') && text.includes('max: 45'), 'serializeTemplate 回写保留 range')
       const re = validateTemplateText(text)
       check(re.ok && re.template?.inputs[0]?.range?.max === 45, '回写产物含 range 且可被加载器重新接受')
+    },
+    costcap: async () => {
+      const { loadTemplate } = await import('../src/pipeline/loader')
+      const { prepareRunInput } = await import('../src/services/run-create')
+      const { COST_CAP_EXEMPTIONS, uncappedNumericInputs } = await import('./validate-templates')
+
+      // 出厂模板真实面：照片与片段全空时不该让 run 起来（到合成步才炸＝白跑一遍前置）
+      const montage = loadTemplate('photo-montage')
+      check(JSON.stringify(montage.require_any) === JSON.stringify(['photos', 'clips']), '出厂模板 photo-montage 声明了二选一输入组')
+      let noMaterial = ''
+      try {
+        prepareRunInput(montage, {})
+      } catch (e) {
+        noMaterial = `${(e as { code?: string }).code ?? ''}:${(e as Error).message}`
+      }
+      check(noMaterial.includes('bad_input') && noMaterial.includes('至少需填一项'), `素材全空在建 run 前被拒为 bad_input（${noMaterial || '未拒'}）`)
+      const oneSide = noThrow('只给照片照常启动', () => prepareRunInput(montage, { photos: [5] })) ?? {}
+      check(Array.isArray(oneSide['photos']), '只给照片照常启动（二选一不挡单边用法）')
+
+      // 付费出图前的确认点：闸门挂在动作之后，所以闸设在便宜的提示词步上，拦住后面逐张出图
+      const cheapStep = montage.steps.find((s) => s.key === 'card_bg')
+      const paidStep = montage.steps.find((s) => s.key === 'card_bg_img')
+      check(cheapStep?.gate?.mode === 'required' && cheapStep?.gate?.reject === 'stop', '字卡提示词步挂停止型闸门（付费出图前的确认点）')
+      check(!!paidStep && (paidStep.after ?? []).includes('card_bg'), '付费出图步排在闸门步之后 → 闸门挂起期间一张图都不会生成')
+      const paidBatch = paidStep?.batch
+      check(!!paidBatch && paidBatch.maxConcurrent === 1 && paidBatch.retry === 1, `付费出图步并发与重试受控（实得 并发 ${paidBatch?.maxConcurrent} / 重试 ${paidBatch?.retry}）`)
+      check(!!cheapStep?.gate?.message?.includes(`重试 ${paidBatch?.retry} 次`), `闸门提示语里的重试数与步骤配置同源（配置 ${paidBatch?.retry} 次；文案${cheapStep?.gate?.message?.includes(`重试 ${paidBatch?.retry} 次`) ? '已含' : '未含'}）`)
+
+      // 豁免台账每行都必须指向真实仍缺上限的输入并带理由；空台账等于把闸门挂空
+      const ledgerKeys = Object.keys(COST_CAP_EXEMPTIONS)
+      const ledgerBad: string[] = []
+      for (const [site, reason] of Object.entries(COST_CAP_EXEMPTIONS)) {
+        const [tplKey, inputKey] = site.split('.')
+        if (!tplKey || !inputKey) {
+          ledgerBad.push(`${site}（键需形如 模板.输入）`)
+          continue
+        }
+        if (!reason.trim()) {
+          ledgerBad.push(`${site}（缺理由）`)
+          continue
+        }
+        let exempted: ReturnType<typeof loadTemplate> | null = null
+        try {
+          exempted = loadTemplate(tplKey)
+        } catch {
+          ledgerBad.push(`${site}（模板加载失败）`)
+          continue
+        }
+        if (!exempted.inputs.some((i) => i.key === inputKey)) ledgerBad.push(`${site}（输入不存在）`)
+        else if (!uncappedNumericInputs(exempted).includes(inputKey)) ledgerBad.push(`${site}（已声明 range.max，应删行）`)
+      }
+      check(ledgerKeys.length >= 1 && ledgerBad.length === 0, `花钱上界豁免台账逐行有效（台账 ${ledgerKeys.length} 条；失效行：${ledgerBad.join('、') || '无'}）`)
+
+      // 数值输入收上限：出厂模板的每个 int/float 输入都要有 max，除台账里那几条不参与放大的序号类字段
+      let cappedTotal = 0
+      const missedCap: string[] = []
+      for (const key of ['photo-montage', 'note-clip', 'article-clip', 'quick-video', 'talking-clip', 'series-setup', 'video-plan', 'topic-radar', 'match-day-brief', 'mengbao-episode']) {
+        const tpl = loadTemplate(key)
+        for (const def of tpl.inputs.filter((i) => i.kind === 'int' || i.kind === 'float')) {
+          if (typeof def.range?.max === 'number') cappedTotal += 1
+          else if (!COST_CAP_EXEMPTIONS[`${key}.${def.key}`]) missedCap.push(`${key}.${def.key}`)
+        }
+      }
+      check(missedCap.length === 0 && cappedTotal >= 12, `出厂模板数值输入全部带 range.max 或已登记豁免（漏网：${missedCap.join('、') || '无'}；带上限 ${cappedTotal} 个）`)
     },
     paramsref: async () => {
       const { validateTemplateText, loadTemplate, listTemplates } = await import('../src/pipeline/loader')

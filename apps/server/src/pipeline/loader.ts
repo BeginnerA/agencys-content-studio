@@ -349,6 +349,19 @@ function validate(raw: Record<string, unknown>, key: string, allowRetired = fals
   if (nextRaw !== undefined && (!Array.isArray(nextRaw) || nextRaw.some((x) => typeof x !== 'string' || !x))) {
     return fail('next 需为模板 key 字符串数组')
   }
+  // 跨字段必填组：至少两项、键不重复、且都必须已在 inputs 声明——写成一项等于 required，写没声明的键永远判不过
+  const requireAnyRaw = raw['require_any']
+  let requireAny: string[] | undefined
+  if (requireAnyRaw !== undefined) {
+    if (!Array.isArray(requireAnyRaw) || requireAnyRaw.length < 2 || requireAnyRaw.some((x) => typeof x !== 'string' || !x)) {
+      return fail('require_any 需为至少两个输入键的字符串数组（如 [photos, clips]）')
+    }
+    const keys = requireAnyRaw as string[]
+    if (new Set(keys).size !== keys.length) return fail('require_any 存在重复输入键')
+    const undeclared = keys.filter((k) => !declaredInputs.has(k))
+    if (undeclared.length) return fail(`require_any 引用了未声明的输入 ${undeclared.join('、')}`)
+    requireAny = keys
+  }
   return {
     key,
     version: typeof raw.version === 'number' ? raw.version : 1,
@@ -358,6 +371,7 @@ function validate(raw: Record<string, unknown>, key: string, allowRetired = fals
     scene: typeof sceneRaw === 'string' ? sceneRaw : undefined,
     next: Array.isArray(nextRaw) ? (nextRaw as string[]) : undefined,
     inputs: inputDefs,
+    require_any: requireAny,
     defaults: (raw.defaults as Record<string, unknown> | undefined) ?? {},
     steps,
   }

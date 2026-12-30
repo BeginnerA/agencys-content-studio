@@ -65,7 +65,18 @@ export interface LoopState extends ActionResultState {
   rounds: number
   steps: number
   /** 模板运行停在人工审阅闸、挂起等用户答复期间：同一工具调用的回执待闸门续跑后回填 */
-  awaitingGate?: { callId: string; runId: number; toolName: string; brief: string }
+  awaitingGate?: {
+    callId: string
+    runId: number
+    toolName: string
+    brief: string
+    /** 用户在审阅卡上的决定（批准/驳回与附言）：回填回执时随 gate_decision 一并交给模型 */
+    decision?: { approved: boolean; note?: string }
+    /** 发起运行时被模板丢弃的未声明输入键：挂起分支不把当次回执交给模型，不随状态存住，回填后模型就永远不知道自己哪些要求没被采纳 */
+    ignoredKeys?: string[]
+  }
+  /** 挂起等回答期间用户又发来的话：先攒在本轮状态上，续跑时补成一条用户消息（不丢掉用户说过的内容） */
+  pendingNotes?: string[]
 }
 
 interface ResolvedChannel extends ToolChannelEndpoint {
@@ -398,7 +409,8 @@ async function runToolCall(ctx: ToolRunContext, tc: ToolCallShape, tcIndex: numb
     if (gate) {
       const payload = gatePendingPayload(tc.id, gate)
       await appendWorkspaceEvent(turnId, sessionId, 'gate_waiting', payload)
-      active.awaitingGate = { callId: tc.id, runId: gate.runId, toolName: tc.name, brief: toolBriefOf(tc.name, args) }
+      const carried = ((result as unknown as Record<string, unknown>)['ignored_keys'] ?? []) as unknown[]
+      active.awaitingGate = { callId: tc.id, runId: gate.runId, toolName: tc.name, brief: toolBriefOf(tc.name, args), ...(carried.length ? { ignoredKeys: carried.map(String) } : {}) }
       active.messages.push(...suspendedToolResults(ctx.toolCalls, tcIndex, tc.id, '模板运行停在人工审阅闸，等待用户在审阅卡上批准或驳回。'))
       await suspendTurn(turnId, sessionId, active, 'gate', payload)
       return { kind: 'suspended' }
@@ -524,7 +536,20 @@ async function settleAwaitingGate(turn: CreationTurn, session: CreationSession, 
     }
   }
   const payload = described ?? { ok: false, error: { code: 'run_not_found', message: `模板运行 #${gate.runId} 已不存在` }, step_attribution: 'unknown' }
-  const content = JSON.stringify(payload)
+  // 用户在审阅卡上的决定随回执交给模型：否则「驳回意见/批准附话」只进引擎、不进消息链，模型无从知道
+  const receipt = {
+    ...payload,
+    ...(gate.decision ? { gate_decision: gate.decision } : {}),
+    ...(gate.ignoredKeys?.length ? { ignored_keys: gate.ignoredKeys } : {}),
+  }
+  // 闸门续跑后的产物编号进本轮白名单：挂起分支在白名单累加之前就 return 了，
+  // 不补上的话模型拿回执里真实产出的编号去交付会被判成编造（invalid_delivery）
+  if (payload['ok'] === true) {
+    for (const id of assetIdsFromResult(receipt)) {
+      if (!state.knownAssetIds.includes(id)) state.knownAssetIds.push(id)
+    }
+  }
+  const content = JSON.stringify(receipt)
   state.messages = state.messages.map((message) =>
     message.role === 'tool' && String(message.tool_call_id ?? '') === gate.callId
       ? { ...message, role: 'tool', tool_call_id: gate.callId, content }
@@ -645,6 +670,14 @@ export async function continueLoop(turnId: number, deps: WorkspaceTurnDeps): Pro
         }
         if (outcome.kind === 'suspended') return
       }
+    }
+    // 挂起期用户补的话在此进链：要等工具回执全部落定之后再追加——
+    // 把用户消息插在「带 tool_calls 的 assistant」与它对应的 tool 回执之间，通道会判成非法消息序列拒掉整个请求。
+    if (active.pendingNotes?.length) {
+      const notes = active.pendingNotes
+      active.pendingNotes = []
+      active.messages.push({ role: 'user', content: `（用户在你等他处理卡片期间又说了这些）\n${notes.map((note) => `- ${note}`).join('\n')}` })
+      await saveLoopState(turnId, active)
     }
     if (active.presented) {
       await completeTurn(turnId, sessionId, active.presentedSummary ?? '已交付新版本')

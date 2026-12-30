@@ -16,7 +16,11 @@ export interface CatalogInput {
   label?: string
   kind: TemplateInputDef['kind']
   required: boolean
+  /** files 类输入可接受的文件扩展名（原样取自模板声明，如 .md / .txt） */
+  accept?: string[]
   options?: string[]
+  /** 候选项的中文显示名（与 options 逐位对齐，仅供展示，取值仍用 options 原值） */
+  optionLabels?: string[]
   default?: string | number | boolean | string[]
   /** 数值输入值域（闭区间）：模型据此把用户口述的数字收敛进合法范围，越界会被启动校验拒绝 */
   range?: TemplateInputDef['range']
@@ -40,6 +44,8 @@ export interface CatalogEntry {
    * 仍计入——静态无法判定是否触发，宁保守登记为有闸口，真正不执行时由运行期跳过。
    */
   reviewGate: boolean
+  /** 模板声明的人工审阅闸清单：所在步骤键、标题与是否可免审跳过（道数与位置让模型能向用户交代会在哪停） */
+  gates: Array<{ step: string; title: string; skippable: boolean }>
   /**
    * 是否自带配音步骤（声音设计角色的调度范围真源）：无配音步骤的链不产人声轨，
    * 运行期声线选择对它没有作用点，故不可由声音设计署名。
@@ -60,6 +66,13 @@ export interface CatalogEntry {
 /** 模板是否含强制人工审阅闸（审片质检角色的调度范围真源，取自已解析的步骤定义） */
 function hasForcedReviewGate(steps: Array<{ gate?: TemplateGate }>): boolean {
   return steps.some((s) => s.gate?.mode === 'required' && !s.gate.skip_label)
+}
+
+/** 模板声明的人工审阅闸清单（按步骤顺序）：道数、所在步骤与能否免审跳过 */
+function gatesOf(steps: Array<{ key: string; title: string; gate?: TemplateGate }>): Array<{ step: string; title: string; skippable: boolean }> {
+  return steps
+    .filter((s) => s.gate?.mode === 'required')
+    .map((s) => ({ step: s.key, title: s.title, skippable: Boolean(s.gate?.skip_label) }))
 }
 
 /**
@@ -104,6 +117,7 @@ export function buildTemplateCatalog(): CatalogEntry[] {
         scene: meta.scene,
         next: meta.next,
         reviewGate: hasForcedReviewGate(tpl.steps),
+        gates: gatesOf(tpl.steps),
         voiceTrack: hasVoiceTrackStep(tpl.steps),
         postEdit: hasPostEditStep(tpl.steps),
         complianceCheck: hasComplianceStep(tpl.steps),
@@ -112,7 +126,9 @@ export function buildTemplateCatalog(): CatalogEntry[] {
           label: i.label,
           kind: i.kind,
           required: i.required,
+          ...(i.accept ? { accept: i.accept } : {}),
           ...(i.options ? { options: i.options } : {}),
+          ...(i.option_labels ? { optionLabels: i.option_labels } : {}),
           ...(i.default !== undefined ? { default: i.default } : {}),
           ...(i.range ? { range: i.range } : {}),
           ...(i.visible_when ? { visibleWhen: i.visible_when } : {}),
@@ -130,18 +146,33 @@ export function renderCatalogForPrompt(catalog: CatalogEntry[]): string {
   return catalog.map((t) => {
     const inputs = t.inputs.length
       ? t.inputs.map((i) => {
-        const opts = i.options ? `，可选值=${i.options.join('|')}` : ''
+        const optionText = i.options
+          ? i.options.map((o, k) => (i.optionLabels?.[k] && i.optionLabels[k] !== o ? `${o}（${i.optionLabels[k]}）` : o)).join('|')
+          : ''
+        const opts = i.options ? `，可选值=${optionText}` : ''
         const def = i.default !== undefined ? `，默认=${JSON.stringify(i.default)}` : ''
         // 值域必须让模型看见：否则用户报的越界数字会被原样填进 inputSpec，到启动校验才被拒
         const rng = i.range ? `，范围=${formatInputRange(i.range)}` : ''
         // 条件必填必须让模型看见：只标「必填」不标条件时，互斥的两个分支会同时读成必填，逼模型去反问用户
         const when = i.visibleWhen ? `，仅当 ${i.visibleWhen}` : ''
-        return `${i.key}(${i.kind}${i.required ? ',必填' : ',可选'}${opts}${def}${rng}${when})`
+        // 中文名与可接受格式追加在 token 之后：既有探针按完整 token 字面钉契约，追加不改动那部分文本
+        const label = i.label && i.label !== i.key ? `「${i.label}」` : ''
+        const accept = i.accept?.length ? `〔可收 ${i.accept.join('/')}〕` : ''
+        return `${i.key}(${i.kind}${i.required ? ',必填' : ',可选'}${opts}${def}${rng}${when})${label}${accept}`
       }).join('；')
       : '（无声明输入）'
     const next = t.next?.length ? `\n  推荐下游: ${t.next.join(', ')}` : ''
     // 闸口事实进提示词：只接具备该能力的链，模型看不到这条就只能瞎选再被拉回（各角色的调度范围见注册表注入行）
-    const gate = t.reviewGate ? '\n  自带不可免审的人工审阅闸口' : ''
+    const gates = t.gates ?? []
+    const labelOfGate = (g: { step: string; title: string }) => `${g.step}（${g.title}）`
+    const forced = gates.filter((g) => !g.skippable).map(labelOfGate)
+    const skippable = gates.filter((g) => g.skippable).map(labelOfGate)
+    const gateDetail = gates.length ? `（共 ${gates.length} 道：${forced.length ? `必审 ${forced.join('、')}` : ''}${forced.length && skippable.length ? '；' : ''}${skippable.length ? `${t.reviewGate ? '可免审跳过' : '可跳过'} ${skippable.join('、')}` : ''}）` : ''
+    const gate = t.reviewGate
+      ? `\n  自带不可免审的人工审阅闸口${gateDetail}`
+      : gates.length
+        ? `\n  含可跳过的人工闸${gateDetail}`
+        : ''
     const voice = t.voiceTrack ? '\n  含配音环节（运行期声线在此生效）' : ''
     const edit = t.postEdit ? '\n  含剪辑合成环节（成片拼接与字幕时序在此返修）' : ''
     const law = t.complianceCheck ? '\n  含合规核验环节（词库命中与分级在此产出）' : ''

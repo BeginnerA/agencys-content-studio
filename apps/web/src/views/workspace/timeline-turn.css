@@ -249,6 +249,31 @@
   color: var(--text-3);
 }
 
+/* 卡片挂起期间用户补充的话：渲染在助手这一栏里，但读者要能认出这是「你说过的」，
+   所以用主色虚线描边加左侧实心道，而不是助手气泡那种平涂底 */
+.hist-note {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: min(680px, 92%);
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  border-left: 3px solid color-mix(in srgb, var(--accent) 62%, transparent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel-2));
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.hn-tag {
+  flex: none;
+  font-size: 11px;
+  color: var(--accent-h);
+}
+
 .hist-change {
   width: 100%;
 }
@@ -750,6 +775,22 @@ details[open] > .fold-sum .fold-chev {
 .gate-note .free-input {
   width: 100%;
   box-sizing: border-box;
+}
+
+.gate-edit summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.gate-editor {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 8px;
+  resize: vertical;
+  font-family: var(--mono);
+  line-height: 1.6;
 }
 
 @media (prefers-reduced-motion: reduce) {

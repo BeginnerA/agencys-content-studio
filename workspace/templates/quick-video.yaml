@@ -22,7 +22,7 @@ inputs:
     kind: int
     required: false
     default: 45
-    range: { min: 1 }
+    range: { min: 1, max: 300 }
   - key: confirm
     label: 脚本审阅（false=免审直接生产）
     kind: bool

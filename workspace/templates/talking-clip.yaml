@@ -26,7 +26,7 @@ inputs:
     kind: int
     required: false
     default: 60
-    range: { min: 1 }
+    range: { min: 1, max: 600 }
   - key: with_voice
     label: 生成配音（false=纯字幕版）
     kind: bool

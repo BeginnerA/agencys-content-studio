@@ -217,7 +217,8 @@ async function submit(): Promise<void> {
   const text = draft.value.trim()
   if (!text || inputDisabled.value) return
   const ok = await ws.send(text)
-  if (ok) draft.value = ''
+  // 被 409 挡下但服务端已把这句记进本轮补充账时也要清空：留着会让用户以为没送达而重发，模型那边收到两句一样的
+  if (ok || ws.state.noteRecorded) draft.value = ''
 }
 
 function pickFiles(): void {
@@ -233,7 +234,12 @@ async function onFiles(e: Event): Promise<void> {
 function onAnswer(
   turnId: number,
   callId: string,
-  payload: { answer?: string; approved?: boolean; note?: string },
+  payload: {
+    answer?: string
+    approved?: boolean
+    note?: string
+    textOverride?: string
+  },
 ): void {
   void ws.answer(turnId, callId, payload)
 }

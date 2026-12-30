@@ -136,6 +136,12 @@ export interface Template {
   /** 展示元数据：推荐下游模板 key 列表（完成态「下一步」建议） */
   next?: string[]
   inputs: TemplateInputDef[]
+  /**
+   * 跨字段「至少填一项」的输入键组（如照片与视频片段二选一）。
+   * 单键 required 表达不了这种取舍：两项都写 required 会把只给照片的用法挡死，
+   * 都不写又能什么都不传就启动、到合成步骤才失败。组内全部为空时启动即拒绝。
+   */
+  require_any?: string[]
   /** 模板级默认参数；project.settings 同名键覆盖 */
   defaults?: Record<string, unknown>
   steps: TemplateStepDef[]
