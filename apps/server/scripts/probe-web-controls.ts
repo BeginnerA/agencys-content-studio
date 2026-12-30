@@ -2,12 +2,13 @@
  * 主题外原生控件棘轮 —— 手动执行：
  *   cd apps/server && npx tsx scripts/probe-web-controls.ts [--report]
  *
- * 验的东西：界面控件走站内共享件（AudioPlayer / VideoPlayer / RangeField / Select / DatePicker / Modal），
+ * 验的东西：界面控件走站内共享件（AudioPlayer / VideoPlayer / RangeField / Select / DatePicker / ColorField / Modal），
  * 不回退到浏览器自带外观。回退的后果不是审美问题而是可核的事实：原生媒体控件与原生下拉的弹层由系统绘制、
  * CSS 改不动，落在暗色台面上会自己开一块浅色，字号与配色脱离令牌体系，也拿不到站内统一的
  * 无障碍标签与键盘契约。音频与视频试听面都已全部收进站内播放器，这枚闸就是钉住它们别退回
  * <audio controls> / <video controls>。滑杆收进 RangeField——原生 range 留在共享件里当引擎（键盘与
- * 读屏契约白拿），宿主只挂组件，别处再手写一枚即判红。
+ * 读屏契约白拿），宿主只挂组件，别处再手写一枚即判红。取色收进 ColorField——原生取色弹层整块归系统，
+ * 暗色面板上就是一块亮斑。
  *
  * 判据分两档，按形态而不是按文件定性：
  *   - 零容忍档（tolerance: 'zero'）：盘上已经归零的形态，出现任何一枚即判红，且台账里
@@ -66,6 +67,7 @@ const FORM_RULES: FormRule[] = [
   },
   { key: 'native-select', text: '原生下拉（改挂 Select / SearchSelect）', tolerance: 'zero', match: (t) => t === 'select' },
   { key: 'native-range', text: '原生滑杆', tolerance: 'ledger', match: (t, a) => t === 'input' && staticType(a) === 'range' },
+  { key: 'native-color', text: '原生取色器（改挂 ColorField）', tolerance: 'zero', match: (t, a) => t === 'input' && staticType(a) === 'color' },
   {
     key: 'native-datetime',
     text: '原生日期时间控件（改挂 DatePicker）',
@@ -232,6 +234,11 @@ const main = async (): Promise<void> => {
       check(faceThere, `${name} 在册（这类控件的参考实现，判据不能指着一个不存在的文件绿）`)
       check(faceThere && /appearance:\s*none/.test(styleFace(facePath)), `${name} 的滑杆重绘了外观（共享件自带原生滑杆皮肤等于把问题带进解决方案）`)
     }
+    // 存量裁定写着「改挂某共享件」就是给了收口出路：那块共享件得在盘上，否则登记行只是把存量冻住
+    const colorPath = join(WEB_SRC, 'components', 'common', 'ColorField.vue')
+    const colorThere = existsSync(colorPath)
+    check(colorThere, 'ColorField 在册（原生取色器的改挂出路，判据不能指着一个不存在的文件绿）')
+    check(colorThere && /type="button"/.test(lexSource(readFileSync(colorPath, 'utf8')).code), 'ColorField 的触发器是按钮形态（挂 input 会把原生控件外观又请回来）')
     log.info(`扫描 ${files.length} 份 .vue · 命中 ${rows.length} 条 / ${rows.reduce((n, r) => n + r.count, 0)} 枚 · 在册 ${BASELINE.length} 条`)
   }
 
@@ -243,6 +250,9 @@ const main = async (): Promise<void> => {
     check(viewOf('<video\n  v-if="w > 1"\n  :src="u"\n  controls\n/>').join(',') === 'video-controls', '行为判据：属性多行换行 + 条件里带 > 号时仍不吞 controls')
     check(viewOf('<input type="range" v-model="x" />').join(',') === 'native-range', '行为判据：原生滑杆被点名')
     check(viewOf('<RangeField v-model="x" :max="1" />').length === 0, '行为判据：改挂站内滑杆共享件后宿主不计枚（收敛有路可走，不是只能把行删掉）')
+    check(viewOf('<input type="color" v-model="c" />').join(',') === 'native-color', '行为判据：原生取色器被点名')
+    check(viewOf('<input\n  type="color"\n  :disabled="k"\n/>').join(',') === 'native-color', '行为判据：属性拆成多行的原生取色器仍命中（漏读会把一枚回退洗成零枚，零容忍档就此失去牙）')
+    check(viewOf('<ColorField v-model="c" swatch aria-label="t" />').length === 0, '行为判据：改挂站内取色器后宿主不计枚')
     check(viewOf('<input type="number" v-model.number="x" />').length === 0, '行为判据：数字输入框不算回退（站内无对应共享件）')
     check(viewOf('<input type="date" v-model="d" />').join(',') === 'native-datetime', '行为判据：原生日期框点名（零容忍档当场拦下）')
     check(viewOf('<input :type="kind" v-model="v" />').join(',') === 'input-bound-type', '行为判据：绑定 type 静态不可判，零容忍档当场拦下')

@@ -12,6 +12,7 @@
 import { computed, ref, watch } from 'vue'
 import { brandAssetApi } from '../../lib/api'
 import type { BrandConfig } from '../../lib/types'
+import ColorField from '../common/ColorField.vue'
 import Icon from '../common/Icon.vue'
 import VideoPlayer from '../common/VideoPlayer.vue'
 import Select from '../common/Select.vue'
@@ -263,18 +264,20 @@ const {
           </div>
           <div class="bs-row">
             <span class="bs-lb">字色</span>
-            <input
+            <ColorField
               v-model="subColor"
-              type="color"
+              swatch
               class="bs-color"
+              aria-label="字色"
               :disabled="busy || !subOn"
             />
             <span class="muted mono">{{ subColor.toUpperCase() }}</span>
             <span class="bs-lb bs-lb-2">描边色</span>
-            <input
+            <ColorField
               v-model="subOutlineColor"
-              type="color"
+              swatch
               class="bs-color"
+              aria-label="描边色"
               :disabled="busy || !subOn"
             />
             <span class="muted mono">{{ subOutlineColor.toUpperCase() }}</span>

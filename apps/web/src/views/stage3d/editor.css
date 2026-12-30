@@ -328,17 +328,23 @@
   font-size: 12.5px;
 }
 
-.fld input[type='color'],
-.light-top input[type='color'] {
-  width: 100%;
-  height: 26px;
-  padding: 0;
-  border: 1px solid var(--border);
+.fld .u-color,
+.light-top .u-color {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+/* 触发器住在组件的 scoped 面里，宿主样式只能从父作用域往里盖（与 .u-select-trigger 同一处理） */
+.fld :deep(.u-color-trigger),
+.light-top :deep(.u-color-trigger) {
+  min-height: 26px;
+  padding: 3px 6px;
+  border-color: var(--border);
   border-radius: 6px;
   background: var(--code-bg);
 }
 
-.light-top input[type='color'] {
+.light-top .u-color {
   width: 34px;
   flex: none;
 }

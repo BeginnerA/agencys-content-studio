@@ -5,6 +5,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
+import ColorField from '../../components/common/ColorField.vue'
 import Icon from '../../components/common/Icon.vue'
 import Select from '../../components/common/Select.vue'
 import type { Stage3dActor, Stage3dLight } from '../../lib/types'
@@ -522,7 +523,7 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
           </label>
           <label class="fld">
             <span>颜色</span>
-            <input v-model="selectedActor.color" type="color" />
+            <ColorField v-model="selectedActor.color" />
           </label>
           <label class="fld">
             <span>姿态</span>
@@ -671,7 +672,7 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
           </div>
           <label class="fld">
             <span>背景色</span>
-            <input v-model="doc.environment.background" type="color" />
+            <ColorField v-model="doc.environment.background" />
           </label>
           <label class="fld inline">
             <span>显示地面</span>
@@ -679,7 +680,7 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
           </label>
           <label class="fld">
             <span>地面颜色</span>
-            <input v-model="doc.environment.ground.color" type="color" />
+            <ColorField v-model="doc.environment.ground.color" />
           </label>
           <label class="fld inline">
             <span>显示网格</span>
@@ -700,7 +701,7 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
                 aria-label="灯光类型"
                 @change="onLightType(l, $event)"
               />
-              <input v-model="l.color" type="color" aria-label="灯光颜色" />
+              <ColorField v-model="l.color" swatch aria-label="灯光颜色" />
               <input
                 v-model.number="l.intensity"
                 type="number"

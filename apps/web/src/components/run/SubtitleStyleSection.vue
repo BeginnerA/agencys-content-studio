@@ -12,6 +12,7 @@
 import { computed, ref, watch } from 'vue'
 import { composeApi } from '../../lib/api'
 import type { SubtitleStyleConfig } from '../../lib/types'
+import ColorField from '../common/ColorField.vue'
 import Icon from '../common/Icon.vue'
 import Select from '../common/Select.vue'
 import {
@@ -176,18 +177,20 @@ function resetSubForm() {
       </div>
       <div class="st-row">
         <span class="st-lb">字色</span>
-        <input
+        <ColorField
           v-model="subColor"
-          type="color"
+          swatch
           class="st-color"
+          aria-label="字色"
           :disabled="busy || !subOn"
         />
         <span class="muted mono">{{ subColor.toUpperCase() }}</span>
         <span class="st-lb st-lb-2">描边色</span>
-        <input
+        <ColorField
           v-model="subOutlineColor"
-          type="color"
+          swatch
           class="st-color"
+          aria-label="描边色"
           :disabled="busy || !subOn"
         />
         <span class="muted mono">{{ subOutlineColor.toUpperCase() }}</span>
@@ -335,13 +338,15 @@ function resetSubForm() {
   max-width: 260px;
 }
 
+/* 取色挂 ColorField 的色块档：宿主只管外框宽度与描边色，色块尺寸由组件的色块档给（与品牌设置同形） */
 .st-color {
   width: 34px;
-  height: 24px;
-  padding: 0;
-  border: 1px solid var(--border);
+  flex: none;
+}
+
+.st-color :deep(.u-color-trigger) {
+  padding: 2px;
+  border-color: var(--border);
   border-radius: 6px;
-  background: none;
-  cursor: pointer;
 }
 </style>

@@ -134,15 +134,16 @@
   padding: 3px 8px;
 }
 
+/* 取色挂 ColorField 的色块档：宿主只管外框宽度与描边色，色块尺寸由组件的色块档给（与 3D 导演台灯光行同形） */
 .bs-color {
   width: 34px;
-  height: 24px;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: none;
-  cursor: pointer;
   flex: none;
+}
+
+.bs-color :deep(.u-color-trigger) {
+  padding: 2px;
+  border-color: var(--border);
+  border-radius: 6px;
 }
 
 .bs-fileinput {

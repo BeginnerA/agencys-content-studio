@@ -4,6 +4,7 @@
  * 叠加变换、视频转场）以及起点/时长的时间约束输入。
  */
 import { computed } from 'vue'
+import ColorField from '../../components/common/ColorField.vue'
 import Icon from '../../components/common/Icon.vue'
 import Select from '../../components/common/Select.vue'
 import type {
@@ -330,30 +331,24 @@ function onTransformNum(
             />
           </label>
           <div class="insp-two">
+            <!-- 取色只认收尾那一枚 change：这里的每次写入都要存一份整篇文档快照进撤销栈，
+                 拖拽过程实时上抛会把 100 格历史灌满 -->
             <label class="insp-field">
               <span>文字颜色</span>
-              <input
-                type="color"
+              <ColorField
+                :model-value="clip.style?.color ?? '#ffffff'"
                 :disabled="locked"
-                :value="clip.style?.color ?? '#ffffff'"
-                @change="
-                  patchStyle({
-                    color: ($event.target as HTMLInputElement).value,
-                  })
-                "
+                aria-label="文字颜色"
+                @change="patchStyle({ color: $event })"
               />
             </label>
             <label class="insp-field">
               <span>描边颜色</span>
-              <input
-                type="color"
+              <ColorField
+                :model-value="clip.style?.outlineColor ?? '#000000'"
                 :disabled="locked"
-                :value="clip.style?.outlineColor ?? '#000000'"
-                @change="
-                  patchStyle({
-                    outlineColor: ($event.target as HTMLInputElement).value,
-                  })
-                "
+                aria-label="描边颜色"
+                @change="patchStyle({ outlineColor: $event })"
               />
             </label>
           </div>
