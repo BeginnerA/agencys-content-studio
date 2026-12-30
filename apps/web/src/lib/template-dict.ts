@@ -231,7 +231,7 @@ export const HELP_GROUPS: HelpGroup[] = [
       },
       {
         name: 'range',
-        desc: '数值输入的值域（仅 kind 为 int / float 可用，闭区间，如 {min: 1, max: 45}，两端可只写其一）；default 必须落在值域内；启动前越界直接拒绝，不自动夹取',
+        desc: '数值输入的值域（仅 kind 为 int / float 可用，闭区间，如 {min: 1, max: 45}）：只认 min / max 两个键，两端至少写一个、可只写其一；kind 为 int 时边界本身也得是整数，且下限不得大于上限——写错模板加载即报错。default 必须落在值域内；启动前越界直接拒绝，不自动夹取（留空的字段先按 default / auto 回填，仍留空则不判越界）',
         example: '{min: 1, max: 45}',
       },
       {
@@ -306,7 +306,7 @@ export const HELP_GROUPS: HelpGroup[] = [
       },
       {
         name: 'params',
-        desc: '这一步的专属参数，见「步骤 params 常用键」；值可写引用串（与步骤 inputs 同一套：input.<key> / steps.<前序步骤>.asset|assets / assets purpose=<purpose>），执行前解析为实际值',
+        desc: '这一步的专属参数，见「步骤 params 常用键」；值可写引用串（与步骤 inputs 同一套：input.<key> / steps.<前序步骤>.asset|assets / assets purpose=<purpose>），执行前解析为实际值。引用写法同样受加载期校验：input.<key> 必须已在模板声明、steps.<key> 必须是排在前面的步骤，写错在保存 / 加载模板时就报错，不会等到跑起来才发现',
         example: 'prompt_tpl: quick-script.md',
       },
       {
@@ -362,8 +362,8 @@ export const HELP_GROUPS: HelpGroup[] = [
     ],
   },
   {
-    title: '引用与内插（步骤 inputs 的值怎么写）',
-    note: '整串写引用形态时取上游的值；引用不到未成功的步骤会报错，上游被跳过或零产物则宽容解析成空数组。',
+    title: '引用与内插（步骤 inputs / params 的值怎么写）',
+    note: '步骤的 inputs 与 params 共用这一套引用形态：整串写引用时取上游的值；引用不到未成功的步骤会报错，上游被跳过或零产物则宽容解析成空数组。',
     items: [
       {
         name: 'input.<key>',
