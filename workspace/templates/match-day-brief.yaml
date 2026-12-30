@@ -91,7 +91,9 @@ inputs:
 defaults:
   llm: { temperature: 0.7, max_tokens: 64000 }
   image: { size: "1024x1536" }
-  video: { duration: 14, resolution: "720p", aspect_ratio: "9:16" }
+  # 每镜兜底时长跟随「单段台词秒数上限」输入（图生视频按配音实测取时长，该值只在无实测时兜底）；
+  # 输入留空即取它自身的默认值，改输入不必再来改这里
+  video: { duration: input.max_sec_per_segment, resolution: "720p", aspect_ratio: "9:16" }
 steps:
   - key: research
     action: research

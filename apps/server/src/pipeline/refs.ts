@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../db'
 import { assets, pipelineSteps } from '../db/schema'
 import type { Template, TemplateInputDef } from './types'
-import { RefResolveError, DATE_INPUT_RE, formatInputRange, isValidDateInput, rangeViolation } from './types'
+import { RefResolveError, DATE_INPUT_RE, formatInputRange, inputRefKey, isRefShape, isValidDateInput, rangeViolation } from './types'
 import { isContinuityPurpose } from '../services/continuity/reserved'
 import { stepDisplayTitle } from '../services/creation-chat/agent-tool-schemas'
 
@@ -23,17 +23,15 @@ export interface RefContext {
   stepOutputs: Map<string, number[]>
 }
 
-const FULL_REF = /^(input\.[\w-]+|steps\.[\w-]+\.(?:asset|assets)|assets purpose=[\w-]+)$/
-
 /** 是否为「整串引用」（非普通文本） */
 export function isRefString(v: unknown): v is string {
-  return typeof v === 'string' && FULL_REF.test(v)
+  return isRefShape(v)
 }
 
 /** 解析单值：引用串 → 目标值；其余原样（数组/对象递归处理元素） */
 export async function resolveValue(v: unknown, ctx: RefContext): Promise<unknown> {
   if (typeof v === 'string') {
-    if (FULL_REF.test(v)) return resolveRefString(v, ctx)
+    if (isRefShape(v)) return resolveRefString(v, ctx)
     return v
   }
   if (Array.isArray(v)) {
@@ -50,13 +48,12 @@ export async function resolveValue(v: unknown, ctx: RefContext): Promise<unknown
 }
 
 async function resolveRefString(ref: string, ctx: RefContext): Promise<unknown> {
-  const inputM = /^input\.([\w-]+)$/.exec(ref)
-  if (inputM) {
-    const key = inputM[1]!
+  const inputKey = inputRefKey(ref)
+  if (inputKey !== null) {
     // 选填输入未提供（必填缺失已由 validateRunInput 拦截）：宽容 undefined，下游 action 自行跳过
     // （与 steps 空产物宽容 [] 同哲学；interpolate 内插仍对缺失抛错，防残缺文件名/提示词）
-    if (!(key in ctx.runInput)) return undefined
-    return ctx.runInput[key]
+    if (!(inputKey in ctx.runInput)) return undefined
+    return ctx.runInput[inputKey]
   }
   const stepOutputs = ctx.stepOutputs
   const stepTitles = stepTitlesByOutputs.get(stepOutputs)

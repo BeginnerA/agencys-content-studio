@@ -611,7 +611,7 @@ async function sectionTplGate(): Promise<void> {
 
   // 落点唯一：判定在 loader 的文本校验里调一次，脚本侧不得再抄一份规则
   const loaderSrc = blankComments(readFileSync(join(REPO_ROOT, 'apps', 'server', 'src', 'pipeline', 'loader.ts'), 'utf8'))
-  const calls = (loaderSrc.match(/\bvalidateSettingsBlock\s*\(/g) ?? []).length
+  const calls = (loaderSrc.match(/\b(validateSettingsBlock|validateTemplateDefaults)\s*\(/g) ?? []).length
   check(calls === 1, `defaults 校验在 loader 只落一处（实得 ${calls} 处）`)
   const ciSrc = readFileSync(join(REPO_ROOT, 'apps', 'server', 'scripts', 'validate-templates.ts'), 'utf8')
   check(!/\bvalidateSettingsBlock\s*\(/.test(ciSrc), 'CI 校验器不自建第二道 defaults 闸，靠 loader 复用')

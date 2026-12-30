@@ -8,7 +8,7 @@ import { emitStudioEvent } from '../services/events'
 import { readRunParams } from '../services/run-params'
 import { absPathOf, readTextAsset } from '../services/storage'
 import { actionChainOf } from './chain'
-import { mergeRunSettings, resolveRunSettings, type RunSettings } from './run-settings'
+import { mergeRunSettings, readRunInput, resolveRunSettings, type RunSettings } from './run-settings'
 import type { Template, TemplateStepDef } from './types'
 
 export interface StepContext {
@@ -115,7 +115,13 @@ export async function createStepContext(opts: {
   const { run, step, template, def, input } = opts
   // 集级参数覆盖（run.input._params，启动时快照）：无键时合并结果与旧行为逐字等价
   const runParams = readRunParams(run.input)
-  const defaults: RunSettings = mergeRunSettings(template.defaults as RunSettings | undefined, opts.projectSettings as RunSettings | undefined, runParams)
+  // 输入快照同时供 defaults 轴的 `input.<key>` 引用取值（模板 default 已在建 run 时回填进快照）
+  const defaults: RunSettings = mergeRunSettings(
+    template.defaults as RunSettings | undefined,
+    opts.projectSettings as RunSettings | undefined,
+    runParams,
+    readRunInput(run.input),
+  )
   const settings = await resolveRunSettings(actionChainOf(run), run, def.action, defaults) ?? defaults
 
   const log = (chunk: string): void => {

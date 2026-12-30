@@ -11,7 +11,7 @@ import { webSearchAvailability } from '../llm'
 import { resolveTtsVoice } from '../tts'
 import { normalizeProviderKey, resolveEndpoint, resolveImageRoute } from '../../adapters/provider'
 import { pinOf } from '../endpoint-pin'
-import { mergeRunSettings, type RunSettings } from '../../pipeline/run-settings'
+import { mergeRunSettings, readRunInput, type RunSettings } from '../../pipeline/run-settings'
 import { readRunParams } from '../run-params'
 import { modelRetirementNotice, modelRetirementStatus } from '../../adapters/model-retirement'
 import { errorText, fail, parseExtra, projectSettingsOf, type AgentRunToolCallContext, type AgentToolResult } from './agent-tools-base'
@@ -44,6 +44,7 @@ export async function effectiveChannelEndpoint(
       callCtx.template.defaults as RunSettings | undefined,
       await projectSettingsOf(callCtx.run.projectId),
       readRunParams(callCtx.run.input),
+      readRunInput(callCtx.run.input),
     )
     const cfg = (merged[channel] ?? {}) as Record<string, unknown>
     const provider = typeof cfg['provider'] === 'string' && cfg['provider'].trim() ? cfg['provider'].trim() : undefined

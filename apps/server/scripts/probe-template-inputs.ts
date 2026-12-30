@@ -10,6 +10,11 @@
  *   ⑤ 值域：加载期拒绝畸形 range 与越界 default；启动前越界即拒（不夹取）；模板目录与一句话解析把值域带给模型；
  *   ⑥ params 引用解析：与 inputs 同一套引用形态（加载期校验声明/前置；执行期 engine 经 resolveParams 解析），
  *      无引用 params 逐字等价；三份模板的派生常量改由引用输入表达（字数预算由 target_seconds×cps 推导）。
+ *   ⑦ defaults 引用解析：设置轴的登记位（video.duration/duration_per_shot/fps、audio.speed）可写整串
+ *      `input.<key>`，由 mergeRunSettings 在三层叠加前换成运行输入实值；写侧闸门拒未登记位/非 input 形态/
+ *      未声明或非数字输入，以及 defaults 顶层旧键上的引用（那条读侧按字面量取用）；引用串经
+ *      serializeTemplate 往返不变；运行期闸门外的引用与取到非数字抛错，输入未填则整位消失回落上层；
+ *      无引用 defaults 逐字等价。
  */
 import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 
@@ -41,7 +46,7 @@ await runSections({
   title: 'TMPL-INPUTS',
   checker,
   cleanup,
-  sections: ['schema', 'runinput', 'serialize', 'range', 'paramsref'],
+  sections: ['schema', 'runinput', 'serialize', 'range', 'paramsref', 'defaultsref'],
   runners: {
     schema: async () => {
       const { validateTemplateText } = await import('../src/pipeline/loader')
@@ -488,6 +493,145 @@ ${steps}
 
       const engineSrc = readFileSync(resolve('src/pipeline/engine.ts'), 'utf8')
       check(engineSrc.includes('resolveParams(def.params') && engineSrc.includes('{ ...def, params: resolvedParams }') && engineSrc.includes('def: resolvedDef'), 'engine 执行步前解析 params 并把解析产物交给 StepContext（防接线回退）')
+    },
+    defaultsref: async () => {
+      const { validateTemplateText, loadTemplate, listTemplates } = await import('../src/pipeline/loader')
+      const { mergeRunSettings, readRunInput } = await import('../src/pipeline/run-settings')
+      const { DEFAULTS_REF_FIELDS, validateSettingsBlock } = await import('../src/services/project-settings')
+      const { isRefShape } = await import('../src/pipeline/types')
+      const { readFileSync } = await import('node:fs')
+      const { resolve } = await import('node:path')
+
+      const probeInputs = `  - key: sec
+    kind: int
+    required: false
+    default: 14
+  - key: rate
+    kind: float
+    required: false
+    default: 1.08
+  - key: title
+    kind: text
+    required: false
+`
+      const yamlWithDefaults = (defaults: string): string => `key: probe-t
+version: 1
+name: 探针模板
+genre: other
+inputs:
+${probeInputs}
+defaults:
+${defaults}steps:
+  - key: s1
+    action: literal
+    title: 单步
+    inputs: {}
+    params:
+      payload: 占位
+`
+      const passed = validateTemplateText(
+        yamlWithDefaults(`  video: { duration: input.sec, resolution: "720p" }
+  audio: { speed: input.rate }
+`),
+      )
+      check(passed.ok, `defaults 的数字位引用已声明的数字输入通过写侧闸门（${passed.errors.join('；') || '无错'}）`)
+      const passedVideo = (passed.template?.defaults?.['video'] ?? {}) as Record<string, unknown>
+      check(passedVideo['duration'] === 'input.sec', '加载产物保留 defaults 引用原文（三层叠加时才解析）')
+
+      const reject = (label: string, defaults: string, needle: string): void => {
+        const r = validateTemplateText(yamlWithDefaults(defaults))
+        check(!r.ok && r.errors.some((e) => e.includes(needle)), `${label} → 报错含「${needle}」（${r.errors.join('；') || '未报错'}）`)
+      }
+      reject('未登记的位写引用', '  llm: { temperature: input.sec }\n', '不支持跟随运行输入')
+      reject('同组未登记的位写引用', '  audio: { voice: input.title }\n', '不支持跟随运行输入')
+      reject('引用步骤产物', '  video: { duration: steps.s1.asset }\n', '只支持引用运行输入')
+      reject('引用项目资产', '  video: { duration: "assets purpose=portrait" }\n', '只支持引用运行输入')
+      reject('引用未声明输入', '  video: { duration: input.nope }\n', '引用了未声明的输入「nope」')
+      reject('引用非数字输入', '  video: { duration: input.title }\n', '需引用数字输入')
+      reject('defaults 顶层旧键写引用', '  max_sec: input.sec\n', 'defaults 顶层的键按字面量取用')
+
+      const legacyTop = validateTemplateText(yamlWithDefaults('  max_sec: 12\n  video: { duration: input.sec }\n'))
+      check(legacyTop.ok, `defaults 顶层的普通旧键照旧放行（${legacyTop.errors.join('；') || '无错'}）`)
+
+      // 编辑保存通道把 Template 对象重新序列化成 YAML 落盘：引用串必须在往返后仍是同一条引用
+      const { serializeTemplate } = await import('../src/pipeline/template-edit')
+      const roundTrip = validateTemplateText(serializeTemplate(passed.template!))
+      const rtVideo = (roundTrip.template?.defaults?.['video'] ?? {}) as Record<string, unknown>
+      check(roundTrip.ok && rtVideo['duration'] === 'input.sec', `defaults 引用经 serializeTemplate 往返仍是引用（${roundTrip.errors.join('；') || '无错'}）`)
+
+      const projSide = validateSettingsBlock({ video: { duration: 'input.sec' } }, 'settings')
+      check(
+        projSide.some((e) => e.includes('需为数字')),
+        `项目 settings 无输入轴，同形态串按字面量拒（${projSide.join('；') || '未报错'}）`,
+      )
+
+      const derived = mergeRunSettings({ video: { duration: 'input.sec', resolution: '720p' }, audio: { speed: 'input.rate' } }, undefined, undefined, { sec: 11, rate: 1.2 })
+      check(derived.video?.duration === 11 && derived.audio?.speed === 1.2, '叠加把引用位换成运行输入实值（11 秒 / 1.2 倍速）')
+      const fellBack = mergeRunSettings({ video: { duration: 'input.sec', resolution: '720p' } }, { video: { duration: 8 } }, undefined, {})
+      check(fellBack.video?.duration === 8 && fellBack.video?.resolution === '720p', '输入未填 → 只剔除该引用位，同组字面量保留并回落项目设置')
+      const bare = mergeRunSettings({ video: { duration: 'input.sec', resolution: '720p' } }, undefined, undefined, {})
+      check(!('duration' in (bare.video ?? {})) && bare.video?.resolution === '720p', '输入未填且项目层也没有 → 引用位整枚消失，不把「input.sec」字面量交给下游折算成 NaN')
+      const overrode = mergeRunSettings({ video: { duration: 'input.sec' } }, { video: { duration: 8 } }, { video: { duration: 20 } }, { sec: 11 })
+      check(overrode.video?.duration === 20, 'run 级集参数覆盖仍压过模板 defaults 推导值（三层顺序不变）')
+      const mustThrow = (label: string, fn: () => unknown, needle: string): void => {
+        try {
+          fn()
+          check(false, `${label} → 应抛错但未抛`)
+        } catch (err) {
+          check((err as Error).message.includes(needle), `${label} → 抛错含「${needle}」`)
+        }
+      }
+      mustThrow('引用位取到非数字', () => mergeRunSettings({ video: { duration: 'input.sec' } }, undefined, undefined, { sec: 'abc' }), '取值需为数字')
+      mustThrow('绕开闸门在未登记位的引用', () => mergeRunSettings({ llm: { temperature: 'input.sec' } }, undefined, undefined, { sec: 11 }), '不支持随运行输入推导')
+      mustThrow('引用步骤产物', () => mergeRunSettings({ video: { duration: 'steps.s1.asset' } }, undefined, undefined, {}), '不支持随运行输入推导')
+
+      check(JSON.stringify(readRunInput('{"sec":11}')) === '{"sec":11}', 'readRunInput 还原 run.input 快照')
+      check(Object.keys(readRunInput('not-json')).length === 0 && Object.keys(readRunInput(null)).length === 0 && Object.keys(readRunInput('[1,2]')).length === 0, '坏 JSON / 空快照 / 数组 → 空表（引用位按未填回落，不因快照读不出而整链异常）')
+
+      const GROUPS = ['llm', 'image', 'video', 'audio'] as const
+      let identical = true
+      let refFreeTemplates = 0
+      let refBearingGroups = 0
+      for (const meta of listTemplates()) {
+        const d = (loadTemplate(meta.key).defaults ?? {}) as Record<string, unknown>
+        let refGroups = 0
+        for (const group of GROUPS) {
+          const block = d[group]
+          if (!block || typeof block !== 'object' || Array.isArray(block)) continue
+          if (Object.values(block as Record<string, unknown>).some(isRefShape)) refGroups += 1
+        }
+        refBearingGroups += refGroups
+        if (refGroups > 0) continue // 引用位的值要到运行输入才知道，等价判定只覆盖整表无引用的模板
+        refFreeTemplates += 1
+        const expected = {
+          llm: { ...((d['llm'] ?? {}) as Record<string, unknown>) },
+          image: { ...((d['image'] ?? {}) as Record<string, unknown>) },
+          video: { ...((d['video'] ?? {}) as Record<string, unknown>) },
+          audio: { ...((d['audio'] ?? {}) as Record<string, unknown>) },
+        }
+        if (JSON.stringify(mergeRunSettings(d, undefined, undefined, {})) !== JSON.stringify(expected)) identical = false
+      }
+      check(identical && refFreeTemplates >= 15, `无引用的 defaults 经叠加逐字等价（${refFreeTemplates} 份模板）`)
+      check(refBearingGroups === 1, `真实模板带 defaults 引用的组数 = 1（实得 ${refBearingGroups}）`)
+
+      const match = loadTemplate('match-day-brief')
+      const matchVideo = (match.defaults?.['video'] ?? {}) as Record<string, unknown>
+      check(matchVideo['duration'] === 'input.max_sec_per_segment', 'match-day-brief.defaults.video.duration 引用 max_sec_per_segment（不再手抄秒数）')
+      const matchMerged = mergeRunSettings(match.defaults as { video?: Record<string, unknown> }, undefined, undefined, { max_sec_per_segment: 9 })
+      check(matchMerged.video?.duration === 9 && matchMerged.video?.resolution === '720p' && matchMerged.video?.aspect_ratio === '9:16', '该模板按输入 9 秒叠加，同组档位与画幅不受影响')
+      const secDef = match.inputs.find((i) => i.key === 'max_sec_per_segment')
+      check(secDef?.default === 14 && secDef?.range?.max === 45, 'max_sec_per_segment 默认值仍是原字面量 14、值域上界 45（引用改造不改取值口径）')
+
+      const targetsSrc = readFileSync(resolve('src/services/continuity/targets.ts'), 'utf8')
+      check(targetsSrc.includes("template.defaults?.['llm']") && DEFAULTS_REF_FIELDS.llm.length === 0, 'llm 位仍未开放引用：连续性目标推导直接读 template.defaults 的 llm 原始值，绕开三层叠加（读取面改走 ctx.settings 后才登记）')
+      const voiceSrc = readFileSync(resolve('src/services/voice-effective.ts'), 'utf8')
+      check(voiceSrc.includes('template.defaults?.audio') && DEFAULTS_REF_FIELDS.audio.includes('speed') && !DEFAULTS_REF_FIELDS.audio.includes('voice'), 'audio 组只登记 speed：配音生效链读 defaults.audio 原始值，voice/provider 位写引用会静默回落')
+      const psSrc = readFileSync(resolve('src/services/project-settings.ts'), 'utf8')
+      check(psSrc.includes('1, PLAN_SHOT_DURATION_MAX)') && !psSrc.includes(', 1, 30)'), '时长档位上界与平台单镜上界同源（不再各写一份数字）')
+      const loaderSrc = readFileSync(resolve('src/pipeline/loader.ts'), 'utf8')
+      check(loaderSrc.includes("validateTemplateDefaults(rawObj['defaults']"), '模板文本校验走含引用规则的 defaults 闸门（防退回只判字段白名单）')
+      const prefillSrc = readFileSync(resolve('src/services/run-prefill.ts'), 'utf8')
+      check(prefillSrc.includes('defaults[inp.key]'), 'defaults 顶层旧键仍被启动预填读取——这条读侧没有引用解析器，所以写入处拒引用；该读侧撤掉后此规则可放宽')
     },
   },
 })

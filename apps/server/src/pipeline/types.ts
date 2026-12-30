@@ -69,6 +69,23 @@ export function formatInputRange(range: InputRange): string {
   return `≤${max}`
 }
 
+/**
+ * 整串引用形态（refs 解析器与各写侧闸门共用的唯一判据，防正则漂移）：
+ * `input.<key>` / `steps.<key>.asset(s)` / `assets purpose=<p>`。
+ * 判定不碰数据库，纯文本层（loader / 设置闸门 / 探针）都可直接消费。
+ */
+export const FULL_REF_RE = /^(input\.[\w-]+|steps\.[\w-]+\.(?:asset|assets)|assets purpose=[\w-]+)$/
+
+export function isRefShape(v: unknown): v is string {
+  return typeof v === 'string' && FULL_REF_RE.test(v)
+}
+
+/** `input.<key>` 单形态取键：其余引用形态（步骤产物、项目资产）返回 null——它们要执行期数据才解得开 */
+export function inputRefKey(v: string): string | null {
+  const m = /^input\.([\w-]+)$/.exec(v)
+  return m ? m[1]! : null
+}
+
 export interface TemplateGate {
   mode: 'required'
   /** 支持 {input.x} / {x:03d} 内插 */

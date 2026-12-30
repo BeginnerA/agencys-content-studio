@@ -15,7 +15,8 @@
  *              normalizeRunParamsOrThrow 严格抛错 + readRunParams 容错（坏 JSON/非法静默忽略/读侧 clamp）+
  *              prepareRunInput（_params 保留快照 / 非法 → bad_params / 全空省略 / 未知输入键仍静默丢弃 /
  *              参数校验先于输入校验）+ HTTP 真链路 400/202（含已下线型号被拒且不落 run 行）+ createStepContext 三层叠加（run > 项目 > 模板；
- *              无 _params 逐字等价旧行为；坏快照容错）
+ *              无 _params 逐字等价旧行为；坏快照容错；defaults 的 input.<key> 引用位跟随运行输入，
+ *              未填即剔除回落上层、取到非数字抛错）
  *   series     剧集实体 HTTP 全链：建剧（1..N 集行 / name·total 校验 / 资产归属 / 一项目一剧 409）+
  *              派生 status（无 run=行值 / 悬挂 runId 回落 / queued run 优先）+ 集编辑（title/status 白名单/
  *              资产归属/bad_patch/404）+ 扩容缩容（409 episode_in_use / 缺号不重建）+ 删除边界 +
@@ -212,7 +213,7 @@ async function main(): Promise<void> {
     check(validateRunParams({ audio: { ack_default: null } }).params.audio === undefined, 'ack_default 非 nullable：null 视同未设，不产生覆盖')
     check(Object.keys(readRunParams('{"_params":{"video":{"provider":null}}}').video ?? {}).length === 0, 'readRunParams 剥除 null：清除的键不遮蔽项目设置')
     const { mergeRunSettings } = await import('../src/pipeline/run-settings')
-    const cleared = mergeRunSettings({ video: { provider: 'tpl' } }, { video: { provider: 'proj', model: 'pm' } }, { video: { provider: null } })
+    const cleared = mergeRunSettings({ video: { provider: 'tpl' } }, { video: { provider: 'proj', model: 'pm' } }, { video: { provider: null } }, {})
     check(cleared.video?.provider === 'proj' && cleared.video?.model === 'pm', '三层叠加剥除 null：清除后回落项目设置，而非被 null 遮蔽成空')
 
     // ---- 型号键退场准入（样本取自退场真源，本探针不另立名单） ----
@@ -316,7 +317,7 @@ async function main(): Promise<void> {
       name: '探针上下文模板',
       genre: 'other',
       inputs: [],
-      defaults: { image: { provider: 'tpl-p', model: 'tpl-m', size: '1024x1024' }, llm: { temperature: 0.8 } },
+      defaults: { image: { provider: 'tpl-p', model: 'tpl-m', size: '1024x1024' }, llm: { temperature: 0.8 }, video: { duration: 'input.sec_hint' } },
       steps: [],
     } as unknown as Template
     const ctxDef = { key: 'probe-step', action: 'noop', title: '探针步骤', inputs: {} } as unknown as TemplateStepDef
@@ -353,8 +354,14 @@ async function main(): Promise<void> {
       `三层叠加：run > 项目 > 模板 逐键取最高优先（${JSON.stringify(ctxRun.settings.image)}）`,
     )
     check(ctxRun.settings.llm?.temperature === 0.5, '项目 settings 覆盖模板 defaults')
-    check(JSON.stringify(ctxRun.settings.video) === JSON.stringify({ resolution: '720p' }), 'run 独有组 → 仅 run 键')
+    check(JSON.stringify(ctxRun.settings.video) === JSON.stringify({ resolution: '720p' }), 'run 独有组 → 仅 run 键（defaults 里未填的引用位不出现在结果里）')
     check(JSON.stringify(ctxRun.settings.audio) === '{}', '三层全缺组 → {}')
+    const ctxRef = await ctxOf({ sec_hint: 9 })
+    check(ctxRef.settings.video?.duration === 9, 'defaults 的 input.<key> 引用在真实 StepContext 里换成运行输入值')
+    const ctxRefOverride = await ctxOf({ sec_hint: 9, _params: { video: { duration: 20 } } })
+    check(ctxRefOverride.settings.video?.duration === 20, '集参数覆盖优先于 defaults 引用推导值（叠加顺序不变）')
+    const ctxRefBad = await ctxOf({ sec_hint: 'abc' }).then(() => null, (err: unknown) => (err as Error).message)
+    check(typeof ctxRefBad === 'string' && ctxRefBad.includes('取值需为数字'), `引用位取到非数字 → 组装上下文即抛错响亮拒绝（${ctxRefBad ?? '未抛错'}）`)
     const ctxNone = await ctxOf({})
     check(
       JSON.stringify(ctxNone.settings.image) === JSON.stringify({ ...(ctxTpl.defaults!.image as object), provider: 'proj-p' }),

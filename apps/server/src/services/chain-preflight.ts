@@ -139,7 +139,9 @@ export async function preflightChain(args: PreflightArgs): Promise<ChainIssue[]>
 
   const projectSettings = await loadProjectSettings(projectId)
   const runParams = validateRunParams(input['_params']).params
-  const merged = mergeRunSettings(template.defaults as RunSettings | undefined, projectSettings, runParams)
+  // 预检拿到的是用户原始输入（模板 default 尚未回填）：defaults 轴引用未填的输入位时该默认值不出现在叠加结果里，
+  // 与「模板未写该默认值」同形——预检只判通道/型号可执行性，不消费数字默认位，故不影响结论。
+  const merged = mergeRunSettings(template.defaults as RunSettings | undefined, projectSettings, runParams, input)
   const only = args.onlyStepKeys ? new Set(args.onlyStepKeys) : null
 
   const issues: ChainIssue[] = []

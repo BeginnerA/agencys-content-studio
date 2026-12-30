@@ -248,7 +248,7 @@ export const HELP_GROUPS: HelpGroup[] = [
   },
   {
     title: '默认参数 defaults',
-    note: '生成参数走 llm / image / audio / video 四个槽（另有 continuity 一个上限项）；预设供应商 / 模型 / 音色 / 尺寸等，项目设置与运行表单的「本集参数覆盖」可以覆盖它。',
+    note: '生成参数走 llm / image / audio / video 四个槽（另有 continuity 一个上限项）；项目设置与运行表单的「本集参数覆盖」可以覆盖它。供应商与模型不写在模板里——由「AI 配置」的默认实例决定，模板只表达画幅 / 时长 / 档位这类通道需求。',
     items: [
       {
         name: 'llm',
@@ -257,18 +257,23 @@ export const HELP_GROUPS: HelpGroup[] = [
       },
       {
         name: 'image',
-        desc: '出图的默认供应商与尺寸',
-        example: 'provider: pollinations_image, size: "1536x1024"',
+        desc: '出图的默认尺寸等（供应商不在模板钉）',
+        example: 'size: "1536x1024"',
       },
       {
         name: 'audio',
-        desc: '配音的默认供应商（声线跟随音频实例配置）',
-        example: 'provider: pollinations_audio',
+        desc: '配音的默认语速等（声线跟随音频实例配置）',
+        example: 'speed: 1.08',
       },
       {
         name: 'video',
-        desc: '视频生成的默认供应商等',
-        example: 'provider: volcengine_video',
+        desc: '视频生成的默认档位、画幅与每镜兜底时长',
+        example: 'duration: 5, resolution: "720p", aspect_ratio: "9:16"',
+      },
+      {
+        name: 'input.<key>（引用输入）',
+        desc: 'video / audio 的部分数字默认位可整串写 input.<输入键>，让默认值跟随使用者填的那个输入（输入留空即取它自己的默认值，改一处不必再改这里）。可写的位由服务端登记，写在不支持的位上、或引用未声明与非数字的输入，保存与发布都会报错并点名可写的位',
+        example: 'video: { duration: input.max_sec_per_segment }',
       },
       {
         name: 'continuity',

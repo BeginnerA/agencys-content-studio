@@ -15,10 +15,14 @@
  *   合成落盘尺寸另写 `video.output_size`（`1080x1920` 这类 WxH）。两键同名时代码曾把档位
  *   当尺寸、把尺寸当档位各用一次，写侧按形态互相指路，让填错的人在写入处就看到另一键的名字。
  * - clamp 而非拒绝（duration / max_tokens）：与 run-params 语义一致（越界钳到区间），避免用户被硬错。
+ * - 模板 `defaults` 另有一层引用规则：登记过的数字默认位可写 `input.<key>` 跟随运行输入（见 validateTemplateDefaults），
+ *   项目 `settings` 无输入轴，同形态串按字面量校验即拒。
  * - 值语义与原 `JSON.stringify(settings)` 完全一致：本服务不改写、只校验，errors 非空即 400。
  */
 
 import { parseComposePixelSize, parsePixelSize, parseTierSpelling, RESOLUTION_DOMAIN_HINT } from '../adapters/video-capabilities'
+import { inputRefKey, isRefShape } from '../pipeline/types'
+import { PLAN_SHOT_DURATION_MAX } from './creation-chat/contract'
 import { ASPECT_RATIOS, isAspectRatio } from './aspect-ratios'
 
 /** 校验失败：路由层转 400 bad_settings（services 不依赖路由层） */
@@ -152,7 +156,9 @@ const buildValidators = (root: string): Record<SettingGroups, Record<string, Fie
     model: strField(`${root}.video.model`),
     resolution: tierField(`${root}.video.resolution`, `${root}.video.output_size`),
     output_size: outputSizeField(`${root}.video.output_size`, `${root}.video.resolution`),
-    duration: numField(`${root}.video.duration`, 1, 30),
+    // 上界与 run-params 的集级时长取同一枚平台常量；模板 defaults 里该位还可写 `input.<key>`
+    // 跟随运行输入，越界由输入自身值域挡（见下方引用闸门），此处不再手抄数字。
+    duration: numField(`${root}.video.duration`, 1, PLAN_SHOT_DURATION_MAX),
     aspect_ratio: aspectRatioField(`${root}.video.aspect_ratio`),
   },
   image: {
@@ -171,6 +177,28 @@ const buildValidators = (root: string): Record<SettingGroups, Record<string, Fie
     max_tokens: numField(`${root}.llm.max_tokens`, 256, 65536, { int: true }),
   },
 })
+
+/**
+ * 模板 defaults 里允许写「整串引用运行输入」的字段登记表（组名 → 字段名）。
+ * 入选两条判据：取值是数字，且运行时只从三层叠加之后的 `ctx.settings` 读它——引用叶子是在
+ * `mergeRunSettings` 里替换的，绕开叠加的读取面拿不到解析结果。
+ * 刻意未入选的位：
+ *   - `llm.temperature` / `llm.max_tokens`：连续性目标推导直接读 `template.defaults.llm` 原始值；
+ *   - `audio.voice` / `audio.provider`：配音生效链同样读原始值（择优发生在设置叠加之外）。
+ * 要把这些位接进来，先把读取面改走 ctx.settings，再登记。
+ */
+export const DEFAULTS_REF_FIELDS: Record<SettingGroups, readonly string[]> = {
+  video: ['duration', 'duration_per_shot', 'fps'],
+  audio: ['speed'],
+  image: [],
+  llm: [],
+}
+
+/** 可引用位的短文案（闸门报错与运行时抛错共用，名单改动不必两处同步） */
+export const DEFAULTS_REF_HINT: string = Object.entries(DEFAULTS_REF_FIELDS)
+  .filter(([, keys]) => keys.length > 0)
+  .map(([group, keys]) => `${group}.${keys.join(' / ')}`)
+  .join('、')
 
 /** 项目级失败自愈开关键；与 run-autoheal.ts / web auto-heal.ts 的 AUTO_HEAL_SETTING_KEY 同值（探针跨包对账） */
 export const AUTO_HEAL_SETTING_KEY = '_auto_heal'
@@ -223,8 +251,10 @@ export function mergeUiOwnedSettings(oldRaw: unknown, incoming: Record<string, u
  * - 分组非对象 → 报错
  * - 已登记字段违规 → 收集错误
  * - 未登记字段（如 video.fps、video.subtitle_style、continuity）→ 放行
+ * - `skipRefLeaves`：模板 defaults 侧引用叶子（`input.<key>`）跳过类型判定——值要到运行期才取得到，
+ *   引用合法性改由 validateTemplateDefaults 判（项目 settings 没有输入轴，不传该旗标即按字面量校验）。
  */
-export function validateSettingsBlock(raw: unknown, root: string): string[] {
+export function validateSettingsBlock(raw: unknown, root: string, opts: { skipRefLeaves?: boolean } = {}): string[] {
   if (raw === undefined || raw === null) return []
   if (typeof raw !== 'object' || Array.isArray(raw)) {
     return [`${root} 需为对象（{ video|image|audio|llm: {...} }）`]
@@ -243,8 +273,59 @@ export function validateSettingsBlock(raw: unknown, root: string): string[] {
     for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
       const rule = rules[key]
       if (!rule) continue // 未登记字段放行（保守治理）
+      if (opts.skipRefLeaves && isRefShape(v)) continue // 引用位交给引用规则
       const err = rule(v)
       if (err) errors.push(err)
+    }
+  }
+  return errors
+}
+
+/**
+ * 模板 defaults 写侧闸门：字段白名单与项目 settings 同源，另加引用规则——
+ * 登记过的数字默认位可写 `input.<key>` 让默认值跟随运行输入（改一次输入即改两处，不必再手抄同一个数）。
+ * 拒绝面：未登记的位写引用、引用非 `input.` 形态（步骤产物/项目资产在执行期才取得到）、
+ * 引用的输入未声明或不是数字位（int/float）；另加一条——defaults 顶层的旧键也拒引用串，
+ * 那里没有解析器，写下去的串会被当成字面量默认值。落在文本校验层而不是加载层，与同块字段校验同一取舍。
+ */
+export function validateTemplateDefaults(
+  raw: unknown,
+  inputs: readonly { key: string; kind: string }[],
+): string[] {
+  const errors = validateSettingsBlock(raw, 'defaults', { skipRefLeaves: true })
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return errors
+  const obj = raw as Record<string, unknown>
+  const kinds = new Map(inputs.map((i) => [i.key, i.kind]))
+  for (const group of GROUPS) {
+    const block = obj[group]
+    if (!block || typeof block !== 'object' || Array.isArray(block)) continue
+    const eligible = DEFAULTS_REF_FIELDS[group]
+    for (const [key, value] of Object.entries(block as Record<string, unknown>)) {
+      if (!isRefShape(value)) continue
+      const at = `defaults.${group}.${key}`
+      if (!eligible.includes(key)) {
+        errors.push(`${at} 不支持跟随运行输入（收到 ${JSON.stringify(value)}）：可写引用的默认位仅 ${DEFAULTS_REF_HINT}`)
+        continue
+      }
+      const inputKey = inputRefKey(value)
+      if (inputKey === null) {
+        errors.push(`${at} 只支持引用运行输入（形如 input.<key>，收到 ${JSON.stringify(value)}）：步骤产物与项目资产要执行期才取得到，设置叠加在那之前`)
+        continue
+      }
+      const kind = kinds.get(inputKey)
+      if (kind === undefined) {
+        errors.push(`${at} 引用了未声明的输入「${inputKey}」（模板输入：${[...kinds.keys()].join(', ')}）`)
+      } else if (kind !== 'int' && kind !== 'float') {
+        errors.push(`${at} 需引用数字输入，但「${inputKey}」是 ${kind} 位`)
+      }
+    }
+  }
+  // 顶层旧键（按输入名直接取默认值的那条读侧）不参与四组叠加，也没有引用解析器：
+  // 写在这里的引用串会被原样当字面量填进表单，所以在写入处就拒掉。
+  for (const [key, value] of Object.entries(obj)) {
+    if ((GROUPS as string[]).includes(key)) continue
+    if (isRefShape(value)) {
+      errors.push(`defaults.${key} 写了引用（${JSON.stringify(value)}）：引用只在 ${DEFAULTS_REF_HINT} 这些位生效，defaults 顶层的键按字面量取用`)
     }
   }
   return errors
