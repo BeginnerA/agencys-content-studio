@@ -55,6 +55,7 @@ import { db } from '../db'
 import { assets, projects } from '../db/schema'
 import type { CharacterRow } from '../db/schema'
 import type { Template } from '../pipeline/types'
+import { pickSettingsValue, resolveSettingsLayers, type RunSettings, type SettingsLayer, type SettingsLayers } from '../pipeline/run-settings'
 import { loadCharacterIndex } from './character'
 import { parseJsonObjectColumn } from './json-column'
 import { resolveTtsVoice } from './tts'
@@ -194,29 +195,42 @@ export function voiceCandidates(providerKey: string, model?: string): VoiceCandi
   return voiceCandidatesInfo(providerKey, model).candidates
 }
 
+/** 设置轴命中层 → 声线来源标注：defaults 与步骤参数同属「模板作者写的」，展示层不再细分 */
+const LAYER_TO_VOICE_SOURCE: Record<SettingsLayer, VoiceSourceId> = {
+  run: 'run',
+  settings: 'settings',
+  defaults: 'template',
+}
+
+/** 声线的「这层算不算填了」判据：空白/非字符串视同未设并继续向下找（不是把下层遮蔽成空） */
+const voiceFilled = (v: unknown): boolean => voiceHit(v) !== null
+
 /**
- * 声线来源裁决纯函数（与执行链同序）：
- * 步骤参数/模板默认归为 template；run 覆盖(_params.audio.voice)优先于项目设置。
+ * 声线来源裁决纯函数（与执行链同序）：步骤参数 > 设置轴三层 > 实例现配 > 未设置。
+ * 中间三层不在本文件重写顺序——它走 `pickSettingsValue`，与 `mergeRunSettings` 共用同一份层序真源，
+ * 差别只在判据：叠加按键在场，声线按 `voiceHit` 的合法值判据（空白要能穿过去落到下层）。
  */
 export function pickEffectiveVoice(p: {
-  stepVoice?: string | null
-  runVoice?: string | null
-  projectVoice?: string | null
-  defaultsVoice?: string | null
-  instanceVoice?: string | null
+  stepVoice?: unknown
+  /** 设置轴三层（模板 defaults 的引用位已解算） */
+  layers: SettingsLayers
+  instanceVoice?: unknown
 }): { voice: string | null; source: VoiceSourceId } {
-  const tiers: Array<[VoiceSourceId, string | null | undefined]> = [
-    ['template', p.stepVoice],
-    ['run', p.runVoice],
-    ['settings', p.projectVoice],
-    ['template', p.defaultsVoice],
-    ['instance', p.instanceVoice],
-  ]
-  for (const [source, raw] of tiers) {
-    const v = voiceHit(raw)
-    if (v) return { voice: v, source }
-  }
+  const step = voiceHit(p.stepVoice)
+  if (step) return { voice: step, source: 'template' }
+  const hit = pickSettingsValue(p.layers, 'audio', 'voice', voiceFilled)
+  if (hit) return { voice: voiceHit(hit.value), source: LAYER_TO_VOICE_SOURCE[hit.layer] }
+  const instance = voiceHit(p.instanceVoice)
+  if (instance) return { voice: instance, source: 'instance' }
   return { voice: null, source: 'unset' }
+}
+
+/**
+ * 实例选择偏好（`audio.provider`）在设置轴上的生效值：与声线同一条层序、同一「空白视同未设」判据。
+ * 命中即模板/项目/集级真的钉过供应商——下游据此拒绝回落到平台默认的其它供应商实例。
+ */
+export function pickEffectiveProvider(layers: SettingsLayers): string | null {
+  return voiceHit(pickSettingsValue(layers, 'audio', 'provider', voiceFilled)?.value)
 }
 
 /**
@@ -406,18 +420,17 @@ export function templateHasTts(t: Template): boolean {
   return ttsSteps(t).length > 0
 }
 
-/** 项目设置里的音频段（settings.audio：voice=项目默认声线，provider=实例选择偏好） */
-async function projectAudioSection(projectId: number): Promise<Record<string, unknown>> {
+/**
+ * 项目设置（`projects.settings` 解析后的三层之一）。
+ * 整表交给设置轴而不是只取音频段：各组的形态由写入侧闸门保证，缺组或坏形态在层序里按未填跳过。
+ */
+async function projectSettingsBlock(projectId: number): Promise<RunSettings> {
   const rows = await db
     .select({ settings: projects.settings })
     .from(projects)
     .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)))
     .limit(1)
-  const parsed = parseJsonObjectColumn<Record<string, unknown>>(rows[0]?.settings, {})
-  const audio = parsed.audio
-  return audio && typeof audio === 'object' && !Array.isArray(audio)
-    ? (audio as Record<string, unknown>)
-    : {}
+  return parseJsonObjectColumn<Record<string, unknown>>(rows[0]?.settings, {}) as RunSettings
 }
 
 /**
@@ -476,28 +489,21 @@ export async function resolveEffectiveVoice(opts: {
   if (steps.length === 0) return { ...emptyInfo }
 
   const runParams = validateRunParams(input._params).params
-  const runVoice = voiceHit(runParams.audio?.voice)
   const stepVoice = voiceHit(steps.map((s) => s.params?.voice).find((v) => voiceHit(v)))
-  const defaultsAudio =
-    template.defaults?.audio && typeof template.defaults.audio === 'object'
-      ? (template.defaults.audio as Record<string, unknown>)
-      : {}
-  const settingsAudio = await projectAudioSection(projectId)
-  // 实例选择偏好与执行链三层合并（defaults→settings→run）同序；都缺省时不限定供应商。
+  // 设置轴三层（模板 defaults < 项目 settings < run 覆盖）与执行链同源：defaults 的引用位在这里
+  // 一并解算，声线与供应商偏好都从这份层序取值，本文件不再各写一份顺序
+  const layers = resolveSettingsLayers(
+    template.defaults as RunSettings | undefined,
+    await projectSettingsBlock(projectId),
+    runParams,
+    input,
+  )
+  // 实例选择偏好与声线同序；都缺省时不限定供应商。
   // 配音择优（能力过滤 + 确定序 + 池空成因）与执行侧 resolveAudioEndpoint 同源同函数。
-  const providerPref =
-    voiceHit(runParams.audio?.provider) ??
-    voiceHit(settingsAudio.provider) ??
-    voiceHit(defaultsAudio.provider)
+  const providerPref = pickEffectiveProvider(layers)
   const { inst, blocked: audioBlocked } = await pickDubbingInstance(providerPref)
 
-  const eff = pickEffectiveVoice({
-    stepVoice,
-    runVoice,
-    projectVoice: voiceHit(settingsAudio.voice),
-    defaultsVoice: voiceHit(defaultsAudio.voice),
-    instanceVoice: inst?.voice ?? null,
-  })
+  const eff = pickEffectiveVoice({ stepVoice, layers, instanceVoice: inst?.voice ?? null })
   // 克隆引用核验（仅 clone: 令牌触发一次主键查询，其余零额外开销）：执行链克隆档只认
   // 音色库 ready 行，未命中即静默跳过该级继续降级——闸按同一真源判存在性与状态。
   let cloneIssue: CloneIssue | null = null

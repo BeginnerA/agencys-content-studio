@@ -182,7 +182,45 @@ export const runChain = async (checker: Checker): Promise<void> => {
     check(speech.length === ghostMark, '破克隆引用拒绝期间供应商侧零请求（不发生付费提交）')
     await jreq('PATCH', `/api/v1/projects/${pid}`, { settings: { audio: {} } })
 
-    // —— ⑦c 实例档幽灵克隆：平台默认实例 extra.voice 为已破克隆引用时，确认凭证也不得放行 ——
+    // —— ⑦d 设置轴空值（null / 空串）：启动闸与执行链必须读到同一个生效声线 ——
+    // 修复前形态：叠加层把设置档的空值当实值写进合并结果，执行链视同「没填」直落全局实例（男声 alex），
+    // 而启动闸按模板默认放行并报「本集生效 = bella」——成片与面板对不上，正是本探针族要堵的静默回落。
+    const tplLayer = await jreq('POST', '/api/v1/templates', chainTplPayload(VOICE_TPL.layer, CHAIN_TTS_STEP, ['defaults:', '  audio:', '    voice: "FunAudioLLM/CosyVoice2-0.5B:bella"']))
+    check(tplOk(tplLayer), `带 defaults.audio.voice 的对照模板经真实入口注册可用（${tplLayer.status}:${tplLayer.body?.error?.message ?? ''}）`)
+    for (const blank of [null, ''] as Array<string | null>) {
+      const setBlank = await jreq('PATCH', `/api/v1/projects/${pid}`, { settings: { audio: { voice: blank } } })
+      const readBack = await jreq('GET', `/api/v1/projects/${pid}`)
+      check(
+        setBlank.status === 200 && readBack.body?.project?.settings?.audio?.voice === blank,
+        `设置档确实持久化了 ${JSON.stringify(blank)}（分叉前提成立，不是写侧已把空值抹掉）（写入=${setBlank.status}/${setBlank.body?.error?.code ?? ''}，回读=${JSON.stringify(readBack.body?.project?.settings?.audio)}）`,
+      )
+      const pf = await jreq('GET', `/api/v1/templates/${VOICE_TPL.layer}/prefill?project_id=${pid}`)
+      const v = pf.body?.overrides?.voice
+      check(v?.voice === 'FunAudioLLM/CosyVoice2-0.5B:bella' && v?.source === 'template', `闸：设置档 ${JSON.stringify(blank)} 时生效声线取模板默认 bella（实得 ${v?.voice ?? '无'}/${v?.source ?? '无'}）`)
+      const layerMark = speech.length
+      const rLayer = await jreq('POST', `/api/v1/projects/${pid}/runs`, { template_key: VOICE_TPL.layer, input: { persona: '与角色无关', lines: [assetId] } })
+      const runLayer = await settleRun(rLayer.body?.run?.id)
+      const segLayer = speech.slice(layerMark)
+      check(
+        runLayer?.status === 'completed' && segLayer.length > 0 && segLayer.every((s) => s.voice === 'FunAudioLLM/CosyVoice2-0.5B:bella'),
+        `执行链同读 bella，不被设置档 ${JSON.stringify(blank)} 遮蔽成实例男声（completed=${runLayer?.status}，音色=${segLayer[0]?.voice ?? '无'}）`,
+      )
+      await jreq('PATCH', `/api/v1/projects/${pid}`, { settings: { audio: {} } })
+    }
+    // 反证：设置档写合法声线时它必须压过模板默认（判据不是「一律忽略项目设置」）
+    await jreq('PATCH', `/api/v1/projects/${pid}`, { settings: { audio: { voice: 'FunAudioLLM/CosyVoice2-0.5B:anna' } } })
+    const pfAnna = await jreq('GET', `/api/v1/templates/${VOICE_TPL.layer}/prefill?project_id=${pid}`)
+    const annaMark = speech.length
+    const rAnna = await jreq('POST', `/api/v1/projects/${pid}/runs`, { template_key: VOICE_TPL.layer, input: { persona: '与角色无关', lines: [assetId] } })
+    const runAnna = await settleRun(rAnna.body?.run?.id)
+    const segAnna = speech.slice(annaMark)
+    check(
+      pfAnna.body?.overrides?.voice?.voice === 'FunAudioLLM/CosyVoice2-0.5B:anna' &&
+        runAnna?.status === 'completed' &&
+        segAnna.every((s) => s.voice === 'FunAudioLLM/CosyVoice2-0.5B:anna'),
+      `设置档写合法声线时两读法都取项目设置（实得闸=${pfAnna.body?.overrides?.voice?.voice ?? '无'}、请求体=${segAnna[0]?.voice ?? '无'}）`,
+    )
+    await jreq('PATCH', `/api/v1/projects/${pid}`, { settings: { audio: {} } })
     // 修复前形态：needsAck 勾选 ack_default → 202 建 run → 执行链跳过 instance 档、
     // 静默改用供应商默认声线还报成功——确认对象无效时确认通道必须一并堵死。
     const instId = Number(inst.body?.config?.id)

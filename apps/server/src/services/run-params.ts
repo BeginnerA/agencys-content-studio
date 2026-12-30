@@ -207,6 +207,23 @@ export function validateRunParams(
 }
 
 /**
+ * 「null = 清除覆盖」的剔除口径唯一落点：任何把 `_params` 交给设置轴的读取面都必须先过它。
+ * 剥空的一组也一并丢掉：留着 `{ llm: {} }` 这种空壳，下一次校验就判成「这组没填」而把整键抹掉——
+ * 同一份 `_params` 两次归一得出不同形状，固化进 run 快照后连续性承接包会把自己的历史误判成来源漂移（409）。
+ */
+function stripClearSignals(params: RunParams): RunParams {
+  for (const group of Object.keys(params) as ParamGroup[]) {
+    const block = params[group]
+    if (!block) continue
+    for (const [key, v] of Object.entries(block)) {
+      if (v === null) delete block[key]
+    }
+    if (Object.keys(block).length === 0) delete params[group]
+  }
+  return params
+}
+
+/**
  * 严格模式：非法即抛（run 创建链路用）。
  * 创建期没有既有覆盖可清，null 一律视同未设，不把惰性空值固化进 run 快照。
  * 退场准入按默认模式计入，所以已下线型号在建 run 期就被拒，不会固化进快照。
@@ -214,12 +231,15 @@ export function validateRunParams(
 export function normalizeRunParamsOrThrow(raw: unknown): RunParams {
   const { params, errors } = validateRunParams(raw)
   if (errors.length > 0) throw new RunParamsError(errors.join('；'))
-  for (const group of Object.values(params)) {
-    for (const [key, v] of Object.entries(group)) {
-      if (v === null) delete group[key]
-    }
-  }
-  return params
+  return stripClearSignals(params)
+}
+
+/**
+ * run.input 解析后的对象 → 集级覆盖（与 `readRunParams` 同一判据，供已持有解析结果的读取面复用，
+ * 免得为拿参数再 stringify 回 JSON 走一遍解析）。
+ */
+export function runParamsFromInput(input: Record<string, unknown> | undefined): RunParams {
+  return stripClearSignals(validateRunParams(input?.['_params'], 'shape').params)
 }
 
 /**
@@ -232,14 +252,7 @@ export function normalizeRunParamsOrThrow(raw: unknown): RunParams {
 export function readRunParams(inputJson: string | null): RunParams {
   if (!inputJson) return {}
   try {
-    const obj = JSON.parse(inputJson) as { _params?: unknown }
-    const { params } = validateRunParams(obj._params, 'shape')
-    for (const group of Object.values(params)) {
-      for (const [key, v] of Object.entries(group)) {
-        if (v === null) delete group[key]
-      }
-    }
-    return params
+    return runParamsFromInput(JSON.parse(inputJson) as Record<string, unknown>)
   } catch {
     return {}
   }

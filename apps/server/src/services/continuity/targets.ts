@@ -1,9 +1,12 @@
 import { and, eq } from 'drizzle-orm'
 import { db } from '../../db'
-import { episodes, pipelineRuns } from '../../db/schema'
+import { episodes, pipelineRuns, projects } from '../../db/schema'
 import { loadTemplate } from '../../pipeline/loader'
+import { pickSettingsValue, resolveSettingsLayers, type RunSettings, type SettingsLayers } from '../../pipeline/run-settings'
 import type { Template } from '../../pipeline/types'
 import type { LlmEndpoint } from '../llm'
+import { parseJsonObjectColumn } from '../json-column'
+import { runParamsFromInput } from '../run-params'
 import { ContinuityError, TargetRequestSchema, TemplateSchema,
   type Executor, type Target, type TargetRequest, type Unit } from './contract'
 import { canonicalHash } from './fold'
@@ -15,12 +18,15 @@ import { NON_EXECUTION_INPUT_KEYS } from '../internal-run-keys'
 
 export const TARGET_LIMITS = { render: 24_000, input: 160_000 } as const
 const LLM_FALLBACK = { temperature: 0, maxTokens: 24_000, timeoutMs: 600_000 } as const
+export type ContinuityLlmOptions = { temperature: number; maxTokens: number; timeoutMs: number }
 
 export type MaterializedTarget = {
   target: Target
   input: Record<string, unknown>
   template: Template
   maxChars: number
+  /** 本次目标的生效调用参数：与 `target.configHash` 同源同批算出，消费侧只能读它，不得再自行推导 */
+  options: ContinuityLlmOptions
 }
 
 const unsupported = (): never => { throw new ContinuityError('continuity_unsupported', 400) }
@@ -91,14 +97,32 @@ export function effectiveInput(template: Template, unit: Unit, raw: Record<strin
   return input
 }
 
-export function llmOptions(template: Template): { temperature: number; maxTokens: number; timeoutMs: number } {
-  const raw = template.defaults?.['llm']
-  const defaults = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
-  const temperature = typeof defaults['temperature'] === 'number' && Number.isFinite(defaults['temperature'])
-    ? defaults['temperature'] : LLM_FALLBACK.temperature
-  const maxTokens = typeof defaults['max_tokens'] === 'number' && Number.isInteger(defaults['max_tokens']) && defaults['max_tokens'] > 0
-    ? defaults['max_tokens'] : LLM_FALLBACK.maxTokens
-  return { temperature, maxTokens, timeoutMs: LLM_FALLBACK.timeoutMs }
+/**
+ * 目标步的生效调用参数：三层（模板 defaults < 项目 settings < 集级 `_params`）里自高到低第一个
+ * 「填了值且形态合法」的取值，三层都没填才落 `LLM_FALLBACK`。
+ * 层序与「算不算填了值」都来自设置轴唯一实现——本函数此前直接把模板 defaults 的 llm 原始值当唯一取值面，
+ * 于是项目设置里的温度/输出预算对连续性目标步静默失效，而同模板的其它 ai_text 步照常生效。
+ * 合法值判据保持原样（温度取有限数、预算取正整数），改动只在「读哪几层」，不在「收什么值」。
+ */
+export function llmOptions(layers: SettingsLayers): ContinuityLlmOptions {
+  const temperature = pickSettingsValue(layers, 'llm', 'temperature', (v) => typeof v === 'number' && Number.isFinite(v))
+  const maxTokens = pickSettingsValue(layers, 'llm', 'max_tokens', (v) => typeof v === 'number' && Number.isInteger(v) && v > 0)
+  return {
+    temperature: (temperature?.value as number) ?? LLM_FALLBACK.temperature,
+    maxTokens: (maxTokens?.value as number) ?? LLM_FALLBACK.maxTokens,
+    timeoutMs: LLM_FALLBACK.timeoutMs,
+  }
+}
+
+/** 设置轴的项目档：与配音生效链同口径，整表交给层序，各组形态由写入侧闸门保证 */
+async function readProjectSettings(ex: Executor, projectId: number): Promise<RunSettings> {
+  const rows = await ex.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId)).limit(1)
+  return parseJsonObjectColumn<Record<string, unknown>>(rows[0]?.settings, {}) as RunSettings
+}
+
+/** 目标步三层设置轴：defaults 引用位按目标输入解算，run 档取 `input._params`（与 configHash 哈希的同一份） */
+function targetSettingsLayers(template: Template, projectSettings: RunSettings, input: Record<string, unknown>): SettingsLayers {
+  return resolveSettingsLayers(template.defaults as RunSettings | undefined, projectSettings, runParamsFromInput(input), input)
 }
 
 /** 模板快照哈希（JSON round-trip 规范化：文件加载与快照解析的模板哈希恒等）。 */
@@ -119,23 +143,27 @@ export function resumeSnapshotTemplate(run: { templateKey: string; templateSnaps
 }
 
 function finish(unit: Unit, request: TargetRequest, template: Template, stepKey: string,
-    input: Record<string, unknown>, projectId: number, endpoint: LlmEndpoint): MaterializedTarget {
+    input: Record<string, unknown>, projectId: number, endpoint: LlmEndpoint,
+    projectSettings: RunSettings): MaterializedTarget {
   const templateSnapshotHash = snapshotHashOf(template)
+  const options = llmOptions(targetSettingsLayers(template, projectSettings, input))
   // 配置身份不含任何凭据：只有 provider/model、脱敏后的端点、options、模板与项目。
   const configHash = canonicalHash({ kind: 'continuity_config', provider: endpoint.providerKey, model: endpoint.model,
-    baseUrl: sanitizeBaseUrl(endpoint.baseUrl), options: llmOptions(template),
+    baseUrl: sanitizeBaseUrl(endpoint.baseUrl), options,
     template: { key: template.key, version: template.version, snapshotHash: templateSnapshotHash },
     project: projectId, params: input['_params'] ?? null })
   return {
     target: { unit, request, templateKey: template.key, templateSnapshotHash, stepKey,
       inputHash: canonicalHash(input), configHash },
-    input, template, maxChars: maxRenderChars(template),
+    input, template, maxChars: maxRenderChars(template), options,
   }
 }
 
 /** 手动目标读当前真实模板库；续跑目标读源 run 的原始快照。 */
 export async function materializeTarget(projectId: number, request: TargetRequest, ex: Executor,
     endpoint: LlmEndpoint): Promise<MaterializedTarget> {
+  // 项目档只读一次：同一次材质化里四个分支共用同一份设置层，避免不同分支读到不同时刻的项目设置
+  const projectSettings = await readProjectSettings(ex, projectId)
   if (request.kind === 'route') {
     // 定位信息只是线索：实际决策/模板/输入由 route-bridge 从会话行重导出（纯解析，无副作用）；
     // 模板级支持性（单非 batch 目标步 + 必备声明）与本管线其余 kind 同闸。
@@ -143,7 +171,7 @@ export async function materializeTarget(projectId: number, request: TargetReques
     const step = targetStep(material.template)
     requireTargetInputs(material.template)
     const input = effectiveInput(material.template, material.unit, material.input)
-    return finish(material.unit, request, material.template, step.key, input, projectId, endpoint)
+    return finish(material.unit, request, material.template, step.key, input, projectId, endpoint, projectSettings)
   }
   if (request.kind === 'workflow') {
     // 定位信息只是线索：实际段/模板/输入由 workflow-bridge 从链状态重导出（纯解析，无副作用）。
@@ -151,7 +179,7 @@ export async function materializeTarget(projectId: number, request: TargetReques
     const step = targetStep(material.template)
     requireTargetInputs(material.template)
     const input = effectiveInput(material.template, material.unit, material.input)
-    return finish(material.unit, request, material.template, step.key, input, projectId, endpoint)
+    return finish(material.unit, request, material.template, step.key, input, projectId, endpoint, projectSettings)
   }
   if (request.kind === 'manual') {
     const unit = await resolveUnit(projectId, request.episodeId, ex)
@@ -161,7 +189,7 @@ export async function materializeTarget(projectId: number, request: TargetReques
     const step = targetStep(template)
     requireTargetInputs(template)
     const input = effectiveInput(template, unit, request.input)
-    return finish(unit, request, template, step.key, input, projectId, endpoint)
+    return finish(unit, request, template, step.key, input, projectId, endpoint, projectSettings)
   }
   const [run] = await ex.select().from(pipelineRuns).where(and(eq(pipelineRuns.id, request.runId), eq(pipelineRuns.projectId, projectId))).limit(1)
   if (!run) return missing()
@@ -180,7 +208,7 @@ export async function materializeTarget(projectId: number, request: TargetReques
   const step = targetStep(template)
   requireTargetInputs(template)
   const input = effectiveInput(template, unit, raw)
-  return finish(unit, request, template, step.key, input, projectId, endpoint)
+  return finish(unit, request, template, step.key, input, projectId, endpoint, projectSettings)
 }
 
 /** 端点解析发生在调用时、任何写事务之前；冻结时由调用方显式回传。 */

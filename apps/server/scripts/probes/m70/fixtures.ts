@@ -140,6 +140,27 @@ steps:
       prompt_inline: 仅使用隔离测试输入生成本集剧本。
       output_purpose: script
 `,
+  'm70-fixture-llm': `key: m70-fixture-llm
+name: M70离线目标·带默认调用参数
+version: 1
+genre: drama_short
+defaults:
+  llm: { temperature: 0.7, max_tokens: 31000 }
+inputs:
+  - { key: brief, label: 简报, kind: text, required: true }
+  - { key: episode_number, label: 集号, kind: int, required: true }
+  - { key: with_continuity, label: 连续性, kind: bool, default: false }
+  - { key: continuity_context, label: 承接包, kind: files, required: false }
+steps:
+  - key: write_script
+    action: ai_text
+    title: 生成本集剧本
+    inputs: {}
+    params:
+      continuity_role: episode_script
+      prompt_inline: 仅使用隔离测试输入生成本集剧本。
+      output_purpose: script
+`,
   'm70-fixture-mixed': `key: m70-fixture-mixed
 name: M70离线目标·目标步+普通步
 version: 1
@@ -332,7 +353,8 @@ export async function seedUnknownUse(story: Awaited<ReturnType<typeof seedStory>
  * 引擎惰性建步，探针补目标步行并用与 ai_text 接线同一公开入口绑定 stepId。
  * 幂等：已绑定 run 的 context 原样复用该 run（及其绑定 step）。 */
 export async function makeStepContext(story: Awaited<ReturnType<typeof seedStory>>,
-  approval: import('../../../src/services/continuity/contract').Approval): Promise<StepContext> {
+  approval: import('../../../src/services/continuity/contract').Approval,
+  templateKey = 'm70-fixture-episode'): Promise<StepContext> {
   const { db } = await import('../../../src/db')
   const { contentContinuityRecords, pipelineSteps } = await import('../../../src/db/schema')
   const { and, eq } = await import('drizzle-orm')
@@ -342,13 +364,13 @@ export async function makeStepContext(story: Awaited<ReturnType<typeof seedStory
   const { createStepContext } = await import('../../../src/pipeline/context')
   const { createRunRow } = await import('../../../src/services/run-create')
   const { loadTargetPack } = await import('../../../src/services/continuity/run-binding')
-  const template = loadTemplate('m70-fixture-episode')
+  const template = loadTemplate(templateKey)
   const doc = await readContext(story.projectId, approval, db)
   assert.equal(doc.target.request.kind, 'manual')
   const requestInput = doc.target.request.kind === 'manual' ? doc.target.request.input : {}
   const run = await withContinuityIO(fakeIO(emptyResult).io, () => createRunRow({
     projectId: story.projectId,
-    templateKey: 'm70-fixture-episode',
+    templateKey,
     input: { ...requestInput, continuity_context: [approval.document.assetId] },
     continuityApproval: approval,
   }))

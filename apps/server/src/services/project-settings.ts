@@ -182,10 +182,9 @@ const buildValidators = (root: string): Record<SettingGroups, Record<string, Fie
  * 模板 defaults 里允许写「整串引用运行输入」的字段登记表（组名 → 字段名）。
  * 入选两条判据：取值是数字，且运行时只从三层叠加之后的 `ctx.settings` 读它——引用叶子是在
  * `mergeRunSettings` 里替换的，绕开叠加的读取面拿不到解析结果。
- * 刻意未入选的位：
- *   - `llm.temperature` / `llm.max_tokens`：连续性目标推导直接读 `template.defaults.llm` 原始值；
- *   - `audio.voice` / `audio.provider`：配音生效链同样读原始值（择优发生在设置叠加之外）。
- * 要把这些位接进来，先把读取面改走 ctx.settings，再登记。
+ * 曾按「读取面绕开叠加」被排除、现已接回叠加的位：`llm.temperature` / `llm.max_tokens`（连续性目标推导）、
+ * `audio.voice` / `audio.provider`（配音生效链）。它们仍不在名单里，理由已换成「没有模板需要让这两位跟随运行输入」——
+ * 要开放引用只需把字段名登记进来，读取侧不必再改。
  */
 export const DEFAULTS_REF_FIELDS: Record<SettingGroups, readonly string[]> = {
   video: ['duration', 'duration_per_shot', 'fps'],

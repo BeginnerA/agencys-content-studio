@@ -191,9 +191,10 @@ export async function aiText(ctx: StepContext): Promise<StepResult> {
 /**
  * 连续性目标路径：冻结承接包渲染注入一次（不裁剪、槽位跳过、保留 purpose 拒绝），
  * 完整 messages 交 executeContinuityText——调用证据/费用预检/产物与用量记录全部归状态机。
- * 口径（勿改）：本路径走 continuity llmOptions 链（targets.ts 兜底 temperature 0 / maxTokens 24000 /
- * timeoutMs 600000，模板 defaults.llm 可覆盖 temperature/max_tokens）；非目标步骤保持原 ctx.settings.llm
- * 链不变。两链不同源是 configHash 既定语义所迫——改用 ctx 链会令冻结包预览哈希全量 409。
+ * 口径：本路径的调用参数由连续性侧按三层设置叠加算出（`targets.ts` 的 `llmOptions`，兜底
+ * temperature 0 / maxTokens 24000 / timeoutMs 600000，模板 defaults、项目设置、集级 `_params` 依次遮蔽），
+ * 并随 configHash 一起冻结；非目标步骤保持原 ctx.settings.llm 链不变，两链共用同一份层序与「算不算填了值」判据。
+ * 兜底档不同源是连续性侧的确定化要求——目标步的 options 必须与冻结包同批算出，否则派发时哈希对不上。
  */
 async function continuityAiText(ctx: StepContext, runInput: Record<string, unknown>): Promise<StepResult> {
   const params = (ctx.def.params ?? {}) as Record<string, unknown>

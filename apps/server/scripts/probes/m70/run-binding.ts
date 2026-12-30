@@ -23,7 +23,7 @@ async function runRunBindingBody(checker: Checker) {
   const t = (name: string, body: () => void | Promise<void>) => test(checker, name, body)
   const { db } = await import('../../../src/db')
   const { and, eq } = await import('drizzle-orm')
-  const { apiConfigs, batches, contentContinuityRecords: records, execInputs, execSnapshots, pipelineRuns, pipelineSteps, usageRecords } = await import('../../../src/db/schema')
+  const { apiConfigs, batches, contentContinuityRecords: records, execInputs, execSnapshots, pipelineRuns, pipelineSteps, projects, usageRecords } = await import('../../../src/db/schema')
   const { assets } = await import('../../../src/db/schema')
   const { previewContext, freezeContext } = await import('../../../src/services/continuity/context')
   const { createRunRow, InvalidRunInputError, prepareRunInput } = await import('../../../src/services/run-create')
@@ -97,10 +97,11 @@ async function runRunBindingBody(checker: Checker) {
     })
     return { f, ef }
   }
-  const freezePack = async (f: Story, ef: ReturnType<typeof fakeIO>, templateKey: 'mengbao-episode' | 'm70-fixture-episode' | 'm70-fixture-mixed',
-    brief: string): Promise<Approval> => {
+  const freezePack = async (f: Story, ef: ReturnType<typeof fakeIO>,
+    templateKey: 'mengbao-episode' | 'm70-fixture-episode' | 'm70-fixture-llm' | 'm70-fixture-mixed',
+    brief: string, extra: Record<string, unknown> = {}): Promise<Approval> => {
     const tpl = loadTemplate(templateKey)
-    const norm = prepareRunInput(tpl, { brief, episode_number: 3, with_continuity: true })
+    const norm = prepareRunInput(tpl, { brief, episode_number: 3, with_continuity: true, ...extra })
     const req: PreviewRequest = { target: { kind: 'manual', episodeId: f.episodes[2]!, templateKey,
       input: norm as Extract<TargetRequest, { kind: 'manual' }>['input'] }, includePlans: false }
     const p = await withContinuityIO(ef.io, () => previewContext(f.projectId, req))
@@ -438,6 +439,66 @@ async function runRunBindingBody(checker: Checker) {
     assert.ok(snap, '执行快照必须存在')
     const edges = await db.select().from(execInputs).where(eq(execInputs.snapshotId, snap!.id))
     assert.ok(edges.some(i => i.role === 'continuity_context' && i.srcId === approval.document.assetId))
+  })
+
+  await t('6.5 目标步设置轴逐档：模板 defaults < 项目 settings < 集级 _params，未填与非法值逐层穿透', async () => {
+    const { f, ef } = await setupStory()
+    const setProjectLlm = async (llm?: Record<string, unknown> | null) => {
+      await db.update(projects).set({ settings: JSON.stringify(llm ? { llm } : {}), updatedAt: 2 })
+        .where(eq(projects.id, f.projectId))
+    }
+    const targetOpts = async (tag: string, brief: string, params?: Record<string, unknown>) => {
+      const fake = await (async () => {
+        const approval = await freezePack(f, ef, 'm70-fixture-llm', brief, params ? { _params: params } : {})
+        const ctx = await makeStepContext(f, approval, 'm70-fixture-llm')
+        const io = fakeIO(script)
+        await withContinuityIO(io.io, () => aiText(ctx))
+        return io
+      })().catch(e => { throw new Error(`${tag} 档未能派发：${(e as Error).message}`) })
+      assert.equal(fake.calls(), 1, `${tag}：目标步必须真派发一次，否则下面的读数全在空转`)
+      return fake.optionsLog[0] as { temperature: number; maxTokens: number; timeoutMs: number }
+    }
+    // 夹具模板 defaults 写了 { temperature: 0.7, max_tokens: 31000 }；连续性目标步此前直接无视它落 0/24000
+    assert.deepEqual(await targetOpts('模板档', '第三集简报L1'), { temperature: 0.7, maxTokens: 31000, timeoutMs: 600000 },
+      '只有模板 defaults 填值时生效该档（timeoutMs 无设置位，恒为连续性兜底档）')
+    await setProjectLlm({ temperature: 0.2, max_tokens: 9000 })
+    assert.deepEqual(await targetOpts('项目档', '第三集简报L2'), { temperature: 0.2, maxTokens: 9000, timeoutMs: 600000 },
+      '项目设置档必须遮蔽模板默认档')
+    assert.deepEqual(await targetOpts('集级档', '第三集简报L3', { llm: { temperature: 1.5 } }),
+      { temperature: 1.5, maxTokens: 9000, timeoutMs: 600000 },
+      '集级 _params 逐键覆盖：写过的温度取集级，没写的预算仍取项目档')
+    assert.deepEqual(await targetOpts('集级清除', '第三集简报L4', { llm: { temperature: null } }),
+      { temperature: 0.2, maxTokens: 9000, timeoutMs: 600000 },
+      'null 是「清除覆盖」信号，不算填了值：撤掉集级温度后回落项目档，不得把它遮蔽成兜底档')
+    await setProjectLlm({ temperature: null, max_tokens: null })
+    assert.deepEqual(await targetOpts('项目 null', '第三集简报L5'), { temperature: 0.7, maxTokens: 31000, timeoutMs: 600000 },
+      '项目档写 null 同样按没填处理：逐键回落模板默认')
+    await setProjectLlm({ temperature: '   ' })
+    assert.deepEqual(await targetOpts('项目空白', '第三集简报L6'), { temperature: 0.7, maxTokens: 31000, timeoutMs: 600000 },
+      '空白串温度按未填穿透到模板档')
+    await setProjectLlm({ temperature: 0 })
+    assert.deepEqual(await targetOpts('零值实档', '第三集简报L7'), { temperature: 0, maxTokens: 31000, timeoutMs: 600000 },
+      '温度 0 是实值不是未填：遮蔽模板档，而没写的预算仍落模板档（逐键判定，不按整组有无）')
+    await setProjectLlm({ temperature: 'hot', max_tokens: 9000 })
+    assert.deepEqual(await targetOpts('形态非法穿透', '第三集简报L8'), { temperature: 0.7, maxTokens: 9000, timeoutMs: 600000 },
+      '非数字温度按非法回落模板档，同组里合法的预算照常遮蔽下层')
+    await setProjectLlm({ temperature: 0.2, max_tokens: 0 })
+    assert.deepEqual(await targetOpts('预算零值', '第三集简报L9'), { temperature: 0.2, maxTokens: 31000, timeoutMs: 600000 },
+      'max_tokens 0 不是合法档位：穿透到模板档，不被当成「填了 0」下发')
+  })
+
+  await t('6.5 冻结后项目 llm 设置漂移：派发前 configHash 复核 409、零模型调用', async () => {
+    const { f, ef } = await setupStory()
+    await db.update(projects).set({ settings: JSON.stringify({ llm: { temperature: 0.2 } }), updatedAt: 2 })
+      .where(eq(projects.id, f.projectId))
+    const approval = await freezePack(f, ef, 'm70-fixture-llm', '第三集简报LG')
+    const ctx = await makeStepContext(f, approval, 'm70-fixture-llm')
+    // 承接包冻结之后再改项目设置：生效温度随项目档漂移，必须被身份哈希认出来而不是照旧付费
+    await db.update(projects).set({ settings: JSON.stringify({ llm: { temperature: 1.9 } }), updatedAt: 3 })
+      .where(eq(projects.id, f.projectId))
+    const fake = fakeIO(script)
+    await assert.rejects(withContinuityIO(fake.io, () => aiText(ctx)), codeOf(409, 'continuity_context_changed'))
+    assert.equal(fake.calls(), 0, '配置漂移必须在任何付费调用之前拦下')
   })
 
   await t('6.5 启用 run 的非目标步骤原路：普通模型链，零消费台账', async () => {

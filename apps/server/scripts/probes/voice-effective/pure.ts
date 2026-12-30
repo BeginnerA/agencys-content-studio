@@ -49,16 +49,60 @@ export const runPure = async (checker: Checker): Promise<void> => {
     '目录族谱性别：longanhuan_v3.1=女声、xunanchuan_v3.1=男声（判定域仍限型号自身族，未放宽）')
   check(ve.deriveGenderVoice(cosy.candidates, 'female', 'FunAudioLLM/CosyVoice2-0.5B:alex') === 'FunAudioLLM/CosyVoice2-0.5B:anna', 'CosyVoice2 实例男声 + 人设女 → 候选首个女声 anna')
 
-  // —— 来源裁决与执行链同序 ——
+  // —— 来源裁决与执行链同序：逐档只比相邻两层，层序被换即有一针判红 ——
   const pick = ve.pickEffectiveVoice
-  check(pick({ stepVoice: 'A', runVoice: 'B', projectVoice: 'C', defaultsVoice: 'D', instanceVoice: 'E' }).source === 'template', '步骤参数最先（模板作者意图）')
-  check(pick({ runVoice: 'B', projectVoice: 'C', defaultsVoice: 'D', instanceVoice: 'E' }).source === 'run', 'run 覆盖优先于项目设置')
-  check(pick({ projectVoice: 'C', defaultsVoice: 'D', instanceVoice: 'E' }).source === 'settings', '项目设置优先于模板默认')
-  check(pick({ defaultsVoice: 'D', instanceVoice: 'E' }).source === 'template', '模板默认优先于实例')
-  const instOnly = pick({ instanceVoice: 'E' })
+  const providerOf = ve.pickEffectiveProvider
+  /** 设置轴三层夹具：键缺席 = 该层没写这条；键为空白/null = 写了但不算填（两种降级形态分开钉） */
+  const audioLayers = (
+    field: 'voice' | 'provider',
+    l: { run?: unknown; settings?: unknown; defaults?: unknown },
+  ): import('../../../src/pipeline/run-settings').SettingsLayers => ({
+    defaults: { audio: 'defaults' in l ? { [field]: l.defaults } : {} },
+    settings: { audio: 'settings' in l ? { [field]: l.settings } : {} },
+    run: { audio: 'run' in l ? { [field]: l.run } : {} },
+  })
+  const voice = (l: { step?: unknown; run?: unknown; settings?: unknown; defaults?: unknown }, instanceVoice?: unknown) =>
+    pick({ stepVoice: l.step, layers: audioLayers('voice', l), instanceVoice })
+  const prov = (l: { run?: unknown; settings?: unknown; defaults?: unknown }) => providerOf(audioLayers('provider', l))
+
+  const full = { step: 'A', run: 'B', settings: 'C', defaults: 'D' }
+  check(voice(full, 'E').source === 'template' && voice(full, 'E').voice === 'A', '步骤参数最先（模板作者意图）')
+  check(voice({ run: 'B', settings: 'C', defaults: 'D' }, 'E').source === 'run', 'run 覆盖优先于项目设置')
+  check(voice({ settings: 'C', defaults: 'D' }, 'E').source === 'settings', '项目设置优先于模板默认')
+  check(voice({ defaults: 'D' }, 'E').source === 'template', '模板默认优先于实例')
+  const instOnly = voice({}, 'E')
   check(instOnly.source === 'instance' && instOnly.voice === 'E', '仅实例声线 → instance（静默回落点）')
-  check(pick({}).source === 'unset' && pick({}).voice === null, '全空 → unset')
-  check(pick({ runVoice: '  ', instanceVoice: 'E' }).source === 'instance', '空白 run 覆盖视同未设')
+  check(voice({}).source === 'unset' && voice({}).voice === null, '全空 → unset')
+  check(voice({ step: '  ', run: 'B' }, 'E').source === 'run', '步骤参数空白视同未写（继续向下）')
+  check(voice({ run: '  ', settings: 'C' }, 'E').source === 'settings', '空白 run 覆盖视同未设')
+  check(voice({ run: '', settings: 'C', defaults: 'D' }, 'E').voice === 'C', '空串 run 覆盖落到项目设置（不落实例、不写空）')
+  check(voice({ run: null, settings: 'C', defaults: 'D' }, 'E').voice === 'C', 'null run 覆盖 = 热调清除信号 → 回落项目设置')
+  check(voice({ settings: '  ', defaults: 'D' }, 'E').voice === 'D', '项目设置空白声线不遮蔽模板默认')
+  check(voice({ defaults: '', settings: 'C' }, 'E').voice === 'C', '模板默认写空串时项目设置照旧生效')
+  check(voice({ run: 123, settings: 'C' }, 'E').voice === 'C', '非字符串 run 覆盖（数字令牌）不生效（写侧已拒，读侧第二道）')
+  check(voice({ step: 'A', run: '  ', settings: '  ', defaults: '  ' }, '  ').voice === 'A', '步骤参数命中时下层全空白无害')
+  check(voice({ run: '  ', settings: '  ', defaults: '  ' }, '  ').source === 'unset', '三层空白 + 实例空白 → unset（不伪装成 instance）')
+
+  // —— 供应商偏好同一条层序（此前无覆盖：模板钉死 provider 时绝不回落平台默认实例）——
+  check(prov({ run: 'P1', settings: 'P2', defaults: 'P3' }) === 'P1', 'provider：run 覆盖优先')
+  check(prov({ settings: 'P2', defaults: 'P3' }) === 'P2', 'provider：项目设置优先于模板默认')
+  check(prov({ defaults: 'P3' }) === 'P3', 'provider：模板 defaults 参与偏好（此前只读原始值，引用位会静默回落）')
+  check(prov({}) === null, 'provider 三层皆无 → null（不限定供应商）')
+  check(prov({ run: null, settings: 'P2' }) === 'P2', 'provider：null run 覆盖回落项目设置')
+  check(prov({ run: '', settings: '', defaults: 'P3' }) === 'P3', 'provider：空白不遮蔽，仍取到模板默认')
+
+  // —— 逐值读法与三层叠加分文不分叉：同一份层序上二者必须给出同一个生效值 ——
+  const { mergeRunSettings } = await import('../../../src/pipeline/run-settings')
+  for (const [label, l, want] of [
+    ['run 命中', { run: 'B', settings: 'C', defaults: 'D' }, 'B'],
+    ['run 空白落项目设置', { run: '', settings: 'C', defaults: 'D' }, 'C'],
+    ['run null 清除落项目设置', { run: null, settings: 'C', defaults: 'D' }, 'C'],
+    ['项目设置空白落模板默认', { settings: '  ', defaults: 'D' }, 'D'],
+  ] as const) {
+    const layers = audioLayers('voice', l)
+    const merged = mergeRunSettings(layers.defaults, layers.settings, layers.run, {})
+    check(voice(l).voice === want && merged.audio?.voice === want, `声线裁决与叠加同读「${label}」→ ${want}（闸与执行链不会给出两个答案）`)
+  }
 
   // —— 性别推导：同性别候选；实例已同性别则沿用不漂移 ——
   check(ve.deriveGenderVoice(volc, 'female', 'zh_male_m191_uranus_bigtts') === 'zh_female_vv_uranus_bigtts', '实例男声 + 人设女 → 候选首个女声')

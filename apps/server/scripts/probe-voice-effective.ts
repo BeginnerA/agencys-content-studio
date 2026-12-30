@@ -39,7 +39,7 @@ import { pinTempSweepBehaviour } from './temp-sweep-pins'
 const { cleanup: envCleanup } = isolatedEnv('voice-effective', { bridge: ['templates'] })
 // chain 节经真实入口把自建模板写进 junction 桥接的真实模板目录；隔离目录的清理只删 junction
 // 本身不会带走这些文件，必须在退场时显式删除（key 集与存活语义见 VOICE_TPL 注释）。
-const PROBE_TEMPLATE_KEYS = [VOICE_TPL.chain, VOICE_TPL.pin, VOICE_TPL.echo, VOICE_TPL.sweepLive, VOICE_TPL.sweepUser]
+const PROBE_TEMPLATE_KEYS = [VOICE_TPL.chain, VOICE_TPL.pin, VOICE_TPL.layer, VOICE_TPL.echo, VOICE_TPL.sweepLive, VOICE_TPL.sweepUser]
 const cleanup = (): void => {
   for (const key of PROBE_TEMPLATE_KEYS) {
     for (const ext of ['yaml', 'yml']) {

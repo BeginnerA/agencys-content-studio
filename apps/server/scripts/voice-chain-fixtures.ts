@@ -20,6 +20,8 @@ const sweepTag = `${process.pid}-${Math.random().toString(36).slice(2, 8)}`
 export const VOICE_TPL = {
   chain: bridgedResidueTemplateKey('chain'),
   pin: bridgedResidueTemplateKey('pin'),
+  // 声线写在 defaults.audio.voice 的对照模板：设置轴空值（null/空串）在闸与执行链的分叉只在有 defaults 层时才可见
+  layer: bridgedResidueTemplateKey('layer'),
   echo: bridgedResidueTemplateKey('echo'),
   sweepLive: bridgedResidueTemplateKey('sweep-live'),
   // 用户件对照同样按 PID 唯一化：并发复跑本探针的两个实例互不覆盖；
@@ -71,8 +73,8 @@ export async function removeGhostCloneRows(ids: number[]): Promise<void> {
   await db.delete(voiceClones).where(inArray(voiceClones.id, ids))
 }
 
-/** POST /api/v1/templates 载荷：人设 + 台词输入的两步式链探针模板骨架 */
-export function chainTplPayload(key: string, firstStep: string): { key: string; yaml: string } {
+/** POST /api/v1/templates 载荷：人设 + 台词输入的两步式链探针模板骨架（`defaultsLines` 追加 defaults 块） */
+export function chainTplPayload(key: string, firstStep: string, defaultsLines: string[] = []): { key: string; yaml: string } {
   return {
     key,
     yaml: [
@@ -80,6 +82,7 @@ export function chainTplPayload(key: string, firstStep: string): { key: string; 
       'inputs:',
       '  - { key: persona, label: 人设, kind: text, required: false }',
       '  - { key: lines, label: 台词, kind: files, required: true, accept: [text] }',
+      ...defaultsLines,
       'steps:',
       ...firstStep.split('\n').map((l) => `  ${l}`),
     ].join('\n'),

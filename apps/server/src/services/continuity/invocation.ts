@@ -20,7 +20,7 @@ import { assertContinuityProjectWritable } from './lifecycle'
 import { continuityIO, withContinuityIO } from './runtime'
 import { readContinuityVersion } from './sources'
 import { documentTransaction, writeDocument } from './store'
-import { llmOptions, materializeTarget } from './targets'
+import { materializeTarget } from './targets'
 import { evaluateEntry } from './validity'
 
 /** 调用证据状态机。一次逻辑调用一次 chat；prepared→dispatching→completed 同事务发布，
@@ -113,7 +113,7 @@ export async function executeContinuityText(ctx: StepContext, messages: ChatMess
   if (canonicalHash(material.target) !== canonicalHash(doc.target)) {
     throw new ContinuityError('continuity_context_changed', 409)
   }
-  const options = llmOptions(material.template)
+  const options = material.options
 
   // (5) 预算预检（只是预检；真实结算在响应后）。双价不可解析时按 0 估且不阻断（结算侧自然留痕）。
   const prices = await Promise.all((['tokens_in', 'tokens_out'] as const).map(unit =>

@@ -46,7 +46,7 @@ await runSections({
   title: 'TMPL-INPUTS',
   checker,
   cleanup,
-  sections: ['schema', 'runinput', 'serialize', 'range', 'paramsref', 'defaultsref'],
+  sections: ['schema', 'runinput', 'serialize', 'range', 'paramsref', 'defaultsref', 'layers'],
   runners: {
     schema: async () => {
       const { validateTemplateText } = await import('../src/pipeline/loader')
@@ -622,16 +622,66 @@ ${defaults}steps:
       const secDef = match.inputs.find((i) => i.key === 'max_sec_per_segment')
       check(secDef?.default === 14 && secDef?.range?.max === 45, 'max_sec_per_segment 默认值仍是原字面量 14、值域上界 45（引用改造不改取值口径）')
 
+      /** 反向闸只扫代码：整行注释里复述「整改前是什么形状」是必要的说明，不该被当成回归（行尾注释保留，避免误伤字符串里的 `//`） */
+      const codeOnly = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '')
       const targetsSrc = readFileSync(resolve('src/services/continuity/targets.ts'), 'utf8')
-      check(targetsSrc.includes("template.defaults?.['llm']") && DEFAULTS_REF_FIELDS.llm.length === 0, 'llm 位仍未开放引用：连续性目标推导直接读 template.defaults 的 llm 原始值，绕开三层叠加（读取面改走 ctx.settings 后才登记）')
+      check(targetsSrc.includes('resolveSettingsLayers(') && targetsSrc.includes('pickSettingsValue(') && targetsSrc.includes('runParamsFromInput(') && !/template\.defaults\??\.(llm\b|\[\s*['"]llm['"])/.test(codeOnly(targetsSrc)), '连续性目标推导接回同一份设置轴层序：既不自读 template.defaults 的 llm 原始值，也不重写三层顺序；集级 `_params` 走同一个入口')
+      // 反向闸自身的空转检查：把旁路写成代码必须命中，写成注释必须放行（否则上面那条是恒绿的）
+      const BYPASS_RE = /template\.defaults\??\.(llm\b|\[\s*['"]llm['"])/
+      check(BYPASS_RE.test("const o = template.defaults?.['llm']") && BYPASS_RE.test('return template.defaults.llm'), '旁路反向闸有牙：点取与下标两种直写都命中')
+      check(BYPASS_RE.test('/* 整改前直接读 template.defaults.llm 原始值 */') && !BYPASS_RE.test(codeOnly('/* 整改前直接读 template.defaults.llm 原始值 */')), '旁路反向闸只判代码：注释复述旧形状不算回归')
+      // continuity 组不在设置轴四组里，渲染上限仍按原始值自取——这条不是旁路，钉住它免得被上一条一并禁掉
+      check(targetsSrc.includes("template.defaults?.['continuity']"), '渲染上限位仍直读 defaults.continuity（非设置轴组）')
+      check(DEFAULTS_REF_FIELDS.llm.length === 0, 'llm 位仍未开放引用：没有模板需要在温度/输出预算上跟随运行输入，名单不放宽')
+      mustThrow('未登记的 llm 位写引用', () => mergeRunSettings({ llm: { temperature: 'input.t' } }, undefined, undefined, { t: 0.5 }), '不支持随运行输入推导')
       const voiceSrc = readFileSync(resolve('src/services/voice-effective.ts'), 'utf8')
-      check(voiceSrc.includes('template.defaults?.audio') && DEFAULTS_REF_FIELDS.audio.includes('speed') && !DEFAULTS_REF_FIELDS.audio.includes('voice'), 'audio 组只登记 speed：配音生效链读 defaults.audio 原始值，voice/provider 位写引用会静默回落')
+      check(voiceSrc.includes('resolveSettingsLayers(') && voiceSrc.includes('pickSettingsValue(') && !/template\.defaults\??\.(audio\b|\[)/.test(codeOnly(voiceSrc)), '配音生效链接回同一份设置轴层序：既不自读 template.defaults.audio 原始值，也不重写三层顺序')
+      check(DEFAULTS_REF_FIELDS.audio.includes('speed') && !DEFAULTS_REF_FIELDS.audio.includes('voice'), 'audio 组只登记 speed：声线/偏好位没有引用的消费证据，不放宽名单')
+      mustThrow('未登记的声线位写引用', () => mergeRunSettings({ audio: { voice: 'input.role' } }, undefined, undefined, { role: 'anna' }), '不支持随运行输入推导')
       const psSrc = readFileSync(resolve('src/services/project-settings.ts'), 'utf8')
       check(psSrc.includes('1, PLAN_SHOT_DURATION_MAX)') && !psSrc.includes(', 1, 30)'), '时长档位上界与平台单镜上界同源（不再各写一份数字）')
       const loaderSrc = readFileSync(resolve('src/pipeline/loader.ts'), 'utf8')
       check(loaderSrc.includes("validateTemplateDefaults(rawObj['defaults']"), '模板文本校验走含引用规则的 defaults 闸门（防退回只判字段白名单）')
       const prefillSrc = readFileSync(resolve('src/services/run-prefill.ts'), 'utf8')
       check(prefillSrc.includes('defaults[inp.key]'), 'defaults 顶层旧键仍被启动预填读取——这条读侧没有引用解析器，所以写入处拒引用；该读侧撤掉后此规则可放宽')
+    },
+    /**
+     * 设置轴层序真源（`pickSettingsValue` / `mergeRunSettings` 共用）：执行链叠加、配音生效链、
+     * 连续性目标推导现在都从这一份读，所以「谁压谁」与「什么算填了」必须逐格钉住。
+     */
+    layers: async () => {
+      const { mergeRunSettings, pickSettingsValue, resolveSettingsLayers } = await import('../src/pipeline/run-settings')
+      /** 三层夹具（顺序按「谁压谁」从高到低写，与参数位一一对应）：run > settings > defaults */
+      const L = (run: Record<string, unknown> = {}, settings: Record<string, unknown> = {}, defaults: Record<string, unknown> = {}) => resolveSettingsLayers({ video: defaults }, { video: settings }, { video: run }, {})
+      const hit = (layers: ReturnType<typeof L>, key: string) => pickSettingsValue(layers, 'video', key)
+
+      const stacked = L({ duration: 10 }, { duration: 8 }, { duration: 6 })
+      check(hit(stacked, 'duration')?.layer === 'run' && hit(stacked, 'duration')?.value === 10, '层序：run 压项目设置')
+      check(hit(stacked, 'resolution') === null, '三层都没写的键 → null（不伪造命中层）')
+      const noRun = L({}, { duration: 8 }, { duration: 6 })
+      check(hit(noRun, 'duration')?.layer === 'settings' && hit(noRun, 'duration')?.value === 8, '层序：无 run 覆盖时项目设置压模板默认')
+      check(hit(L({}, {}, { duration: 6 }), 'duration')?.layer === 'defaults', '层序：只有 defaults 时命中 defaults 层')
+
+      check(hit(L({ duration: null }, { duration: 8 }, { duration: 6 }), 'duration')?.value === 8, 'run 层 null = 清除覆盖，回落到项目设置')
+      check(hit(L({ duration: 10 }, { duration: null }, { duration: 6 }), 'duration')?.value === 10, '项目设置里的 null 按未填处理（三层同判据）')
+      check(hit(L({}, { duration: null }, { duration: 6 }), 'duration')?.value === 6, '项目设置 null 不遮蔽模板默认（执行链与闸同读一个值）')
+      check(hit(L({}, {}, { duration: null }), 'duration') === null, 'defaults 写 null 等于没写这条默认值')
+      check(hit(L({}, { resolution: '' }, { resolution: '720p' }), 'resolution')?.value === '720p', '空白串不遮蔽下层（写侧按未设置放行，读侧同判）')
+      check(hit(L({ resolution: '   ' }, { resolution: '1080p' }), 'resolution')?.value === '1080p', '纯空格串同样视同未设')
+      check(hit(L({}, { fps: 0 }, { fps: 30 }), 'fps')?.value === 0, '数字 0 是实值（不被判据误伤）')
+      check(hit(L({}, { loop: false }, { loop: true }), 'loop')?.value === false, '布尔 false 是实值（不被判据误伤）')
+      check(hit(L({ resolution: '1080p' }, { resolution: '720p' }), 'resolution')?.layer === 'run', '默认 accepts 下高层命中')
+      check(pickSettingsValue(L({ resolution: 'nope' }, { resolution: '720p' }), 'video', 'resolution', (v) => v === '720p')?.layer === 'settings', 'accepts 只改「算不算填」，不改层序（高层被拒后仍按同方向向下）')
+
+      check(JSON.stringify(mergeRunSettings({ video: { a: 1, b: 2 } }, undefined, { video: { a: 9, c: 3 } }, {})) === '{"llm":{},"image":{},"video":{"a":9,"b":2,"c":3},"audio":{}}', '叠加产物键序保持 defaults 先（逐字比对的针依赖此形态）')
+      check(Object.keys(mergeRunSettings(undefined, undefined, undefined, {})).join(',') === 'llm,image,video,audio', '三层皆无 → 四组都在且为空（读侧不必判空指针）')
+      const brokenGroup = resolveSettingsLayers({ video: { duration: 6 } }, { video: 'oops' } as never, {}, {})
+      check(pickSettingsValue(brokenGroup, 'video', 'duration')?.value === 6, '某层的组形态坏了（非对象）不参与层序')
+      const arrayGroup = mergeRunSettings({ video: { duration: 6 } }, { video: [{ duration: 9 }] } as never, undefined, {})
+      check(arrayGroup.video?.duration === 6 && arrayGroup.video?.['0'] === undefined, '组写成数组不被当键表读（既不造 0 号假键，也不吞掉下层默认值）')
+      const agree = L({ duration: 10 }, { resolution: '' }, { resolution: '720p' })
+      const merged = mergeRunSettings(agree.defaults, agree.settings, agree.run, {})
+      check(merged.video?.duration === 10 && merged.video?.resolution === '720p', '叠加与逐值读法在同一份层序上给出同一生效值')
     },
   },
 })

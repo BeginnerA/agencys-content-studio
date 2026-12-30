@@ -212,6 +212,7 @@ async function main(): Promise<void> {
     check(validateRunParams({ llm: { temperature: null } }).params.llm?.temperature === null, 'llm.temperature 的 null 保留（数字键同样可清除）')
     check(validateRunParams({ audio: { ack_default: null } }).params.audio === undefined, 'ack_default 非 nullable：null 视同未设，不产生覆盖')
     check(Object.keys(readRunParams('{"_params":{"video":{"provider":null}}}').video ?? {}).length === 0, 'readRunParams 剥除 null：清除的键不遮蔽项目设置')
+    check(readRunParams('{"_params":{"video":{"provider":null}}}').video === undefined, 'readRunParams 剥除 null：整组只剩 null 时空壳组一并丢掉')
     const { mergeRunSettings } = await import('../src/pipeline/run-settings')
     const cleared = mergeRunSettings({ video: { provider: 'tpl' } }, { video: { provider: 'proj', model: 'pm' } }, { video: { provider: null } }, {})
     check(cleared.video?.provider === 'proj' && cleared.video?.model === 'pm', '三层叠加剥除 null：清除后回落项目设置，而非被 null 遮蔽成空')
@@ -248,6 +249,17 @@ async function main(): Promise<void> {
     // ---- normalizeRunParamsOrThrow / readRunParams ----
     check(JSON.stringify(normalizeRunParamsOrThrow({ llm: { temperature: 1.5 } })) === '{"llm":{"temperature":1.5}}', '严格模式：合法透传')
     check(JSON.stringify(normalizeRunParamsOrThrow({ video: { provider: null, model: 'm' } })) === '{"video":{"model":"m"}}', '严格模式（创建链路）：null 视同未设，不固化空值进快照')
+    // 归一必须可重复：把产物再喂回去若形状再变（空壳组 `{llm:{}}` 会被判成「没填」而整键消失），
+    // 同一份 `_params` 就有两种存盘形态，连续性承接包重算目标时会把自己的快照读成来源漂移。
+    const twice = (raw: unknown) => JSON.stringify(normalizeRunParamsOrThrow(JSON.parse(JSON.stringify(raw))))
+    for (const [tag, raw] of [
+      ['整组清除', { llm: { temperature: null } }],
+      ['跨组混合', { video: { provider: null, model: 'm' }, llm: { temperature: null, max_tokens: null }, audio: { voice: 'v' } }],
+    ] as Array<[string, unknown]>) {
+      const once = JSON.stringify(normalizeRunParamsOrThrow(raw))
+      check(twice(raw) === once, `归一可重复（${tag}）：${once} 再过一次不变`)
+    }
+    check(JSON.stringify(normalizeRunParamsOrThrow({ llm: { temperature: null } })) === '{}', '严格模式：整组只剩 null → 空壳组不写进快照')
     const thrown = await errOf(async () => normalizeRunParamsOrThrow({ llm: { temperature: 'x' } }))
     check(thrown instanceof RunParamsError, '严格模式：非法 → RunParamsError')
     check(JSON.stringify(readRunParams('{"_params":{"image":{"size":"832x1248"}}}')) === '{"image":{"size":"832x1248"}}', 'readRunParams 正常解析')

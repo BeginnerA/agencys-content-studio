@@ -14,19 +14,7 @@ export interface RunSettings {
 
 /** 叠加层只消费这四组键（defaults 里的其它键如 continuity 由各读取面自取原始值） */
 const SETTINGS_GROUPS = ['llm', 'image', 'video', 'audio'] as const
-
-/**
- * run 级覆盖里的 null 只是「清除覆盖」的信号（热调写入侧用它表示回落上层），
- * 叠加前必须剥掉：否则 `{ provider: null }` 会把项目设置/默认实例的值遮蔽成空。
- */
-function effectiveOverrides(src: Record<string, unknown> | undefined): Record<string, unknown> {
-  if (!src) return {}
-  const out: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(src)) {
-    if (value !== null) out[key] = value
-  }
-  return out
-}
+type SettingsGroup = (typeof SETTINGS_GROUPS)[number]
 
 /**
  * 模板 defaults 的引用叶子 → 运行输入取值（叠加之前完成，之后才与项目设置/集级参数逐层覆盖）。
@@ -67,6 +55,78 @@ function resolveDefaultsRefs(src: RunSettings | undefined, runInput: Record<stri
 }
 
 /**
+ * 设置轴的三层（自低到高）：模板 defaults（引用位已解算）< 项目 settings < run 级 `_params`。
+ * 层序只有这一份：叠加读法（`mergeRunSettings`）与逐值读法（`pickSettingsValue`，声线/档位择优走它）
+ * 共用同一条回退方向，两处各写一份顺序正是下一次分叉的来源。
+ */
+export type SettingsLayer = 'defaults' | 'settings' | 'run'
+const LAYERS_LOW_TO_HIGH: readonly SettingsLayer[] = ['defaults', 'settings', 'run']
+const LAYERS_HIGH_TO_LOW: readonly SettingsLayer[] = [...LAYERS_LOW_TO_HIGH].reverse()
+
+export interface SettingsLayers {
+  defaults: RunSettings
+  settings: RunSettings
+  run: RunParams
+}
+
+/**
+ * 设置轴上「这个键算不算填了值」，三层同一条判据：
+ * - `undefined` / `null` 都不算——run 级 `_params` 的 null 是热调「清除覆盖」的信号，项目设置与
+ *   模板 defaults 里的 null 同样是没填（写入侧一直按未设置放行）。叠加若把 null 当实值，
+ *   就会出现「启动闸按上层生效、执行链落到实例」的同键两读法分叉；
+ * - 空白字符串不算——run 级白名单剔除空串、声线链 `voiceHit` 穿透空白的口径与此一致；
+ * - `false` 与 `0` 是实值，照旧遮蔽下层。
+ */
+const isFilled = (v: unknown): boolean => v !== undefined && v !== null && !(typeof v === 'string' && !v.trim())
+
+function layerBlock(layers: SettingsLayers, layer: SettingsLayer, group: SettingsGroup): Record<string, unknown> | undefined {
+  const source = layers[layer] as Record<string, unknown> | undefined
+  const block = source?.[group]
+  return block && typeof block === 'object' && !Array.isArray(block) ? (block as Record<string, unknown>) : undefined
+}
+
+/** 三层在某组上出现过的键，按「defaults 先、settings 补、run 补」的插入序（叠加产物的键序与此同源） */
+function groupKeys(layers: SettingsLayers, group: SettingsGroup): string[] {
+  const seen = new Set<string>()
+  for (const layer of LAYERS_LOW_TO_HIGH) {
+    for (const key of Object.keys(layerBlock(layers, layer, group) ?? {})) seen.add(key)
+  }
+  return [...seen]
+}
+
+/**
+ * 一个键在设置轴上的生效层：自高到低第一个「填了值」的取值，三层都没填则 null。
+ * `accepts` 让调用方带上自己的合法值判据（如声线的「非 ASCII 令牌不算」），层序本身不由调用方重写。
+ */
+export function pickSettingsValue(
+  layers: SettingsLayers,
+  group: SettingsGroup,
+  key: string,
+  accepts: (v: unknown) => boolean = () => true,
+): { value: unknown; layer: SettingsLayer } | null {
+  for (const layer of LAYERS_HIGH_TO_LOW) {
+    const block = layerBlock(layers, layer, group)
+    if (!block || !(key in block) || !isFilled(block[key]) || !accepts(block[key])) continue
+    return { value: block[key], layer }
+  }
+  return null
+}
+
+/** 引用解算 + 三层收拢，得到设置轴的唯一读取面（叠加与逐值读法都从这里出发） */
+export function resolveSettingsLayers(
+  templateDefaults: RunSettings | undefined,
+  projectSettings: RunSettings | undefined,
+  runParams: RunParams | undefined,
+  runInput: Record<string, unknown>,
+): SettingsLayers {
+  return {
+    defaults: resolveDefaultsRefs(templateDefaults, runInput),
+    settings: projectSettings ?? {},
+    run: runParams ?? {},
+  }
+}
+
+/**
  * 三层设置叠加的唯一实现：模板 defaults < 项目 settings < run 级 _params。
  * 执行上下文（context.ts）与链路预检必须共用本函数，否则「预检通过/执行拒绝」会各用一套合并口径。
  * `runInput` 是 run 的输入快照（含模板 default 回填值）：defaults 轴的数字位可写 `input.<key>`
@@ -78,13 +138,17 @@ export function mergeRunSettings(
   runParams: RunParams | undefined,
   runInput: Record<string, unknown>,
 ): RunSettings {
-  const base = resolveDefaultsRefs(templateDefaults, runInput)
-  return {
-    llm: { ...(base.llm ?? {}), ...(projectSettings?.llm ?? {}), ...effectiveOverrides(runParams?.llm) },
-    image: { ...(base.image ?? {}), ...(projectSettings?.image ?? {}), ...effectiveOverrides(runParams?.image) },
-    video: { ...(base.video ?? {}), ...(projectSettings?.video ?? {}), ...effectiveOverrides(runParams?.video) },
-    audio: { ...(base.audio ?? {}), ...(projectSettings?.audio ?? {}), ...effectiveOverrides(runParams?.audio) },
+  const layers = resolveSettingsLayers(templateDefaults, projectSettings, runParams, runInput)
+  const out: RunSettings = {}
+  for (const group of SETTINGS_GROUPS) {
+    const merged: Record<string, unknown> = {}
+    for (const key of groupKeys(layers, group)) {
+      const hit = pickSettingsValue(layers, group, key)
+      if (hit) merged[key] = hit.value
+    }
+    out[group] = merged
   }
+  return out
 }
 
 /**
