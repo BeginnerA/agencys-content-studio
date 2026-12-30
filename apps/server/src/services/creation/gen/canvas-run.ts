@@ -16,6 +16,7 @@ import { engine, onRunSettled, settleDanglingSteps } from '../../../pipeline/eng
 import { makeCreateTask } from '../../../pipeline/context'
 import type { Template, TemplateStepDef } from '../../../pipeline/types'
 import { emitStudioEvent } from '../../events'
+import type { EndpointSelector } from '../../endpoint-pin'
 import { resumeClaimWrite } from '../../run-resume'
 import type { InputPlan } from '../spec'
 import { emitCanvasChanged, nowMs } from './video'
@@ -45,6 +46,12 @@ export function canvasActionKeyOf(genKind: string): string {
 export interface CanvasRunEntry {
   node: CanvasNode
   spec: { genKind: string; prompt: string; provider?: string | null; model?: string | null }
+  /**
+   * 节点生效的端点择优入参（`spec.provider/model` > 项目设置 / 集级热调），由预检解算。
+   * 任务行的 provider/model 记它：提交前（无端点指纹）这两列就是续跑核验与台账的唯一依据，
+   * 只记节点写的值会把「设置轴选的实例」这条真实意图抹掉。
+   */
+  choice: EndpointSelector | null
   canvas: Canvas
   plan: InputPlan
   edges: Array<{ from: number; to: number; port: string }>
@@ -170,8 +177,9 @@ export async function createCanvasRun(entries: CanvasRunEntry[]): Promise<{ runI
         for (let i = 0; i < e.variants; i += 1) {
           const task = await createTask({
             kind: e.spec.genKind,
-            provider: e.spec.provider ?? null,
-            model: e.spec.model ?? null,
+            // 择优结果优先（节点值本就在它之上生效），轴上不带值的通道（配音型号、合成/LLM 无择优）回落节点声明
+            provider: e.choice?.provider ?? e.spec.provider ?? null,
+            model: e.choice?.model ?? e.spec.model ?? null,
             prompt: e.spec.prompt,
             params: e.params,
             canvasNodeId: e.node.id,

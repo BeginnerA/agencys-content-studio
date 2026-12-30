@@ -5,12 +5,12 @@ import {
   genTasks,
   pipelineRuns,
   pipelineSteps,
-  projects,
   type GenTask,
   type PipelineRun,
   type PipelineStep,
 } from '../db/schema'
 import { createLogger } from '../logger'
+import { readProjectSettings } from '../services/project-settings'
 import { emitStudioEvent } from '../services/events'
 import { writeTextAsset } from '../services/storage'
 import { currentGlobalMax, refreshGlobalConcurrency } from './concurrency'
@@ -302,7 +302,7 @@ class PipelineEngine {
       // 模板来源优先 run 快照（模板在线修改不影响续跑语义；存量 run 回退文件加载）
       const template = templateForRun(run0)
       const orderByKey = new Map(template.steps.map((s, i) => [s.key, i] as const))
-      const projectSettings = await this.loadProjectSettings(run0.projectId)
+      const projectSettings = await readProjectSettings(run0.projectId)
       const t0 = now()
       const wasQueued = run0.status === 'queued'
       await db
@@ -516,19 +516,6 @@ class PipelineEngine {
       runId: step.runId,
       step: { id: step.id, key: step.stepKey, action: step.actionKey, status: 'skipped' },
     })
-  }
-
-  /** 项目级 settings（JSON 解析失败兜底空对象） */
-  private async loadProjectSettings(projectId: number): Promise<Record<string, unknown>> {
-    const projectRow = await db.select().from(projects).where(eq(projects.id, projectId)).limit(1)
-    if (projectRow[0]?.settings) {
-      try {
-        return JSON.parse(projectRow[0].settings) as Record<string, unknown>
-      } catch {
-        return {}
-      }
-    }
-    return {}
   }
 
   /** 单步执行 → 'ok' | 'waiting' | 'failed' | 'skipped'（skipped = when 条件不满足） */

@@ -1,11 +1,11 @@
 import { and, eq } from 'drizzle-orm'
 import { db } from '../../db'
-import { episodes, pipelineRuns, projects } from '../../db/schema'
+import { episodes, pipelineRuns } from '../../db/schema'
 import { loadTemplate } from '../../pipeline/loader'
 import { pickSettingsValue, resolveSettingsLayers, type RunSettings, type SettingsLayers } from '../../pipeline/run-settings'
 import type { Template } from '../../pipeline/types'
 import type { LlmEndpoint } from '../llm'
-import { parseJsonObjectColumn } from '../json-column'
+import { readProjectSettings } from '../project-settings'
 import { runParamsFromInput } from '../run-params'
 import { ContinuityError, TargetRequestSchema, TemplateSchema,
   type Executor, type Target, type TargetRequest, type Unit } from './contract'
@@ -114,12 +114,6 @@ export function llmOptions(layers: SettingsLayers): ContinuityLlmOptions {
   }
 }
 
-/** 设置轴的项目档：与配音生效链同口径，整表交给层序，各组形态由写入侧闸门保证 */
-async function readProjectSettings(ex: Executor, projectId: number): Promise<RunSettings> {
-  const rows = await ex.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId)).limit(1)
-  return parseJsonObjectColumn<Record<string, unknown>>(rows[0]?.settings, {}) as RunSettings
-}
-
 /** 目标步三层设置轴：defaults 引用位按目标输入解算，run 档取 `input._params`（与 configHash 哈希的同一份） */
 function targetSettingsLayers(template: Template, projectSettings: RunSettings, input: Record<string, unknown>): SettingsLayers {
   return resolveSettingsLayers(template.defaults as RunSettings | undefined, projectSettings, runParamsFromInput(input), input)
@@ -163,7 +157,7 @@ function finish(unit: Unit, request: TargetRequest, template: Template, stepKey:
 export async function materializeTarget(projectId: number, request: TargetRequest, ex: Executor,
     endpoint: LlmEndpoint): Promise<MaterializedTarget> {
   // 项目档只读一次：同一次材质化里四个分支共用同一份设置层，避免不同分支读到不同时刻的项目设置
-  const projectSettings = await readProjectSettings(ex, projectId)
+  const projectSettings = (await readProjectSettings(projectId, { ex })) as RunSettings
   if (request.kind === 'route') {
     // 定位信息只是线索：实际决策/模板/输入由 route-bridge 从会话行重导出（纯解析，无副作用）；
     // 模板级支持性（单非 batch 目标步 + 必备声明）与本管线其余 kind 同闸。

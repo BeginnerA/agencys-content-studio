@@ -6,6 +6,7 @@ import { assertProjectAssets } from '../pipeline/refs'
 import { assetToDataUri } from './asset-ref'
 import { assertBudgetAllows } from './budget'
 import { chatCompleteDetailed, loadPromptTemplate, type ChatContentPart } from './llm'
+import { parseJsonObjectColumn } from './json-column'
 import { recordLlmUsage } from './usage'
 
 const log = createLogger('style-preset')
@@ -60,22 +61,24 @@ export async function resolveProjectStyleSnippet(projectId: number): Promise<{ i
   return (await resolveProjectStyleSnippets(projectId))[0] ?? null
 }
 
-/** settings JSON 解析绑定的风格预设 id 数组：优先 style_preset_ids（数组），回退旧单值 style_preset_id；去重保序 */
-export function stylePresetIdsOf(settingsJson: string): number[] {
-  let v: Record<string, unknown>
-  try {
-    v = JSON.parse(settingsJson) as Record<string, unknown>
-  } catch {
-    return []
-  }
-  const raw = v['style_preset_ids']
-  const list: unknown[] = Array.isArray(raw) ? raw : v['style_preset_id'] !== undefined ? [v['style_preset_id']] : []
+/**
+ * 已解析的项目设置 → 绑定的风格预设 id 数组：优先 style_preset_ids（数组），回退旧单值 style_preset_id；去重保序。
+ * 键名口径（数组优先、显式空数组不回退单值）只在这里写一份，JSON 串入口与读侧真源都走它。
+ */
+export function stylePresetIdsFrom(settings: Record<string, unknown>): number[] {
+  const raw = settings['style_preset_ids']
+  const list: unknown[] = Array.isArray(raw) ? raw : settings['style_preset_id'] !== undefined ? [settings['style_preset_id']] : []
   const out: number[] = []
   for (const x of list) {
     const n = Number(x)
     if (Number.isInteger(n) && n > 0 && !out.includes(n)) out.push(n)
   }
   return out
+}
+
+/** settings JSON 串 → 绑定的风格预设 id 数组（坏 JSON / 非对象 → []） */
+export function stylePresetIdsOf(settingsJson: string): number[] {
+  return stylePresetIdsFrom(parseJsonObjectColumn<Record<string, unknown>>(settingsJson, {}))
 }
 
 /** settings JSON 解析 style_preset_id（整数 >0；缺失/畸形→ null； 旧键，保留兼容） */

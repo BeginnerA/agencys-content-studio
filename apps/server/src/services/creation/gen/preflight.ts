@@ -7,9 +7,11 @@ import { resolveLlmEndpoint } from '../../llm'
 import { resolveAudioEndpoint } from '../../tts'
 import { resolveUnitPrice, type UsageKind, type UsageUnit } from '../../usage'
 import { bgmBindingRowMessage, isBgmBindingRow } from '../../compose-config'
+import type { EndpointSelector } from '../../endpoint-pin'
 import { loadInputPlan } from '../inputs'
 import { canvasOfNode, findNode } from '../nodes'
 import { safeParseSpec, specProblems, type InputPlan, type NodeSpec } from '../spec'
+import { canvasEndpointChoice, loadCanvasSettingsLayers } from './canvas-settings'
 
 // ---------- 启动执行 ----------
 
@@ -35,13 +37,19 @@ export interface NodePreflight {
   plan: InputPlan
   /** 入边快照（与 plan 同一时刻读取；startCanvasNodeRun 冻结进 exec_snapshot） */
   edges: NodeEdge[]
+  /**
+   * 该节点生效的端点择优入参（`spec.provider/model` > 项目设置 > 无），与执行径同一份读法。
+   * 计价、预算闸与 `gen_tasks.provider/model` 台账都取它：预检按节点写的值算钱、执行按设置轴
+   * 选的实例出网，会让金额和账单落在不同实例上。合成/LLM 节点无择优轴 → null。
+   */
+  choice: EndpointSelector | null
   /** 已知成本预估（就绪节点才计价；与 run-preview 同源） */
   estimate: NodeEstimate
   problems: string[]
 }
 
 /**
- * 节点预检：结构 + 输入计划 + 蒙版/BGM 归属 + LLM 配置 + 预算硬闸。
+ * 节点预检：结构 + 输入计划 + 蒙版/BGM 归属 + LLM 配置 + 端点择优 + 预算硬闸。
  *
  * 预算闸（`variants` 缺省 1）：与 run / 编排链 / 返修 / 重出同源 checkBudget——已计价节点按
  * 「单价 × 变体数 + 已花费」超阈即拦（计入 problems，故单节点 400 / 批量 skipped / 预览未就绪
@@ -87,8 +95,10 @@ export async function preflightNode(nodeId: number, variants = 1): Promise<NodeP
     }
   }
   // 成本预估先于预算闸：被预算拦下的节点仍要显示金额（否则用户看不到超限原因里的数字）
+  // 端点择优与执行径读同一份设置轴；预检发生在建 run 之前，集级热调档缺席，只剩项目档
+  const choice = canvasEndpointChoice(await loadCanvasSettingsLayers(canvas.projectId, null), spec)
   const ready = problems.length === 0
-  const estimate = ready ? await estimateNodeUnits(spec, plan) : { units: [], total: null, unpriced: false }
+  const estimate = ready ? await estimateNodeUnits(spec, plan, choice) : { units: [], total: null, unpriced: false }
   if (ready) {
     const hit = await checkBudget({
       projectId: canvas.projectId,
@@ -96,7 +106,7 @@ export async function preflightNode(nodeId: number, variants = 1): Promise<NodeP
     })
     if (hit) problems.push(`预算拦截：${hit.message}`)
   }
-  return { node, canvas, spec, plan, edges: incoming, estimate, problems }
+  return { node, canvas, spec, plan, edges: incoming, choice, estimate, problems }
 }
 
 // ---------- 执行成本预估 ----------
@@ -114,8 +124,14 @@ export interface PreviewUnitLine {
  * image → 1 张；video → spec.duration ?? 5 秒；audio → 指令文本字数（promptText ?? spec.prompt）；
  * compose → 本地零成本（total=0）；llm → unpriced（tokens 不可预知，前端显示「按量计费」）。
  * 单价链 resolveUnitPrice（实例级 → settings.pricing → null）与 recordUsage 快照同源。
+ * `choice` 是节点生效的端点择优入参（项目设置/热调选的实例），计价按它选的实例而不是节点写的值——
+ * 传错实例的单价等于给用户看了另一家的报价单。
  */
-export async function estimateNodeUnits(spec: NodeSpec, plan: InputPlan): Promise<NodeEstimate> {
+export async function estimateNodeUnits(
+  spec: NodeSpec,
+  plan: InputPlan,
+  choice: EndpointSelector | null,
+): Promise<NodeEstimate> {
   const units: PreviewUnitLine[] = []
   let unpriced = false
   const pushUnit = async (
@@ -131,19 +147,19 @@ export async function estimateNodeUnits(spec: NodeSpec, plan: InputPlan): Promis
     units.push({ unit, quantity, unitPrice, subtotal })
   }
   if (spec.genKind === 'image') {
-    await pushUnit('image', 'image', 1, spec.provider ?? null, spec.model ?? null)
+    await pushUnit('image', 'image', 1, choice?.provider ?? null, choice?.model ?? null)
   } else if (spec.genKind === 'video') {
     const duration = typeof spec.duration === 'number' && spec.duration > 0 ? spec.duration : 5
-    await pushUnit('video', 'second', duration, spec.provider ?? null, spec.model ?? null)
+    await pushUnit('video', 'second', duration, choice?.provider ?? null, choice?.model ?? null)
   } else if (spec.genKind === 'audio') {
     const text = (plan.promptText ?? spec.prompt).trim()
-    let provider = spec.provider ?? null
-    let model = spec.model ?? null
+    let provider = choice?.provider ?? null
+    let model = choice?.model ?? null
     try {
-      const endpoint = await resolveAudioEndpoint(spec.provider)
+      const endpoint = await resolveAudioEndpoint(choice?.provider)
       provider = endpoint.providerKey
       model = endpoint.model
-    } catch { /* 音频端点未配置 → 退回 spec 声明（未命中即 unpriced） */ }
+    } catch { /* 音频端点未配置 → 退回择优声明（未命中即 unpriced） */ }
     await pushUnit('tts', 'char', text.length, provider, model)
   } else if ((spec.genKind as string) === 'llm') {
     unpriced = true // tokens 不可预知（按量计费）

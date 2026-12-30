@@ -127,6 +127,23 @@ export function resolveSettingsLayers(
 }
 
 /**
+ * 已收拢的三层 → 合并块：与 `mergeRunSettings` 同一实现，供手上已有 `SettingsLayers` 的读侧复用
+ * （逐值读法 `pickSettingsValue` 与整块读法必须来自同一份叠加，否则两处会各自合并出一套层序）。
+ */
+export function mergeSettingsLayers(layers: SettingsLayers): RunSettings {
+  const out: RunSettings = {}
+  for (const group of SETTINGS_GROUPS) {
+    const merged: Record<string, unknown> = {}
+    for (const key of groupKeys(layers, group)) {
+      const hit = pickSettingsValue(layers, group, key)
+      if (hit) merged[key] = hit.value
+    }
+    out[group] = merged
+  }
+  return out
+}
+
+/**
  * 三层设置叠加的唯一实现：模板 defaults < 项目 settings < run 级 _params。
  * 执行上下文（context.ts）与链路预检必须共用本函数，否则「预检通过/执行拒绝」会各用一套合并口径。
  * `runInput` 是 run 的输入快照（含模板 default 回填值）：defaults 轴的数字位可写 `input.<key>`
@@ -138,17 +155,7 @@ export function mergeRunSettings(
   runParams: RunParams | undefined,
   runInput: Record<string, unknown>,
 ): RunSettings {
-  const layers = resolveSettingsLayers(templateDefaults, projectSettings, runParams, runInput)
-  const out: RunSettings = {}
-  for (const group of SETTINGS_GROUPS) {
-    const merged: Record<string, unknown> = {}
-    for (const key of groupKeys(layers, group)) {
-      const hit = pickSettingsValue(layers, group, key)
-      if (hit) merged[key] = hit.value
-    }
-    out[group] = merged
-  }
-  return out
+  return mergeSettingsLayers(resolveSettingsLayers(templateDefaults, projectSettings, runParams, runInput))
 }
 
 /**

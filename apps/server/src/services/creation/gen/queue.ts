@@ -23,7 +23,7 @@ import { CanvasTaskCancelled, emitCanvasChanged, nowMs, sleep, taskCancelled } f
 import { WorkbenchError } from '../../shot'
 import { classifyEndpointFingerprint, type EndpointFingerprint } from '../../endpoint-fingerprint'
 import { ENDPOINT_RECOVERY_CHANGED_MSG, ENDPOINT_RECOVERY_UNVERIFIED_MSG } from '../../task-endpoint-fingerprint'
-import { resolveCanvasSpecFingerprint } from './task-fingerprint'
+import { resolveCanvasEndpointFingerprint } from './task-fingerprint'
 
 const log = createLogger('creation-gen')
 
@@ -59,7 +59,7 @@ function releaseSlot(): void {
  */
 export async function prepareCanvasNodeRun(nodeId: number, variants = 1): Promise<CanvasRunEntry> {
   if (!Number.isInteger(variants) || variants < 1 || variants > 4) throw new Error('variants 需为 1-4 的整数')
-  const { node, canvas, spec, plan, edges, problems } = await preflightNode(nodeId, variants)
+  const { node, canvas, spec, plan, edges, choice, problems } = await preflightNode(nodeId, variants)
 
   const busy = await db
     .select({ id: genTasks.id })
@@ -83,7 +83,7 @@ export async function prepareCanvasNodeRun(nodeId: number, variants = 1): Promis
     spec,
   )
   const execSnapshot = encodeExecSnapshot({ spec, edges, plan })
-  return { node, canvas, spec, plan, edges, params: JSON.stringify(params), execSnapshot, variants }
+  return { node, canvas, spec, plan, edges, choice, params: JSON.stringify(params), execSnapshot, variants }
 }
 
 /**
@@ -253,9 +253,12 @@ async function canvasRecoveryEndpointError(task: GenTask): Promise<string | null
   if (!node || node.kind !== 'gen') return '画布节点缺失，无法核验续跑端点，旧任务不可自动续跑，请核验或重新运行'
   const resolved = await resolveExecInput(task, node)
   if (!resolved.ok) return '节点配置损坏，无法核验续跑端点，旧任务不可自动续跑，请核验或重新运行'
+  const canvas = await canvasOfNode(node.id)
+  if (!canvas) return '画布不存在，无法核验续跑端点，旧任务不可自动续跑，请核验或重新运行'
   let currentFp: EndpointFingerprint
   try {
-    currentFp = await resolveCanvasSpecFingerprint(resolved.input.spec)
+    // 设置轴解算需要项目档（这些历史任务按定义没有 run 归属，run 档缺席）
+    currentFp = await resolveCanvasEndpointFingerprint(resolved.input.spec, canvas.projectId, task.runId ?? null)
   } catch {
     return ENDPOINT_RECOVERY_UNVERIFIED_MSG
   }
@@ -382,7 +385,7 @@ async function resumeCanvasTaskInner(taskId: number): Promise<{ ok: true }> {
   if (!resolved.ok) throw new WorkbenchError('bad_spec', `节点配置损坏：${resolved.error}`)
   let currentFp: EndpointFingerprint
   try {
-    currentFp = await resolveCanvasSpecFingerprint(resolved.input.spec)
+    currentFp = await resolveCanvasEndpointFingerprint(resolved.input.spec, canvas.projectId, task.runId ?? null)
   } catch (err) {
     throw new WorkbenchError('endpoint_changed', `端点/型号已变更或不可用，旧任务不可续跑：${(err as Error).message}`, 409)
   }

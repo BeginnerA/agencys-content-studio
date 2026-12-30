@@ -52,12 +52,13 @@ import { gatewayVoiceCandidates, gatewayVoiceRetirementMessage } from '../adapte
 import { modelRetirementRejection } from '../adapters/model-retirement'
 import { createLogger } from '../logger'
 import { db } from '../db'
-import { assets, projects } from '../db/schema'
+import { assets } from '../db/schema'
 import type { CharacterRow } from '../db/schema'
 import type { Template } from '../pipeline/types'
 import { pickSettingsValue, resolveSettingsLayers, type RunSettings, type SettingsLayer, type SettingsLayers } from '../pipeline/run-settings'
 import { loadCharacterIndex } from './character'
 import { parseJsonObjectColumn } from './json-column'
+import { readProjectSettings } from './project-settings'
 import { resolveTtsVoice } from './tts'
 import { validateRunParams } from './run-params'
 import { CLONE_REF_PREFIX, getVoiceClone, parseCloneRef } from './tts-clone'
@@ -421,19 +422,6 @@ export function templateHasTts(t: Template): boolean {
 }
 
 /**
- * 项目设置（`projects.settings` 解析后的三层之一）。
- * 整表交给设置轴而不是只取音频段：各组的形态由写入侧闸门保证，缺组或坏形态在层序里按未填跳过。
- */
-async function projectSettingsBlock(projectId: number): Promise<RunSettings> {
-  const rows = await db
-    .select({ settings: projects.settings })
-    .from(projects)
-    .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)))
-    .limit(1)
-  return parseJsonObjectColumn<Record<string, unknown>>(rows[0]?.settings, {}) as RunSettings
-}
-
-/**
  * 人设性别：run input 的字符串值按名命中角色实体（与声线链同口径的精确名匹配），
  * 读其 meta.gender。多值命中取第一个带性别标注的（典型为「主播/旁白」类字段）。
  */
@@ -494,7 +482,9 @@ export async function resolveEffectiveVoice(opts: {
   // 一并解算，声线与供应商偏好都从这份层序取值，本文件不再各写一份顺序
   const layers = resolveSettingsLayers(
     template.defaults as RunSettings | undefined,
-    await projectSettingsBlock(projectId),
+    // 项目档只认未软删的项目：删除护栏之后不得再把已删项目里的声线算成「本集生效」。
+    // 整表交给设置轴而不是只取音频段——各组形态由写入侧闸门保证，缺组或坏形态在层序里按未填跳过。
+    await readProjectSettings(projectId, { excludeDeleted: true }) as RunSettings,
     runParams,
     input,
   )

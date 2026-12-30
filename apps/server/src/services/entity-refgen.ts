@@ -14,6 +14,7 @@ import { scheduleImageCheck } from './image-check'
 import { saveGeneratedMedia } from './net'
 import { generatedAssetName } from './asset-naming'
 import { combineStyleSnippets, resolveProjectStyleSnippets } from './style-preset'
+import { projectSettingsBlock, readProjectSettings } from './project-settings'
 import { recordUsage } from './usage'
 import { isRetryableProviderError, extractAcceptedTaskId } from './provider-error'
 import { classifyEndpointFingerprint, makeEndpointFingerprint, type EndpointFingerprint } from './endpoint-fingerprint'
@@ -606,16 +607,7 @@ export async function recoverEntityRefTasks(): Promise<{ failed: number; resumed
 
 /** 项目 settings.image 配置链（provider/model/size；缺失/损坏 → 未定义 + 默认尺寸） */
 async function readImageConfig(projectId: number): Promise<{ provider?: string; model?: string; size: string }> {
-  const rows = await db.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId)).limit(1)
-  let image: Record<string, unknown> = {}
-  try {
-    const parsed = JSON.parse(rows[0]?.settings ?? '{}') as Record<string, unknown>
-    if (parsed['image'] && typeof parsed['image'] === 'object' && !Array.isArray(parsed['image'])) {
-      image = parsed['image'] as Record<string, unknown>
-    }
-  } catch {
-    image = {}
-  }
+  const image = projectSettingsBlock(await readProjectSettings(projectId), 'image')
   const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
   return { provider: str(image['provider']), model: str(image['model']), size: str(image['size']) ?? DEFAULT_SIZE }
 }

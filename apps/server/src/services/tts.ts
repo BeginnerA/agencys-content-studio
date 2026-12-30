@@ -8,7 +8,7 @@ import {
   isOpenAiVoiceModel,
 } from '../adapters/gateway-voice-catalog'
 import { db } from '../db'
-import { apiProviders, projects } from '../db/schema'
+import { apiProviders } from '../db/schema'
 import { synthAliyunQwenSpeech, synthGeminiSpeech, synthMiniMaxSpeech, synthVolcengineSpeech, resolveTtsVoice as kitResolveTtsVoice, parseEmotionDecl, defaultEmotionDecl, type ResolvedEndpoint } from '@agencys/ai-provider-kit'
 
 /**
@@ -151,21 +151,6 @@ export function resolveEmotionDecl(
  */
 export function parseEmotionMapOverride(raw: unknown): Record<string, string> | undefined {
   return stringMapOf(raw)
-}
-
-/**
- * 项目级声音设置块（projects.settings.audio）：项目覆盖声线与情绪映射的来源。
- * 缺失/损坏/非对象一律 {}，由读侧逐键取用（与各读侧既有回落口径一致）。
- */
-export async function projectAudioSettings(projectId: number): Promise<Record<string, unknown>> {
-  const rows = await db.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId)).limit(1)
-  try {
-    const settings = JSON.parse(rows[0]?.settings ?? '{}') as Record<string, unknown>
-    const audio = settings['audio']
-    return audio && typeof audio === 'object' && !Array.isArray(audio) ? (audio as Record<string, unknown>) : {}
-  } catch {
-    return {}
-  }
 }
 
 /**

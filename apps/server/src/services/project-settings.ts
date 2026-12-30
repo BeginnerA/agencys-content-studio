@@ -20,9 +20,13 @@
  * - 值语义与原 `JSON.stringify(settings)` 完全一致：本服务不改写、只校验，errors 非空即 400。
  */
 
+import { and, eq, isNull } from 'drizzle-orm'
 import { parseComposePixelSize, parsePixelSize, parseTierSpelling, RESOLUTION_DOMAIN_HINT } from '../adapters/video-capabilities'
+import { db } from '../db'
+import { projects } from '../db/schema'
 import { inputRefKey, isRefShape } from '../pipeline/types'
 import { PLAN_SHOT_DURATION_MAX } from './creation-chat/contract'
+import { parseJsonObjectColumn } from './json-column'
 import { ASPECT_RATIOS, isAspectRatio } from './aspect-ratios'
 
 /** 校验失败：路由层转 400 bad_settings（services 不依赖路由层） */
@@ -349,4 +353,45 @@ export function validateProjectSettings(raw: unknown): string[] {
 export function assertProjectSettingsOrThrow(raw: unknown): void {
   const errors = validateProjectSettings(raw)
   if (errors.length > 0) throw new ProjectSettingsError(errors.join('；'))
+}
+
+// ---------- 读侧：设置轴的「项目档」唯一入口 ----------
+
+/** 读侧最小执行器：事务里的读取必须沿用调用方那枚执行器，另开连接会读到未提交前的旧值 */
+type SettingsReader = Pick<typeof db, 'select'>
+
+export interface ProjectSettingsReadOptions {
+  ex?: SettingsReader
+  /**
+   * true = 只认未软删的项目（已删除 → 读成空设置）。
+   * 配音生效链用它：删除护栏之后不得再把已删项目里的声线算成生效值。其余读侧按 id 直读
+   * （回收站里的项目仍要显示它原有配置），这一差异是既有语义——本入口只统一「怎么读这一列」，
+   * 不改「读哪一行」，所以必须显式传，不能靠默认值替两边做决定。
+   */
+  excludeDeleted?: boolean
+}
+
+/**
+ * `projects.settings` 整表解析后的对象（缺行 / 空列 / 坏 JSON / 非对象 → `{}`）。
+ *
+ * 为什么收成一处：同一句「select settings from projects where id=?」加一遍 `JSON.parse` 兜底，
+ * 原先散在执行链上下文、链路预检、连续性目标推导、配音生效链、实体反推、画布钉住、画布配音等
+ * 多处，而宽容口径各不相同（坏值有的落 `{}`、有的落 `null`、有的整行重选），于是「改了项目设置
+ * 之后哪条链看得见」取决于先命中哪一份副本。形态收窄只留这一份：坏 JSON 交给读侧当未配置，
+ * 各组内部形状由写入侧闸门（`validateProjectSettings`）负责，读侧不再逐组重抄判断。
+ */
+export async function readProjectSettings(projectId: number, opts: ProjectSettingsReadOptions = {}): Promise<Record<string, unknown>> {
+  const where = opts.excludeDeleted ? and(eq(projects.id, projectId), isNull(projects.deletedAt)) : eq(projects.id, projectId)
+  const rows = await (opts.ex ?? db).select({ settings: projects.settings }).from(projects).where(where).limit(1)
+  return parseJsonObjectColumn<Record<string, unknown>>(rows[0]?.settings, {})
+}
+
+/**
+ * 设置表里某一组的对象块（缺组 / 非对象 / 数组 → `{}`）。
+ * 只消费某一个块（如 `image` 的 provider/model/size）的读侧用它；走三层叠加的读侧不必用它——
+ * 层序实现自己会跳过坏形态的组。
+ */
+export function projectSettingsBlock(settings: Record<string, unknown> | undefined, group: string): Record<string, unknown> {
+  const block = settings?.[group]
+  return block && typeof block === 'object' && !Array.isArray(block) ? (block as Record<string, unknown>) : {}
 }

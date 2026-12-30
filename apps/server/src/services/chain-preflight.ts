@@ -8,7 +8,7 @@
  */
 import { eq } from 'drizzle-orm'
 import { db } from '../db'
-import { pipelineRuns, pipelineSteps, projects, type PipelineRun } from '../db/schema'
+import { pipelineRuns, pipelineSteps, type PipelineRun } from '../db/schema'
 import { loadTemplate } from '../pipeline/loader'
 import { evaluateWhen } from '../pipeline/refs'
 import { mergeRunSettings, type RunSettings } from '../pipeline/run-settings'
@@ -16,9 +16,10 @@ import type { Template, TemplateStepDef } from '../pipeline/types'
 import { modelExecutability } from '../adapters/model-executability'
 import { resolveEndpoint, resolveImageRoute } from '../adapters/provider'
 import { getVideoAdapter } from '../adapters/video'
-import { pinOf } from './endpoint-pin'
+import { endpointSelectorOf } from './endpoint-pin'
 import { resolveFfmpeg } from './ffmpeg'
 import { resolveLlmEndpoint } from './llm'
+import { readProjectSettings } from './project-settings'
 import { validateRunParams } from './run-params'
 import { stepDisplayTitle } from './creation-chat/agent-tool-schemas'
 
@@ -55,35 +56,6 @@ export interface PreflightArgs {
   chainKind?: 'easy' | 'route' | null
   /** 只校验这些步骤（续跑=未终态步骤；单步重跑=目标步；缺省=全部将执行步骤） */
   onlyStepKeys?: string[]
-}
-
-interface ChannelSettings {
-  provider?: string
-  model?: string
-  pin?: ReturnType<typeof pinOf>
-}
-
-function channelSettingsOf(settings: Record<string, unknown> | undefined): ChannelSettings {
-  const provider = typeof settings?.['provider'] === 'string' && settings['provider'].trim() ? settings['provider'].trim() : undefined
-  const model = typeof settings?.['model'] === 'string' && settings['model'].trim() ? settings['model'].trim() : undefined
-  return { provider, model, pin: pinOf(settings) }
-}
-
-/** 读取项目 settings 的四组通道块（坏 JSON / 非对象容错为空） */
-export async function loadProjectSettings(projectId: number): Promise<RunSettings> {
-  const rows = await db.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId)).limit(1)
-  let obj: Record<string, unknown> = {}
-  try {
-    const parsed = rows[0]?.settings ? JSON.parse(rows[0].settings) : {}
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) obj = parsed as Record<string, unknown>
-  } catch {
-    obj = {}
-  }
-  const pick = (k: string): Record<string, unknown> | undefined => {
-    const v = obj[k]
-    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
-  }
-  return { llm: pick('llm'), image: pick('image'), video: pick('video'), audio: pick('audio') }
 }
 
 /** 步骤是否会执行：input 条件可静态求值；含 steps.*.count 的条件保守视为将执行 */
@@ -137,7 +109,7 @@ export async function preflightChain(args: PreflightArgs): Promise<ChainIssue[]>
   const chainKind = args.chainKind ?? 'route'
   if (chainKind === 'easy') return easyRecipeIssues(input)
 
-  const projectSettings = await loadProjectSettings(projectId)
+  const projectSettings = (await readProjectSettings(projectId)) as RunSettings
   const runParams = validateRunParams(input['_params']).params
   // 预检拿到的是用户原始输入（模板 default 尚未回填）：defaults 轴引用未填的输入位时该默认值不出现在叠加结果里，
   // 与「模板未写该默认值」同形——预检只判通道/型号可执行性，不消费数字默认位，故不影响结论。
@@ -160,7 +132,7 @@ export async function preflightChain(args: PreflightArgs): Promise<ChainIssue[]>
       }
       return
     }
-    const cfg = channelSettingsOf(merged[channel] as Record<string, unknown> | undefined)
+    const cfg = endpointSelectorOf(merged[channel] as Record<string, unknown> | undefined)
     try {
       if (channel === 'video') {
         const ep = await resolveEndpoint('video', cfg.provider, cfg.pin)

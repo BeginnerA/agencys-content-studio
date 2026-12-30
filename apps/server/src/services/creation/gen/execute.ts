@@ -10,7 +10,7 @@ import { createLogger } from '../../../logger'
 import { assetToDataUri } from '../../asset-ref'
 import { capsResolutionFailure, resolveImageCaps } from '../../image-caps'
 import type { InputPlan, NodeSpec } from '../spec'
-import { assertNotTruncated, chatCompleteDetailed, LLM_SAFE_MAX_TOKENS, resolveLlmEndpoint, type ChatContentPart } from '../../llm'
+import { assertNotTruncated, chatCompleteDetailed, resolveLlmEndpoint, type ChatContentPart } from '../../llm'
 import { scheduleImageCheck } from '../../image-check'
 import { saveGeneratedMedia } from '../../net'
 import { generatedAssetName } from '../../asset-naming'
@@ -20,10 +20,12 @@ import { labelGeneratedFile } from '../../compliance-label'
 import { combineStyleSnippets, resolveProjectStyleSnippets } from '../../style-preset'
 import { loadProjectPinned } from '../pinned'
 import { assetInput, entityInput, safeRecordExecSnapshot, type ExecInputSpec } from '../../provenance'
-import { parseEmotionMapOverride, projectAudioSettings, resolveAudioEndpoint, resolveEmotionPayload, synthSpeech } from '../../tts'
+import { parseEmotionMapOverride, resolveAudioEndpoint, resolveEmotionPayload, synthSpeech } from '../../tts'
 import { cloneEndpoint, loadCloneIndex } from '../../tts-clone'
 import { recordLlmUsage, recordUsage } from '../../usage'
 import { appendStyleSnippet, buildEditParams } from './params'
+import { canvasAudioAxis, canvasEndpointChoice, canvasLlmOptions, loadCanvasSettingsLayers } from './canvas-settings'
+import type { EndpointSelector } from '../../endpoint-pin'
 import { emitCanvasChanged, nowMs, pollCanvasVideoTask, taskCancelled } from './video'
 import { makeEndpointFingerprint } from '../../endpoint-fingerprint'
 import { guardTaskEndpointFingerprintForResume } from '../../task-endpoint-fingerprint'
@@ -56,6 +58,9 @@ export async function executeOnce(taskId: number, task: GenTask, node: CanvasNod
   if (spec.genKind === 'audio') return executeAudioOnce(taskId, canvas, node, spec, plan, runId)
   if (spec.genKind === 'compose') return executeComposeOnce(taskId, canvas, node, spec, plan, runId)
   if (spec.genKind === 'llm') return executeLlmOnce(taskId, canvas, node, spec, plan, runId)
+  // 端点择优走同一份设置轴（图像/编辑走 image 组、视频走 video 组）：节点自己写的供应商/型号仍是最高一级，
+  // 项目设置与集级热调选的实例就是本条径真正出网的实例，与启动前的链路预检同一份合并块
+  const sel: EndpointSelector = canvasEndpointChoice(await loadCanvasSettingsLayers(canvas.projectId, runId), spec) ?? {}
   const uriCache = new Map<number, string>()
   // 执行真实输入快照：记录本次实际消费的资产/实体版本 + used/skipped（零行为变更，仅旁路采集）
   const execInputs: ExecInputSpec[] = []
@@ -83,7 +88,7 @@ export async function executeOnce(taskId: number, task: GenTask, node: CanvasNod
       if (!maskUri) throw new Error('缺少蒙版资产')
       if (spec.edit.maskAssetId != null) execInputs.push(await assetInput('mask', spec.edit.maskAssetId))
     }
-    const endpoint = (await resolveImageRoute(spec.provider, spec.model)).endpoint
+    const endpoint = (await resolveImageRoute(sel.provider, sel.model, sel.pin)).endpoint
     const adapter = getImageAdapter(endpoint.providerKey)
     if (!adapter.edit) throw new Error(`供应商「${endpoint.providerKey}」未实现图像编辑能力`)
     const editParams = buildEditParams(spec, { baseImage: sourceUri, mask: maskUri })
@@ -93,7 +98,7 @@ export async function executeOnce(taskId: number, task: GenTask, node: CanvasNod
     const editReq = {
       ...editParams,
       prompt,
-      model: spec.model, // 缺省 → 适配器内置编辑模型（端点默认生成模型不适用于编辑）
+      model: sel.model, // 缺省 → 适配器内置编辑模型（端点默认生成模型不适用于编辑）
       baseUrl: endpoint.baseUrl,
       apiKey: endpoint.apiKey,
       extra: endpoint.extra,
@@ -114,7 +119,7 @@ export async function executeOnce(taskId: number, task: GenTask, node: CanvasNod
           },
         })
     providerKey = adapter.provider
-    usedModel = spec.model ?? null
+    usedModel = sel.model ?? null
     source = img.kind === 'url' ? { kind: 'url', url: img.url } : { kind: 'base64', data: img.data, mime: img.mime }
     width = img.width
     height = img.height
@@ -122,13 +127,13 @@ export async function executeOnce(taskId: number, task: GenTask, node: CanvasNod
     finalPrompt = styleSnippet ? appendStyleSnippet(finalPrompt, styleSnippet) : finalPrompt
     // 参考图能力闸（画布路径原先无门）：能力 = 传输层上限 × 型号级目录事实。
     // 已证伪/无通道 → 提交前显式失败（参考图连线是用户显式输入，静默丢弃不可接受）；未核实（unknown）按通道尝试。
-    const caps = await resolveImageCaps(spec.provider, spec.model)
+    const caps = await resolveImageCaps(sel.provider, sel.model, sel.pin)
     if (caps.routingError) throw new Error(caps.routingError)
     const refIds = plan.referenceAssetIds.slice(0, caps.maxRefs)
     if (plan.referenceAssetIds.length > 0 && !caps.supportsRefs) {
       // 配置缺失（端点/适配器解析失败）与「型号确实不收图」是两种成因，交给失败留痕原文区分
       const failure = capsResolutionFailure(caps)
-      throw new Error(failure ?? `当前图像型号「${caps.model ?? spec.model ?? '未配置'}」不接收参考图：请改用支持参考图的型号，或移除参考图连线`)
+      throw new Error(failure ?? `当前图像型号「${caps.model ?? sel.model ?? '未配置'}」不接收参考图：请改用支持参考图的型号，或移除参考图连线`)
     }
     const refUris: string[] = []
     let ordinal = 0
@@ -143,8 +148,9 @@ export async function executeOnce(taskId: number, task: GenTask, node: CanvasNod
     }
     const { adapter, request, endpoint } = await buildImageRequest({
       prompt: finalPrompt,
-      provider: spec.provider,
-      model: spec.model,
+      provider: sel.provider,
+      model: sel.model,
+      pin: sel.pin,
       size: spec.size,
       referenceImages: refUris.length > 0 ? refUris : undefined,
     })
@@ -201,13 +207,14 @@ export async function executeOnce(taskId: number, task: GenTask, node: CanvasNod
     const pinned = await loadProjectPinned(canvas.projectId)
     const { adapter, request, endpoint } = await buildVideoRequest({
       prompt: finalPrompt,
-      provider: spec.provider,
-      model: spec.model,
+      provider: sel.provider,
+      model: sel.model,
       duration: spec.duration,
       resolution: spec.resolution,
       aspectRatio: spec.aspectRatio ?? pinned.aspectRatio ?? undefined,
       firstFrameUrl: firstFrameUri,
       lastFrameUrl: lastFrameUri,
+      pin: sel.pin,
       ...(!firstFrameUri && refUris.length > 0 ? { extra: { referenceImageUrls: refUris } } : {}),
     })
     // 档位对账（与流水线 ai_video 同源一套规则）：适配器构造请求体本就会按背书/族级档位静默归一，
@@ -316,7 +323,7 @@ export async function executeOnce(taskId: number, task: GenTask, node: CanvasNod
     execKind: 'canvas_task',
     runId,
     taskId,
-    model: usedModel ?? spec.model ?? null,
+    model: usedModel ?? sel.model ?? null,
     inputs: execInputs,
   })
   log.info(`canvas node #${node.id} 生成完成 → asset#${asset.id}`)
@@ -324,16 +331,20 @@ export async function executeOnce(taskId: number, task: GenTask, node: CanvasNod
 
 // ---------- audio / llm 执行径 ----------
 
-/** 音频执行径：声线链（params → settings → 实例 → 端点模型级目录默认）→ synthSpeech → 落盘 → succeeded + 用量(tts/char)
+/** 音频执行径：声线链（节点 spec → 集级热调 → 项目设置 → 实例 → 端点模型级目录默认）→ synthSpeech → 落盘 → succeeded + 用量(tts/char)
  * 任一级写 clone:{id} 且音色库命中 → 换 provider 端点 + 克隆绑定模型（无效引用降级同声线链口径） */
 async function executeAudioOnce(taskId: number, canvas: Canvas, node: CanvasNode, spec: NodeSpec, plan: InputPlan, runId: number | null): Promise<void> {
   const text = (plan.promptText ?? spec.prompt).trim()
   if (!text) throw new Error('音频文本为空（请在 prompt 填写内容或连线提示词节点）')
-  const endpoint = await resolveAudioEndpoint(spec.provider)
-  const audioCfg = await projectAudioSettings(canvas.projectId)
-  const settingsVoiceRaw = audioCfg['voice']
-  const settingsVoice = typeof settingsVoiceRaw === 'string' && settingsVoiceRaw.trim() ? settingsVoiceRaw.trim() : undefined
-  const projectEmotionMap = parseEmotionMapOverride(audioCfg['emotion_map'])
+  // 声线、语速、情绪映射与供应商择优读同一份层序（每条径各读一次，热调改完下一节点即生效）；
+  // 节点自己写的声线/供应商仍是最高一级，不进轴
+  const layers = await loadCanvasSettingsLayers(canvas.projectId, runId)
+  // 配音只用轴上的供应商位：命中实例自带型号，而带实例钉直调会跳过配音能力择优（resolveAudioEndpoint 内部）
+  const endpoint = await resolveAudioEndpoint(canvasEndpointChoice(layers, spec)?.provider)
+  const axis = canvasAudioAxis(layers)
+  const axisVoice = axis.voice
+  const projectEmotionMap = parseEmotionMapOverride(axis.emotionMap)
+  const speed = spec.speed ?? axis.speed
   const {
     voice,
     source: voiceSource,
@@ -341,7 +352,9 @@ async function executeAudioOnce(taskId: number, canvas: Canvas, node: CanvasNode
     cloneSkipped,
   } = resolveVoiceChain({
     paramVoice: spec.voice,
-    settingsVoice,
+    // 命中层原样递进去：热调值标 run、项目设置值标 settings，混标会让资产回执里的来源说谎
+    runVoice: axisVoice?.layer === 'run' ? axisVoice.value : undefined,
+    settingsVoice: axisVoice?.layer === 'settings' ? axisVoice.value : undefined,
     instanceVoice: endpoint.voice,
     cloneIndex: await loadCloneIndex(),
     providerKey: endpoint.providerKey,
@@ -351,7 +364,7 @@ async function executeAudioOnce(taskId: number, canvas: Canvas, node: CanvasNode
   const ep = clone ? await cloneEndpoint(clone) : endpoint
   log.info(`canvas node #${node.id} 音频合成：${ep.providerKey}/${ep.model} voice=${voice}（${clone ? `clone:${clone.id} ${clone.name}` : voiceSource}）${text.length} 字`)
   const emotionPayload = resolveEmotionPayload(spec.emotion ?? '', ep.emotion, projectEmotionMap)
-  const data = await synthSpeech(text, ep, { voice, speed: spec.speed, emotion: emotionPayload ?? undefined })
+  const data = await synthSpeech(text, ep, { voice, speed, emotion: emotionPayload ?? undefined })
   if (await taskCancelled(taskId)) return // 生成不可中断——完成后若已取消 → 弃存
 
   const fileName = `${Date.now()}-voice-node${node.id}.mp3`
@@ -392,7 +405,7 @@ async function executeAudioOnce(taskId: number, canvas: Canvas, node: CanvasNode
       emotionSent: emotionPayload?.value ?? null,
       clone_id: clone?.id ?? null,
       clone_name: clone?.name ?? null,
-      speed: spec.speed ?? null,
+      speed: speed ?? null,
       chars: text.length,
       ...(aigc ? { aigc } : {}),
     },
@@ -455,8 +468,10 @@ async function executeLlmOnce(taskId: number, canvas: Canvas, node: CanvasNode, 
     body = `${sections}\n\n---\n\n指令：${instruction}`
   }
   const endpoint = await resolveLlmEndpoint()
+  // 温度/输出预算与流水线同一份层序：项目设置与集级热调都算数，节点自己写的值仍是最高一级
+  const llm = canvasLlmOptions(await loadCanvasSettingsLayers(canvas.projectId, runId), spec)
   log.info(`canvas node #${node.id} LLM 开始：${endpoint.providerKey}/${endpoint.model}（素材 ${plan.textInputs.length} 段，参考图 ${imageParts.length} 张）`)
-  const maxTokens = spec.maxTokens ?? LLM_SAFE_MAX_TOKENS
+  const maxTokens = llm.maxTokens
   const res = await chatCompleteDetailed(
     [
       {
@@ -466,8 +481,9 @@ async function executeLlmOnce(taskId: number, canvas: Canvas, node: CanvasNode, 
       { role: 'user', content: imageParts.length > 0 ? [{ type: 'text', text: body }, ...imageParts] : body },
     ],
     endpoint,
-    // 节点未配 maxTokens 时取 LLM 出口的安全兜底档：推理模型 reasoning_content 独占 18-19K token，低档会正文为空
-    { temperature: spec.temperature ?? 0.8, maxTokens, timeoutMs: 600_000 },
+    // 温度取层序生效值；输出预算在节点/项目/热调都没填时落到 LLM 出口的安全兜底档——
+    // 推理模型 reasoning_content 独占 18-19K token，低档会正文为空
+    { temperature: llm.temperature, maxTokens, timeoutMs: 600_000 },
   )
   if (await taskCancelled(taskId)) return // 生成不可中断——完成后若已取消 → 弃存
   assertNotTruncated(res, maxTokens, `画布 LLM 节点 #${node.id}`)
@@ -486,7 +502,8 @@ async function executeLlmOnce(taskId: number, canvas: Canvas, node: CanvasNode, 
       nodeId: node.id,
       provider: res.provider,
       model: res.model,
-      temperature: spec.temperature ?? null,
+      temperature: llm.temperature,
+      maxTokens: llm.maxTokens,
       materials: plan.textInputs.length,
       images: imageParts.length,
       chars: text.length,
