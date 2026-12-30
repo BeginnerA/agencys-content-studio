@@ -4,11 +4,18 @@ import { asc, desc, eq, and } from 'drizzle-orm'
 import {
   chatCompleteDetailed as kitChatCompleteDetailed,
   resolveChatProtocol,
+  chatCompleteWithSearch,
+  webSearchCapabilities,
+  listWebSearchCapabilities,
   type ChatContentPart,
   type ChatMessage,
   type ChatOptions,
   type ChatProtocol,
   type ChatUsage,
+  type WebSearchVendor,
+  type WebSearchCitation,
+  type WebSearchChatResult,
+  type WebSearchCapability,
 } from '@agencys/ai-provider-kit'
 import { db } from '../db'
 import { apiConfigs, apiProviders, vendorCredentials } from '../db/schema'
@@ -25,7 +32,7 @@ export {
   type WebSearchCitation,
   type WebSearchChatResult,
   type WebSearchCapability,
-} from '@agencys/ai-provider-kit'
+}
 
 const log = createLogger('llm')
 
@@ -117,6 +124,95 @@ export async function resolveLlmEndpoint(selector?: { providerKey?: string }): P
     protocol: 'openai_compatible',
     extra: {},
   }
+}
+
+/** 能力矩阵判据的唯一实现：厂商支持 + 本版已实现 + 有方言 + 有来源覆盖才算能启用可核验的联网检索 */
+function capabilityCanVerify(row: Pick<WebSearchCapability, 'supported' | 'implemented' | 'kitVendor' | 'citationCoverage'>): boolean {
+  return row.supported && row.implemented && !!row.kitVendor && row.citationCoverage !== 'none'
+}
+
+/** 查询某 providerKey 的实例能否启用可核验的联网检索（能力面与检索工具共用这一判据） */
+export function webSearchAvailability(providerKey: string): { available: boolean; vendor: WebSearchVendor | null; notes: string } {
+  const cap = webSearchCapabilities(providerKey)
+  const available = capabilityCanVerify(cap)
+  return { available, vendor: available ? (cap.kitVendor as WebSearchVendor) : null, notes: cap.notes }
+}
+
+/** 矩阵中「已实现且有可核验引用」的方言——显式覆盖只允许这些值 */
+function explicitSearchVendors(): Array<{ vendor: WebSearchVendor; notes: string }> {
+  return listWebSearchCapabilities()
+    .filter((row) => capabilityCanVerify(row))
+    .map((row) => ({ vendor: row.kitVendor as WebSearchVendor, notes: row.notes }))
+}
+
+/**
+ * 联网方言解析（能力矩阵驱动，不按 baseUrl 域名猜）：
+ * - auto（缺省）：按实例 providerKey 查矩阵；厂商不支持 / 本版未实现 / 无来源覆盖 → 抛可行动错误；
+ * - 显式方言：必须在「已实现且有来源」的集合内（auto 之外的人工逃生口）。
+ */
+export function resolveSearchVendor(
+  param: unknown,
+  endpoint: { providerKey: string; baseUrl: string },
+): { vendor: WebSearchVendor; notes: string } {
+  const raw = typeof param === 'string' ? param.trim() : ''
+  const opts = explicitSearchVendors()
+  if (raw && raw !== 'auto') {
+    const hit = opts.find((o) => o.vendor === raw)
+    if (!hit) {
+      const list = [...new Set(opts.map((o) => o.vendor))].join(' / ')
+      throw new Error(`联网检索的 search_vendor 非法（${raw}）：可选 auto / ${list}`)
+    }
+    return hit
+  }
+  const cap = webSearchCapabilities(endpoint.providerKey)
+  if (!capabilityCanVerify(cap)) {
+    throw new Error(`当前 LLM 实例（providerKey=${endpoint.providerKey}）不支持可核验的联网检索：${cap.notes}`)
+  }
+  return { vendor: cap.kitVendor as WebSearchVendor, notes: cap.notes }
+}
+
+/**
+ * 给 Agent 的联网检索挑一条可用端点：默认 LLM 实例过得了能力矩阵就用它；
+ * 默认实例不支持时，按实例排序找第一条过得了矩阵的已启用 LLM 实例（不把用户绑死在默认实例上）；
+ * 一条都没有就抛可行动错误：点名默认实例的缺口与当前支持联网检索的 providerKey 清单。
+ */
+export async function resolveWebSearchEndpoint(): Promise<{ endpoint: LlmEndpoint; vendor: WebSearchVendor; notes: string }> {
+  const fallback = await resolveLlmEndpoint()
+  let defaultIssue = ''
+  try {
+    const hit = resolveSearchVendor('auto', fallback)
+    return { endpoint: fallback, vendor: hit.vendor, notes: hit.notes }
+  } catch (error) {
+    defaultIssue = error instanceof Error ? error.message : String(error)
+  }
+  const rows = await db
+    .select({ providerKey: apiConfigs.providerKey })
+    .from(apiConfigs)
+    .where(and(eq(apiConfigs.serviceType, 'llm'), eq(apiConfigs.isActive, 1)))
+    .orderBy(desc(apiConfigs.isDefault), asc(apiConfigs.priority), asc(apiConfigs.id))
+  const tried = new Set<string>([fallback.providerKey])
+  for (const row of rows) {
+    if (!row.providerKey || tried.has(row.providerKey)) continue
+    tried.add(row.providerKey)
+    try {
+      const endpoint = await resolveLlmEndpoint({ providerKey: row.providerKey })
+      const hit = resolveSearchVendor('auto', endpoint)
+      return { endpoint, vendor: hit.vendor, notes: hit.notes }
+    } catch {
+      continue
+    }
+  }
+  const capable = [
+    ...new Set(
+      listWebSearchCapabilities()
+        .filter((row) => capabilityCanVerify(row))
+        .map((row) => row.providerKey),
+    ),
+  ].join(' / ')
+  throw new Error(
+    `当前没有支持可核验联网检索的 LLM 实例（默认实例不可用：${defaultIssue}）；` +
+      `请在 AI 配置里添加以下任一 provider 的 LLM 实例：${capable || '无'}`,
+  )
 }
 
 /**

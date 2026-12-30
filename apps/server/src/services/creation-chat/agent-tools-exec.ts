@@ -18,6 +18,9 @@ import { CreationError } from './contract'
 import { buildPlanDraft, planContractReport } from './agent-plan-draft'
 import { resolveImageCaps } from '../image-caps'
 import { modelRetirementRejection } from '../../adapters/model-retirement'
+import { chatCompleteWithSearch, LLM_SAFE_MAX_TOKENS, resolveWebSearchEndpoint } from '../llm'
+import { todayStamp } from '../date-stamp'
+import { recordLlmUsage } from '../usage'
 import { readTextAsset, rewriteTextAsset, sha256Hex, writeTextAsset } from '../storage'
 import { agentToolTitle } from './agent-tool-schemas'
 import { activeConfigs, defaultInstanceFirstIssue, pinForConfigRow, videoModelKey } from './agent-tools-instances'
@@ -210,6 +213,67 @@ async function upsertRunTextAsset(run: PipelineRun, name: string, purpose: strin
     tags: ['agent-loop'],
   })
   return asset.id
+}
+
+const WEB_SEARCH_SYSTEM = '你是联网检索助手：先用联网检索核实最新信息，再用简洁中文给出可核对的事实结论；查不到就明确说查不到，不要凭记忆补全。'
+
+/** 联网检索的提示词：补上当前日期——检索模型自己没有时钟，相对日期不换算就会被当成别的日子 */
+function buildWebSearchPrompt(query: string, now: Date = new Date()): string {
+  return [
+    `【当前日期】今天是 ${todayStamp(now)}`,
+    '【检索需求】',
+    query.trim(),
+    '',
+    '要求：只写有检索来源的事实并保留来源链接；检索需求里的「今天」「明天」「下周」等相对日期一律按上面的当前日期换算。',
+  ].join('\n')
+}
+
+/** 联网检索工具：按能力矩阵挑一条支持可核验检索的 LLM 实例，带来源返回；无来源引用即失败，不把无出处内容当检索结果 */
+async function webSearch(callCtx: AgentRunToolCallContext, args: Record<string, unknown>): Promise<AgentToolResult> {
+  const query = typeof args.query === 'string' ? args.query.trim() : ''
+  if (!query) return fail('bad_arguments', 'query 必须为非空字符串')
+  return await runIdempotentTool(callCtx, 'web_search', args, 'web_search', async () => ({
+    inputs: { query },
+    run: async (ctx, step) => {
+      const { endpoint, vendor, notes } = await resolveWebSearchEndpoint()
+      const res = await chatCompleteWithSearch(
+        [
+          { role: 'system', content: WEB_SEARCH_SYSTEM },
+          { role: 'user', content: buildWebSearchPrompt(query) },
+        ],
+        endpoint,
+        { search: { vendor }, temperature: 0.2, maxTokens: LLM_SAFE_MAX_TOKENS },
+      )
+      await recordLlmUsage({
+        projectId: ctx.run.projectId,
+        runId: ctx.run.id,
+        stepId: step.id,
+        provider: endpoint.providerKey,
+        model: endpoint.model,
+        usage: res.usage,
+      })
+      if (res.citations.length === 0) {
+        throw new Error(
+          `联网检索未取得任何来源引用（provider=${endpoint.providerKey}，model=${endpoint.model}，vendor=${vendor}）：拒绝把无出处的内容当作检索结果；${notes}`,
+        )
+      }
+      return {
+        assetIds: [],
+        extra: {
+          query,
+          answer: res.content,
+          citations: res.citations.map((c) => ({
+            url: c.url,
+            ...(c.title ? { title: c.title } : {}),
+            ...(c.snippet ? { snippet: c.snippet } : {}),
+          })),
+          provider: endpoint.providerKey,
+          model: endpoint.model,
+          vendor,
+        },
+      }
+    },
+  }))
 }
 
 async function generateImage(callCtx: AgentRunToolCallContext, args: Record<string, unknown>): Promise<AgentToolResult> {
@@ -441,4 +505,4 @@ export async function preflightTool(run: PipelineRun, args: Record<string, unkno
   }
 }
 
-export { generateImage, generateAudio, generateVideo, compose, bindBgm }
+export { generateImage, generateAudio, generateVideo, compose, bindBgm, webSearch }

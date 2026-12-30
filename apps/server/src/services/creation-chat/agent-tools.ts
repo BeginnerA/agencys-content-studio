@@ -30,6 +30,7 @@ import {
   generateVideo,
   preflightTool,
   runIdempotentTool,
+  webSearch,
 } from './agent-tools-exec'
 
 export { AGENT_TOOL_SCHEMAS, AGENT_TOOL_NAMES } from './agent-tool-schemas'
@@ -153,6 +154,8 @@ export async function executeAgentTool(callCtx: AgentToolCallContext, name: stri
         return await costSnapshot(runCtx.run)
       case 'list_capabilities':
         return await listCapabilities()
+      case 'web_search':
+        return await webSearch(runCtx, args)
       case 'read_text_asset':
         return await readTextTool(runCtx.run.projectId, args)
       case 'preflight':

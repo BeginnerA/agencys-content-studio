@@ -75,6 +75,22 @@ export const AGENT_TOOL_SCHEMAS: ToolSchema[] = [
   {
     type: 'function',
     function: {
+      name: 'web_search',
+      description:
+        '联网检索公开信息（供应商原生 web search）：查赛程、对阵、球队近况、新闻等当前外部事实，返回带来源链接的摘要与引用列表。只返回有检索来源的结果，查不到来源会明确失败；不要用记忆代替它。会消耗少量模型额度（按 token 计）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '检索问题或关键词；尽量写清日期与对象（例如「2026-12-30 足球 今日赛程 对阵」），相对日期先按系统消息的当前日期换算' },
+          idempotency_key: actionKeyField,
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'read_text_asset',
       description: '读取本项目某个文本资产的全文。',
       parameters: {
@@ -252,6 +268,7 @@ export const AGENT_TOOL_TITLES: Record<string, string> = {
   list_project_assets: '查看项目资产',
   cost_snapshot: '查看成本快照',
   list_capabilities: '查看可用能力',
+  web_search: '联网搜索',
   read_text_asset: '读取文本资产',
   preflight: '方案预检',
   generate_text: 'AI 写文本',

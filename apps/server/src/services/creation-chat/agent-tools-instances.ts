@@ -7,6 +7,7 @@ import { db } from '../../db'
 import { apiConfigs, pipelineSteps } from '../../db/schema'
 import { resolveVideoInstanceCapabilities } from './preflight'
 import { resolveImageCaps } from '../image-caps'
+import { webSearchAvailability } from '../llm'
 import { resolveTtsVoice } from '../tts'
 import { normalizeProviderKey, resolveEndpoint, resolveImageRoute } from '../../adapters/provider'
 import { pinOf } from '../endpoint-pin'
@@ -138,6 +139,9 @@ export async function listCapabilities(): Promise<AgentToolResult> {
         }
       } else if (cfg.serviceType === 'audio') {
         item.audio = resolveTtsVoice(cfg.providerKey, cfg.model ?? '', typeof extra.voice === 'string' ? extra.voice : undefined)
+      } else if (cfg.serviceType === 'llm') {
+        const avail = webSearchAvailability(cfg.providerKey)
+        item.web_search = avail.available ? { available: true, vendor: avail.vendor, notes: avail.notes } : { available: false, notes: avail.notes }
       }
     } catch (error) {
       item.capabilities_error = errorText(error).message

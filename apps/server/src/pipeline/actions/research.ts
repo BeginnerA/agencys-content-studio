@@ -5,17 +5,15 @@
  * - 自动（data_mode=auto）：按赛事信息联网检索（厂商原生 web search），产出《检索材料》
  *   与《来源.json》两件产物；无来源引用直接报错，拒绝产出无出处的事实。
  *
- * 方言判定：步骤参数 search_vendor 缺省 auto 时按 LLM 实例 baseUrl 主机判定；
- * 判不出的网关端点必须显式指定（普通 OpenAI 兼容网关没有联网参数，猜测只会发出必然 400 的请求）。
+ * 方言判定：步骤参数 search_vendor 缺省 auto 时按能力矩阵与 LLM 实例 providerKey 判定（见 services/llm 的 resolveSearchVendor）；
+ * 矩阵判不支持或未实现的实例必须显式指定方言（普通 OpenAI 兼容网关没有联网参数，猜测只会发出必然 400 的请求）。
  */
 import {
   chatCompleteWithSearch,
-  listWebSearchCapabilities,
   loadPromptTemplate,
   resolveLlmEndpoint,
-  webSearchCapabilities,
+  resolveSearchVendor,
   type LlmEndpoint,
-  type WebSearchVendor,
 } from '../../services/llm'
 import { writeTextAsset } from '../../services/storage'
 import { LinkAssetError, registerLinkAsset } from '../../services/link-asset'
@@ -23,41 +21,6 @@ import type { WebSearchCitation } from '../../services/llm'
 import { recordLlmUsage } from '../../services/usage'
 import type { StepContext } from '../context'
 import type { StepResult } from '../types'
-
-/** 矩阵中「已实现且有可核验引用」的方言——显式覆盖只允许这些值 */
-function explicitVendors(): Array<{ vendor: WebSearchVendor; notes: string }> {
-  return listWebSearchCapabilities()
-    .filter((row) => row.kitVendor && row.implemented && row.citationCoverage !== 'none')
-    .map((row) => ({ vendor: row.kitVendor as WebSearchVendor, notes: row.notes }))
-}
-
-/**
- * 联网方言解析（能力矩阵驱动，不再按 baseUrl 域名猜）：
- * - search_vendor=auto（缺省）：按实例 providerKey 查矩阵；厂商不支持 / 本版未实现 / 无来源覆盖 → 抛可行动错误；
- * - 显式方言：必须在「已实现且有来源」的集合内（auto 之外的人工逃生口）。
- */
-export function resolveSearchVendor(
-  param: unknown,
-  endpoint: { providerKey: string; baseUrl: string },
-): { vendor: WebSearchVendor; notes: string } {
-  const raw = typeof param === 'string' ? param.trim() : ''
-  const opts = explicitVendors()
-  if (raw && raw !== 'auto') {
-    const hit = opts.find((o) => o.vendor === raw)
-    if (!hit) {
-      const list = [...new Set(opts.map((o) => o.vendor))].join(' / ')
-      throw new Error(`research 的 search_vendor 非法（${raw}）：可选 auto / ${list}`)
-    }
-    return hit
-  }
-  const cap = webSearchCapabilities(endpoint.providerKey)
-  if (!cap.supported || !cap.implemented || !cap.kitVendor || cap.citationCoverage === 'none') {
-    throw new Error(
-      `research 无法为当前 LLM 实例（providerKey=${endpoint.providerKey}）启用可核验的联网检索：${cap.notes}`,
-    )
-  }
-  return { vendor: cap.kitVendor as WebSearchVendor, notes: cap.notes }
-}
 
 /** 多份素材 → 汇编 markdown（文件名作来源标注；零素材属于调用方应先拦截的输入错误） */
 export function mergeMaterials(sections: Array<{ name: string; text: string }>): string {

@@ -170,6 +170,8 @@ export function toolBriefOf(name: string, args: Record<string, unknown>): string
       return '绑定背景音乐'
     case 'read_text_asset':
       return typeof args.asset_id === 'number' ? `资产 #${args.asset_id}` : '读取文本资产'
+    case 'web_search':
+      return typeof args.query === 'string' && args.query.trim() ? clip(args.query, 60) : '联网搜索'
     case 'ask_user':
       return typeof args.question === 'string' ? clip(args.question, 80) : '需要你的确认'
     case 'propose_changes':

@@ -115,7 +115,7 @@ await runSections({
 
     'tool-titles': async () => {
       const { AGENT_TOOL_NAMES, AGENT_TOOL_TITLES, agentToolTitle, stepDisplayTitle } = await import('../src/services/creation-chat/agent-tool-schemas')
-      check(JSON.stringify(Object.keys(AGENT_TOOL_TITLES).sort()) === JSON.stringify([...AGENT_TOOL_NAMES].sort()), '11 枚工具全部有标题映射（键集与工具声明相等）')
+      check(JSON.stringify(Object.keys(AGENT_TOOL_TITLES).sort()) === JSON.stringify([...AGENT_TOOL_NAMES].sort()), '全部工具均有标题映射（键集与工具声明相等）')
       check(
         AGENT_TOOL_NAMES.every((n) => {
           const t = agentToolTitle(n)

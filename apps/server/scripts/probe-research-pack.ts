@@ -34,14 +34,15 @@ await runSections({
   runners: {
     pure: async () => {
       const mod = await import('../src/pipeline/actions/research')
-      const { resolveSearchVendor, mergeMaterials, composeResearchDoc, buildResearchUserPrompt } =
-        mod as unknown as {
-          resolveSearchVendor?: (param: unknown, endpoint: { providerKey: string; baseUrl: string }) => { vendor: string; notes: string }
-          mergeMaterials?: (sections: Array<{ name: string; text: string }>) => string
-          composeResearchDoc?: (facts: string, citations: Array<{ url: string; title?: string; snippet?: string }>) => string
-          buildResearchUserPrompt?: (tpl: string, vars: { match: string; publishDate?: string; characterName?: string }) => string
-        }
-      check(typeof resolveSearchVendor === 'function' && typeof mergeMaterials === 'function' && typeof composeResearchDoc === 'function' && typeof buildResearchUserPrompt === 'function', '材料准备模块导出四个纯函数（方言解析改为能力矩阵驱动）')
+      const { resolveSearchVendor } = (await import('../src/services/llm')) as unknown as {
+        resolveSearchVendor?: (param: unknown, endpoint: { providerKey: string; baseUrl: string }) => { vendor: string; notes: string }
+      }
+      const { mergeMaterials, composeResearchDoc, buildResearchUserPrompt } = mod as unknown as {
+        mergeMaterials?: (sections: Array<{ name: string; text: string }>) => string
+        composeResearchDoc?: (facts: string, citations: Array<{ url: string; title?: string; snippet?: string }>) => string
+        buildResearchUserPrompt?: (tpl: string, vars: { match: string; publishDate?: string; characterName?: string }) => string
+      }
+      check(typeof resolveSearchVendor === 'function' && typeof mergeMaterials === 'function' && typeof composeResearchDoc === 'function' && typeof buildResearchUserPrompt === 'function', '材料准备与联网方言解析的纯函数都已导出（方言解析上收 services/llm，能力矩阵驱动）')
       if (
         typeof resolveSearchVendor !== 'function' ||
         typeof mergeMaterials !== 'function' ||
