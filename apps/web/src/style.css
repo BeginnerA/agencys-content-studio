@@ -804,6 +804,42 @@ label.fld .req {
   white-space: nowrap;
 }
 
+/* 全站 title 悬浮层（渲染通道见 lib/hover-tip.ts）：浮层由脚本挂在 body 末尾，
+   样式只能放全局，与各组件的 scoped 浮层共用同一套台面令牌。 */
+.acs-tip {
+  position: fixed;
+  z-index: 300;
+  max-width: min(360px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: hidden;
+  padding: 5px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  box-shadow: var(--shadow-lg);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: break-word;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-3px);
+  transition:
+    opacity 0.12s ease,
+    transform 0.12s ease;
+}
+
+.acs-tip.on {
+  opacity: 1;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .acs-tip {
+    transition: none;
+  }
+}
+
 /* ---------- 页内 Tab（项目页 / AI 配置页共用原语） ---------- */
 .tabs {
   display: inline-flex;

@@ -8,6 +8,7 @@ import CommandPalette from './components/common/CommandPalette.vue'
 import { pending, refreshPending, startPendingWatcher } from './lib/pending'
 import { initNotify } from './lib/notify'
 import { bindHotkey, initHotkeys } from './lib/hotkeys'
+import { installHoverTip } from './lib/hover-tip'
 import { NAVS, type NavItem } from './lib/nav'
 // 版本真源：仓库根 package.json 的 version（与发布 tag 同步递增），界面各处只读该值，不再各自写死
 import { version as appVersion } from '../../../package.json'
@@ -75,6 +76,8 @@ onMounted(() => {
   initNotify(router)
   // 全局快捷键：唯一文档级监听 + Ctrl/Cmd+K 切换命令面板
   initHotkeys()
+  // 全站悬浮提示：压掉原生 title 气泡，改画与暗色台面同源的浮层
+  installHoverTip()
   unbindPaletteKey = bindHotkey({ key: 'k', ctrlOrMeta: true }, () => {
     paletteOpen.value = !paletteOpen.value
   })
