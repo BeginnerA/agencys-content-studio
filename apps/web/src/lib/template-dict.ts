@@ -230,6 +230,11 @@ export const HELP_GROUPS: HelpGroup[] = [
         example: '抖音',
       },
       {
+        name: 'range',
+        desc: '数值输入的值域（仅 kind 为 int / float 可用，闭区间，如 {min: 1, max: 45}，两端可只写其一）；default 必须落在值域内；启动前越界直接拒绝，不自动夹取',
+        example: '{min: 1, max: 45}',
+      },
+      {
         name: 'visible_when',
         desc: '条件显隐：表达式为假的字段在启动表单里直接隐藏，不参与必填与类型校验，切模式后残留的旧值也会在启动前被剔除。写法同「条件表达式」，但只能引用 input.*（引用步骤产物条数会报错）',
         example: 'input.data_mode == auto',
@@ -301,7 +306,7 @@ export const HELP_GROUPS: HelpGroup[] = [
       },
       {
         name: 'params',
-        desc: '这一步的专属参数，见「步骤 params 常用键」',
+        desc: '这一步的专属参数，见「步骤 params 常用键」；值可写引用串（与步骤 inputs 同一套：input.<key> / steps.<前序步骤>.asset|assets / assets purpose=<purpose>），执行前解析为实际值',
         example: 'prompt_tpl: quick-script.md',
       },
       {

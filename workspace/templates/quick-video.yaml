@@ -22,6 +22,7 @@ inputs:
     kind: int
     required: false
     default: 45
+    range: { min: 1 }
   - key: confirm
     label: 脚本审阅（false=免审直接生产）
     kind: bool
@@ -127,7 +128,7 @@ steps:
       fps: 25
       resolution: "1920x1080"
       cover: true
-      duration_per_shot: 45
+      duration_per_shot: input.duration_hint
       subtitle_style: "FontName=Microsoft YaHei,FontSize=26,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=1.5,Shadow=0,MarginV=40"
     output:
       purpose: final_video

@@ -6,11 +6,14 @@
  *   ① 加载期校验：visible_when 必须是可解析的 input.* 表达式且引用已声明输入；auto 只认两个枚举；
  *   ② 启动校验：不可见输入不参与必填/类型校验，并从启动输入里剔除（隐藏字段不得漏进运行）；
  *   ③ 自动取值：date_compact 优先取发布日期、缺省取当天；timestamp 取 epoch 秒；显式值不覆盖；
- *   ④ YAML 回写：visible_when / auto / options / option_labels 经序列化后仍在（模板编辑不得静默丢字段）。
+ *   ④ YAML 回写：visible_when / auto / options / option_labels / range 经序列化后仍在（模板编辑不得静默丢字段）；
+ *   ⑤ 值域：加载期拒绝畸形 range 与越界 default；启动前越界即拒（不夹取）；模板目录与一句话解析把值域带给模型；
+ *   ⑥ params 引用解析：与 inputs 同一套引用形态（加载期校验声明/前置；执行期 engine 经 resolveParams 解析），
+ *      无引用 params 逐字等价；三份模板的派生常量改由引用输入表达（字数预算由 target_seconds×cps 推导）。
  */
 import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
 
-const { cleanup } = isolatedEnv('tmplinputs')
+const { cleanup } = isolatedEnv('tmplinputs', { bridge: ['templates'] })
 
 const { createLogger } = await import('../src/logger')
 const log = createLogger('probe-template-inputs')
@@ -38,7 +41,7 @@ await runSections({
   title: 'TMPL-INPUTS',
   checker,
   cleanup,
-  sections: ['schema', 'runinput', 'serialize'],
+  sections: ['schema', 'runinput', 'serialize', 'range', 'paramsref'],
   runners: {
     schema: async () => {
       const { validateTemplateText } = await import('../src/pipeline/loader')
@@ -50,38 +53,50 @@ await runSections({
     default: manual
 `
       const ok = validateTemplateText(
-        yamlWith(base + `  - key: materials
+        yamlWith(
+          base +
+            `  - key: materials
     kind: files
     required: true
     visible_when: input.mode == manual
-`),
+`,
+        ),
       )
       check(ok.ok, `合法 visible_when 通过加载校验（${ok.errors.join('；') || '无错'}）`)
 
       const unknown = validateTemplateText(
-        yamlWith(base + `  - key: materials
+        yamlWith(
+          base +
+            `  - key: materials
     kind: files
     required: true
     visible_when: input.nope == x
-`),
+`,
+        ),
       )
       check(!unknown.ok && unknown.errors.some((e) => e.includes('nope')), 'visible_when 引用未声明输入 → 报错点名该键')
 
       const badExpr = validateTemplateText(
-        yamlWith(base + `  - key: materials
+        yamlWith(
+          base +
+            `  - key: materials
     kind: files
     required: false
     visible_when: mode == manual
-`),
+`,
+        ),
       )
       check(!badExpr.ok, 'visible_when 表达式不可解析（缺 input. 前缀）→ 报错')
 
       const stepExpr = validateTemplateText(
-        yamlWith(base + `  - key: materials
+        yamlWith(
+          base +
+            `  - key: materials
     kind: files
     required: false
     visible_when: steps.s1.count == 1
-`),
+`,
+        ),
       )
       check(!stepExpr.ok && stepExpr.errors.some((e) => e.includes('visible_when')), 'visible_when 不支持步骤计数表达式')
 
@@ -193,6 +208,286 @@ await runSections({
       check(!plainText.includes('visible_when') && !plainText.includes('auto:'), '未声明新字段 → 回写不新增键（零漂移）')
       const { validateTemplateText } = await import('../src/pipeline/loader')
       check(validateTemplateText(text.replace('key: probe-t', 'key: probe-t2')).ok, '回写产物可被加载器重新接受（可逆）')
+    },
+    range: async () => {
+      const { validateTemplateText, loadTemplate } = await import('../src/pipeline/loader')
+      const { validateRunInput } = await import('../src/pipeline/refs')
+      const { prepareRunInput } = await import('../src/services/run-create')
+
+      const okRange = validateTemplateText(
+        yamlWith(`  - key: seg
+    kind: int
+    required: false
+    default: 14
+    range: { min: 1, max: 45 }
+`),
+      )
+      check(okRange.ok, `合法 range 通过加载校验（${okRange.errors.join('；') || '无错'}）`)
+      check(okRange.template?.inputs[0]?.range?.min === 1 && okRange.template?.inputs[0]?.range?.max === 45, '加载产物保留 range（min/max 原样）')
+
+      const reject = (label: string, inputs: string, needle: string): void => {
+        const r = validateTemplateText(yamlWith(inputs))
+        check(!r.ok && r.errors.some((e) => e.includes(needle)), `${label} → 报错含「${needle}」（${r.errors.join('；') || '未报错'}）`)
+      }
+      reject('range 用在 text kind', `  - key: t\n    kind: text\n    range: { min: 1 }\n`, '仅 int/float')
+      reject('range 下限大于上限', `  - key: n\n    kind: int\n    range: { min: 5, max: 1 }\n`, '下限')
+      reject('range 边界非数字', `  - key: n\n    kind: int\n    range: { min: abc }\n`, 'range.min')
+      reject('int 的 range 边界非整数', `  - key: n\n    kind: int\n    range: { min: 1.5 }\n`, '需为整数')
+      reject('range 空对象', `  - key: n\n    kind: int\n    range: {}\n`, '至少需声明')
+      reject('range 含未知键', `  - key: n\n    kind: float\n    range: { max: 1, step: 0.1 }\n`, 'step')
+      reject('default 超出值域', `  - key: n\n    kind: int\n    default: 99\n    range: { min: 1, max: 45 }\n`, '超出值域')
+      const oneSided = validateTemplateText(
+        yamlWith(`  - key: pace
+    kind: float
+    required: false
+    default: 5.1
+    range: { min: 1 }
+`),
+      )
+      check(oneSided.ok, '单端值域（只写 min）合法')
+
+      const tpl = {
+        key: 'probe-range',
+        version: 1,
+        name: '探针模板',
+        genre: 'other',
+        inputs: [
+          { key: 'seg', kind: 'int' as const, required: false, default: 14, range: { min: 1, max: 45 } },
+          { key: 'pace', kind: 'float' as const, required: false, default: 5.1, range: { min: 1.5, max: 10 } },
+        ],
+        steps: [{ key: 's1', action: 'literal', title: '单步', inputs: {} }],
+      } as unknown as import('../src/pipeline/types').Template
+      const boundary = { seg: 45, pace: 1.5 } as Record<string, unknown>
+      validateRunInput(tpl, boundary)
+      check(boundary['seg'] === 45 && boundary['pace'] === 1.5, '闭区间边界值放行（max=45 / min=1.5）')
+      let tooHigh = ''
+      try {
+        validateRunInput(tpl, { seg: 46 })
+      } catch (e) {
+        tooHigh = (e as Error).message
+      }
+      check(tooHigh.includes('超出值域') && tooHigh.includes('1~45') && tooHigh.includes('46'), `越上界被拒且文案含值域与实得值（${tooHigh || '未拒'}）`)
+      let tooLow = ''
+      try {
+        validateRunInput(tpl, { pace: 1.4 })
+      } catch (e) {
+        tooLow = (e as Error).message
+      }
+      check(tooLow.includes('超出值域') && tooLow.includes('1.5~10'), `浮点越下界被拒（${tooLow || '未拒'}）`)
+      const filled = {} as Record<string, unknown>
+      validateRunInput(tpl, filled)
+      check(filled['seg'] === 14 && filled['pace'] === 5.1, '未填走模板默认值（默认值在值域内照常回填）')
+
+      // 真实模板 + 真实建 run 前校验：越界在创建 run 前抛 bad_input
+      const real = loadTemplate('match-day-brief')
+      const base = { materials: [1], publish_date: '2026-12-30' } as Record<string, unknown>
+      const okReal = prepareRunInput(real, { ...base, target_seconds: 45 })
+      check(okReal['target_seconds'] === 45, '真实模板（match-day-brief）合法 target_seconds 通过 prepareRunInput')
+      let realErr = ''
+      try {
+        prepareRunInput(real, { ...base, max_sec_per_segment: 46 })
+      } catch (e) {
+        realErr = `${(e as { code?: string }).code ?? ''}:${(e as Error).message}`
+      }
+      check(realErr.includes('bad_input') && realErr.includes('超出值域') && realErr.includes('1~45'), `真实模板越上界在 prepareRunInput 被拒为 bad_input（${realErr || '未拒'}）`)
+      let zeroErr = ''
+      try {
+        prepareRunInput(real, { ...base, target_seconds: 0 })
+      } catch (e) {
+        zeroErr = (e as Error).message
+      }
+      check(zeroErr.includes('超出值域'), `真实模板 target_seconds=0 被拒（${zeroErr || '未拒'}）`)
+
+      const { buildTemplateCatalog, renderCatalogForPrompt } = await import('../src/services/creation-chat/agent/template-catalog')
+      const entry = buildTemplateCatalog().find((e) => e.key === 'match-day-brief')
+      const segInput = entry?.inputs.find((i) => i.key === 'max_sec_per_segment')
+      check(segInput?.range?.min === 1 && segInput?.range?.max === 45, '目录条目带 range（match-day-brief.max_sec_per_segment = 1~45）')
+      const rendered = renderCatalogForPrompt(entry ? [entry] : [])
+      check(rendered.includes('max_sec_per_segment(int,可选，默认=14，范围=1~45)'), '渲染目录把值域带进提示词（范围=1~45）')
+
+      const { serializeTemplate } = await import('../src/pipeline/template-edit')
+      const text = serializeTemplate(tpl)
+      check(text.includes('range:') && text.includes('min: 1') && text.includes('max: 45'), 'serializeTemplate 回写保留 range')
+      const re = validateTemplateText(text)
+      check(re.ok && re.template?.inputs[0]?.range?.max === 45, '回写产物含 range 且可被加载器重新接受')
+    },
+    paramsref: async () => {
+      const { validateTemplateText, loadTemplate, listTemplates } = await import('../src/pipeline/loader')
+      const { resolveParams } = await import('../src/pipeline/refs')
+      const { readFileSync } = await import('node:fs')
+      const { resolve } = await import('node:path')
+
+      const yamlWithSteps = (inputs: string, steps: string): string => `key: probe-t
+version: 1
+name: 探针模板
+genre: other
+inputs:
+${inputs}
+steps:
+${steps}
+`
+      const secInput = `  - key: sec
+    kind: int
+    required: false
+    default: 14
+`
+      const ok = validateTemplateText(
+        yamlWithSteps(
+          secInput,
+          `  - key: s1
+    action: literal
+    title: 第一步
+    inputs: {}
+  - key: s2
+    action: literal
+    title: 第二步
+    inputs: {}
+    params:
+      duration_per_shot: input.sec
+      prev_asset: steps.s1.asset
+      nested:
+        list: [input.sec, plain-text]
+        label: motion_prompt,image_prompt
+`,
+        ),
+      )
+      check(ok.ok, `params 引用已声明输入与前置步骤通过加载校验（${ok.errors.join('；') || '无错'}）`)
+      check(ok.template?.steps[1]?.params?.['duration_per_shot'] === 'input.sec', '加载产物保留 params 里的引用原文（执行期才解析）')
+
+      const reject = (label: string, steps: string, needle: string): void => {
+        const r = validateTemplateText(yamlWithSteps(secInput, steps))
+        check(!r.ok && r.errors.some((e) => e.includes(needle)), `${label} → 报错含「${needle}」（${r.errors.join('；') || '未报错'}）`)
+      }
+      reject(
+        'params 引用未声明输入',
+        `  - key: s1
+    action: literal
+    title: 第一步
+    inputs: {}
+    params: { x: input.nope }
+`,
+        '未声明的输入 nope',
+      )
+      reject(
+        '嵌套 params 引用未声明输入',
+        `  - key: s1
+    action: literal
+    title: 第一步
+    inputs: {}
+    params:
+      nested:
+        deep: [input.nope]
+`,
+        '未声明的输入 nope',
+      )
+      reject(
+        'params 引用不存在的步骤',
+        `  - key: s1
+    action: literal
+    title: 第一步
+    inputs: {}
+    params: { x: steps.missing.asset }
+`,
+        '不存在的步骤 missing',
+      )
+      reject(
+        'params 引用非前置步骤',
+        `  - key: s1
+    action: literal
+    title: 第一步
+    inputs: {}
+    params: { x: steps.s2.assets }
+  - key: s2
+    action: literal
+    title: 第二步
+    inputs: {}
+`,
+        '非前置步骤 s2',
+      )
+
+      const resolved = await resolveParams(
+        {
+          duration_per_shot: 'input.sec',
+          absent: 'input.optional_not_given',
+          prev_asset: 'steps.s1.asset',
+          nested: { list: ['input.sec', 'plain-text'], label: 'motion_prompt,image_prompt' },
+        },
+        { projectId: 0, runInput: { sec: 10 }, stepOutputs: new Map([['s1', [7]]]) },
+      )
+      check(resolved['duration_per_shot'] === 10, 'resolveParams 把 input.x 引用解析为输入值')
+      check(Array.isArray(resolved['prev_asset']) && (resolved['prev_asset'] as number[])[0] === 7, 'resolveParams 把 steps.x.asset 解析为上游产物 id')
+      check(JSON.stringify((resolved['nested'] as { list?: unknown[] }).list) === JSON.stringify([10, 'plain-text']), '嵌套对象/数组里的引用同样解析，非引用字面量原样保留')
+      check(resolved['absent'] === undefined, '引用未提供的选填输入 → undefined（宽容，与 inputs 同口径）')
+
+      const hasRef = (v: unknown): boolean => (typeof v === 'string' ? /^(input\.[\w-]+|steps\.[\w-]+\.(?:asset|assets)|assets purpose=[\w-]+)$/.test(v) : Array.isArray(v) ? v.some(hasRef) : v && typeof v === 'object' ? Object.values(v as Record<string, unknown>).some(hasRef) : false)
+      const emptyCtx = { projectId: 0, runInput: {}, stepOutputs: new Map<string, number[]>() }
+      let identical = true
+      let refFreeSteps = 0
+      let refSteps = 0
+      for (const meta of listTemplates()) {
+        const tpl = loadTemplate(meta.key)
+        for (const s of tpl.steps) {
+          const raw = s.params ?? {}
+          if (hasRef(raw)) {
+            refSteps += 1
+            continue
+          }
+          refFreeSteps += 1
+          const out = await resolveParams(raw, emptyCtx)
+          if (JSON.stringify(out) !== JSON.stringify(raw)) identical = false
+        }
+      }
+      check(identical && refFreeSteps > 50, `无引用 params 经解析逐字等价（${refFreeSteps} 步）`)
+      check(refSteps === 4, `真实模板带 params 引用的步骤数 = 4（实得 ${refSteps}）`)
+
+      const match = loadTemplate('match-day-brief')
+      const cast = match.steps.find((s) => s.key === 'cast_lines')
+      check(cast?.params?.['target_seconds'] === 'input.target_seconds' && cast?.params?.['cps'] === 'input.cps', 'match-day-brief.cast_lines 用输入引用表达字数预算来源（target_seconds/cps）')
+      check(cast?.params?.['min_total_chars'] === undefined && cast?.params?.['max_total_chars'] === undefined, 'match-day-brief.cast_lines 不再手抄字数上下限常量')
+      check(cast?.inputs?.['target_seconds'] === 'input.target_seconds', 'match-day-brief.cast_lines 的 inputs 补上 target_seconds')
+      const mCompose = match.steps.find((s) => s.key === 'compose')
+      check(mCompose?.params?.['duration_per_shot'] === 'input.max_sec_per_segment', 'match-day-brief.compose.duration_per_shot 引用 max_sec_per_segment')
+      for (const key of ['quick-video', 'talking-clip']) {
+        const c = loadTemplate(key).steps.find((s) => s.key === 'compose')
+        check(c?.params?.['duration_per_shot'] === 'input.duration_hint', `${key}.compose.duration_per_shot 引用 duration_hint（不再手抄默认秒数）`)
+      }
+
+      const castResolved = cast
+        ? await resolveParams(cast.params ?? {}, {
+            projectId: 0,
+            runInput: { target_seconds: 45, cps: 5 },
+            stepOutputs: new Map<string, number[]>(),
+          })
+        : {}
+      check(castResolved['target_seconds'] === 45 && castResolved['cps'] === 5, 'cast_lines 参数引用解析为运行输入实值（45 / 5）')
+      const { checkScriptSpec } = await import('../src/pipeline/actions/script-spec')
+      const scriptLines = (total: number): Array<{ id: string; text: string }> => {
+        const rows: Array<{ id: string; text: string }> = []
+        let left = total
+        let i = 0
+        while (left > 0) {
+          const n = Math.min(15, left)
+          rows.push({ id: `L${++i}`, text: '甲'.repeat(n) })
+          left -= n
+        }
+        return rows
+      }
+      check(checkScriptSpec(scriptLines(225), castResolved).length === 0, '派生字数预算：45 秒 × 5 字/秒 = 225 字 → 零警告')
+      const low = checkScriptSpec(scriptLines(200), castResolved)
+      check(low.length === 1 && low[0]!.includes('低于下限 207'), `派生字数预算：200 字低于下限 207（${low[0] ?? '无'}）`)
+      const high = checkScriptSpec(scriptLines(250), castResolved)
+      check(high.length === 1 && high[0]!.includes('超上限 243'), `派生字数预算：250 字超上限 243（${high[0] ?? '无'}）`)
+      const composeResolved = mCompose
+        ? await resolveParams(mCompose.params ?? {}, {
+            projectId: 0,
+            runInput: { max_sec_per_segment: 11 },
+            stepOutputs: new Map<string, number[]>(),
+          })
+        : {}
+      check(composeResolved['duration_per_shot'] === 11, 'compose.duration_per_shot 解析后跟随用户 max_sec_per_segment（11）')
+
+      const engineSrc = readFileSync(resolve('src/pipeline/engine.ts'), 'utf8')
+      check(engineSrc.includes('resolveParams(def.params') && engineSrc.includes('{ ...def, params: resolvedParams }') && engineSrc.includes('def: resolvedDef'), 'engine 执行步前解析 params 并把解析产物交给 StepContext（防接线回退）')
     },
   },
 })

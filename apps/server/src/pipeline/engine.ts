@@ -22,7 +22,7 @@ import { stepDeps } from './dag'
 import { RESTART_INTERRUPTED_MSG, requeueStaleFailedSteps } from './step-reconcile'
 import { rejectGateStep, type StepOutputDoc } from './gate-reject'
 import { templateForRun } from './loader'
-import { evaluateWhen, interpolate, loadStepOutputs, resolveInputs } from './refs'
+import { evaluateWhen, interpolate, loadStepOutputs, resolveInputs, resolveParams } from './refs'
 import { RunCancelledError, RunGoneError, StepError, type Template, type TemplateStepDef, type StepResult } from './types'
 import { stepDisplayTitle } from '../services/creation-chat/agent-tool-schemas'
 
@@ -556,11 +556,17 @@ class PipelineEngine {
       const doc = this.parseOutput(step.output)
       const review = doc.gate?.decision === 'reject' ? doc.gate : undefined
 
-      const input = await resolveInputs(def.inputs, {
+      const refCtx = {
         projectId: run.projectId,
         runInput,
         stepOutputs,
-      })
+      }
+      const input = await resolveInputs(def.inputs, refCtx)
+      // params 与 inputs 走同一套引用解析（无引用的参数逐项原样返回）：
+      // 模板可在步骤参数里引用运行输入或上游产物（如 compose 的 duration_per_shot: input.max_sec_per_segment），
+      // 引用缺失/上游未成功在 action 执行前响亮报错。
+      const resolvedParams = def.params ? await resolveParams(def.params, refCtx) : undefined
+      const resolvedDef = resolvedParams ? { ...def, params: resolvedParams } : def
       if (review?.note) {
         input['_review'] = {
           decision: 'reject',
@@ -578,7 +584,7 @@ class PipelineEngine {
         step: { id: step.id, key: def.key, action: def.action, status: 'running' },
       })
 
-      const ctx = await createStepContext({ run, step, template, def, input, projectSettings, isReleasedForDeletion })
+      const ctx = await createStepContext({ run, step, template, def: resolvedDef, input, projectSettings, isReleasedForDeletion })
       const action = resolveStepAction(def.action, run)
       const result: StepResult = await action(ctx)
 

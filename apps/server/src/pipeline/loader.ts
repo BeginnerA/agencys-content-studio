@@ -4,7 +4,7 @@ import { parse as parseYaml } from 'yaml'
 import { PROMPTS_DIR, TEMPLATES_DIR } from '../env'
 import { createLogger } from '../logger'
 import type { Template, TemplateInputDef, TemplateMeta, TemplateStepDef } from './types'
-import { isValidDateInput } from './types'
+import { formatInputRange, isValidDateInput, rangeViolation } from './types'
 import { parseWhenExpr, whenRefs } from './refs'
 import { validateSettingsBlock } from '../services/project-settings'
 
@@ -115,6 +115,35 @@ function validate(raw: Record<string, unknown>, key: string, allowRetired = fals
         }
         optionLabels = d['option_labels'] as string[]
       }
+      // 值域：仅 int/float 可声明，闭区间、两端至少写其一；default 必须落在值域内（加载期就挡住自相矛盾的模板）
+      let range: TemplateInputDef['range']
+      if (d['range'] !== undefined) {
+        if (kind !== 'int' && kind !== 'float') {
+          return fail(`输入 ${ik} 声明了 range 但 kind(${kind}) 不支持（仅 int/float）`)
+        }
+        const r = d['range']
+        if (!r || typeof r !== 'object' || Array.isArray(r)) {
+          return fail(`输入 ${ik} 的 range 需为对象（如 {min: 1, max: 60}）`)
+        }
+        const ro = r as Record<string, unknown>
+        const unknownBounds = Object.keys(ro).filter((k) => k !== 'min' && k !== 'max')
+        if (unknownBounds.length) return fail(`输入 ${ik} 的 range 仅支持 min / max（收到 ${unknownBounds.join(', ')}）`)
+        if (ro['min'] === undefined && ro['max'] === undefined) {
+          return fail(`输入 ${ik} 的 range 至少需声明 min 或 max 之一`)
+        }
+        for (const bound of ['min', 'max'] as const) {
+          const bv = ro[bound]
+          if (bv === undefined) continue
+          if (typeof bv !== 'number' || !Number.isFinite(bv)) return fail(`输入 ${ik} 的 range.${bound} 需为有限数字`)
+          if (kind === 'int' && !Number.isInteger(bv)) return fail(`输入 ${ik}（kind: int）的 range.${bound} 需为整数`)
+        }
+        const min = ro['min'] as number | undefined
+        const max = ro['max'] as number | undefined
+        if (min !== undefined && max !== undefined && min > max) {
+          return fail(`输入 ${ik} 的 range 下限 ${min} 大于上限 ${max}`)
+        }
+        range = { ...(min !== undefined ? { min } : {}), ...(max !== undefined ? { max } : {}) }
+      }
       const dv = d['default']
       if (dv !== undefined) {
         const typeOk =
@@ -127,6 +156,9 @@ function validate(raw: Record<string, unknown>, key: string, allowRetired = fals
         if (kind === 'select' && !options!.includes(dv as string)) return fail(`输入 ${ik} 的 default「${String(dv)}」不在 options 候选项内`)
         if (kind === 'multi_select' && (dv as string[]).some((x) => !options!.includes(x))) return fail(`输入 ${ik} 的 default 含不在 options 候选项内的选项`)
         if (kind === 'date' && !isValidDateInput(dv)) return fail(`输入 ${ik} 的 default 需为合法日期（YYYY-MM-DD）`)
+        if (range && rangeViolation(range, dv as number)) {
+          return fail(`输入 ${ik} 的 default「${String(dv)}」超出值域（${formatInputRange(range)}）`)
+        }
       }
       // 条件显隐：表达式必须可解析且只引用 input.*（步骤计数在表单里没有意义）
       if (d['visible_when'] !== undefined) {
@@ -152,6 +184,7 @@ function validate(raw: Record<string, unknown>, key: string, allowRetired = fals
         accept: Array.isArray(d['accept']) ? (d['accept'] as string[]) : undefined,
         options,
         option_labels: optionLabels,
+        range,
         default: dv as TemplateInputDef['default'],
         visible_when: typeof d['visible_when'] === 'string' ? d['visible_when'] : undefined,
         auto: d['auto'] as TemplateInputDef['auto'],
@@ -277,6 +310,32 @@ function validate(raw: Record<string, unknown>, key: string, allowRetired = fals
         if (!seenKeys.has(target)) return fail(`步骤 ${s.key} 的 inputs.${k} 引用了不存在的步骤 ${target}`)
         if ((order.get(s.key) ?? 0) <= (order.get(target) ?? -1)) {
           return fail(`步骤 ${s.key} 的 inputs.${k} 引用了非前置步骤 ${target}（仅可引用上游）`)
+        }
+      }
+    }
+  }
+  // params 引用校验：与 inputs 同一套引用形态（input.x 须已声明、steps.x.asset(s) 须为前置步骤；
+  // assets purpose=p 不限前置，与 inputs 同口径）；嵌套对象/数组逐层检出，无引用字面量原样放行。
+  const collectParamStrings = (v: unknown, out: string[]): void => {
+    if (typeof v === 'string') out.push(v)
+    else if (Array.isArray(v)) for (const x of v) collectParamStrings(x, out)
+    else if (v && typeof v === 'object') for (const x of Object.values(v as Record<string, unknown>)) collectParamStrings(x, out)
+  }
+  for (const s of steps) {
+    const vals: string[] = []
+    collectParamStrings(s.params ?? {}, vals)
+    for (const v of vals) {
+      const im = /^input\.([\w-]+)$/.exec(v)
+      if (im) {
+        if (!declaredInputs.has(im[1]!)) return fail(`步骤 ${s.key} 的 params 引用了未声明的输入 ${im[1]}`)
+        continue
+      }
+      const sm = /^steps\.([\w-]+)\.(asset|assets)$/.exec(v)
+      if (sm) {
+        const target = sm[1]!
+        if (!seenKeys.has(target)) return fail(`步骤 ${s.key} 的 params 引用了不存在的步骤 ${target}`)
+        if ((order.get(s.key) ?? 0) <= (order.get(target) ?? -1)) {
+          return fail(`步骤 ${s.key} 的 params 引用了非前置步骤 ${target}（仅可引用上游）`)
         }
       }
     }

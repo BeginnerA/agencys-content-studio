@@ -5,6 +5,12 @@
 
 // ---------- 模板定义（loader 解析产物） ----------
 
+/** 数值输入值域（闭区间；缺哪端即该侧无界） */
+export interface InputRange {
+  min?: number
+  max?: number
+}
+
 export interface TemplateInputDef {
   key: string
   label?: string
@@ -15,6 +21,12 @@ export interface TemplateInputDef {
   options?: string[]
   /** 候选项显示名（与 options 逐位对齐，仅供 UI 展示中文含义；存储/校验仍用 options 原值） */
   option_labels?: string[]
+  /**
+   * 数值输入的值域（仅 int/float 可用；闭区间，两端可只写其一）。
+   * 加载期校验声明自洽（default 必须落在值域内），启动前越界即拒绝、不夹取——
+   * 与 select 候选项收敛同口径：非法输入响亮报错，而不是悄悄改成别的值。
+   */
+  range?: InputRange
   /** 启动时用户未传则回填（落库前完成；UI 表单预填同源；multi_select 默认为字符串数组） */
   default?: string | number | boolean | string[]
   /**
@@ -40,6 +52,21 @@ export function isValidDateInput(s: unknown): boolean {
   const [y, m, d] = s.split('-').map(Number)
   const dt = new Date(Date.UTC(y!, m! - 1, d!))
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m! - 1 && dt.getUTCDate() === d
+}
+
+/** 值域越界判定（闭区间；缺端即无界） */
+export function rangeViolation(range: InputRange, v: number): boolean {
+  if (range.min !== undefined && v < range.min) return true
+  if (range.max !== undefined && v > range.max) return true
+  return false
+}
+
+/** 值域短文案（`5~30` / `≥5` / `≤30`）：报错文案、模板目录与表单提示共用同一格式 */
+export function formatInputRange(range: InputRange): string {
+  const { min, max } = range
+  if (min !== undefined && max !== undefined) return `${min}~${max}`
+  if (min !== undefined) return `≥${min}`
+  return `≤${max}`
 }
 
 export interface TemplateGate {

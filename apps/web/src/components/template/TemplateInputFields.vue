@@ -73,6 +73,16 @@ function noteTitle(inp: TemplateInputDef): string | undefined {
   return props.dense ? lnote(inp) || undefined : undefined
 }
 
+/** 数值输入值域短文案（与服务端报错/目录渲染同一格式：`5~30` / `≥5` / `≤30`） */
+function rangeHint(inp: TemplateInputDef): string {
+  const r = inp.range
+  if (!r) return ''
+  if (r.min !== undefined && r.max !== undefined) return `${r.min}~${r.max}`
+  if (r.min !== undefined) return `≥${r.min}`
+  if (r.max !== undefined) return `≤${r.max}`
+  return ''
+}
+
 /** dense 模式下展开的 files 字段 key */
 const openKey = ref('')
 
@@ -319,8 +329,13 @@ function srcChip(k: string): string {
           title="系统自动预填，可直接修改"
         />
         <span v-if="!dense && lnote(inp)" class="fnote">{{ lnote(inp) }}</span>
+        <span v-if="!dense && rangeHint(inp)" class="fnote"
+          >取值范围 {{ rangeHint(inp) }}</span
+        >
         <input
           type="number"
+          :min="inp.range?.min"
+          :max="inp.range?.max"
           :value="numOf(inp.key)"
           :placeholder="inp.auto ? '留空自动生成' : undefined"
           @input="onNum(inp.key, $event)"
@@ -337,9 +352,14 @@ function srcChip(k: string): string {
           title="系统自动预填，可直接修改"
         />
         <span v-if="!dense && lnote(inp)" class="fnote">{{ lnote(inp) }}</span>
+        <span v-if="!dense && rangeHint(inp)" class="fnote"
+          >取值范围 {{ rangeHint(inp) }}</span
+        >
         <input
           type="number"
           step="any"
+          :min="inp.range?.min"
+          :max="inp.range?.max"
           :value="numOf(inp.key)"
           @input="onNum(inp.key, $event)"
         />

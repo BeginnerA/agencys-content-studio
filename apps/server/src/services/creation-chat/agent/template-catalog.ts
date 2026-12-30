@@ -1,13 +1,14 @@
 /**
  * 模板目录（Agent 路由决策的「可调度清单」真源）。
  * 轻松创作 Agent 化后，LLM 不再受限于 easy-* 二选一，而是从专业模板全目录中智能选型；
- * 目录 = listTemplates() 摘要 + inputs 声明面（kind/required/options/default）+ 能力事实（推荐下游、是否自带强制审阅闸、是否自带配音／剪辑合成／合规核验环节），
+ * 目录 = listTemplates() 摘要 + inputs 声明面（kind/required/options/default/range/visible_when）+ 能力事实（推荐下游、是否自带强制审阅闸、是否自带配音／剪辑合成／合规核验环节），
  * 供 LLM 产出可物化的 inputSpec；服务端以 snapshot() 快照，确认前重验「目录命中 + 版本一致」，
  * 避免确认间隙模板被修改导致执行内容与决策时所见不一致（同 planHash 作废律）。
  * 对话专用内部模板不进目录：那是 Agent 的 easy 模式专用执行载体，不是调度目标。
  */
 import { listTemplates, loadTemplate } from '../../../pipeline/loader'
 import type { TemplateGate, TemplateInputDef } from '../../../pipeline/types'
+import { formatInputRange } from '../../../pipeline/types'
 import { isCreationTemplate } from '../retired-easy-templates'
 
 export interface CatalogInput {
@@ -17,6 +18,10 @@ export interface CatalogInput {
   required: boolean
   options?: string[]
   default?: string | number | boolean | string[]
+  /** 数值输入值域（闭区间）：模型据此把用户口述的数字收敛进合法范围，越界会被启动校验拒绝 */
+  range?: TemplateInputDef['range']
+  /** 条件显隐表达式：表达为假时该输入不参与必填校验（同名字段在下游被剔除），必填与否随此条件切换 */
+  visibleWhen?: string
 }
 
 export interface CatalogEntry {
@@ -109,6 +114,8 @@ export function buildTemplateCatalog(): CatalogEntry[] {
           required: i.required,
           ...(i.options ? { options: i.options } : {}),
           ...(i.default !== undefined ? { default: i.default } : {}),
+          ...(i.range ? { range: i.range } : {}),
+          ...(i.visible_when ? { visibleWhen: i.visible_when } : {}),
         })),
       })
     } catch {
@@ -125,7 +132,11 @@ export function renderCatalogForPrompt(catalog: CatalogEntry[]): string {
       ? t.inputs.map((i) => {
         const opts = i.options ? `，可选值=${i.options.join('|')}` : ''
         const def = i.default !== undefined ? `，默认=${JSON.stringify(i.default)}` : ''
-        return `${i.key}(${i.kind}${i.required ? ',必填' : ',可选'}${opts}${def})`
+        // 值域必须让模型看见：否则用户报的越界数字会被原样填进 inputSpec，到启动校验才被拒
+        const rng = i.range ? `，范围=${formatInputRange(i.range)}` : ''
+        // 条件必填必须让模型看见：只标「必填」不标条件时，互斥的两个分支会同时读成必填，逼模型去反问用户
+        const when = i.visibleWhen ? `，仅当 ${i.visibleWhen}` : ''
+        return `${i.key}(${i.kind}${i.required ? ',必填' : ',可选'}${opts}${def}${rng}${when})`
       }).join('；')
       : '（无声明输入）'
     const next = t.next?.length ? `\n  推荐下游: ${t.next.join(', ')}` : ''

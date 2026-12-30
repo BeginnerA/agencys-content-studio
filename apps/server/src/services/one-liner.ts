@@ -21,7 +21,7 @@ import { db } from '../db'
 import { projects } from '../db/schema'
 import { loadTemplate } from '../pipeline/loader'
 import { applyAutoInputs, applyInputDefaults, inputVisible } from '../pipeline/refs'
-import { isValidDateInput, type Template, type TemplateInputDef } from '../pipeline/types'
+import { formatInputRange, isValidDateInput, type Template, type TemplateInputDef } from '../pipeline/types'
 import { assertBudgetAllows } from './budget'
 import { chatCompleteDetailed, LlmNotConfiguredError, type ChatMessage } from './llm'
 import { recordLlmUsage } from './usage'
@@ -65,6 +65,8 @@ export interface OneLinerField {
   required: boolean
   options?: string[]
   option_labels?: string[]
+  /** 数值输入值域（闭区间）：澄清卡与缺项提示据此说明合法取值范围 */
+  range?: TemplateInputDef['range']
 }
 
 export interface OneLinerParsed {
@@ -274,6 +276,7 @@ function fieldOf(def: TemplateInputDef): OneLinerField {
     required: def.required,
     ...(def.options ? { options: def.options } : {}),
     ...(def.option_labels ? { option_labels: def.option_labels } : {}),
+    ...(def.range ? { range: def.range } : {}),
   }
 }
 
@@ -288,7 +291,7 @@ function candidateViews(items: Array<{ key: string; name: string; score: number 
 /** 限定本轮输出形态的系统指令（决策契约与轻松创作同源，只是把「可选形态」收到一条） */
 function scopeMessage(defs: TemplateInputDef[]): string {
   const declared = defs.length
-    ? defs.map((d) => `${d.key}(${d.kind}${d.required ? ',必填' : ''}${d.options ? `，可选值=${d.options.join('|')}` : ''})`).join('；')
+    ? defs.map((d) => `${d.key}(${d.kind}${d.required ? ',必填' : ''}${d.options ? `，可选值=${d.options.join('|')}` : ''}${d.range ? `，范围=${formatInputRange(d.range)}` : ''})`).join('；')
     : '（该模板无声明输入）'
   return [
     '【本轮形态限定】这不是轻松创作对话，而是「一句话启动单条流水线」的一次性字段解析：',

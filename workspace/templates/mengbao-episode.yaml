@@ -24,6 +24,7 @@ inputs:
     label: 集号
     kind: int
     required: true
+    range: { min: 1 }
   - key: motion
     label: 镜头 AI 动效（true=ai_video 真实出片；false=静态图合成，M1 路径）
     kind: bool

@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../db'
 import { assets, pipelineSteps } from '../db/schema'
 import type { Template, TemplateInputDef } from './types'
-import { RefResolveError, DATE_INPUT_RE, isValidDateInput } from './types'
+import { RefResolveError, DATE_INPUT_RE, formatInputRange, isValidDateInput, rangeViolation } from './types'
 import { isContinuityPurpose } from '../services/continuity/reserved'
 import { stepDisplayTitle } from '../services/creation-chat/agent-tool-schemas'
 
@@ -96,6 +96,18 @@ export async function resolveInputs(
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(inputs)) out[k] = await resolveValue(v, ctx)
   return out
+}
+
+/**
+ * 整组 params 解析（与 inputs 同一套引用形态与语义；action 执行前由 engine 调用）。
+ * 模板可在步骤参数里引用运行输入或上游产物（如 duration_per_shot: input.max_sec_per_segment）；
+ * 不含引用的参数经 resolveValue 逐项原样返回，与未解析时逐字等价。
+ */
+export async function resolveParams(
+  params: Record<string, unknown>,
+  ctx: RefContext,
+): Promise<Record<string, unknown>> {
+  return resolveInputs(params, ctx)
 }
 
 /**
@@ -320,6 +332,10 @@ export function validateRunInput(tpl: Template, input: Record<string, unknown>):
     }
     if (def.kind === 'float' && !(typeof v === 'number' && Number.isFinite(v))) {
       throw new Error(`输入「${def.label ?? def.key}」需为数字`)
+    }
+    // 值域收敛（fail-fast 不 clamp）：与 select 候选项同口径，越界是非法输入而不是「帮你改小」
+    if ((def.kind === 'int' || def.kind === 'float') && def.range && rangeViolation(def.range, v as number)) {
+      throw new Error(`输入「${def.label ?? def.key}」超出值域（${formatInputRange(def.range)}；实得 ${String(v)}）`)
     }
     if (def.kind === 'bool' && typeof v !== 'boolean') {
       throw new Error(`输入「${def.label ?? def.key}」需为布尔（true/false）`)

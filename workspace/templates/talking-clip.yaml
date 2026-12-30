@@ -26,6 +26,7 @@ inputs:
     kind: int
     required: false
     default: 60
+    range: { min: 1 }
   - key: with_voice
     label: 生成配音（false=纯字幕版）
     kind: bool
@@ -152,7 +153,7 @@ steps:
       fps: 25
       resolution: "1920x1080"
       cover: true
-      duration_per_shot: 60
+      duration_per_shot: input.duration_hint
       subtitle_style: "FontName=Microsoft YaHei,FontSize=26,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=1.5,Shadow=0,MarginV=40"
     output:
       purpose: final_video

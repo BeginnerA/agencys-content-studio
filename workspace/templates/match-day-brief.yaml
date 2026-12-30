@@ -11,6 +11,7 @@ inputs:
     kind: int
     required: false
     auto: date_compact
+    range: { min: 1 }
   - key: publish_date
     label: 发布日期
     kind: date
@@ -52,21 +53,26 @@ inputs:
     kind: int
     required: false
     default: 14
+    # 上限 45 与平台单镜时长上界同值（见 creation-chat/contract.ts 的 PLAN_SHOT_DURATION_MAX）
+    range: { min: 1, max: 45 }
   - key: target_seconds
     label: 成片目标秒数
     kind: int
     required: false
     default: 90
+    range: { min: 1 }
   - key: cps
     label: 目标语速（字/秒，用于把秒数折算成每段字数）
     kind: float
     required: false
     default: 5.1
+    range: { min: 1, max: 15 }
   - key: cover_at
     label: 封面取帧秒（成片内绝对时间；取顶部对阵条已出现、字幕未压满的那一帧）
     kind: int
     required: false
     default: 2
+    range: { min: 0 }
   - key: with_motion
     label: 图生视频（false=静态底图逐镜出图，省额度但人物不动）
     kind: bool
@@ -145,6 +151,7 @@ steps:
     after: [compliance]
     inputs:
       brief: steps.brief.asset
+      target_seconds: input.target_seconds
       cps: input.cps
       max_sec_per_segment: input.max_sec_per_segment
     params:
@@ -152,9 +159,10 @@ steps:
       output_purpose: lines
       output_format: lines-json
       name_tpl: "台词.json"
-      min_total_chars: 440
-      max_total_chars: 500
       max_line_chars: 16
+      # 总字数预算由 target_seconds × cps 推导（script-spec），不手抄常量
+      target_seconds: input.target_seconds
+      cps: input.cps
   - key: voice
     action: tts
     title: 逐句配音
@@ -247,7 +255,7 @@ steps:
     params:
       fps: 25
       resolution: "1080x1920"
-      duration_per_shot: 14
+      duration_per_shot: input.max_sec_per_segment
       fit_voice: true
       transition: none
       cover: true

@@ -5,6 +5,10 @@
  * 总字数区间、单行显示长度。规格是风格与时长约束，不该让一次跑批整体失败，所以只产警告文案，
  * 由运行日志与人工闸消费。
  *
+ * 总字数区间：模板给了显式 min_total_chars / max_total_chars 时以显式为准；
+ * 两者都没给时由 params.target_seconds × params.cps 推导（模板用引用把输入接到这两个参数上），
+ * 避免把「时长 × 语速」的结果手抄成常量、改时长后规格不跟着走。
+ *
  * 单行上限的意义在烧录侧：字幕行的显示宽度预算由输出画幅与字号决定（见 ffmpeg-merge/subtitle-wrap），
  * 作者侧写得更长时不会报错，只会在烧录时被再折一行——本模块把它变成看得见的一句话。
  */
@@ -14,6 +18,30 @@ import { extractJson } from './text-output'
 function specNum(v: unknown): number | null {
   const n = typeof v === 'string' ? Number(v.trim()) : typeof v === 'number' ? v : Number.NaN
   return Number.isFinite(n) && n > 0 ? Math.round(n) : null
+}
+
+/** 带小数的规格值（目标秒数 / 语速）：非法/非正 → null */
+function specFloat(v: unknown): number | null {
+  const n = typeof v === 'string' ? Number(v.trim()) : typeof v === 'number' ? v : Number.NaN
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+/** 由 target_seconds × cps 推导总字数预算时的容差比例（口播自然语速波动） */
+export const SCRIPT_SPEC_BUDGET_TOLERANCE = 0.08
+
+/** 总字数上下限：显式声明优先；两端都缺时由 target_seconds × cps 推导（缺任一则不推导） */
+function totalCharBounds(opts: Record<string, unknown>): { min: number | null; max: number | null } {
+  const explicitMin = specNum(opts['min_total_chars'])
+  const explicitMax = specNum(opts['max_total_chars'])
+  if (explicitMin !== null || explicitMax !== null) return { min: explicitMin, max: explicitMax }
+  const seconds = specFloat(opts['target_seconds'])
+  const cps = specFloat(opts['cps'])
+  if (seconds === null || cps === null) return { min: null, max: null }
+  const budget = seconds * cps
+  return {
+    min: Math.round(budget * (1 - SCRIPT_SPEC_BUDGET_TOLERANCE)),
+    max: Math.round(budget * (1 + SCRIPT_SPEC_BUDGET_TOLERANCE)),
+  }
 }
 
 /** 显示长度：去首尾空白后的 code point 数（代理对算 1） */
@@ -29,8 +57,7 @@ export function checkScriptSpec(
   lines: Array<{ id: string; text: string }>,
   opts: Record<string, unknown>,
 ): string[] {
-  const min = specNum(opts['min_total_chars'])
-  const max = specNum(opts['max_total_chars'])
+  const { min, max } = totalCharBounds(opts)
   const maxLine = specNum(opts['max_line_chars'])
   if (min === null && max === null && maxLine === null) return []
 

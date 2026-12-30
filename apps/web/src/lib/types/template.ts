@@ -17,6 +17,8 @@ export interface TemplateInputDef {
   options?: string[]
   /** 候选项显示名（与 options 逐位对齐，仅供展示中文含义；取值仍用 options 原值） */
   option_labels?: string[]
+  /** 数值输入值域（仅 int/float；闭区间，两端可只写其一；越界启动前被服务端拒绝） */
+  range?: { min?: number; max?: number }
   default?: string | number | boolean | string[]
   /** 条件显隐（与服务端启动校验同一套 input.* 表达式；求值为假时不渲染、不提交、不参与必填） */
   visible_when?: string

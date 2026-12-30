@@ -309,9 +309,12 @@ async function submit() {
         err.value = `第 ${i + 1} 组「${splitInputLabel(inp.label).name}」未填`
         return
       }
-      if (inp.kind === 'int') input[inp.key] = Number(v)
-      else if (inp.kind === 'float') input[inp.key] = Number(v)
-      else if (inp.kind === 'bool') input[inp.key] = v === true
+      // 留空的数值字段按「未填」处理（不发 Number('')=0）：让服务端模板默认值/自动取值接手，
+      // 也避免空值变成 0 后被值域校验当成越界值拒掉
+      if (inp.kind === 'int' || inp.kind === 'float') {
+        if (v !== '' && v !== undefined && v !== null)
+          input[inp.key] = Number(v)
+      } else if (inp.kind === 'bool') input[inp.key] = v === true
       else if (inp.kind === 'files') input[inp.key] = (v as number[]) ?? []
       else if (inp.kind === 'multi_select')
         input[inp.key] = (v as string[]) ?? []

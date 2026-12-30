@@ -43,6 +43,7 @@ export function serializeTemplate(tpl: Template, opts?: SerializeOptions): strin
     if (d.accept !== undefined) o['accept'] = [...d.accept]
     if (d.options !== undefined) o['options'] = [...d.options]
     if (d.option_labels !== undefined) o['option_labels'] = [...d.option_labels]
+    if (d.range !== undefined) o['range'] = { ...d.range }
     if (d.default !== undefined) o['default'] = d.default
     if (d.visible_when !== undefined) o['visible_when'] = d.visible_when
     if (d.auto !== undefined) o['auto'] = d.auto

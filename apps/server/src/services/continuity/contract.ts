@@ -209,6 +209,7 @@ export const TemplateSchema = z.strictObject({
   inputs: z.array(z.strictObject({
     key, label: z.string().optional(), kind: z.enum(['text', 'files', 'int', 'float', 'bool', 'select', 'multi_select', 'date', 'publications']),
     required: z.boolean(), accept: strings.optional(), options: strings.optional(), option_labels: strings.optional(),
+    range: z.strictObject({ min: z.number().optional(), max: z.number().optional() }).optional(),
     default: z.union([z.string(), z.number(), z.boolean(), strings]).optional(),
   })), defaults: jsonRecord.optional(), steps: z.array(z.strictObject({
     key, action: key, title: z.string(), inputs: jsonRecord, params: jsonRecord.optional(),

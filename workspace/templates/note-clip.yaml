@@ -31,6 +31,7 @@ inputs:
     kind: int
     required: false
     default: 3
+    range: { min: 1 }
   - key: to_platforms
     label: 多平台适配（选填，可多选；留空=仅原稿）
     kind: multi_select
