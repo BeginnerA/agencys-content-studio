@@ -12,6 +12,10 @@ import {
   fieldLabel,
   type HistoryBlock,
 } from './timeline-turn-history'
+import {
+  useAttachmentAssets,
+  type AttachmentChip,
+} from './use-attachment-assets'
 import type { Asset, BudgetGuard, WorkspaceTurn } from '../../lib/types'
 
 interface VersionCard {
@@ -176,14 +180,21 @@ onMounted(() => {
   userRo.observe(el)
 })
 
-const viewerAsset = ref<Asset | null>(null)
+// 统一资产查看器的一次打开：正文合成资产与参考素材共用同一个弹窗实例，同一时刻只可能开着一条
+interface ViewerState {
+  assets: Asset[]
+  index: number
+  hideDownload: boolean
+}
+
+const viewer = ref<ViewerState | null>(null)
 let msgBlobUrl = ''
 function openMessage(): void {
-  if (!userOverflowed.value || viewerAsset.value) return
+  if (!userOverflowed.value || viewer.value) return
   const blob = new Blob([props.turn.userContent], { type: 'text/markdown' })
   msgBlobUrl = URL.createObjectURL(blob)
   const now = Date.now()
-  viewerAsset.value = {
+  const msgAsset: Asset = {
     id: 0,
     projectId: 0,
     stepId: null,
@@ -205,40 +216,93 @@ function openMessage(): void {
     updatedAt: now,
     urls: { file: msgBlobUrl, thumb: null },
   }
+  viewer.value = { assets: [msgAsset], index: 0, hideDownload: true }
 }
-function closeMessage(): void {
-  viewerAsset.value = null
+function closeViewer(): void {
+  viewer.value = null
   if (msgBlobUrl) {
     URL.revokeObjectURL(msgBlobUrl)
     msgBlobUrl = ''
   }
 }
+
+// 随消息附带的参考素材：气泡下方直接铺缩略图，点开进同一个查看器并按编号定位
+const {
+  chips: refChips,
+  previewAssets: refAssets,
+  markThumbBad,
+} = useAttachmentAssets(() => props.turn.attachments)
+
+function openAttachment(chip: AttachmentChip): void {
+  const assets = refAssets.value
+  const index = assets.findIndex((a) => a.id === chip.id)
+  if (index < 0) return
+  viewer.value = { assets, index, hideDownload: false }
+}
+function refTip(chip: AttachmentChip): string {
+  if (chip.gone) return `参考素材 #${chip.id} 已删除，无法查看`
+  if (chip.loading) return '参考素材加载中…'
+  return `${chip.name}（点击查看）`
+}
+
 onBeforeUnmount(() => {
   userRo?.disconnect()
   userRo = null
-  closeMessage()
+  closeViewer()
 })
 </script>
 
 <template>
   <div class="turn">
     <div class="msg user">
-      <div
-        class="bubble"
-        :class="{ trunc: userOverflowed }"
-        :role="userOverflowed ? 'button' : undefined"
-        :tabindex="userOverflowed ? 0 : undefined"
-        :title="userOverflowed ? '点击查看完整消息' : undefined"
-        @click="openMessage"
-        @keydown.enter.prevent="openMessage"
-        @keydown.space.prevent="openMessage"
-      >
-        <div ref="utextEl" class="utext">{{ turn.userContent }}</div>
-        <div v-if="userOverflowed" class="umore">
-          <Icon name="doc" :size="12" /> 查看完整消息
+      <div class="ucol">
+        <div
+          class="bubble"
+          :class="{ trunc: userOverflowed }"
+          :role="userOverflowed ? 'button' : undefined"
+          :tabindex="userOverflowed ? 0 : undefined"
+          :title="userOverflowed ? '点击查看完整消息' : undefined"
+          @click="openMessage"
+          @keydown.enter.prevent="openMessage"
+          @keydown.space.prevent="openMessage"
+        >
+          <div ref="utextEl" class="utext">{{ turn.userContent }}</div>
+          <div v-if="userOverflowed" class="umore">
+            <Icon name="doc" :size="12" /> 查看完整消息
+          </div>
         </div>
-        <div v-if="turn.attachments.length" class="uatt">
-          附带参考 ×{{ turn.attachments.length }}
+        <div v-if="refChips.length" class="urefs">
+          <button
+            v-for="chip in refChips"
+            :key="chip.id"
+            class="uref"
+            :class="{ load: chip.loading, gone: chip.gone }"
+            type="button"
+            :disabled="chip.loading || chip.gone"
+            :title="refTip(chip)"
+            :aria-label="refTip(chip)"
+            @click="openAttachment(chip)"
+          >
+            <img
+              v-if="chip.thumb"
+              class="uref-img"
+              :src="chip.thumb"
+              :alt="chip.name"
+              loading="lazy"
+              decoding="async"
+              @error="markThumbBad(chip.id)"
+            />
+            <span v-else class="uref-ph">
+              <Icon v-if="!chip.loading" :name="chip.icon" :size="17" />
+            </span>
+            <span
+              v-if="chip.kind === 'video' && chip.thumb"
+              class="uref-tag"
+              aria-hidden="true"
+            >
+              <Icon name="play" :size="9" :stroke-width="2.6" />
+            </span>
+          </button>
         </div>
       </div>
     </div>
@@ -684,11 +748,12 @@ onBeforeUnmount(() => {
     </div>
 
     <AssetPreviewer
-      v-if="viewerAsset"
-      :assets="[viewerAsset]"
+      v-if="viewer"
+      :assets="viewer.assets"
+      :index="viewer.index"
       readonly
-      hide-download
-      @close="closeMessage"
+      :hide-download="viewer.hideDownload"
+      @close="closeViewer"
     />
   </div>
 </template>
