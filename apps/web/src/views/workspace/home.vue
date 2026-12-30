@@ -35,6 +35,8 @@ const files = ref<{ file: File; name: string }[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
 const areaEl = ref<HTMLTextAreaElement | null>(null)
 const brokenCovers = ref<Record<number, boolean>>({})
+/** 封面画幅（资产 id → 横板）：原图宽高要到加载完成才可知，判档后交给样式分档裁切 */
+const landCovers = ref<Record<number, boolean>>({})
 const dragging = ref(false)
 const expanded = ref(false)
 
@@ -231,8 +233,28 @@ function coverOf(item: WorkspaceListItem): string | null {
   return `/api/v1/assets/${id}/thumb?v=2`
 }
 
+/** 虚化衬底取同一张缩略图：URL 只由数字资产 id 拼成，无外部输入 */
+function coverStyle(
+  item: WorkspaceListItem,
+): Record<string, string> | undefined {
+  const src = coverOf(item)
+  return src ? { '--cover-bg': `url("${src}")` } : undefined
+}
+
 function onCoverError(id: number): void {
   brokenCovers.value[id] = true
+}
+
+function onCoverLoad(item: WorkspaceListItem, e: Event): void {
+  const id = item.coverAssetId
+  const img = e.target as HTMLImageElement
+  if (!id || !img.naturalWidth) return
+  landCovers.value[id] = img.naturalWidth >= img.naturalHeight
+}
+
+function isLandCover(item: WorkspaceListItem): boolean {
+  const id = item.coverAssetId
+  return !!id && !!landCovers.value[id]
 }
 
 function statusOf(item: WorkspaceListItem): {
@@ -532,12 +554,18 @@ onMounted(() => {
               class="rcard"
               :to="`/create/${item.id}`"
             >
-              <div class="rcover" :class="{ ph: !coverOf(item) }">
+              <div
+                class="rcover"
+                :class="{ ph: !coverOf(item) }"
+                :style="coverStyle(item)"
+              >
                 <img
                   v-if="coverOf(item)"
                   :src="coverOf(item)!"
+                  :class="{ land: isLandCover(item) }"
                   alt=""
                   loading="lazy"
+                  @load="onCoverLoad(item, $event)"
                   @error="onCoverError(item.coverAssetId!)"
                 />
                 <Icon v-else name="film" :size="20" />
