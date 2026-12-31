@@ -1,9 +1,11 @@
-/** M18compose-v3：buildComposeArgs 快照（合成单点默认链/转场/BGM/画布形态）+ 真实合成全链 */
-import { existsSync, statSync } from 'node:fs'
+/** M18compose-v3：buildComposeArgs 快照（合成单点默认链/转场/BGM/画布形态）+ 真实合成全链 + 烧录字幕尺寸实测 */
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
 import type { M18Ctx } from './ctx'
 
 export async function run(ctx: M18Ctx): Promise<void> {
-  const { check, skip, db, mkProject, mkAsset, jreq, ffmpegBin, relPathOf, absPathOf, genMedia, settleTasks, probeMediaDuration, assets, and, eq } = ctx
+  const { check, skip, db, mkProject, mkAsset, jreq, ffmpegBin, ensureProjectDirs, relPathOf, absPathOf, genMedia, settleTasks, probeMediaDuration, assets, and, eq } = ctx
   const { buildComposeArgs } = await import('../../../src/pipeline/actions/ffmpeg-merge/args')
   const { buildTransitionPlan } = await import('../../../src/pipeline/actions/ffmpeg-merge/transition')
   const SZ = { width: 100, height: 100 }
@@ -163,4 +165,80 @@ export async function run(ctx: M18Ctx): Promise<void> {
     const pOut = JSON.parse(outA.params) as Record<string, unknown>
     check(pOut.transition === 'fade' && pOut.bgmAssetId === AB, '产物 params：transition/bgmAssetId 留痕')
   }
+
+  // ---- 烧录字幕实测：真跑一枚「对齐 + 已有字幕 + 烧录」的画布合成，量白字外接框 ----
+  // 原始 SRT 不带 PlayRes，libass 按默认小 PlayResY 解释 force_style 的 FontSize 再整体放大到输出高
+  // （有效字号 ∝ 高度²）→ 一行长句白字横向铺满并贴住画面左边缘，就是「字幕太大并且超出视频」这个用户可见症状。
+  const BW = 1280
+  const BH = 720
+  const blackRel = relPathOf(PID, 'creation_video', 'burn-black.mp4')
+  const voiceRel = relPathOf(PID, 'creation_audio', 'burn-voice.wav')
+  const srtRel = relPathOf(PID, 'creation_subtitle', 'burn-long.srt')
+  ensureProjectDirs(PID)
+  mkdirSync(path.dirname(absPathOf(srtRel)), { recursive: true })
+  const longLine = '清晨的第一缕阳光落在咖啡杯上，新的一天从一段配音和一条时间轴开始。'
+  writeFileSync(absPathOf(srtRel), `1\n00:00:00,000 --> 00:00:01,000\n${longLine}\n`, 'utf8')
+  const okBlack = genMedia(absPathOf(blackRel), ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `color=black:s=${BW}x${BH}:r=10:d=1`, '-pix_fmt', 'yuv420p', '-t', '1', absPathOf(blackRel)])
+  const okVoice = genMedia(absPathOf(voiceRel), ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-t', '1', absPathOf(voiceRel)])
+  check(okBlack && okVoice, '烧录实测前置：1 段黑场视频 + 1 段配音（真实 ffmpeg）')
+  if (!okBlack || !okVoice) return
+  const ABv = await mkAsset(PID, 'video', '黑场段', { relPath: blackRel, duration: 1, width: BW, height: BH })
+  const AVo = await mkAsset(PID, 'audio', '配音段', { relPath: voiceRel, duration: 1 })
+  const ASu = await mkAsset(PID, 'text', '长句字幕', { relPath: srtRel, duration: undefined })
+  const NBv = await mkNode({ kind: 'asset', assetId: ABv, x: 0, y: 400 })
+  const NVo = await mkNode({ kind: 'asset', assetId: AVo, x: 0, y: 500 })
+  await mkNode({ kind: 'asset', assetId: ASu, x: 0, y: 600 })
+  const NBu = await mkNode({
+    kind: 'gen',
+    spec: { genKind: 'compose', fps: 10, resolution: `${BW}x${BH}`, align: true, subtitle: 'asset', subtitleAssetId: ASu, burnSubtitles: true },
+    x: 320,
+    y: 400,
+  })
+  await jreq('POST', `/api/v1/canvases/${C}/edges`, { from: NBv, to: NBu, port: 'video' })
+  await jreq('POST', `/api/v1/canvases/${C}/edges`, { from: NVo, to: NBu, port: 'audio' })
+  const burnRun = await jreq('POST', `/api/v1/nodes/${NBu}/run`, {})
+  const burnTask = burnRun.body?.taskIds?.[0]
+  const burnSt = burnTask ? await settleTasks([burnTask]) : new Map<number, string>()
+  check(burnSt.get(burnTask) === 'succeeded', '烧录字幕合成：succeeded（真实 ffmpeg 出片）')
+  if (burnSt.get(burnTask) !== 'succeeded') return
+  const burnDoc = await jreq('GET', `/api/v1/canvases/${C}`)
+  const burnNode = (burnDoc.body?.nodes ?? []).find((x: { id: number }) => x.id === NBu)
+  const burnAssetId = burnNode?.latestTask?.resultAssetId ?? burnNode?.assetId
+  const burnOut = burnAssetId ? await db.select().from(assets).where(eq(assets.id, burnAssetId)) : []
+  const burnRel = burnOut[0]?.relPath
+  if (!burnRel) {
+    skip('烧录字幕外接框（未取到成片路径）')
+    return
+  }
+  const raw = spawnSync(ffmpegBin!, ['-v', 'error', '-ss', '0.3', '-i', absPathOf(burnRel), '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+    { encoding: 'buffer', maxBuffer: 128 * 1024 * 1024, timeout: 60_000, windowsHide: true })
+  const buf = raw.stdout
+  if (!buf || buf.length < 3 * BW * BH) {
+    skip('烧录字幕外接框（抽帧失败）')
+    return
+  }
+  let minX = BW
+  let maxX = -1
+  let minY = BH
+  let maxY = -1
+  for (let i = 0; i + 2 < buf.length; i += 3) {
+    if (buf[i]! > 200 && buf[i + 1]! > 200 && buf[i + 2]! > 200) {
+      const px = (i / 3) % BW
+      const py = Math.floor(i / 3 / BW)
+      if (px < minX) minX = px
+      if (px > maxX) maxX = px
+      if (py < minY) minY = py
+      if (py > maxY) maxY = py
+    }
+  }
+  if (maxX < 0) {
+    skip('烧录字幕外接框（帧内未检到白字形，多半是本机缺中文字体）')
+    return
+  }
+  const inkW = maxX - minX + 1
+  const inkH = maxY - minY + 1
+  check(inkW <= Math.round(BW * 0.92), `烧录字幕未横向铺满画面（白字宽 ${inkW} ≤ ${Math.round(BW * 0.92)}，喂原始 SRT 时会接近 ${BW}）`)
+  check(minX >= 2, `烧录字幕未贴住画面左边缘（左边界 ${minX}，喂原始 SRT 溢出时为 0）`)
+  // 单行字形带高 ≈ FontSize×0.8（720 高 → 公式字号 29）；放大版一行即 55+，两行更高
+  check(inkH <= Math.round(BH * 0.04 * 3), `烧录字幕纵向未失控（带高 ${inkH} ≤ ${Math.round(BH * 0.04 * 3)}）`)
 }

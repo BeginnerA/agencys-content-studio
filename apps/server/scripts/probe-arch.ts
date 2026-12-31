@@ -542,6 +542,20 @@ async function main(): Promise<void> {
       const composeCode = lexSource(composeSrc).code
       const composeStrings = lexSource(composeSrc).strings.map((s) => s.content)
       check(composeCode.includes('buildComposeArgs(') && composeStrings.some((s) => s.includes('pipeline/actions/ffmpeg-merge/args')), '画布合成执行器直接消费基座 buildComposeArgs 单点')
+      // 烧录字幕必须喂显式 PlayRes 的 ASS，不能喂原始 SRT：SRT 不带 PlayRes，libass 按默认小 PlayResY
+      // 解释 force_style 的 FontSize 再整体放大到输出高（实测 720p 单字 40×50，同式 ASS 为 16×20），
+      // 有效字号 ∝ 高度² → 字幕过大且长句横向冲出画面。基座模板链已走这条路，画布链漏接过。
+      check(composeCode.includes('buildAssBurnPaths(') && composeStrings.some((s) => s.includes('ffmpeg-merge/subtitle-ass')), '画布烧录字幕复用基座 SRT→ASS 单点（显式 PlayRes）')
+      // 判定只看 buildComposeArgs 调用点：变量声明处也写着 subtitlePaths，全文匹配会让摘掉传参仍判绿
+      const composeCall = composeCode.slice(composeCode.indexOf('buildComposeArgs({'))
+      const assCleanup = /finally\s*\{\s*dropAssTemps\s*\(\s*\)\s*\}/
+      check(composeCall.length > 0 && /subtitlePaths\s*[,:]/.test(composeCall), '画布合成把生成的 ASS 路径交给 buildComposeArgs（回落原始 SRT 即判红）')
+      check(assCleanup.test(composeCode), '烧录用临时 ASS 在合成后清理（失败路径也清）')
+      // 变异自证：摘掉调用点传参 / 摘掉 finally 清理时判定式必须翻红
+      const mutatedAssWire = composeCall.replace('subtitlePaths,', '')
+      check(mutatedAssWire !== composeCall && !/subtitlePaths\s*[,:]/.test(mutatedAssWire), '变异样本：摘掉 subtitlePaths 传参 → 传参判定判红')
+      const mutatedAssCleanup = composeCode.replace(assCleanup, '')
+      check(mutatedAssCleanup !== composeCode && !assCleanup.test(mutatedAssCleanup), '变异样本：摘掉 finally 清理 → 清理判定判红')
     },
 
     // 规则九 门禁状态推导只有一处实现，重跑清理只按本轮替换的行圈定：

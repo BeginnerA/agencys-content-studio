@@ -18,6 +18,7 @@ import { planAlignedSegments } from './compose-args'
 import { buildComposeArgs } from '../../../pipeline/actions/ffmpeg-merge/args'
 import { buildTransitionPlan } from '../../../pipeline/actions/ffmpeg-merge/transition'
 import { buildSubtitleStyle } from '../../../pipeline/actions/ffmpeg-merge/subtitle-style'
+import { buildAssBurnPaths } from '../../../pipeline/actions/ffmpeg-merge/subtitle-ass'
 import type { AlignPlan } from '../../../pipeline/actions/ffmpeg-merge/align'
 import type { Segment } from '../../../pipeline/actions/ffmpeg-merge/segments'
 import { buildSegmentSrt, parseSrtCues, retimeSrtCues } from '../../subtitle/srt'
@@ -235,6 +236,22 @@ export async function executeComposeOnce(taskId: number, canvas: Canvas, node: C
   const relPath = relPathOf(canvas.projectId, 'creation_compose', fileName)
   const outAbs = absPathOf(relPath)
   ensureProjectDirs(canvas.projectId)
+  // 烧录喂「显式 PlayRes = 输出尺寸」的 ASS，不喂原始 SRT：SRT 不带 PlayRes，libass 按默认小 PlayResY
+  // 解释 force_style 的 FontSize 再整体放大到输出高 → 有效字号 ∝ 高度²，长句横向冲出画面。
+  // 与模板合成链同源（ffmpeg-merge 侧同用 buildAssBurnPaths）；转换失败回落 SRT 原样烧录，不阻断出片。
+  const style = buildSubtitleStyle(size.height)
+  const assTemps: string[] = []
+  let subtitlePaths: string[] | undefined
+  if (burnSubPath) {
+    try {
+      subtitlePaths = buildAssBurnPaths({
+        srtAbs: burnSubPath, style, width: size.width, height: size.height,
+        runId: runId ?? node.id, derived: [], brandSubtitle: null, temps: assTemps,
+      })
+    } catch (err) {
+      log.warn(`canvas node #${node.id} 字幕 ASS 转换失败，回落 SRT 原样烧录：${(err as Error).message}`)
+    }
+  }
   const built = buildComposeArgs({
     segments,
     width: size.width,
@@ -246,7 +263,8 @@ export async function executeComposeOnce(taskId: number, canvas: Canvas, node: C
     alignPlan: alignForArgs,
     total,
     srtAbs: burnSubPath,
-    style: buildSubtitleStyle(size.height),
+    subtitlePaths,
+    style,
     bgmPath: useBgm,
     bgmVolume,
     bgmFade: spec.bgmFade === false ? 0 : 1.5,
@@ -258,14 +276,30 @@ export async function executeComposeOnce(taskId: number, canvas: Canvas, node: C
     outAbs,
   })
   const args = built.args
-  if (await taskCancelled(taskId)) return
+  const dropAssTemps = (): void => {
+    for (const tmp of assTemps) {
+      try {
+        rmSync(tmp, { force: true })
+      } catch {
+        // 临时 ASS 清理失败不影响成片
+      }
+    }
+  }
+  if (await taskCancelled(taskId)) {
+    dropAssTemps()
+    return
+  }
   const transDesc = spec.transition && spec.transition !== 'none' && durations && !alignPlan ? `转场=${spec.transition}` : ''
   const bgmDesc = bgmPath && (useAlign || durations) ? 'BGM=有' : ''
   const alignDesc = alignPlan ? `对齐=${alignPlan.segDurs.length}段` : ''
-  const subDesc = subtitleAssetId != null ? `字幕#${subtitleAssetId}` : ''
+  const subDesc = subtitleAssetId == null ? '' : `字幕#${subtitleAssetId}${burnSubPath ? `（烧录喂${subtitlePaths ? `ASS ${size.width}×${size.height}` : '原始 SRT'}）` : ''}`
   const fitDesc = spec.fit === 'crop' ? '裁切=满幅' : ''
   log.info(`canvas node #${node.id} 合成开始：${videoPaths.length} 视频 + ${audioPaths.length} 音频 → ${size.width}x${size.height}${spec.fps ? ` @${spec.fps}fps` : ''}${transDesc ? ` ${transDesc}` : ''}${bgmDesc ? ` ${bgmDesc}` : ''}${alignDesc ? ` ${alignDesc}` : ''}${subDesc ? ` ${subDesc}` : ''}${fitDesc ? ` ${fitDesc}` : ''}`)
-  await runComposeFfmpeg(ffmpeg, args, built.cwd)
+  try {
+    await runComposeFfmpeg(ffmpeg, args, built.cwd)
+  } finally {
+    dropAssTemps()
+  }
   if (await taskCancelled(taskId)) {
     rmSync(outAbs, { force: true }) // 本地进程不可中断——完成后若已取消 → 弃存
     return
