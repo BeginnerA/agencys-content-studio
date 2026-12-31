@@ -332,6 +332,10 @@ function main(): void {
     { file: 'pipeline/actions/video-analyze.ts', upstream: 'routes/runs.ts' },
     { file: 'services/creation/gen/execute.ts', upstream: 'services/creation/gen/preflight.ts' },
     { file: 'services/creation/gen/video.ts', upstream: 'services/creation/gen/preflight.ts' },
+    // 工具执行层的联网检索自身不过闸：两条派发入口都在每次工具调用之前过断言出口
+    // （自主循环逐条工具调用前、工作区轮次派发前），摘掉任一处闸即判红。
+    { file: 'services/creation-chat/agent-tools-exec.ts', upstream: 'services/creation-chat/agent-loop.ts' },
+    { file: 'services/creation-chat/agent-tools-exec.ts', upstream: 'services/creation-workspace/runner.ts' },
   ]
   // 动作体曾含付费原语、但对应符号已不注册进任何槽位（派发入口取不到实现，付费代码不可达）的遗留体。
   // 批准链退场时这些动作体已随链一起删除，清单归零；此处保留登记机制与下面的回潮针，
@@ -435,6 +439,10 @@ function main(): void {
   function countOf(hay: string, needle: string): number {
     return hay.split(needle).length - 1
   }
+  /** 闸形判定式（纯源码文本 → 是否有调用前闸）：上游覆盖针与无闸残余共用，两处各写一套就会互相误读 */
+  const gateCodeHas = (code: string): boolean =>
+    // 依赖注入形态的闸以「把判定函数接进运行时」的接线出现，不带调用括号
+    /\bcheckBudget\s*\(|\bactive\.budget\s*\(|\bassertBudgetAllows\s*\(|\bbudget:\s*checkBudget\b/.test(code)
 
   // 依赖注入形态：真实补全函数在运行时装配点接线，判定闸与模型调用同文件且必须写在调用之前
   const GATED_VIA_DI = [
@@ -473,7 +481,10 @@ function main(): void {
   }
   for (const c of COVERED_UPSTREAM) {
     check(driverFiles.includes(c.file), `登记的上游覆盖调用层确实出网：${c.file}`)
-    check(/\bcheckBudget\s*\(/.test(serverCode(join(SERVER_SRC, c.upstream))), `${c.file} 的上游 ${c.upstream} 仍带调用前预算闸`)
+    // 上游闸形与「无闸残余」用同一条判据：直接判定 checkBudget( 与复用断言出口 assertBudgetAllows(
+    // 都算调用前闸（出口体内只有一次判定），两处各写一套谓词时上游针会把出口形态误读成无闸。
+    const upstreamCode = serverCode(join(SERVER_SRC, c.upstream))
+    check(gateCodeHas(upstreamCode), `${c.file} 的上游 ${c.upstream} 仍带调用前预算闸`)
   }
   // 无派发通道的遗留动作体：仍含付费原语，但注册表里没有任何槽位取得到它，派发入口到不了那段付费代码
   const registrationSource = walk(SERVER_SRC, '.ts')
@@ -597,10 +608,6 @@ function main(): void {
 
   // ---- 6.5 无闸残余：不读清单字面值，从扫描面机械推得，任何漏闸出网点即判红 ----
   const gateExempt = new Set([...PAID_WRAPPERS, ...FREE_EGRESS, ...COVERED_UPSTREAM, ...NO_DISPATCH_CHANNEL].map((x) => x.file))
-  /** 闸形判定式（纯源码文本 → 是否有调用前闸）：抽出来才能被自证负例喂到 */
-  const gateCodeHas = (code: string): boolean =>
-    // 依赖注入形态的闸以「把判定函数接进运行时」的接线出现，不带调用括号
-    /\bcheckBudget\s*\(|\bactive\.budget\s*\(|\bassertBudgetAllows\s*\(|\bbudget:\s*checkBudget\b/.test(code)
   const hasGate = (file: string): boolean => gateCodeHas(serverCode(join(SERVER_SRC, file)))
   const residual = driverFiles.filter((f) => !gateExempt.has(f) && !hasGate(f) && !UNGATED.some((u) => u.file === f))
   check(UNGATED.length === 0, `无调用前闸的付费调用基线已降到实际残余（残余 ${UNGATED.length} 枚）`)

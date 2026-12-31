@@ -144,8 +144,11 @@ const GAP_BASELINE = 76
  * POST /bgm-library/tracks、PUT /bgm-library/tracks、DELETE /bgm-library/tracks、
  * GET /bgm-library/tracks/file，均由 probe-bgm-library-admin 以 app.request 的真实 HTTP 入口覆盖，
  * 余量仍 76——总数升到 378 而余量基线未动，即六枚全部落在覆盖侧）。
+ * 381 = 378 + 3（3D 导演台预设素材库三枚只读端点：GET /stage3d-library、GET /stage3d-library/items、
+ * GET /stage3d-library/asset，均由 probe-stage3d-library 的 http 分节以 app.request 的真实 HTTP 入口覆盖，
+ * 余量仍 76——总数升三枚而余量基线未动，即三枚全部落在覆盖侧）。
  */
-const DECLARED_BASELINE = 378
+const DECLARED_BASELINE = 381
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const
 
