@@ -7,6 +7,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
 import Select from '../../components/common/Select.vue'
+import ShortcutGuide from '../../components/common/ShortcutGuide.vue'
 import { confirmDialog } from '../../lib/confirm'
 import type { Asset, EditTextStyle } from '../../lib/types'
 import InspectorPanel from './InspectorPanel.vue'
@@ -21,6 +22,8 @@ import TimelineTransitionsPanel from './TimelineTransitionsPanel.vue'
 import { useTimelineEditor } from './use-timeline-editor'
 import type { EditorFitMode, TextPreset } from './timeline-presets'
 import { fmtTimecode } from './timeline-ops'
+import { TIMELINE_GUIDE } from './timeline-guide'
+import { useTimelineShortcuts } from './use-timeline-shortcuts'
 import './editor.css'
 import './editor-panels.css'
 
@@ -317,95 +320,31 @@ function onDocPointerDown(ev: PointerEvent): void {
 }
 
 // ---- 键盘 ----
-function isTypingTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null
-  if (!el) return false
-  const tag = el.tagName
-  return (
-    tag === 'INPUT' ||
-    tag === 'TEXTAREA' ||
-    tag === 'SELECT' ||
-    el.isContentEditable
-  )
-}
-
-function onKeyDown(e: KeyboardEvent): void {
-  if (isTypingTarget(e.target)) return
-  const mod = e.ctrlKey || e.metaKey
-  const key = e.key.toLowerCase()
-  if (mod && key === 's') {
-    e.preventDefault()
-    void save()
-    return
-  }
-  if (mod && key === 'z') {
-    e.preventDefault()
-    if (e.shiftKey) redo()
-    else undo()
-    return
-  }
-  if (mod && key === 'y') {
-    e.preventDefault()
-    redo()
-    return
-  }
-  if (mod && key === 'c') {
-    e.preventDefault()
-    copySelected()
-    return
-  }
-  if (mod && key === 'v') {
-    e.preventDefault()
-    pasteAtPlayhead()
-    return
-  }
-  if (e.key === 'Delete' || e.key === 'Backspace') {
-    e.preventDefault()
-    deleteSelected()
-    return
-  }
-  if (e.key === ' ') {
-    e.preventDefault()
-    togglePlay()
-    return
-  }
-  if (e.key === 'Escape') {
-    if (exportOpen.value) {
-      exportOpen.value = false
-      return
-    }
-    clearSelection()
-    return
-  }
-  if (!mod && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-    e.preventDefault()
-    const step = e.shiftKey ? 1 : 1 / fps.value
-    seek(playhead.value + (e.key === 'ArrowRight' ? step : -step))
-    return
-  }
-  if (!mod && e.key === 'Home') {
-    e.preventDefault()
-    seek(0)
-    return
-  }
-  if (!mod && e.key === 'End') {
-    e.preventDefault()
-    seek(totalSec.value)
-    return
-  }
-  if (!mod && key === 's') {
-    e.preventDefault()
-    splitAtPlayhead()
-  }
-}
+useTimelineShortcuts({
+  fps,
+  playhead,
+  totalSec,
+  selectedClipStart: () => selectedClip.value?.startSec ?? null,
+  exportOpen,
+  save,
+  undo,
+  redo,
+  copySelected,
+  pasteAtPlayhead,
+  deleteSelected,
+  togglePlay,
+  seek,
+  zoomBy,
+  fitZoom,
+  splitAtPlayhead,
+  clearSelection,
+})
 
 onMounted(() => {
-  window.addEventListener('keydown', onKeyDown)
   document.addEventListener('pointerdown', onDocPointerDown, true)
   document.addEventListener('fullscreenchange', onFullscreenChange)
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeyDown)
   document.removeEventListener('pointerdown', onDocPointerDown, true)
   document.removeEventListener('fullscreenchange', onFullscreenChange)
 })
@@ -444,6 +383,13 @@ onBeforeUnmount(() => {
         <Icon name="check" :size="12" /> {{ saving ? '保存中…' : '保存' }}
       </button>
       <div class="tl-topbar-right">
+        <ShortcutGuide
+          :groups="TIMELINE_GUIDE"
+          title="多轨剪辑操作"
+          subtitle="鼠标 + 快捷键速查"
+          drop="down"
+          align="right"
+        />
         <span
           class="pv-stat"
           :class="[renderStatus, { stale: renderStale }]"

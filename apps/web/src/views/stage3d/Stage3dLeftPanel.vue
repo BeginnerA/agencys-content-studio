@@ -630,9 +630,7 @@ onMounted(() => void bootLibrary())
         </section>
       </template>
 
-      <div class="s3d-shortcuts">
-        快捷键：W 移动 / E 旋转 / R 缩放 · Delete 删除选中 · Ctrl+Z 撤销
-      </div>
+      <div class="s3d-shortcuts">鼠标与快捷键速查：视口左下角「?」操作指南</div>
     </div>
   </aside>
 </template>

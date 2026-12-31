@@ -5,7 +5,9 @@
  */
 import { computed } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import ShortcutGuide from '../../components/common/ShortcutGuide.vue'
 import type { Stage3dCamera } from '../../lib/types'
+import { STAGE3D_GUIDE } from './stage3d-guide'
 import type { Stage3dAspectKey } from './use-stage3d-editor'
 import type { Stage3dLabelPoint, Stage3dRect } from './use-stage3d-engine'
 
@@ -88,8 +90,10 @@ const pipCloseStyle = computed(() => ({
         <Icon name="x" :size="11" />
       </button>
     </template>
+  </template>
 
-    <div class="vp-tools" role="group" aria-label="视角工具">
+  <div class="vp-tools" role="group" aria-label="视口工具">
+    <template v-if="!cameraView">
       <button
         type="button"
         class="vp-tool"
@@ -102,13 +106,20 @@ const pipCloseStyle = computed(() => ({
       <button
         type="button"
         class="vp-tool"
-        title="把导演视角复位到默认机位"
+        title="把导演视角复位到默认机位（F）"
         @click="emit('reset-view')"
       >
         重置视角
       </button>
-    </div>
-  </template>
+    </template>
+    <ShortcutGuide
+      :groups="STAGE3D_GUIDE"
+      title="3D 导演台操作"
+      subtitle="鼠标 + 快捷键速查"
+      drop="up"
+      align="left"
+    />
+  </div>
 
   <a
     v-if="lastRender"

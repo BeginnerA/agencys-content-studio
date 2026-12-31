@@ -196,8 +196,12 @@ function setMode(mode: Stage3dTransformMode): void {
 useStage3dShortcuts({
   dirty,
   selection,
+  cameraView,
   undo,
   redo,
+  save: onSave,
+  resetView: onResetView,
+  duplicateActor,
   removeSelected,
   setMode,
 })
