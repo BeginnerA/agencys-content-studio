@@ -17,6 +17,7 @@
     "probe:ci": "tsx scripts/run-probes.ts --strict-skip",
     "validate:templates": "tsx scripts/validate-templates.ts",
     "check:comments": "tsx scripts/check-comment-pointers.ts",
+    "check:scrollbars": "tsx scripts/check-scrollbar-styles.ts",
     "bench": "tsx scripts/bench-stress.ts",
     "agent:loop": "tsx scripts/agent-loop-cli.ts",
     "model:prepare": "tsx scripts/prepare-embedding-model.ts",

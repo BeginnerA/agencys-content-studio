@@ -46,5 +46,5 @@
 git config core.hooksPath .githooks   # 启用推送前静态门禁（一次性；撤销：git config --unset core.hooksPath）
 ```
 
-启用后每次 `git push` 前自动按序跑六环：双端类型检查 → 数据库 schema 对账 → 前端格式检查 → 服务端脚本格式棘轮 → 注释自解释检查 → 模板静态校验，任一失败即阻断推送。服务端那一环查的是 `apps/server/scripts` 是否仍在格式基线内（新写的脚本必须当场格式化，基线只许减不许加），约十秒、零网络。钩子刻意不含前端构建与全量探针（耗时且部分探针要联网）；完整门禁用 `pnpm ci:check`，只跑探针用 `pnpm probe:ci`（默认并行）。`probe:ci` 带 `--strict-skip` 旗标，`pnpm probe:all` 不带：两者都并发跑完全部探针，差别只在「一枚探针整轮只登记跳过项」这一种行——`probe:ci` 把它判红，`probe:all` 只在汇总里单列警示。探针里散落的跳过项（该枚仍跑出了断言）两档都不判红。
+启用后每次 `git push` 前自动按序跑七环：双端类型检查 → 数据库 schema 对账 → 前端格式检查 → 服务端脚本格式棘轮 → 滚动条样式契约 → 注释自解释检查 → 模板静态校验，任一失败即阻断推送。服务端那一环查的是 `apps/server/scripts` 是否仍在格式基线内（新写的脚本必须当场格式化，基线只许减不许加），约十秒、零网络。滚动条那一环只读 `apps/web/src` 的样式代码（注释先剥掉），钉住站内细滚动条成立的三件事：画滑块的每一档要把 `background`、`border`、`background-clip` 整组重写——`background` 是简写，只写它会让这一档按层叠把低档的 `background-clip` 抹回 `border-box`，描边不再裁色、滑块撑成整槽（观感是「鼠标一进滚动区滚动条就变粗」）；`scrollbar-width` 全域禁用、`scrollbar-color` 只许写在 `@supports not selector(::-webkit-scrollbar)` 块内，否则 Chromium 整套改走原生配色；静息档滑块不得写成完全透明（那是「看不见但还能滚」）。几秒、零网络。判定前先拿合成输入正反各验一遍，样式源枚数与滑块档数各设下限，扫描根断了或整套被删空都判红。钩子刻意不含前端构建与全量探针（耗时且部分探针要联网）；完整门禁用 `pnpm ci:check`，只跑探针用 `pnpm probe:ci`（默认并行）。`probe:ci` 带 `--strict-skip` 旗标，`pnpm probe:all` 不带：两者都并发跑完全部探针，差别只在「一枚探针整轮只登记跳过项」这一种行——`probe:ci` 把它判红，`probe:all` 只在汇总里单列警示。探针里散落的跳过项（该枚仍跑出了断言）两档都不判红。
 
