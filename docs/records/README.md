@@ -129,6 +129,7 @@
 | [schema-single-source-closeout.md](schema-single-source-closeout.md) | 落地记（2026-12-01） | schema 单一真源增量收口；被 [db-migration-rebaseline-spec.md](db-migration-rebaseline-spec.md) 的「后续状态」抬头回链 |
 | [issue-lifecycle-layering-closeout.md](issue-lifecycle-layering-closeout.md) | 落地记（2026-12-01） | 问题生命周期分层 |
 | [界面文案不说内部键-落地记.md](界面文案不说内部键-落地记.md) | 落地记（2026-12-19 起多枚追加） | UI 文案不再暴露内部键；每枚单独成枚，取证镜像在用户目录 worklog，不在仓库内 |
+| [3D导演台-二轮增强-落地记.md](3D导演台-二轮增强-落地记.md) | 落地记（2026-12-30） | 对标即梦导演台的静态台面补强：镜头预览小窗、角色名称浮标、左侧图标竖栏四页签（角色 / 模型 / 图片 / 机位，图片页复用站内资产预览器）、角色预设 / 模型素材库、环境预设、重置视角、舞台复制；无服务端契约变更 |
 
 ## 验收 / 评审 / 台账快照（2026-12-25 迁入留档）
 

@@ -21,6 +21,7 @@ const stages = ref<Stage3dStageView[]>([])
 const loading = ref(false)
 const err = ref('')
 const notice = ref('')
+const duplicatingId = ref<number | null>(null)
 const brokenCovers = ref<Record<number, boolean>>({})
 
 const showCreate = ref(false)
@@ -129,6 +130,21 @@ function coverUrl(stage: Stage3dStageView): string | null {
   return `/api/v1/assets/${stage.coverAssetId}/thumb?v=2`
 }
 
+async function duplicateStage(stage: Stage3dStageView): Promise<void> {
+  if (duplicatingId.value != null) return
+  duplicatingId.value = stage.id
+  try {
+    const name = `${stage.name} 副本`.slice(0, 100)
+    const r = await stage3dApi.create(projectId.value, name, stage.doc)
+    stages.value = [r.stage, ...stages.value.filter((s) => s.id !== r.stage.id)]
+    notice.value = `已复制为「${r.stage.name}」`
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    duplicatingId.value = null
+  }
+}
+
 function markBroken(stageId: number): void {
   brokenCovers.value = { ...brokenCovers.value, [stageId]: true }
 }
@@ -225,6 +241,16 @@ watch(projectId, () => void load())
             </RouterLink>
             <button type="button" class="btn sm" @click="openRename(s)">
               <Icon name="pencil" :size="13" /> 重命名
+            </button>
+            <button
+              type="button"
+              class="btn sm"
+              :disabled="duplicatingId != null"
+              title="复制舞台文档创建新舞台"
+              @click="duplicateStage(s)"
+            >
+              <Icon name="copy" :size="13" />
+              {{ duplicatingId === s.id ? '复制中…' : '复制' }}
             </button>
             <button type="button" class="btn sm danger" @click="removeStage(s)">
               <Icon name="trash" :size="13" /> 删除
@@ -332,7 +358,8 @@ watch(projectId, () => void load())
 
 .stage-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  /* 最小列宽按「打开 / 重命名 / 复制 / 删除」四枚按钮单排所需宽度定，窄于此会把删除挤到第二排 */
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
   gap: 14px;
 }
 
@@ -411,6 +438,11 @@ watch(projectId, () => void load())
   gap: 6px;
   flex-wrap: wrap;
   margin-top: 4px;
+}
+
+.card-actions .btn {
+  padding-inline: 8px;
+  gap: 4px;
 }
 
 .form {

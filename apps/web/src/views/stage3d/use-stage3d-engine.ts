@@ -11,10 +11,18 @@ import type { Stage3dActor, Stage3dDoc, Stage3dVec3 } from '../../lib/types'
 export type Stage3dSelection = { kind: 'actor' | 'camera'; id: string } | null
 export type Stage3dTransformMode = 'translate' | 'rotate' | 'scale'
 
+export interface Stage3dLabelPoint {
+  id: string
+  name: string
+  x: number
+  y: number
+}
+
 export interface Stage3dEngineCallbacks {
   onSelect: (sel: Stage3dSelection) => void
   onActorTransform: (id: string, transform: Stage3dActor['transform']) => void
   onCameraPosition: (id: string, position: Stage3dVec3) => void
+  onLabels?: (points: Stage3dLabelPoint[]) => void
   onError?: (message: string) => void
 }
 
@@ -24,6 +32,8 @@ export interface Stage3dEngine {
   setTransformMode: (mode: Stage3dTransformMode) => void
   setCameraView: (on: boolean) => void
   setViewAspect: (aspect: number) => void
+  setPip: (on: boolean) => void
+  resetView: () => void
   getPreviewPose: () => { position: Stage3dVec3; lookAt: Stage3dVec3 }
   renderPhoto: (
     width?: number,
@@ -59,6 +69,31 @@ export function fitAspectRect(
   return {
     x: Math.max(0, Math.round((viewW - rw) / 2)),
     y: Math.max(0, Math.round((viewH - rh) / 2)),
+    w: rw,
+    h: rh,
+  }
+}
+
+/** 导演视角下的镜头预览小窗：贴视口右上角，按画幅比缩放，过矮时以半高为限 */
+export function pipRect(
+  viewW: number,
+  viewH: number,
+  aspect: number,
+): Stage3dRect {
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9
+  const margin = 12
+  let w = Math.min(320, Math.max(160, Math.round(viewW * 0.28)))
+  let h = w / safeAspect
+  const maxH = Math.max(90, Math.round(viewH * 0.5))
+  if (h > maxH) {
+    h = maxH
+    w = h * safeAspect
+  }
+  const rw = Math.round(w)
+  const rh = Math.round(h)
+  return {
+    x: Math.max(0, viewW - rw - margin),
+    y: margin,
     w: rw,
     h: rh,
   }
@@ -214,9 +249,12 @@ export function createStage3dEngine(
   let doc: Stage3dDoc | null = null
   let selection: Stage3dSelection = null
   let cameraView = false
+  let pipEnabled = false
   let viewAspect = 16 / 9
   let viewW = 1
   let viewH = 1
+  let labelClock = 0
+  let labelsInView = false
   let disposed = false
   let loadSeq = 0
 
@@ -504,6 +542,52 @@ export function createStage3dEngine(
     renderer.render(scene, shotCamera)
     renderer.setScissorTest(false)
   }
+  // 导演视角下的镜头预览小窗：复用机位相机与当前画幅，渲染期间隐藏编辑辅助件
+  function renderPip(): void {
+    const rect = pipRect(viewW, viewH, viewAspect)
+    const glY = viewH - rect.y - rect.h
+    const prevHelperVisible = transformHelper.visible
+    const prevCamerasVisible = camerasRoot.visible
+    transformHelper.visible = false
+    camerasRoot.visible = false
+    shotCamera.aspect = rect.w / Math.max(1, rect.h)
+    shotCamera.updateProjectionMatrix()
+    renderer.setScissorTest(true)
+    renderer.setViewport(rect.x, glY, rect.w, rect.h)
+    renderer.setScissor(rect.x, glY, rect.w, rect.h)
+    renderer.render(scene, shotCamera)
+    renderer.setScissorTest(false)
+    transformHelper.visible = prevHelperVisible
+    camerasRoot.visible = prevCamerasVisible
+    shotCamera.aspect = viewAspect
+    shotCamera.updateProjectionMatrix()
+  }
+
+  // 角色名称浮标：把每个角色的头顶位置投影到视口像素坐标，节流回传外壳绘制
+  const labelVec = new THREE.Vector3()
+  function emitLabels(): void {
+    if (!cb.onLabels) return
+    if (cameraView) {
+      if (labelsInView) {
+        labelsInView = false
+        cb.onLabels([])
+      }
+      return
+    }
+    const points: Stage3dLabelPoint[] = []
+    for (const [id, group] of actorGroups) {
+      labelVec.set(group.position.x, group.position.y + 2.15, group.position.z)
+      labelVec.project(previewCamera)
+      if (labelVec.z < -1 || labelVec.z > 1) continue
+      const x = (labelVec.x * 0.5 + 0.5) * viewW
+      const y = (-labelVec.y * 0.5 + 0.5) * viewH
+      if (x < -40 || x > viewW + 40 || y < -40 || y > viewH + 40) continue
+      points.push({ id, name: group.name, x: Math.round(x), y: Math.round(y) })
+    }
+    labelsInView = true
+    cb.onLabels(points)
+  }
+
   let raf = 0
   function tick(): void {
     if (disposed) return
@@ -514,6 +598,12 @@ export function createStage3dEngine(
     } else {
       renderer.setViewport(0, 0, viewW, viewH)
       renderer.render(scene, previewCamera)
+      if (pipEnabled) renderPip()
+    }
+    const now = performance.now()
+    if (now - labelClock >= 100) {
+      labelClock = now
+      emitLabels()
     }
   }
   tick()
@@ -558,6 +648,14 @@ export function createStage3dEngine(
       viewAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9
       shotCamera.aspect = viewAspect
       shotCamera.updateProjectionMatrix()
+    },
+    setPip(on: boolean): void {
+      pipEnabled = on
+    },
+    resetView(): void {
+      previewCamera.position.set(4, 2.6, 6)
+      orbit.target.set(0, 1, 0)
+      orbit.update()
     },
     getPreviewPose(): { position: Stage3dVec3; lookAt: Stage3dVec3 } {
       return {
@@ -606,6 +704,7 @@ export function createStage3dEngine(
       } else {
         renderer.setViewport(0, 0, viewW, viewH)
         renderer.render(scene, previewCamera)
+        if (pipEnabled) renderPip()
       }
       return { dataUrl, width, height }
     },

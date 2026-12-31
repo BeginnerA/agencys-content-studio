@@ -8,16 +8,32 @@
 
 .s3d-bar {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
-  flex-wrap: wrap;
   padding: 8px 10px;
   border-radius: var(--radius);
 }
 
+/* 工具区自己折行，右侧动作组（画幅／保存／拍照）留在首行末端，不被挤到下一行孤立 */
+.bar-tools {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 两栏取同一最小高度，顶对齐才等同于中线对齐（与下拉触发器的 min-height 同值） */
+.bar-tools,
+.bar-right {
+  min-height: 34px;
+}
+
 .name-input {
-  min-width: 160px;
-  max-width: 280px;
+  flex: 0 1 200px;
+  min-width: 120px;
+  max-width: 200px;
   padding: 5px 9px;
   border-radius: 7px;
   border: 1px solid var(--border);
@@ -62,7 +78,7 @@
 }
 
 .aspect-select {
-  width: 186px;
+  width: 116px;
   min-width: 0;
 }
 
@@ -75,13 +91,21 @@
   font-size: 12px;
 }
 
+/* 机位名长度不受控，折行时先省略这段说明，保住动作组留在首行 */
 .cur-cam {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 168px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
 }
 
 .bar-right {
-  margin-left: auto;
+  flex: none;
   display: flex;
+  align-items: center;
   gap: 8px;
 }
 
@@ -93,7 +117,7 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 224px minmax(0, 1fr) 268px;
+  grid-template-columns: 272px minmax(0, 1fr) 268px;
   gap: 8px;
 }
 
@@ -135,87 +159,6 @@
   line-height: 1.5;
 }
 
-.model-row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 4px;
-  border-radius: 6px;
-  background: var(--panel-2);
-  color: var(--text-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 5px 7px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text);
-  font-size: 12.5px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.row:hover {
-  background: var(--hover);
-}
-
-.row.on {
-  background: var(--accent-weak);
-  border-color: var(--border-strong);
-}
-
-.row-name {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.row-tag {
-  font-size: 10.5px;
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: var(--warn-weak);
-  color: var(--warn);
-}
-
-.row-x {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: 5px;
-  color: var(--text-3);
-  cursor: pointer;
-}
-
-.row-x:hover {
-  color: var(--bad);
-  background: var(--bad-weak);
-}
-
-.dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  flex: none;
-}
-
-.dot.cam {
-  background: var(--text-3);
-}
-
-.dot.cam.active {
-  background: var(--warn);
-}
-
 .s3d-viewport {
   position: relative;
   min-width: 0;
@@ -231,56 +174,6 @@
   height: 100%;
   display: block;
   touch-action: none;
-}
-
-.frame-mask {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.frame-box {
-  position: absolute;
-  box-sizing: border-box;
-  border: 1px solid rgb(255 255 255 / 40%);
-  box-shadow: 0 0 0 9999px #0b1020;
-}
-
-.view-badge {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  padding: 4px 9px;
-  border-radius: 7px;
-  background: rgb(10 14 25 / 78%);
-  border: 1px solid var(--border-strong);
-  color: var(--warn);
-  font-size: 12px;
-  pointer-events: none;
-}
-
-.last-render {
-  position: absolute;
-  right: 10px;
-  bottom: 10px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 8px;
-  border-radius: 8px;
-  background: rgb(10 14 25 / 82%);
-  border: 1px solid var(--border-strong);
-  color: var(--text);
-  font-size: 11.5px;
-  text-decoration: none;
-}
-
-.last-render img {
-  width: 54px;
-  height: 32px;
-  object-fit: cover;
-  border-radius: 4px;
-  display: block;
 }
 
 .props {

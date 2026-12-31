@@ -1,11 +1,13 @@
 /**
  * 3D 导演台编辑器状态与动作：舞台文档加载 / 保存、角色与机位增删改、灯光与环境编辑、
- * GLB 模型上传与渲染图登记。Three.js 场景同步与拾取由 use-stage3d-engine 负责。
+ * 角色预设与 GLB 模型放置、渲染图登记。Three.js 场景同步与拾取由 use-stage3d-engine 负责。
  */
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { stage3dApi } from '../../lib/api'
+import { entityApi, projectApi, stage3dApi } from '../../lib/api'
 import type {
+  Asset,
+  EntityItem,
   Stage3dActor,
   Stage3dCamera,
   Stage3dDoc,
@@ -33,21 +35,21 @@ const ACTOR_COLORS = [
 export const STAGE3D_ASPECTS = [
   {
     key: '16:9',
-    label: '16:9 横屏 · 1280×720',
+    label: '16:9 横屏',
     ratio: 16 / 9,
     width: 1280,
     height: 720,
   },
   {
     key: '9:16',
-    label: '9:16 竖屏 · 720×1280',
+    label: '9:16 竖屏',
     ratio: 9 / 16,
     width: 720,
     height: 1280,
   },
   {
     key: '1:1',
-    label: '1:1 方图 · 1024×1024',
+    label: '1:1 方图',
     ratio: 1,
     width: 1024,
     height: 1024,
@@ -62,6 +64,30 @@ export const LIGHT_DEFAULT_INTENSITY: Record<Stage3dLight['type'], number> = {
   directional: 1.5,
   point: 10,
 }
+
+/** 环境预设：一次写入背景色与地面色的配色档；与文档当前值不符时界面回落为「自定义」 */
+export const STAGE3D_ENV_PRESETS = [
+  { key: 'warm', label: '暖调沙地', background: '#5a605f', ground: '#a79b88' },
+  {
+    key: 'studio',
+    label: '深色影棚',
+    background: '#1b1f2a',
+    ground: '#2a2f3a',
+  },
+  { key: 'night', label: '冷调夜景', background: '#0e1420', ground: '#1c2635' },
+  { key: 'paper', label: '纯白棚景', background: '#e8ebef', ground: '#f5f6f8' },
+] as const
+
+export type Stage3dEnvPresetKey =
+  (typeof STAGE3D_ENV_PRESETS)[number]['key'] | 'custom'
+
+export const STAGE3D_ENV_PRESET_OPTIONS: Array<{
+  value: Stage3dEnvPresetKey
+  label: string
+}> = [
+  { value: 'custom', label: '自定义' },
+  ...STAGE3D_ENV_PRESETS.map((p) => ({ value: p.key, label: p.label })),
+]
 
 const ASPECT_STORAGE_KEY = 'acs.stage3d.aspect'
 const MAX_HISTORY = 50
@@ -98,6 +124,9 @@ export function useStage3dEditor() {
   const name = ref('')
   const savedSnapshot = ref('')
   const models = ref<Stage3dModelAsset[]>([])
+  const entities = ref<EntityItem[]>([])
+  const renders = ref<Asset[]>([])
+  const loadingRenders = ref(false)
 
   const loading = ref(false)
   const err = ref('')
@@ -111,9 +140,11 @@ export function useStage3dEditor() {
   const transformMode = ref<Stage3dTransformMode>('translate')
   const cameraView = ref(false)
   const aspect = ref<Stage3dAspectKey>(readStoredAspect())
+  // 触发器只显示画幅名，像素尺寸走选项副列：整串并排会把工具条右侧动作组挤到第二行
   const aspectOptions = STAGE3D_ASPECTS.map((a) => ({
     value: a.key,
     label: a.label,
+    detail: `${a.width}×${a.height}`,
   }))
   const aspectMeta = computed(
     () =>
@@ -121,6 +152,17 @@ export function useStage3dEditor() {
   )
 
   const lastRender = ref<{ id: number; name: string; url: string } | null>(null)
+
+  const envPreset = computed<Stage3dEnvPresetKey>(() => {
+    const env = doc.value?.environment
+    if (!env) return 'custom'
+    const bg = env.background.toLowerCase()
+    const ground = env.ground.color.toLowerCase()
+    const hit = STAGE3D_ENV_PRESETS.find(
+      (p) => p.background === bg && p.ground === ground,
+    )
+    return hit?.key ?? 'custom'
+  })
 
   const history = ref<string[]>([])
   const historyIdx = ref(-1)
@@ -231,6 +273,22 @@ export function useStage3dEditor() {
     noticeBad.value = bad
   }
 
+  /** 本项目导演台渲染图列表（拍照登记的资产）；失败保留旧列表，不阻断编辑 */
+  async function loadRenders(): Promise<void> {
+    loadingRenders.value = true
+    try {
+      const r = await projectApi.assets(
+        projectId.value,
+        '?kind=image&purpose=stage3d_render&limit=80',
+      )
+      renders.value = r.items
+    } catch {
+      /* 列表拉取失败静默：视口与编辑不受影响 */
+    } finally {
+      loadingRenders.value = false
+    }
+  }
+
   async function load(): Promise<void> {
     if (!Number.isInteger(stageId.value) || stageId.value <= 0) {
       err.value = '舞台 id 非法'
@@ -239,18 +297,23 @@ export function useStage3dEditor() {
     loading.value = true
     err.value = ''
     try {
-      const [sr, mr] = await Promise.all([
+      const [sr, mr, er] = await Promise.all([
         stage3dApi.get(stageId.value),
         stage3dApi
           .models(projectId.value)
           .catch(() => ({ items: [] as Stage3dModelAsset[] })),
+        entityApi
+          .list('character', `&project_id=${projectId.value}`)
+          .catch(() => ({ items: [] as EntityItem[] })),
       ])
       stage.value = sr.stage
       doc.value = cloneDoc(sr.stage.doc)
       name.value = sr.stage.name
       savedSnapshot.value = snapshotOf(sr.stage.name, sr.stage.doc)
       models.value = mr.items
+      entities.value = er.items
       resetHistory()
+      void loadRenders()
     } catch (e) {
       err.value = e instanceof Error ? e.message : String(e)
     } finally {
@@ -303,6 +366,8 @@ export function useStage3dEditor() {
         height: photo.height,
       })
       stage.value = r.stage
+      // 登记回执是窄类型，列表接口才给完整资产行：刷新一次让图片页签与预览器数据同形
+      void loadRenders()
       lastRender.value = {
         id: r.asset.id,
         name: r.asset.name,
@@ -318,7 +383,7 @@ export function useStage3dEditor() {
     }
   }
 
-  function addActor(): void {
+  function pushActor(patch: Partial<Stage3dActor> = {}): void {
     const d = doc.value
     if (!d) return
     if (d.actors.length >= 64) {
@@ -338,9 +403,31 @@ export function useStage3dEditor() {
       },
       pose: 'stand',
       color: ACTOR_COLORS[d.actors.length % ACTOR_COLORS.length]!,
+      ...patch,
     }
     d.actors.push(actor)
     selection.value = { kind: 'actor', id }
+  }
+
+  function addActor(): void {
+    pushActor()
+  }
+
+  /** 从项目角色卡放置角色：名字与绑定 id 跟随角色卡，颜色按角色 id 稳定取色 */
+  function addActorFromEntity(entity: EntityItem): void {
+    pushActor({
+      name: entity.name.slice(0, 80),
+      entityId: entity.id,
+      color: ACTOR_COLORS[entity.id % ACTOR_COLORS.length]!,
+    })
+  }
+
+  /** 从模型库放置角色：绑定模型资产，名字取文件名去掉扩展名 */
+  function addActorFromModel(model: Stage3dModelAsset): void {
+    pushActor({
+      name: model.name.replace(/\.glb$/i, '').slice(0, 80) || '模型角色',
+      modelAssetId: model.id,
+    })
   }
 
   function removeActor(id: string): void {
@@ -444,6 +531,14 @@ export function useStage3dEditor() {
     doc.value?.environment.lighting.splice(index, 1)
   }
 
+  function applyEnvPreset(key: string): void {
+    const d = doc.value
+    const preset = STAGE3D_ENV_PRESETS.find((p) => p.key === key)
+    if (!d || !preset) return
+    d.environment.background = preset.background
+    d.environment.ground.color = preset.ground
+  }
+
   function addActorModel(actor: Stage3dActor, rawId: string): void {
     const n = Number(rawId)
     actor.modelAssetId = Number.isInteger(n) && n > 0 ? n : null
@@ -483,6 +578,10 @@ export function useStage3dEditor() {
     doc,
     name,
     models,
+    entities,
+    renders,
+    loadingRenders,
+    loadRenders,
     loading,
     err,
     notice,
@@ -496,6 +595,8 @@ export function useStage3dEditor() {
     aspect,
     aspectOptions,
     aspectMeta,
+    envPreset,
+    envPresetOptions: STAGE3D_ENV_PRESET_OPTIONS,
     lastRender,
     dirty,
     canUndo,
@@ -509,6 +610,8 @@ export function useStage3dEditor() {
     undo,
     redo,
     addActor,
+    addActorFromEntity,
+    addActorFromModel,
     removeActor,
     duplicateActor,
     removeSelected,
@@ -518,6 +621,7 @@ export function useStage3dEditor() {
     usePreviewAsCamera,
     addLight,
     removeLight,
+    applyEnvPreset,
     addActorModel,
     uploadModels,
     backToList,
