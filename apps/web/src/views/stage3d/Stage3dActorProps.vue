@@ -40,9 +40,9 @@ const emit = defineEmits<{
 
 type TabKey = 'object' | 'pose'
 
-const TABS: Array<{ key: TabKey; label: string }> = [
-  { key: 'object', label: '对象' },
-  { key: 'pose', label: '姿势' },
+const TABS: Array<{ key: TabKey; label: string; icon: string }> = [
+  { key: 'object', label: '对象', icon: 'cube' },
+  { key: 'pose', label: '姿势', icon: 'user' },
 ]
 
 const DEFAULT_COLOR = STAGE3D_ACTOR_COLORS[0]!
@@ -129,19 +129,22 @@ function onPoseAngle(key: Stage3dPoseGroupKey, axis: number, ev: Event): void {
 
 <template>
   <div class="actor-props">
-    <div class="tabs" role="tablist" aria-label="角色属性页签">
-      <button
-        v-for="t in TABS"
-        :key="t.key"
-        type="button"
-        role="tab"
-        class="tab"
-        :class="{ on: tab === t.key }"
-        :aria-selected="tab === t.key"
-        @click="tab = t.key"
-      >
-        {{ t.label }}
-      </button>
+    <div class="tabs-wrap">
+      <div class="tabs" role="tablist" aria-label="角色属性页签">
+        <button
+          v-for="t in TABS"
+          :key="t.key"
+          type="button"
+          role="tab"
+          class="tab"
+          :class="{ on: tab === t.key }"
+          :aria-selected="tab === t.key"
+          @click="tab = t.key"
+        >
+          <span class="tab-ic"><Icon :name="t.icon" :size="13" /></span>
+          {{ t.label }}
+        </button>
+      </div>
     </div>
 
     <template v-if="tab === 'object'">
@@ -295,34 +298,63 @@ function onPoseAngle(key: Stage3dPoseGroupKey, axis: number, ev: Event): void {
   gap: 10px;
 }
 
+/* 属性区是滚动容器：页签吸顶，滚到姿势组深处也能一键切回对象 */
+.tabs-wrap {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin: 0 -10px;
+  padding: 8px 10px 2px;
+  background: var(--panel);
+}
+
 .tabs {
   display: flex;
-  gap: 2px;
-  padding: 2px;
+  gap: 3px;
+  padding: 3px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--panel-2);
 }
 
 .tab {
   flex: 1;
-  padding: 5px 0;
-  border: 0;
-  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
   background: transparent;
   color: var(--text-3);
   font-size: 12px;
   cursor: pointer;
+  transition:
+    background 0.16s,
+    color 0.16s,
+    border-color 0.16s;
 }
 
 .tab:hover {
   color: var(--text-2);
+  background: var(--hover);
 }
 
 .tab.on {
-  background: var(--accent-weak);
+  background: var(--panel);
+  border-color: var(--border-strong);
   color: var(--text);
   font-weight: 600;
+  box-shadow: 0 1px 5px rgb(0 0 0 / 30%);
+}
+
+.tab-ic {
+  display: inline-flex;
+}
+
+.tab.on .tab-ic {
+  color: var(--accent);
 }
 
 .pose-card {

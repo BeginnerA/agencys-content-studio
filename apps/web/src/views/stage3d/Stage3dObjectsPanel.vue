@@ -153,7 +153,7 @@ function isActorSelected(id: string): boolean {
                   :aria-pressed="c.locked"
                   @click.stop="emit('toggle-camera-locked', c.id)"
                 >
-                  <Icon name="lock" :size="12" />
+                  <Icon :name="c.locked ? 'lock' : 'lock-open'" :size="12" />
                 </button>
                 <span v-if="c.id === activeCameraId" class="obj-tag">当前</span>
                 <button
@@ -235,7 +235,7 @@ function isActorSelected(id: string): boolean {
                 :aria-pressed="a.locked"
                 @click.stop="emit('toggle-actor-locked', a.id)"
               >
-                <Icon name="lock" :size="12" />
+                <Icon :name="a.locked ? 'lock' : 'lock-open'" :size="12" />
               </button>
               <button
                 type="button"

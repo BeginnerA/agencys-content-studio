@@ -20,6 +20,8 @@ const props = defineProps<{
   pipBox: Stage3dRect
   labels: Stage3dLabelPoint[]
   lastRender: { id: number; name: string; url: string } | null
+  /** 姿势页签打开且有骨架：提示可直接在画布上拖拽关节 */
+  poseHint: boolean
 }>()
 
 const emit = defineEmits<{
@@ -90,6 +92,9 @@ const pipCloseStyle = computed(() => ({
         <Icon name="x" :size="11" />
       </button>
     </template>
+    <div v-if="poseHint" class="pose-hint" role="status">
+      拖拽骨架关节点编辑姿势：左右＝转身 · 上下＝前后倾 · 按住 Shift＝侧倾
+    </div>
   </template>
 
   <div class="vp-tools" role="group" aria-label="视口工具">
@@ -221,6 +226,22 @@ const pipCloseStyle = computed(() => ({
 .pip-close:hover {
   color: var(--bad);
   border-color: var(--bad);
+}
+
+.pose-hint {
+  position: absolute;
+  left: 50%;
+  /* 抬到左下角视口工具条之上，避免横长的提示盖住「重置视角 / ?」 */
+  bottom: 48px;
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: rgb(10 14 25 / 78%);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .vp-tools {

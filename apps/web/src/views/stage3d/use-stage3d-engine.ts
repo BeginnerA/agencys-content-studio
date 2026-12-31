@@ -6,7 +6,12 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
-import type { Stage3dActor, Stage3dDoc, Stage3dVec3 } from '../../lib/types'
+import type {
+  Stage3dActor,
+  Stage3dDoc,
+  Stage3dPoseGroupKey,
+  Stage3dVec3,
+} from '../../lib/types'
 import { buildCameraMarker, disposeObject } from './stage3d-builders'
 import {
   cameraMovePose,
@@ -18,6 +23,7 @@ import {
   type Stage3dMotionInfo,
 } from './use-stage3d-actor-layer'
 import { createStage3dPoseOverlay } from './stage3d-pose-overlay'
+import { attachStage3dPoseDrag } from './stage3d-pose-drag'
 
 export type { Stage3dMotionInfo }
 
@@ -38,6 +44,12 @@ export interface Stage3dEngineCallbacks {
   onLabels?: (points: Stage3dLabelPoint[]) => void
   onMotionTime?: (id: string, time: number, duration: number) => void
   onCameraMoveEnd?: () => void
+  /** 画布上拖动关节点改姿势：回传部位与新的三轴角度 */
+  onPoseAdjust?: (
+    actorId: string,
+    group: Stage3dPoseGroupKey,
+    angles: Stage3dVec3,
+  ) => void
   onError?: (message: string) => void
 }
 
@@ -229,6 +241,26 @@ export function createStage3dEngine(
   })
 
   const poseOverlay = createStage3dPoseOverlay(scene)
+
+  // 画布拖关节：叠加层可见时按住关节点直接改姿势，拖拽期间轨道旋转让位
+  const poseDrag = attachStage3dPoseDrag({
+    container,
+    canvas,
+    overlay: poseOverlay,
+    camera: previewCamera,
+    setOrbit: (on) => {
+      orbit.enabled = on && !cameraView
+    },
+    getBaseAngles: (group) => {
+      const id = poseOverlay.getActor()
+      const actor = id ? doc?.actors.find((a) => a.id === id) : null
+      return actor ? ([...actor.poseAdjust[group]] as Stage3dVec3) : [0, 0, 0]
+    },
+    onAdjust: (group, angles) => {
+      const id = poseOverlay.getActor()
+      if (id) cb.onPoseAdjust?.(id, group, angles)
+    },
+  })
 
   function applyActorTransform(group: THREE.Group, actor: Stage3dActor): void {
     const t = actor.transform
@@ -452,6 +484,8 @@ export function createStage3dEngine(
   }
   function onPointerUp(e: PointerEvent): void {
     if (cameraView) return
+    // 刚在关节点上起手（哪怕没拖动）：这次按下归姿势拖拽，不做选择也不清空选择
+    if (poseDrag.takeSuppressSelect()) return
     const moved = Math.hypot(e.clientX - downX, e.clientY - downY)
     if (moved >= 4) return
     if (transform.dragging) return
@@ -725,6 +759,7 @@ export function createStage3dEngine(
       layer.dispose()
       cancelAnimationFrame(raf)
       ro.disconnect()
+      poseDrag.dispose()
       canvas.removeEventListener('pointerdown', onPointerDown)
       canvas.removeEventListener('pointerup', onPointerUp)
       transform.detach()

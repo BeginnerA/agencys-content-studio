@@ -107,6 +107,15 @@ const cameraMove = ref<{ id: string; name: string } | null>(null)
 const poseMode = ref(false)
 /** 「预设动作姿势」弹窗开关 */
 const posePresetOpen = ref(false)
+/** 姿势页签打开且角色有骨架时，视口提示可直接拖拽关节编辑 */
+const poseDragHint = computed(() => {
+  const a = selectedActor.value
+  return (
+    poseMode.value &&
+    !!a &&
+    (a.presetKind === 'character' || a.modelKind === 'fbx')
+  )
+})
 
 // 右列两块面板的高度配比：把手只改对象面板那一档占比，属性面板吃剩下的空间
 const rightEl = ref<HTMLDivElement | null>(null)
@@ -165,6 +174,10 @@ function initEngine(): void {
     onCameraPosition: (id, position) => {
       const cam = doc.value?.cameras.find((c) => c.id === id)
       if (cam) cam.position = position
+    },
+    onPoseAdjust: (id, group, angles) => {
+      const actor = doc.value?.actors.find((a) => a.id === id)
+      if (actor) actor.poseAdjust[group] = angles
     },
     onLabels: (points) => {
       actorLabels.value = points
@@ -474,6 +487,7 @@ function onToggleCameraLocked(id: string): void {
           :pip-box="pipBox"
           :labels="actorLabels"
           :last-render="lastRender"
+          :pose-hint="poseDragHint"
           @enter-camera-view="cameraView = true"
           @close-pip="pipOn = false"
           @toggle-pip="pipOn = !pipOn"

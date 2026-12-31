@@ -70,6 +70,19 @@ export const STAGE3D_SKELETON_BONE_NAMES: ReadonlySet<string> = new Set([
   'righttoebase',
 ])
 
+/** 归一骨骼名 → 所属可调部位（只认部位定义里登记的主动骨骼；四肢末端要沿父链上溯后才命中） */
+const POSE_GROUP_BY_BONE: Map<string, Stage3dPoseGroupKey> = new Map(
+  STAGE3D_POSE_GROUPS.flatMap((g) =>
+    g.bones.map((b) => [b, g.key] as [string, Stage3dPoseGroupKey]),
+  ),
+)
+
+export function stage3dPoseGroupForBone(
+  normalized: string,
+): Stage3dPoseGroupKey | null {
+  return POSE_GROUP_BY_BONE.get(normalized) ?? null
+}
+
 /** 混合骨架名归一：去掉 mixamorig 前缀与分隔符，只留小写字母数字（LeftArm / left_arm / mixamorig:LeftArm 同键） */
 export function normalizeBoneName(name: string): string {
   return name

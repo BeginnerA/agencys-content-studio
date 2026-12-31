@@ -3,13 +3,35 @@
  * 只在「姿势」页签打开时显示；机位视角、镜头预览小窗与出图期间由引擎临时隐藏。
  */
 import * as THREE from 'three'
-import { STAGE3D_SKELETON_BONE_NAMES, normalizeBoneName } from './stage3d-pose'
+import type { Stage3dPoseGroupKey } from '../../lib/types'
+import {
+  STAGE3D_SKELETON_BONE_NAMES,
+  normalizeBoneName,
+  stage3dPoseGroupForBone,
+} from './stage3d-pose'
+
+/** 关节圆点在屏幕像素上的拾取半径：圆点本身很小，按视觉可点中的范围放宽 */
+const PICK_RADIUS_PX = 16
+
+export interface Stage3dPosePick {
+  /** 该关节所属的可调部位（四肢末端归到主动骨骼的部位） */
+  groupKey: Stage3dPoseGroupKey
+}
 
 export interface Stage3dPoseOverlay {
   /** 传角色 id 显示，传 null 隐藏 */
   setActor: (actorId: string | null) => void
+  /** 当前叠加的角色 id（隐藏时为 null） */
+  getActor: () => string | null
   /** 每帧按当前角色骨骼世界坐标刷新连线与圆点 */
   update: (actorGroups: Map<string, THREE.Group>, cameraView: boolean) => void
+  /** 把屏幕坐标最近的关节圆点解析成可调部位；没命中返回 null */
+  pickJoint: (
+    clientX: number,
+    clientY: number,
+    rect: DOMRect,
+    camera: THREE.Camera,
+  ) => Stage3dPosePick | null
   isVisible: () => boolean
   setVisible: (visible: boolean) => void
   dispose: () => void
@@ -42,7 +64,19 @@ export function createStage3dPoseOverlay(
     depthWrite: false,
   })
   const worldVec = new THREE.Vector3()
+  const pickVec = new THREE.Vector3()
   const matrix = new THREE.Matrix4()
+
+  /** 关节骨沿父链上溯到第一个登记过的主动骨骼名，四肢末端（小臂 / 手 / 小腿…）归到其部位 */
+  function groupOfBone(bone: THREE.Bone): Stage3dPoseGroupKey | null {
+    let cur: THREE.Object3D | null = bone
+    while (cur) {
+      const hit = stage3dPoseGroupForBone(normalizeBoneName(cur.name))
+      if (hit) return hit
+      cur = cur.parent
+    }
+    return null
+  }
 
   function clearMeshes(): void {
     if (line) {
@@ -112,6 +146,29 @@ export function createStage3dPoseOverlay(
     setActor(next: string | null): void {
       actorId = next
       if (!next) root.visible = false
+    },
+    getActor(): string | null {
+      return actorId
+    },
+    pickJoint(clientX, clientY, rect, camera): Stage3dPosePick | null {
+      if (!root.visible || bones.length === 0) return null
+      if (rect.width === 0 || rect.height === 0) return null
+      let best: Stage3dPosePick | null = null
+      let bestDist = PICK_RADIUS_PX
+      for (const bone of bones) {
+        bone.getWorldPosition(pickVec)
+        pickVec.project(camera)
+        if (pickVec.z < -1 || pickVec.z > 1) continue
+        const px = rect.left + (pickVec.x * 0.5 + 0.5) * rect.width
+        const py = rect.top + (-pickVec.y * 0.5 + 0.5) * rect.height
+        const dist = Math.hypot(px - clientX, py - clientY)
+        if (dist > bestDist) continue
+        const groupKey = groupOfBone(bone)
+        if (!groupKey) continue
+        bestDist = dist
+        best = { groupKey }
+      }
+      return best
     },
     isVisible(): boolean {
       return root.visible
