@@ -49,7 +49,7 @@ export async function run(ctx: M22Ctx): Promise<void> {
   const doc: CanvasDoc = {
     canvas: { id: 9, projectId: 1, name: 'T', viewport: { x: 0, y: 0, zoom: 1 }, pinned: { stylePresetIds: [], aspectRatio: null } },
     episodes: [],
-    stats: { total: 0, byKind: { asset: 0, gen: 0, text: 0, entity: 0, variant: 0, run: 0 } },
+    stats: { total: 0, byKind: { asset: 0, gen: 0, text: 0, entity: 0, variant: 0, run: 0, stage3d: 0 } },
     nodes: [
       imgNode(10, 100),
       mkNode(12, 'text', { spec: { text: '提示词' } }),

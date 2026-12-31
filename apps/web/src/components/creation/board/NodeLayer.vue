@@ -4,10 +4,12 @@
  * —— 指针事件转发父级处理（node-pointerdown / out-pointerdown），保持原交互语义
  */
 import { ref } from 'vue'
+import { useRouter } from 'vue-router'
 import type { CanvasDocNode } from '../../../lib/types'
 import { fmtDur, KIND_TEXT, variantCaption } from '../../../lib/format'
 import Icon from '../../common/Icon.vue'
 import NodeVariants from './NodeVariants.vue'
+import NodeStage3dBody from './NodeStage3dBody.vue'
 import {
   PORT_TEXT,
   inputPortsOf,
@@ -24,6 +26,7 @@ import {
   assetThumb,
   variantThumb,
   galleryThumbs,
+  stage3dEditorLink,
   metaText,
   stText,
   stCls,
@@ -31,6 +34,7 @@ import {
   runCls,
 } from './internals'
 
+const router = useRouter()
 const props = defineProps<{
   renderNodes: CanvasDocNode[]
   selectedIds: number[]
@@ -89,6 +93,11 @@ function addVariantOf(n: CanvasDocNode, referenceId: number): void {
   if (!n.entity) return
   emit('variant-add', { entityId: n.entity.id, referenceId })
 }
+function onCardDblClick(n: CanvasDocNode): void {
+  if (n.kind !== 'stage3d') return
+  const link = stage3dEditorLink(n)
+  if (link) void router.push(link)
+}
 
 // ---- 节点卡类名（选中态按 props.selectedIds 判定，与 board/index.vue 的选择真源同源）----
 function cardCls(n: CanvasDocNode): Record<string, boolean> {
@@ -99,6 +108,7 @@ function cardCls(n: CanvasDocNode): Record<string, boolean> {
     gen: n.kind === 'gen',
     entity: n.kind === 'entity',
     variant: n.kind === 'variant',
+    stage3d: n.kind === 'stage3d',
     'entity-open': n.kind === 'entity' && entityOpenIds.value.includes(n.id),
     sel: props.selectedIds.includes(n.id),
     'rel-out': props.links.out.has(n.id),
@@ -126,7 +136,7 @@ function cardCls(n: CanvasDocNode): Record<string, boolean> {
     :style="nodeStyle(n)"
     :title="n.title"
     @pointerdown="emit('node-pointerdown', $event, n)"
-    @dblclick.stop
+    @dblclick.stop="onCardDblClick(n)"
   >
     <span
       v-for="(p, i) in inputPortsOf(n)"
@@ -330,6 +340,8 @@ function cardCls(n: CanvasDocNode): Record<string, boolean> {
       </div>
     </template>
 
+    <NodeStage3dBody v-else-if="n.kind === 'stage3d'" :node="n" />
+
     <template v-else-if="n.kind === 'run'">
       <div class="cn-head">
         <span v-if="n.seq != null" class="cn-seq">#{{ n.seq }}</span>
@@ -458,6 +470,10 @@ function cardCls(n: CanvasDocNode): Record<string, boolean> {
 .cnode.sel {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent);
+}
+
+.cnode.stage3d {
+  border-left-color: var(--accent-h);
 }
 
 .cnode.busy {

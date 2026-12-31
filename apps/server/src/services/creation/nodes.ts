@@ -1,11 +1,11 @@
 // 自 services/creation.ts 拆分：节点 CRUD/校验/快照重建认领 + 坐标解析。
 import { and, eq, or } from 'drizzle-orm'
 import { db } from '../../db'
-import { canvasEdges, canvasNodes, characters, entityReferences, genTasks, pipelineRuns } from '../../db/schema'
+import { canvasEdges, canvasNodes, characters, entityReferences, genTasks, pipelineRuns, stage3dScenes } from '../../db/schema'
 import type { Canvas, CanvasNode } from '../../db/schema'
 import { assertProjectAssets } from '../../pipeline/refs'
 import { findCanvas } from './canvas'
-import { parseEntitySpec, parseNodeSpec, parseRunSpec, parseTextSpec, parseVariantSpec } from './spec'
+import { parseEntitySpec, parseNodeSpec, parseRunSpec, parseStage3dSpec, parseTextSpec, parseVariantSpec } from './spec'
 
 // ---------- 节点 CRUD ----------
 
@@ -185,6 +185,37 @@ export async function addRunNode(
       kind: 'run',
       spec: JSON.stringify(parsed),
       title: typeof title === 'string' && title.trim() ? title.trim() : `运行 #${parsed.runId}`,
+      x: pos.x,
+      y: pos.y,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning()
+  return row!
+}
+
+/** 3D 导演台节点：stageId 须存在且属同项目；删除节点只解除画布引用，舞台文档保留 */
+export async function addStage3dNode(
+  canvas: Canvas,
+  stageId: unknown,
+  x: unknown,
+  y: unknown,
+  title?: unknown,
+): Promise<CanvasNode> {
+  const parsed = parseStage3dSpec({ stageId })
+  const rows = await db.select().from(stage3dScenes).where(eq(stage3dScenes.id, parsed.stageId)).limit(1)
+  const stage = rows[0]
+  if (!stage) throw new Error(`3D 舞台 ${parsed.stageId} 不存在`)
+  if (stage.projectId !== canvas.projectId) throw new Error('3D 舞台不属于该项目')
+  const pos = parsePos(x, y)
+  const now = Date.now()
+  const [row] = await db
+    .insert(canvasNodes)
+    .values({
+      canvasId: canvas.id,
+      kind: 'stage3d',
+      spec: JSON.stringify(parsed),
+      title: typeof title === 'string' && title.trim() ? title.trim() : stage.name,
       x: pos.x,
       y: pos.y,
       createdAt: now,

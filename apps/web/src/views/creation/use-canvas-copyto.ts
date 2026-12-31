@@ -84,7 +84,7 @@ export function useCanvasCopyTo(deps: Dependencies) {
       let msg = `已复制 ${r.nodes.length} 个节点到「${target?.name ?? `#${tid}`}」`
       if (r.assetsCopied > 0) msg += `（含资产拷贝 ${r.assetsCopied} 个）`
       if (r.skipped.length > 0)
-        msg += `；跳过 ${r.skipped.length} 项（运行节点等不支持跨项目）`
+        msg += `；跳过 ${r.skipped.length} 项（运行节点 / 3D 导演台等不支持跨项目）`
       if (r.warnings.length > 0)
         msg += `；警告：${r.warnings[0]}${r.warnings.length > 1 ? ` 等 ${r.warnings.length} 条` : ''}`
       showCopyTo.value = false

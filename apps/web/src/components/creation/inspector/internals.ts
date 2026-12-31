@@ -155,6 +155,8 @@ export function kindLabel(n: CanvasDocNode): string {
       return '形象'
     case 'run':
       return '运行'
+    case 'stage3d':
+      return '3D 导演台'
     default: {
       const gk = asGenSpec(n.spec)?.genKind
       if (gk === 'video') return '视频生成'
@@ -170,6 +172,7 @@ export function nodeIcon(n: CanvasDocNode): string {
   if (n.kind === 'text') return 'doc'
   if (n.kind === 'entity' || n.kind === 'variant') return 'users'
   if (n.kind === 'run') return 'play'
+  if (n.kind === 'stage3d') return 'cube'
   const s = asGenSpec(n.spec)
   if (!s) return 'alert'
   if (s.edit) return 'brush'

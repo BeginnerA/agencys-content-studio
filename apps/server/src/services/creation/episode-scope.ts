@@ -1,7 +1,7 @@
 /**
  * 画布节点的集归属推导：episode_links 是「出现集数」的唯一真源。
  * - 节点归属集 = 其引用目标（asset / entity / variant 指向的资产 / gen 显示产物资产）的 episode_links 并集；
- * - text / run 无目标 → 空集（只在全集视图出现）；
+ * - text / run / stage3d 无目标 → 空集（只在全集视图出现）；
  * - CanvasDoc 集过滤与项目集节点计数共用本模块，避免两处规则分叉。
  */
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm'

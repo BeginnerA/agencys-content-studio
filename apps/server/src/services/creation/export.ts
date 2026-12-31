@@ -1,7 +1,7 @@
 /**
  * 创作画布打包导出（zip 流式化：内存 O(64KB)；零新依赖，fflate，⑫）：
  * - 打包对象：asset 节点（其资产）/ gen 节点（displayTask 产物——采纳优先）/ text 节点（.txt）；
- * - entity / variant / run 不参与打包（manifest.skipped 记账）；软删/缺文件/无产物 → skipped 不炸；
+ * - entity / variant / run / stage3d 不参与打包（manifest.skipped 记账）；软删/缺文件/无产物 → skipped 不炸；
  * - 条目命名 <seq?>-<title|node-<id>>[-<assetId>].<ext>（重名 -1/-2 递增）；manifest.json 为首条目；
  * - nodeIds 缺省 = 全画布；显式数组 = 子集（空数组 → 抛错引导省略）；排序按 seq 优先（无 seq 按 x→y→id）；
  * - 流式：manifest/文本 → ZipDeflate（压缩）；媒体 → ZipPassThrough（store，createReadStream 64KB 分块），
@@ -58,8 +58,17 @@ export async function exportCanvas(canvasId: number, rawNodeIds?: unknown): Prom
   }
 
   for (const n of sorted) {
-    if (n.kind === 'entity' || n.kind === 'variant' || n.kind === 'run') {
-      skip(n, n.kind === 'entity' ? '实体节点不参与打包' : n.kind === 'variant' ? '形象节点不参与打包' : '运行节点不参与打包')
+    if (n.kind === 'entity' || n.kind === 'variant' || n.kind === 'run' || n.kind === 'stage3d') {
+      skip(
+        n,
+        n.kind === 'entity'
+          ? '实体节点不参与打包'
+          : n.kind === 'variant'
+            ? '形象节点不参与打包'
+            : n.kind === 'stage3d'
+              ? '3D 导演台节点不参与打包'
+              : '运行节点不参与打包',
+      )
       continue
     }
     if (n.kind === 'text') {

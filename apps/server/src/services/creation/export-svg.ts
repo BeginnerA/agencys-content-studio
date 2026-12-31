@@ -38,6 +38,7 @@ export const SVG_KIND_COLORS: Record<string, string> = {
   text: '#eab308',
   entity: '#ec4899',
   run: '#ef4444',
+  stage3d: '#0ea5e9',
 }
 
 /** 组色近似表（前端 GROUP_COLORS 枚举；缺省灰） */

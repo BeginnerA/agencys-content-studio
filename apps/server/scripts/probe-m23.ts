@@ -491,7 +491,7 @@ async function main(): Promise<void> {
     const doc: CanvasDoc = {
       canvas: { id: 7, projectId: 3, name: '建议夹具', viewport: { x: 0, y: 0, zoom: 1 }, pinned: { stylePresetIds: [], aspectRatio: null } },
       episodes: [],
-      stats: { total: 0, byKind: { asset: 0, gen: 0, text: 0, entity: 0, variant: 0, run: 0 } },
+      stats: { total: 0, byKind: { asset: 0, gen: 0, text: 0, entity: 0, variant: 0, run: 0, stage3d: 0 } },
       // nodes/edges 故意乱序：验证摘要内部确定性排序
       nodes: [
         mkNode({

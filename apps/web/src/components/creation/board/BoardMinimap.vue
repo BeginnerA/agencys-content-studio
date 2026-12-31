@@ -188,6 +188,10 @@ function onUp(ev: PointerEvent): void {
   fill: var(--text-2);
 }
 
+.mm-node.k-stage3d {
+  fill: var(--accent-h);
+}
+
 .mm-node.sel {
   fill: var(--accent);
   fill-opacity: 1;

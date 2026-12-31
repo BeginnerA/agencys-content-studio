@@ -74,6 +74,7 @@ export function validateNewEdge(
     return `端口非法：${port}（可选 ${EDGE_PORTS.join('|')}）`
   }
   if (to.kind === 'run' || from?.kind === 'run') return '运行节点不参与连线'
+  if (to.kind === 'stage3d' || from?.kind === 'stage3d') return '3D 导演台节点不参与连线'
   if (to.kind !== 'gen') return '仅生成节点可接收连线'
   if (!to.spec) return '目标节点 spec 损坏，无法连线'
   const spec = to.spec

@@ -406,10 +406,10 @@ export const canvasNodes = sqliteTable(
   {
     id: integer('id').primaryKey({ autoIncrement: true }),
     canvasId: integer('canvas_id').notNull(),
-    kind: text('kind').notNull(), // asset|gen|text|entity|variant|run
+    kind: text('kind').notNull(), // asset|gen|text|entity|variant|run|stage3d
     assetId: integer('asset_id'), // kind=asset：引用项目资产
     title: text('title'),
-    spec: text('spec'), // JSON：按 kind 存储配置（gen/text/entity/run 各异）
+    spec: text('spec'), // JSON：按 kind 存储配置（gen/text/entity/variant/run/stage3d 各异）
     x: real('x').notNull().default(0),
     y: real('y').notNull().default(0),
     adoptedTaskId: integer('adopted_task_id'), // 结果采纳（gen）：gen_tasks.id；null=未采纳取最新成功

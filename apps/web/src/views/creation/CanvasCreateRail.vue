@@ -2,23 +2,21 @@
 /**
  * 画布左侧悬浮新建轨道。
  * 主图标直接新建对应节点；四宫格加号展开完整「新建节点」菜单（含更多子菜单与资产库 / 上传入口）。
- * 所有入口都落到现有能力：节点由父级经画布命令创建，3D 导演台是项目既有页面。
+ * 所有入口都落到现有能力：节点由父级经画布命令创建；3D 导演台先选舞台（或新建舞台）再落成画布节点。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import Icon from '../../components/common/Icon.vue'
 import type { NodePreset } from './use-canvas-commands'
 
 const props = defineProps<{
   canAdd: boolean
   canSendRun: boolean
-  projectId: number | null
-  episode: number | null
 }>()
 
 const emit = defineEmits<{
   add: [preset: NodePreset]
   picker: [kind: 'image' | 'video' | 'audio' | 'entity']
+  stage3d: []
   upload: []
   overview: []
   snaps: []
@@ -26,7 +24,6 @@ const emit = defineEmits<{
   sendRun: []
 }>()
 
-const router = useRouter()
 const root = ref<HTMLElement | null>(null)
 const menuOpen = ref(false)
 const submenuOpen = ref(false)
@@ -39,14 +36,6 @@ const sendReason = computed(() =>
       ? addReason.value
       : '画布暂无可送去运行的素材产物',
 )
-const stage3dLink = computed(() => {
-  if (props.projectId == null) return null
-  return {
-    path: `/projects/${props.projectId}/stage3d`,
-    query: props.episode != null ? { episode: String(props.episode) } : {},
-  }
-})
-
 function closeMenu(): void {
   menuOpen.value = false
   submenuOpen.value = false
@@ -75,10 +64,10 @@ function quickSendRun(): void {
   closeMenu()
   emit('sendRun')
 }
-function goStage3d(): void {
-  if (!stage3dLink.value) return
+function openStage3d(): void {
+  if (!props.canAdd) return
   closeMenu()
-  void router.push(stage3dLink.value)
+  emit('stage3d')
 }
 function openOverview(): void {
   closeMenu()
@@ -196,22 +185,13 @@ onBeforeUnmount(() => {
 
       <span class="cb-rail-div" aria-hidden="true" />
 
-      <RouterLink
-        v-if="stage3dLink"
-        class="cb-rail-btn"
-        :to="stage3dLink"
-        title="打开 3D 导演台"
-        aria-label="打开 3D 导演台"
-      >
-        <Icon name="cube" :size="18" />
-      </RouterLink>
       <button
-        v-else
         type="button"
         class="cb-rail-btn"
-        disabled
-        title="进入项目后可使用 3D 导演台"
-        aria-label="3D 导演台不可用"
+        :disabled="!canAdd"
+        :title="canAdd ? '添加 3D 导演台节点' : addReason"
+        aria-label="添加 3D 导演台节点"
+        @click="openStage3d"
       >
         <Icon name="cube" :size="18" />
       </button>
@@ -327,9 +307,9 @@ onBeforeUnmount(() => {
           type="button"
           role="menuitem"
           class="cb-create-row"
-          :disabled="!stage3dLink"
-          :title="stage3dLink ? '打开 3D 导演台' : '进入项目后可使用 3D 导演台'"
-          @click="goStage3d"
+          :disabled="!canAdd"
+          :title="canAdd ? '选择或新建 3D 导演台舞台并加入画布' : addReason"
+          @click="openStage3d"
         >
           <Icon name="cube" :size="16" />
           <span>3D 导演台</span>

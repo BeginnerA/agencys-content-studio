@@ -1,7 +1,7 @@
 // 自 services/creation.ts 拆分：buildCanvasDoc 读模型组装（全型节点/端口/采纳优先/结果画廊）。
 import { asc, count, desc, eq, inArray } from 'drizzle-orm'
 import { db } from '../../db'
-import { assets, canvasEdges, canvasGroups, canvasNodes, characters, entityReferences, episodes as episodesTable, genTasks, pipelineRuns, pipelineSteps } from '../../db/schema'
+import { assets, canvasEdges, canvasGroups, canvasNodes, characters, entityReferences, episodes as episodesTable, genTasks, pipelineRuns, pipelineSteps, stage3dScenes } from '../../db/schema'
 import { findCanvas, toAssetLite } from './canvas'
 import { episodeIdsOfNode, loadEpisodeLinkIndex, type NodeEpisodeContext } from './episode-scope'
 import { pickDisplayTask, planNodeInputs } from './inputs'
@@ -15,6 +15,7 @@ import {
   safeParseEntitySpec,
   safeParseRunSpec,
   safeParseSpec,
+  safeParseStage3dSpec,
   safeParseTextSpec,
   safeParseVariantSpec,
   specProblems,
@@ -26,6 +27,7 @@ import {
   type CanvasEpisodeStat,
   type CanvasRunInfo,
   type CanvasResultItem,
+  type CanvasStage3dInfo,
   type CanvasStats,
   type CanvasVariantInfo,
   type EditCapability,
@@ -164,13 +166,23 @@ export async function buildCanvasDoc(canvasId: number, opts: CanvasDocOptions = 
     }
   }
 
-  // 资产：素材节点 assetId + 全部任务 resultAssetId（含历史）+ 实体首张参考图 + 实体形象资产 + 锁版 pin 指向资产
+  // stage3d 节点：批查舞台行（角色 / 机位计数与封面资产 id；封面缩略在下方资产批查后回填）
+  const stage3dNodeRows = nodeRows.filter((n) => n.kind === 'stage3d')
+  const stage3dRowById = new Map<number, typeof stage3dScenes.$inferSelect>()
+  if (stage3dNodeRows.length) {
+    const sids = stage3dNodeRows.map((n) => safeParseStage3dSpec(n.spec).spec?.stageId).filter((x): x is number => x != null)
+    const stageRows = sids.length ? await db.select().from(stage3dScenes).where(inArray(stage3dScenes.id, [...new Set(sids)])) : []
+    for (const s of stageRows) stage3dRowById.set(s.id, s)
+  }
+
+  // 资产：素材节点 assetId + 全部任务 resultAssetId（含历史）+ 实体首张参考图 + 实体形象资产 + stage3d 封面 + 锁版 pin 指向资产
   const assetIdSet = new Set<number>()
   for (const n of nodeRows) if (n.assetId != null) assetIdSet.add(n.assetId)
   for (const t of taskRows) if (t.resultAssetId != null) assetIdSet.add(t.resultAssetId)
   for (const [, refIds] of entityRefsByNodeId) if (refIds[0] != null) assetIdSet.add(refIds[0])
   for (const [, refs] of entityRefRowsByEntityId) for (const r of refs) assetIdSet.add(r.assetId)
   for (const [, ref] of variantRefById) assetIdSet.add(ref.assetId)
+  for (const st of stage3dRowById.values()) if (st.coverAssetId != null) assetIdSet.add(st.coverAssetId)
   // 锁版 pin 指向的资产可能既非画布素材也非任务产物，需一并预载（与执行路径 loadInputPlan 对齐）
   for (const n of nodeRows) {
     if (n.kind !== 'gen') continue
@@ -199,6 +211,30 @@ export async function buildCanvasDoc(canvasId: number, opts: CanvasDocOptions = 
       }
     })
     info.variants = variants
+  }
+
+  const stage3dInfoByNodeId = new Map<number, CanvasStage3dInfo>()
+  for (const n of stage3dNodeRows) {
+    const parsed = safeParseStage3dSpec(n.spec)
+    const sid = parsed.spec?.stageId
+    const row = sid != null ? stage3dRowById.get(sid) : undefined
+    if (!row || row.projectId !== canvas.projectId) continue
+    const parsedDoc = parseJsonColumn<unknown>(row.doc, null)
+    const docObj =
+      parsedDoc && typeof parsedDoc === 'object'
+        ? (parsedDoc as { actors?: unknown[]; cameras?: unknown[] })
+        : null
+    const cover = row.coverAssetId != null ? assetById.get(row.coverAssetId) : undefined
+    stage3dInfoByNodeId.set(n.id, {
+      id: row.id,
+      projectId: row.projectId,
+      name: row.name,
+      actorCount: Array.isArray(docObj?.actors) ? docObj.actors.length : 0,
+      cameraCount: Array.isArray(docObj?.cameras) ? docObj.cameras.length : 0,
+      coverAssetId: row.coverAssetId ?? null,
+      cover: cover && cover.deletedAt == null ? toAssetLite(cover) : null,
+      updatedAt: row.updatedAt,
+    })
   }
 
   // 集归属：节点 → 目标（asset/entity/variant 资产/gen 显示产物资产）→ episode_links 并集
@@ -434,6 +470,35 @@ export async function buildCanvasDoc(canvasId: number, opts: CanvasDocOptions = 
         canCancel: null,
         entity: null,
         run,
+      })
+      continue
+    }
+    if (n.kind === 'stage3d') {
+      const ss = safeParseStage3dSpec(n.spec)
+      const info = stage3dInfoByNodeId.get(n.id) ?? null
+      const problems: string[] = []
+      if (ss.error) problems.push(ss.error)
+      if (ss.spec && !info) problems.push('3D 舞台不存在或已删除')
+      nodes.push({
+        ...base,
+        title: n.title ?? info?.name ?? `3D 导演台 #${ss.spec?.stageId ?? '?'}`,
+        assetId: null,
+        asset: null,
+        spec: ss.spec,
+        specError: ss.error,
+        status: null,
+        latestTask: null,
+        tasks: [],
+        adoptedTaskId: null,
+        displayTaskId: null,
+        displayTask: null,
+        results: [],
+        readiness: { ready: problems.length === 0, problems, notes: [] },
+        editCapability: null,
+        canRun: null,
+        canCancel: null,
+        entity: null,
+        stage3d: info,
       })
       continue
     }

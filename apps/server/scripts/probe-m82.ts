@@ -1,6 +1,6 @@
 /**
  * 3D 导演台探针（舞台文档 schema / CRUD / doc 拒收 / 渲染图登记 / GLB 模型登记）——手动执行：
- *   cd apps/server && npx tsx scripts/probe-m82.ts [--section=schema|crud|validation|render|models]
+ *   cd apps/server && npx tsx scripts/probe-m82.ts [--section=schema|crud|validation|render|models|canvas]
  *
  * 隔离策略：isolatedEnv('m82', bridge templates) 一次性临时目录（独立 studio.db + workspace），
  * 必须先于任何 src 动态 import。零网络、零计费：全程挂 fetch 记录桩并断言出网次数为 0。
@@ -16,7 +16,9 @@
  *    （kind='image' / purpose='stage3d_render' / params 三键）、刷新舞台封面、文件可读；
  *    非法 dataUrl / 类型不符 / 空图 / 悬空机位 / 缺失舞台均拒；
  *  - models：GLB 上传（合法登记 kind='model' / 去重 / 列表 / 按 kind 过滤）、非 .glb 与伪 GLB 拒收、
- *    通用导入 .glb 同样落 kind='model'。
+ *    通用导入 .glb 同样落 kind='model'；
+ *  - canvas：画布 stage3d 节点创建（默认舞台名）/ 跨项目与缺失拒绝、读模型舞台摘要与角色机位计数、
+ *    渲染封面回填、节点不参与连线、删节点保留舞台、跨项目复制跳过、删舞台后节点标记缺失。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
@@ -26,7 +28,7 @@ import { makeJreq } from './probes/voice-effective/lib'
 
 const { cleanup: envCleanup } = isolatedEnv('m82', { bridge: ['templates'] })
 
-const SECTIONS = ['schema', 'crud', 'validation', 'render', 'models'] as const
+const SECTIONS = ['schema', 'crud', 'validation', 'render', 'models', 'canvas'] as const
 
 // 1x1 透明 PNG（70 字节）：dataUrl 解码与文件头校验的真实最小样本
 const PNG_1X1_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
@@ -261,6 +263,59 @@ async function main(): Promise<void> {
         const stageRow = rows[0]!
         check(stageRow.projectId === pid && stageRow.doc.includes('"version":1'), '舞台行 doc 以 JSON 落库')
         check(egress === 0, 'models 节全程零出网')
+      },
+
+      canvas: async (): Promise<void> => {
+        const pid = await mkProject('M82 画布节点')
+        const otherPid = await mkProject('M82 画布节点-他项目')
+        const base = { version: 1, environment: { background: '#101010', ground: { visible: true, color: '#202020', grid: true }, lighting: [] }, actors: [{ id: 'a1', name: '角色', modelAssetId: null, entityId: null, transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] }, pose: 'stand', color: '#ffffff' }], cameras: [{ id: 'c1', name: '机位', position: [0, 1, 4], lookAt: [0, 1, 0], fov: 45 }], activeCameraId: 'c1' }
+        const stage = await createStage(pid, '画布舞台', base)
+        const mkCanvas = async (projectId: number): Promise<number> => {
+          const r = await jreq('POST', `/api/v1/projects/${projectId}/canvases`, { name: '舞台画布' })
+          if (r.status !== 201 || !r.body?.canvas?.id) throw new Error(`画布夹具创建失败：${JSON.stringify(r.body)}`)
+          return Number(r.body.canvas.id)
+        }
+        const cid = await mkCanvas(pid)
+        const cidOther = await mkCanvas(otherPid)
+        const addR = await jreq('POST', `/api/v1/canvases/${cid}/nodes`, { kind: 'stage3d', stageId: stage.id, x: 10, y: 20 })
+        check(addR.status === 201 && addR.body?.node?.kind === 'stage3d' && addR.body?.node?.title === '画布舞台' && JSON.parse(addR.body.node.spec).stageId === stage.id, `stage3d 节点创建成功并默认以舞台名命名（实得 ${addR.status}/${JSON.stringify(addR.body?.node)}）`)
+        const nid = Number(addR.body.node.id)
+        const badStage = await jreq('POST', `/api/v1/canvases/${cid}/nodes`, { kind: 'stage3d', stageId: 999999, x: 0, y: 0 })
+        const badStageId = await jreq('POST', `/api/v1/canvases/${cid}/nodes`, { kind: 'stage3d', stageId: 0, x: 0, y: 0 })
+        const crossR = await jreq('POST', `/api/v1/canvases/${cidOther}/nodes`, { kind: 'stage3d', stageId: stage.id, x: 0, y: 0 })
+        check(badStage.status === 400 && badStageId.status === 400 && crossR.status === 400, `缺失舞台/非法 stageId/跨项目舞台均拒 400（实得 ${badStage.status}/${badStageId.status}/${crossR.status}）`)
+
+        const docR = await jreq('GET', `/api/v1/canvases/${cid}`)
+        const node = (docR.body?.nodes ?? []).find((n: any) => n.id === nid)
+        check(docR.status === 200 && node?.kind === 'stage3d' && node?.spec?.stageId === stage.id && node?.assetId === null && node?.readiness?.ready === true && docR.body?.stats?.byKind?.stage3d === 1, `画布读模型回传 stage3d 节点 spec 与统计（实得 ${JSON.stringify(node)}）`)
+        check(node?.stage3d?.id === stage.id && node?.stage3d?.projectId === pid && node?.stage3d?.name === '画布舞台' && node?.stage3d?.actorCount === 1 && node?.stage3d?.cameraCount === 1 && node?.stage3d?.coverAssetId === null && node?.stage3d?.cover === null, `舞台摘要含角色/机位计数与空封面（实得 ${JSON.stringify(node?.stage3d)}）`)
+
+        const renderR = await jreq('POST', `/api/v1/stage3d-scenes/${stage.id}/renders`, { cameraId: 'c1', dataUrl: `data:image/png;base64,${PNG_1X1_BASE64}` })
+        const coverId = Number(renderR.body?.asset?.id)
+        const docR2 = await jreq('GET', `/api/v1/canvases/${cid}`)
+        const node2 = (docR2.body?.nodes ?? []).find((n: any) => n.id === nid)
+        check(renderR.status === 201 && node2?.stage3d?.coverAssetId === coverId && node2?.stage3d?.cover?.id === coverId && typeof node2?.stage3d?.cover?.urls?.thumb === 'string', `渲染封面回填到舞台节点摘要（实得 ${JSON.stringify(node2?.stage3d)}）`)
+
+        const genR = await jreq('POST', `/api/v1/canvases/${cid}/nodes`, { kind: 'gen', spec: { genKind: 'image', prompt: '' }, x: 300, y: 20 })
+        const genId = Number(genR.body?.node?.id)
+        const edgeFrom = await jreq('POST', `/api/v1/canvases/${cid}/edges`, { from: nid, to: genId, port: 'reference' })
+        const edgeTo = await jreq('POST', `/api/v1/canvases/${cid}/edges`, { from: genId, to: nid, port: 'reference' })
+        check(genR.status === 201 && edgeFrom.status === 400 && edgeTo.status === 400 && String(edgeFrom.body?.error?.message ?? '').includes('3D 导演台'), `stage3d 节点不参与连线（出边 ${edgeFrom.status} / 入边 ${edgeTo.status}）`)
+
+        const stage2 = await createStage(pid, '保留舞台')
+        const add2 = await jreq('POST', `/api/v1/canvases/${cid}/nodes`, { kind: 'stage3d', stageId: stage2.id, x: 40, y: 60 })
+        const delNode2 = await jreq('DELETE', `/api/v1/nodes/${Number(add2.body?.node?.id)}`)
+        const stillStage = await jreq('GET', `/api/v1/stage3d-scenes/${stage2.id}`)
+        check(delNode2.status === 200 && stillStage.status === 200, `删除画布 stage3d 节点不删除舞台文档（删除 ${delNode2.status} / 舞台 ${stillStage.status}）`)
+
+        const copyR = await jreq('POST', `/api/v1/canvases/${cid}/nodes/copy-to`, { targetCanvasId: cidOther, ids: [nid] })
+        check(copyR.status === 201 && Array.isArray(copyR.body?.nodes) && copyR.body.nodes.length === 0 && copyR.body?.skipped?.[0]?.reason === 'cross_project_stage3d_node', `跨项目复制跳过 stage3d 节点并留痕（实得 ${JSON.stringify(copyR.body?.skipped)}）`)
+
+        const delStage = await jreq('DELETE', `/api/v1/stage3d-scenes/${stage.id}`)
+        const docR3 = await jreq('GET', `/api/v1/canvases/${cid}`)
+        const node3 = (docR3.body?.nodes ?? []).find((n: any) => n.id === nid)
+        check(delStage.status === 200 && node3?.stage3d === null && node3?.readiness?.ready === false && (node3?.readiness?.problems ?? []).some((p: string) => p.includes('舞台不存在')), `舞台删除后节点保留并标记缺失（实得 ${JSON.stringify(node3?.readiness)}）`)
+        check(egress === 0, 'canvas 节全程零出网')
       },
     }
 

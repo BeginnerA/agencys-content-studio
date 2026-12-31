@@ -81,6 +81,8 @@ export function buildTemplateDraftYaml(doc: CanvasDoc, key: string): TemplateDra
       lossy.push(`形象节点 #${n.id}（${n.title}）：模板引擎暂无参考图直通（写入注释）`)
     } else if (n.kind === 'run') {
       lossy.push(`运行节点 #${n.id}（${n.title}）：模板引擎不支持嵌套运行（写入注释）`)
+    } else if (n.kind === 'stage3d') {
+      lossy.push(`3D 导演台节点 #${n.id}（${n.title}）：模板引擎不支持 3D 舞台（写入注释）`)
     }
   }
 

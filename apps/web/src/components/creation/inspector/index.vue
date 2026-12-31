@@ -35,6 +35,7 @@ import EntityPanel from './EntityPanel.vue'
 import VariantPanel from './VariantPanel.vue'
 import EntityLinkPanel from './EntityLinkPanel.vue'
 import RunPanel from './RunPanel.vue'
+import Stage3dPanel from './Stage3dPanel.vue'
 import TasksPanel from './TasksPanel.vue'
 import CanvasInputLockPanel from '../../version/CanvasInputLockPanel.vue'
 
@@ -386,6 +387,8 @@ function onPreviewChanged(updated: Asset): void {
         :open-run-detail="openRunDetail"
         :cancel-run="cancelRun"
       />
+
+      <Stage3dPanel v-else-if="node.kind === 'stage3d'" :node="node" />
 
       <!-- ===== 连线 ===== -->
       <section class="sec">

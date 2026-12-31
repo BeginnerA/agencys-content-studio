@@ -37,6 +37,7 @@ export function useCanvasOverview(deps: Dependencies) {
     entity: '实体',
     variant: '形象',
     run: '运行',
+    stage3d: '3D 导演台',
   }
 
   function genKindShort(n: CanvasDocNode): string {
@@ -119,6 +120,14 @@ export function useCanvasOverview(deps: Dependencies) {
           rank = 1
           dot = 'warn'
           summary = '形象缺失'
+        }
+      } else if (n.kind === 'stage3d') {
+        if (n.stage3d) {
+          summary = `${n.stage3d.actorCount} 角色 · ${n.stage3d.cameraCount} 机位`
+        } else {
+          rank = 1
+          dot = 'warn'
+          summary = '舞台缺失'
         }
       } else if (n.asset) {
         summary = n.asset.name

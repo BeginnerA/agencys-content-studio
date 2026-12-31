@@ -18,22 +18,28 @@ import CanvasOutputModals from './CanvasOutputModals.vue'
 import CanvasOverview from './CanvasOverview.vue'
 import CanvasRefModal from './CanvasRefModal.vue'
 import CanvasSnapshotsModal from './CanvasSnapshotsModal.vue'
+import CanvasStage3dPicker from './CanvasStage3dPicker.vue'
 import CanvasToolbar from './CanvasToolbar.vue'
 import CanvasTrashModal from './CanvasTrashModal.vue'
 import { useCanvasView } from './use-canvas-view'
 import type { NodePreset } from './use-canvas-commands'
-import { ref, toRef, watch } from 'vue'
+import { computed, ref, toRef, watch } from 'vue'
 
 const cv = useCanvasView()
 const showAi = ref(false)
 const showAssetPicker = ref(false)
+const showStage3dPicker = ref(false)
 const adding = ref(false)
 const fileInput = toRef(cv, 'fileInput')
+const pickerProjectId = computed(
+  () => cv.doc?.canvas.projectId ?? cv.projectId ?? 0,
+)
 
 watch(showAi, (open) => {
   if (!open) return
   cv.showOverview = false
   showAssetPicker.value = false
+  showStage3dPicker.value = false
 })
 watch(
   () => cv.showOverview,
@@ -42,7 +48,15 @@ watch(
   },
 )
 watch(showAssetPicker, (open) => {
-  if (open) showAi.value = false
+  if (!open) return
+  showAi.value = false
+  showStage3dPicker.value = false
+})
+watch(showStage3dPicker, (open) => {
+  if (!open) return
+  showAi.value = false
+  showAssetPicker.value = false
+  cv.showOverview = false
 })
 
 async function addNode(preset: NodePreset): Promise<void> {
@@ -62,6 +76,16 @@ function openPicker(kind: 'image' | 'video' | 'audio' | 'entity'): void {
   showAssetPicker.value = true
   if (cv.palKind !== kind) cv.palKind = kind
   else void cv.loadPalette()
+}
+
+function openStage3dPicker(): void {
+  if (cv.canvasId == null || !cv.doc) return
+  showStage3dPicker.value = true
+}
+
+async function onStage3dPicked(stageId: number): Promise<void> {
+  showStage3dPicker.value = false
+  await cv.onAddStage3dNode({ stageId })
 }
 
 /** 检查器 refresh（抽帧等改节点数操作）：静默重拉文档 + 刷画布目录（下拉计数） */
@@ -111,10 +135,9 @@ function onInspectorRefresh(): void {
       <CanvasCreateRail
         :can-add="cv.canvasId != null && cv.doc != null && !cv.loading"
         :can-send-run="cv.runAssetIds.length > 0"
-        :project-id="cv.projectId"
-        :episode="cv.episode"
         @add="addNode"
         @picker="openPicker"
+        @stage3d="openStage3dPicker"
         @upload="cv.pickFiles"
         @overview="cv.showOverview = true"
         @snaps="cv.openSnaps"
@@ -158,6 +181,13 @@ function onInspectorRefresh(): void {
       v-if="showAssetPicker && cv.canvasId != null"
       :cv="cv"
       @close="showAssetPicker = false"
+    />
+
+    <CanvasStage3dPicker
+      v-if="showStage3dPicker && pickerProjectId > 0"
+      :project-id="pickerProjectId"
+      @add="onStage3dPicked"
+      @close="showStage3dPicker = false"
     />
 
     <AssetPreviewer

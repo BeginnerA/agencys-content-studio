@@ -12,6 +12,7 @@ import type {
   EntityNodeSpec,
   GenKind,
   RunNodeSpec,
+  Stage3dNodeSpec,
   TextNodeSpec,
   VariantNodeSpec,
 } from '../../lib/types'
@@ -212,6 +213,15 @@ export function useCanvasCommands(deps: Dependencies) {
         throw new Error(`节点 #${n.id} spec 缺失，无法重建`)
       return { kind: 'run', runId: (spec as RunNodeSpec).runId, ...pos }
     }
+    if (n.kind === 'stage3d') {
+      if (!spec || !('stageId' in spec))
+        throw new Error(`节点 #${n.id} spec 缺失，无法重建`)
+      return {
+        kind: 'stage3d',
+        stageId: (spec as Stage3dNodeSpec).stageId,
+        ...pos,
+      }
+    }
     return { kind: 'asset', assetId: n.assetId ?? 0, ...pos }
   }
 
@@ -380,6 +390,44 @@ export function useCanvasCommands(deps: Dependencies) {
       if (!isCurrentScope(scope)) return
       toast('已加入素材节点')
       void loadDoc(true)
+    } catch (e) {
+      if (!isCurrentScope(scope)) return
+      toast(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  /** 新建 3D 导演台节点（舞台选择弹窗选中或新建后调用；缺坐标取视口中心并错开） */
+  async function onAddStage3dNode(p: {
+    stageId: number
+    x?: number
+    y?: number
+  }): Promise<void> {
+    const scope = captureScope()
+    if (!scope) return
+    const cid = scope.cid
+    const base =
+      p.x != null && p.y != null
+        ? { x: p.x, y: p.y }
+        : (boardRef.value?.centerWorld() ?? { x: 200, y: 160 })
+    const stagger = (nodes.value.length % 5) * 24
+    try {
+      const ids = await addNodesCommand(
+        cid,
+        [
+          {
+            kind: 'stage3d',
+            stageId: p.stageId,
+            x: base.x + stagger,
+            y: base.y + stagger,
+          },
+        ],
+        '新建 3D 导演台节点',
+      )
+      if (!isCurrentScope(scope)) return
+      await loadDoc(true)
+      selectedIds.value = ids
+      selectedEdgeId.value = null
+      toast('已加入 3D 导演台节点')
     } catch (e) {
       if (!isCurrentScope(scope)) return
       toast(e instanceof Error ? e.message : String(e))
@@ -713,6 +761,7 @@ export function useCanvasCommands(deps: Dependencies) {
     onAddVariant,
     onDropFiles,
     onDropAsset,
+    onAddStage3dNode,
     onDeleteSelected,
     onCopySelected,
     onUndo,

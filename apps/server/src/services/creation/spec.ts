@@ -15,7 +15,7 @@ export type { ComposeFit, EditMode, GenKind, NodeSpec, NodeSpecEdit, SubtitleMod
 
 // ---------- 常量与类型 ----------
 
-export const NODE_KINDS = ['asset', 'gen', 'text', 'entity', 'variant', 'run'] as const
+export const NODE_KINDS = ['asset', 'gen', 'text', 'entity', 'variant', 'run', 'stage3d'] as const
 export type NodeKind = (typeof NODE_KINDS)[number]
 
 export const EDGE_PORTS = ['reference', 'first_frame', 'last_frame', 'source', 'prompt', 'video', 'audio', 'text'] as const
@@ -51,8 +51,13 @@ export interface RunSpec {
   runId: number
 }
 
+/** kind=stage3d：项目 3D 导演台舞台节点（stage3d_scenes 行，须属同项目） */
+export interface Stage3dSpec {
+  stageId: number
+}
+
 /** 读模型节点 spec 联合（按 kind 分派解析） */
-export type AnyNodeSpec = NodeSpec | TextSpec | EntitySpec | VariantSpec | RunSpec
+export type AnyNodeSpec = NodeSpec | TextSpec | EntitySpec | VariantSpec | RunSpec | Stage3dSpec
 
 /** spec 类型守卫：是否 gen 规范（含 genKind 字段） */
 export function isGenSpec(s: unknown): s is NodeSpec {
@@ -186,6 +191,18 @@ export interface CanvasRunInfo {
   steps: { succeeded: number; total: number }
 }
 
+/** stage3d 节点舞台摘要（stage3d_scenes 行 + 封面资产缩略） */
+export interface CanvasStage3dInfo {
+  id: number
+  projectId: number
+  name: string
+  actorCount: number
+  cameraCount: number
+  coverAssetId: number | null
+  cover: AssetLite | null
+  updatedAt: number
+}
+
 export interface CanvasDocNode {
   id: number
   kind: NodeKind
@@ -199,7 +216,7 @@ export interface CanvasDocNode {
   /** asset 节点：引用资产；gen 节点：显示产物（采纳优先）资产（冗余方便前端） */
   assetId: number | null
   asset: AssetLite | null
-  /** gen → NodeSpec；text → TextSpec；entity → EntitySpec；variant → VariantSpec；run → RunSpec；损坏 → null + specError */
+  /** gen → NodeSpec；text → TextSpec；entity → EntitySpec；variant → VariantSpec；run → RunSpec；stage3d → Stage3dSpec；损坏 → null + specError */
   spec: AnyNodeSpec | null
   specError: string | null
   /** 仅 gen：latestTask?.status ?? 'idle' */
@@ -224,6 +241,8 @@ export interface CanvasDocNode {
   variant?: CanvasVariantInfo | null
   /** 仅 run */
   run?: CanvasRunInfo | null
+  /** 仅 stage3d */
+  stage3d?: CanvasStage3dInfo | null
 }
 
 export interface CanvasDocEdgeView {
@@ -313,6 +332,15 @@ export function parseRunSpec(raw: unknown): RunSpec {
   return { runId: id }
 }
 
+/** stage3d spec 结构校验：{ stageId: 正整数 } */
+export function parseStage3dSpec(raw: unknown): Stage3dSpec {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('stage3d spec 需为对象（{ stageId }）')
+  const o = raw as Record<string, unknown>
+  const id = Number(o['stageId'])
+  if (!Number.isInteger(id) || id <= 0) throw new Error('spec.stageId 需为正整数')
+  return { stageId: id }
+}
+
 /** variant spec 结构校验：{ entityId: 正整数, referenceId: 正整数 } */
 export function parseVariantSpec(raw: unknown): VariantSpec {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('variant spec 需为对象（{ entityId, referenceId }）')
@@ -339,6 +367,10 @@ export function safeParseRunSpec(raw: string | null): { spec: RunSpec | null; er
 
 export function safeParseVariantSpec(raw: string | null): { spec: VariantSpec | null; error: string | null } {
   return safeParseRaw(raw, parseVariantSpec)
+}
+
+export function safeParseStage3dSpec(raw: string | null): { spec: Stage3dSpec | null; error: string | null } {
+  return safeParseRaw(raw, parseStage3dSpec)
 }
 
 /** spec 业务完备性（readiness 用）：结构合法但有缺失 → 问题清单（ hasPromptInput：prompt 端口已供文本 → 空 prompt 不再报） */

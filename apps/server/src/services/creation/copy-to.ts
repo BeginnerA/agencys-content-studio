@@ -209,9 +209,13 @@ export async function copyNodesToCanvas(
   }
 
   for (const n of srcNodes) {
-    // 1) 跨项目：run 节点跳过（runId 无法跨项目重建）
+    // 1) 跨项目：run / stage3d 节点跳过（运行与舞台均属源项目，不跨项目重建）
     if (!sameProject && n.kind === 'run') {
       skipped.push({ nodeId: n.id, reason: 'cross_project_run_node' })
+      continue
+    }
+    if (!sameProject && n.kind === 'stage3d') {
+      skipped.push({ nodeId: n.id, reason: 'cross_project_stage3d_node' })
       continue
     }
     // 2) asset 引用（跨项目拷贝；行缺失 → 节点跳过）

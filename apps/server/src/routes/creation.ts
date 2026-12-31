@@ -11,6 +11,7 @@ import {
   addEntityNode,
   addGenNode,
   addRunNode,
+  addStage3dNode,
   addTextNode,
   addVariantNode,
   assertRestorableSource,
@@ -196,7 +197,7 @@ creationRoutes.post('/canvases/:id/snapshots/:sid/branch', h(async (c) => {
 // POST /canvases/:id/nodes —— 建节点：
 //   { kind:'asset', assetId, x, y } / { kind:'gen', spec, x, y }
 // { kind:'text', spec:{text}, x, y } / { kind:'entity', entityId, x, y } / { kind:'variant', entityId, referenceId, x, y }
-// { kind:'run', runId, x, y }
+// { kind:'run', runId, x, y } / { kind:'stage3d', stageId, x, y }
 // 可选 restoreFromNodeId：撤销删除重建时认领已删节点任务历史（仅 gen；源节点须已删）→ { node, claimed }
 creationRoutes.post('/canvases/:id/nodes', h(async (c) => {
   const canvas = await findCanvas(idParam(c))
@@ -223,8 +224,10 @@ creationRoutes.post('/canvases/:id/nodes', h(async (c) => {
     node = await addVariantNode(canvas, body['entityId'], body['referenceId'], body['x'], body['y'], body['title'])
   } else if (kind === 'run') {
     node = await addRunNode(canvas, body['runId'], body['x'], body['y'], body['title'])
+  } else if (kind === 'stage3d') {
+    node = await addStage3dNode(canvas, body['stageId'], body['x'], body['y'], body['title'])
   } else {
-    throw new HttpError(400, 'bad_kind', `kind 非法（asset|gen|text|entity|variant|run）: ${String(kind)}`)
+    throw new HttpError(400, 'bad_kind', `kind 非法（asset|gen|text|entity|variant|run|stage3d）: ${String(kind)}`)
   }
   if (!doClaim) return c.json({ node }, 201)
   const claimed = await claimNodeTasks(canvas, node, restoreFrom)

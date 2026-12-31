@@ -70,6 +70,7 @@ export type AddNodeBody = RestoreClaim &
         title?: string
       }
     | { kind: 'run'; runId: number; x: number; y: number; title?: string }
+    | { kind: 'stage3d'; stageId: number; x: number; y: number; title?: string }
   )
 
 /** 节点部分更新（单节点 PATCH 与 batch updates[] 同构；spec 按 kind 解析） */

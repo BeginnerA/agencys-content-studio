@@ -206,7 +206,7 @@ export interface ChainResult {
  * 图像/实体源→reference（image/video gen；video 满额则 first_frame 兜底）。
  */
 export function chainPortCandidates(from: FromNodeInfo, to: { kind: string; spec: NodeSpec | null }): string[] {
-  if (from.kind === 'run' || to.kind === 'run') return []
+  if (from.kind === 'run' || to.kind === 'run' || from.kind === 'stage3d' || to.kind === 'stage3d') return []
   if (to.kind !== 'gen' || !to.spec) return []
   const src = sourceKindOf(from)
   const gk = to.spec.genKind
@@ -224,6 +224,7 @@ export function chainPortCandidates(from: FromNodeInfo, to: { kind: string; spec
 /** 候选为空时的拒绝文案（对齐 validateNewEdge 语义优先级） */
 function chainRejectReason(fromInfo: FromNodeInfo, toNode: CanvasNode, toSpec: NodeSpec | null): string {
   if (fromInfo.kind === 'run' || toNode.kind === 'run') return '运行节点不参与连线'
+  if (fromInfo.kind === 'stage3d' || toNode.kind === 'stage3d') return '3D 导演台节点不参与连线'
   if (toNode.kind !== 'gen') return '仅生成节点可接收连线'
   if (!toSpec) return '目标节点 spec 损坏，无法连线'
   const src = sourceKindOf(fromInfo) ?? '未知'

@@ -62,6 +62,7 @@ const NODE_KIND_ORDER: Array<[string, string]> = [
   ['entity', '实体'],
   ['variant', '形象'],
   ['run', '运行'],
+  ['stage3d', '3D 导演台'],
 ]
 
 export function useCanvasTopbar(cv: CanvasTopBarDeps) {

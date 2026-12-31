@@ -181,11 +181,17 @@ export function inputPortsOf(n: CanvasDocNode): string[] {
   return ports
 }
 export function hasOutPort(n: CanvasDocNode): boolean {
-  return n.kind !== 'run' && n.kind !== 'entity' && n.kind !== 'variant'
+  return (
+    n.kind !== 'run' &&
+    n.kind !== 'entity' &&
+    n.kind !== 'variant' &&
+    n.kind !== 'stage3d'
+  )
 }
 export function genIcon(n: CanvasDocNode): string {
   if (n.kind === 'text') return 'doc'
   if (n.kind === 'entity' || n.kind === 'variant') return 'users'
+  if (n.kind === 'stage3d') return 'cube'
   if (n.kind !== 'gen') return 'alert'
   const spec = asGenSpec(n.spec)
   if (!spec) return 'alert'
@@ -247,6 +253,12 @@ export function metaText(n: CanvasDocNode): string {
   if (t.status === 'failed' && t.attempts > 1) return `尝试 ${t.attempts}`
   return ''
 }
+/** 3D 导演台节点的编辑页链接（舞台缺失时返回 null） */
+export function stage3dEditorLink(n: CanvasDocNode): string | null {
+  if (!n.stage3d) return null
+  return `/projects/${n.stage3d.projectId}/stage3d/${n.stage3d.id}`
+}
+
 /** 资产缩略地址（优先 thumb；图片无 thumb 时回退原文件） */
 export function assetThumb(
   a: CanvasAssetLite | null | undefined,

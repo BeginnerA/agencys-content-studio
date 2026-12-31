@@ -142,7 +142,7 @@ export async function runReadmodel(ctx: M81ProbeCtx): Promise<void> {
   check(JSON.stringify(doc?.canvas?.pinned) === JSON.stringify({ stylePresetIds: [2, 1], aspectRatio: '21:9' }), `画布钉住回传项目风格多选与画幅（实得 ${JSON.stringify(doc?.canvas?.pinned)}）`)
   const nodeOf = (d: any, id: number): any => (d?.nodes ?? []).find((n: { id?: number }) => n?.id === id)
   check(doc?.nodes?.length === 7 && doc?.stats?.total === 7, `全集节点数与统计一致（节点 ${doc?.nodes?.length} / 统计 ${doc?.stats?.total}）`)
-  check(JSON.stringify(doc?.stats?.byKind) === JSON.stringify({ asset: 2, gen: 1, text: 1, entity: 1, variant: 1, run: 1 }), `全集按类型统计（实得 ${JSON.stringify(doc?.stats?.byKind)}）`)
+  check(JSON.stringify(doc?.stats?.byKind) === JSON.stringify({ asset: 2, gen: 1, text: 1, entity: 1, variant: 1, run: 1, stage3d: 0 }), `全集按类型统计（实得 ${JSON.stringify(doc?.stats?.byKind)}）`)
   const epStat = (d: any, eid: number): any => (d?.episodes ?? []).find((e: { episodeId?: number }) => e?.episodeId === eid)
   check(doc?.episodes?.length === 2 && epStat(doc, ep1)?.number === 1 && epStat(doc, ep1)?.nodeCount === 3 && epStat(doc, ep1)?.title === null && epStat(doc, ep2)?.number === 2 && epStat(doc, ep2)?.nodeCount === 2 && doc.episodes[0]?.episodeId === ep1, `画布集统计按节点数降序回传（实得 ${JSON.stringify(doc?.episodes)}）`)
 

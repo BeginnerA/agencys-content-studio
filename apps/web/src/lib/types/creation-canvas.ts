@@ -4,7 +4,7 @@ import type { BudgetGuard } from './creation-diagnosis'
 // ===== 创作画布（写模型；GET /canvases/:id 全量读模型契约） =====
 
 export type CanvasNodeKind =
-  'asset' | 'gen' | 'text' | 'entity' | 'variant' | 'run'
+  'asset' | 'gen' | 'text' | 'entity' | 'variant' | 'run' | 'stage3d'
 export type CanvasEdgePort =
   | 'reference'
   | 'first_frame'
@@ -97,6 +97,11 @@ export interface RunNodeSpec {
   runId: number
 }
 
+/** kind=stage3d：项目 3D 导演台舞台节点（stage3d_scenes 行，须属同项目） */
+export interface Stage3dNodeSpec {
+  stageId: number
+}
+
 /** 读模型节点 spec 联合（按 kind 分派解析） */
 export type AnyNodeSpec =
   | CreationNodeSpec
@@ -104,6 +109,7 @@ export type AnyNodeSpec =
   | EntityNodeSpec
   | VariantNodeSpec
   | RunNodeSpec
+  | Stage3dNodeSpec
 
 /** 画布视口（pan/zoom 持久化） */
 export interface CanvasViewport {
@@ -159,7 +165,7 @@ export interface CanvasDocNode {
   /** asset 节点：引用资产；gen 节点：显示产物（采纳优先）资产 */
   assetId: number | null
   asset: CanvasAssetLite | null
-  /** gen → CreationNodeSpec；text/entity/run → 对应 spec；损坏 → null + specError */
+  /** gen → CreationNodeSpec；text/entity/variant/run/stage3d → 对应 spec；损坏 → null + specError */
   spec: AnyNodeSpec | null
   specError: string | null
   /** 仅 gen：latestTask?.status ?? 'idle' */
@@ -181,6 +187,8 @@ export interface CanvasDocNode {
   variant: CanvasVariantInfo | null
   /** 仅 run：运行摘要 */
   run: CanvasRunInfo | null
+  /** 仅 stage3d：舞台摘要 */
+  stage3d?: CanvasStage3dInfo | null
   readiness: { ready: boolean; problems: string[]; notes?: string[] } | null
   editCapability: CanvasEditCapability | null
   canRun: boolean | null
@@ -235,6 +243,18 @@ export interface CanvasRunInfo {
   startedAt: number | null
   completedAt: number | null
   steps: { succeeded: number; total: number }
+}
+
+/** stage3d 节点舞台摘要 */
+export interface CanvasStage3dInfo {
+  id: number
+  projectId: number
+  name: string
+  actorCount: number
+  cameraCount: number
+  coverAssetId: number | null
+  cover: CanvasAssetLite | null
+  updatedAt: number
 }
 
 /** 显示任务（gen 采纳优先产物 + 资产冗余） */
