@@ -23,10 +23,16 @@
  *      付费出图步之前设有停止型闸门（闸门挂在动作之后，所以拦的是它后面那一步）。
  *   ⑩ 受控写面零丢字段：类型里声明的每一项都必须被序列化器写出——require_any / after_skipped /
  *      gate.reject 都曾漏写，编辑副本因此悄悄改语义且不报错。
+ *   ⑪ 说明书↔消费面：inputs 声明的每个键都得真有人读——没人读的键就是「填了不生效」的表单字段。
+ *      九种引用写法（步骤输入/参数整串引用、参数与闸门文案内插、when / when_any / gate.when /
+ *      visible_when 条件、defaults 引用位）任一不被认成消费点即判红；二选一（require_any）里混进
+ *      没人读的键按错误拒保存（只填那一侧照样过启动校验，跑到需要值的步骤才炸，可能已烧一次付费调用）；
+ *      闸门只写在文本校验侧、不写进加载器主校验（存量模板必须仍可加载）；代码直读名单双向对账
+ *      （陈名判红、出厂模板漏登记判红）。
  */
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isolatedEnv, makeChecker, REPO_ROOT, runSections, type Checker } from './probe-lib'
+import { BRIDGED_RESIDUE_PREFIX, isolatedEnv, makeChecker, REPO_ROOT, runSections, type Checker } from './probe-lib'
 import { lexSource } from './lex-source'
 
 const { cleanup } = isolatedEnv('tmplinputs', { bridge: ['templates'] })
@@ -49,8 +55,8 @@ function noThrow<T>(label: string, fn: () => T): T | undefined {
   return out
 }
 
-/** 最小合法模板 YAML（inputs 可替换） */
-const yamlWith = (inputs: string): string => `key: probe-t
+/** 最小合法模板 YAML（inputs 与单步输入引用面可替换；默认那一步谁都不读） */
+const yamlWith = (inputs: string, stepInputs = '{}'): string => `key: probe-t
 version: 1
 name: 探针模板
 genre: other
@@ -60,7 +66,7 @@ steps:
   - key: s1
     action: literal
     title: 单步
-    inputs: {}
+    inputs: ${stepInputs}
     params:
       payload: 占位
 `
@@ -70,7 +76,7 @@ await runSections({
   title: 'TMPL-INPUTS',
   checker,
   cleanup,
-  sections: ['schema', 'runinput', 'serialize', 'range', 'costcap', 'paramsref', 'defaultsref', 'layers'],
+  sections: ['schema', 'runinput', 'serialize', 'range', 'costcap', 'paramsref', 'defaultsref', 'layers', 'usage'],
   runners: {
     schema: async () => {
       const { validateTemplateText } = await import('../src/pipeline/loader')
@@ -146,9 +152,10 @@ await runSections({
       )
       check(!autoBad.ok && autoBad.errors.some((e) => e.includes('auto')), 'auto 非法枚举 → 报错')
 
-      // 跨字段「至少填一项」的加载期形状：形态错了必须在保存模板时就拒，否则到启动校验才发现（甚至根本不触发）
+      // 跨字段「至少填一项」的加载期形状：形态错了必须在保存模板时就拒，否则到启动校验才发现（甚至根本不触发）。
+      // 夹具把两个键都接进步骤输入：require_any 里放没人读的键本身是另一条判据管的缺陷（见消费面分节）。
       const twoInputs = `  - key: photos\n    kind: files\n    required: false\n  - key: clips\n    kind: files\n    required: false\n`
-      const ra = (list: string, inputs: string = twoInputs): ReturnType<typeof validateTemplateText> => validateTemplateText(yamlWith(inputs).replace(/^steps:/m, `require_any: ${list}\nsteps:`))
+      const ra = (list: string, inputs: string = twoInputs): ReturnType<typeof validateTemplateText> => validateTemplateText(yamlWith(inputs, '{ photos: input.photos, clips: input.clips }').replace(/^steps:/m, `require_any: ${list}\nsteps:`))
       const raOk = ra('[photos, clips]')
       check(raOk.ok && JSON.stringify(raOk.template?.require_any) === JSON.stringify(['photos', 'clips']), `合法 require_any 通过并保留（${raOk.errors.join('；') || '无错'}）`)
       check(!ra('photos, clips').ok, 'require_any 写成裸串（非数组）→ 报错')
@@ -352,7 +359,7 @@ await runSections({
             key: 's2',
             action: 'literal',
             title: 't2',
-            inputs: {},
+            inputs: { clips: 'input.b' },
             after: ['s1'],
             after_skipped: 'continue' as const,
             gate: { mode: 'required' as const, message: 'm2', reject: 'stop' as const },
@@ -924,6 +931,140 @@ ${defaults}steps:
       const agree = L({ duration: 10 }, { resolution: '' }, { resolution: '720p' })
       const merged = mergeRunSettings(agree.defaults, agree.settings, agree.run, {})
       check(merged.video?.duration === 10 && merged.video?.resolution === '720p', '叠加与逐值读法在同一份层序上给出同一生效值')
+    },
+    /**
+     * 说明书↔消费面：inputs 里没人读的键 = 用户和模型照说明书填了、却不改变任何产物的字段。
+     * 引用判定与执行期共用同一套解析（types 的 inputRefKey、refs 的 INTERP 与 parseWhenExpr），
+     * 两侧口径不会分叉；代码直读名单是唯一豁免通道，此处双向钉住。
+     */
+    usage: async () => {
+      const { loadTemplate, validateTemplateText } = await import('../src/pipeline/loader')
+      const { CODE_READ_INPUT_KEYS, referencedInputKeys, unconsumedInputKeys } = await import('../src/pipeline/input-usage')
+      const { TEMPLATES_DIR } = await import('../src/env')
+
+      const yaml = (inputs: string, stepBody: string, top = ''): string => `key: probe-t\nversion: 1\nname: 探针\ngenre: other\n${top}inputs:\n${inputs}steps:\n  - key: s1\n    action: literal\n    title: 单步\n${stepBody}\n`
+      const TEXT_KEY = '  - key: extra\n    label: 附加\n    kind: text\n    required: false\n'
+      const INT_KEY = '  - key: extra\n    label: 附加\n    kind: int\n    required: false\n    range: { min: 1, max: 9 }\n'
+      const deadOf = (res: ReturnType<typeof validateTemplateText>): string[] => (res.template ? unconsumedInputKeys(res.template) : ['<加载失败>'])
+
+      // 九种引用写法各站一处消费点：漏认任何一种，那种位置上的真引用就会被报成空转，作者只好去删没病的声明
+      const FORMS: Array<[string, string, string, string]> = [
+        ['步骤输入整串引用', TEXT_KEY, '    inputs:\n      refs: input.extra', ''],
+        ['步骤参数整串引用', TEXT_KEY, '    inputs: {}\n    params:\n      payload: input.extra', ''],
+        ['步骤参数串内内插', TEXT_KEY, '    inputs: {}\n    params:\n      payload: "第 {extra} 期"', ''],
+        ['闸门文案内插', TEXT_KEY, '    inputs: {}\n    gate:\n      mode: required\n      message: "请补 {extra}"', ''],
+        ['when 条件', TEXT_KEY, '    inputs: {}\n    when: input.extra exists', ''],
+        ['when_any 条件', TEXT_KEY, '    inputs: {}\n    when_any: [input.extra == 1]', ''],
+        ['gate.when 条件', TEXT_KEY, '    inputs: {}\n    gate:\n      mode: required\n      message: m\n      when: input.extra exists', ''],
+        ['输入项显隐条件', TEXT_KEY + '  - key: dep\n    kind: text\n    required: false\n    visible_when: input.extra exists\n', '    inputs: {}', ''],
+        ['defaults 引用位', INT_KEY, '    inputs: {}', 'defaults:\n  video:\n    duration: input.extra\n'],
+      ]
+      for (const [label, inputs, stepBody, top] of FORMS) {
+        const res = validateTemplateText(yaml(inputs, stepBody, top))
+        const dead = deadOf(res)
+        check(res.ok && !dead.includes('extra'), `${label} 被认成消费点（空转键 ${dead.join('、') || '无'}；错 ${res.errors.join('；') || '无'}）`)
+      }
+      // 上面九条的对照组：把引用整个撤掉，同一枚键必须被点名——否则九条会是恒绿的
+      const idle = validateTemplateText(yaml(TEXT_KEY, '    inputs: {}'))
+      const idleDead = deadOf(idle)
+      check(idle.ok && idleDead.join() === 'extra', `撤掉引用后同一枚键即被点名（ok=${String(idle.ok)}，空转键 ${idleDead.join('、') || '无'}）`)
+      check(
+        idle.warnings.some((w) => w.includes('(extra)') && w.includes('没有任何步骤引用')),
+        `空转声明按警告点名、不阻断保存（${idle.warnings.join('；') || '无警告'}）`,
+      )
+      const idleReq = validateTemplateText(yaml('  - key: extra\n    label: 附加\n    kind: text\n    required: true\n', '    inputs: {}'))
+      check(idleReq.ok && idleReq.warnings.some((w) => w.includes('必填')), `必填又没人读 → 警告点明这是在要求填一项不影响产物的东西（${idleReq.warnings.join('；') || '无警告'}）`)
+
+      // 二选一里混进空转键是"错误"而不是"警告"：只填那一侧照样过启动校验，跑到需要值的步骤才炸，可能已烧一次付费调用
+      const otherKey = '  - key: other\n    label: 另一侧\n    kind: text\n    required: false\n'
+      const bothDead = validateTemplateText(yaml(TEXT_KEY + otherKey, '    inputs: {}', 'require_any: [extra, other]\n'))
+      check(!bothDead.ok && bothDead.errors.some((e) => e.includes('(extra)') && e.includes('(other)') && e.includes('require_any')), `require_any 两侧都没人读 → 保存即拒并点名两键（${bothDead.errors.join('；') || '未拒'}）`)
+      const oneDead = validateTemplateText(yaml(TEXT_KEY + otherKey, '    inputs:\n      refs: input.extra', 'require_any: [extra, other]\n'))
+      check(!oneDead.ok && oneDead.errors.some((e) => e.includes('(other)') && !e.includes('(extra)')), `只点名没人读的那一侧，接进步骤的那侧不牵连（${oneDead.errors.join('；') || '未拒'}）`)
+      const bothRead = validateTemplateText(yaml(TEXT_KEY + otherKey, '    inputs:\n      refs: input.extra\n      others: input.other', 'require_any: [extra, other]\n'))
+      check(bothRead.ok && deadOf(bothRead).length === 0, `二选一两侧都接进步骤 → 保存放行（${bothRead.errors.join('；') || '无错'}）`)
+
+      // 闸门只许挂在写侧：加载器主校验里出现同一调用，存量模板与在途 run 会被一并拦停
+      const loaderSrc = readFileSync(join(REPO_ROOT, 'apps/server/src/pipeline/loader.ts'), 'utf8')
+      const gateAt = loaderSrc.indexOf('unconsumedInputKeys(tpl)')
+      const textStart = loaderSrc.indexOf('function validateTemplateTextWith')
+      const textEnd = loaderSrc.indexOf('\n}', textStart)
+      check(gateAt > textStart && gateAt < textEnd, `闸门落在文本校验函数体内（调用点 ${gateAt} 在 ${textStart}–${textEnd} 之间）`)
+      const validateStart = loaderSrc.indexOf('\nfunction validate(')
+      const validateEnd = loaderSrc.indexOf('\n}', validateStart)
+      check(validateStart > 0 && validateEnd > validateStart && !loaderSrc.slice(validateStart, validateEnd).includes('unconsumedInputKeys('), '加载器主校验不含该闸门（存量模板仍可加载执行）')
+
+      // 豁免名单双向对账：名单里的键必须真有人在源码里按名取用（陈名＝免检通道），
+      // 出厂模板里「YAML 无引用又不在名单」的键必须为零（漏登记＝把好模板判成有病）
+      const walkTs = (dir: string): string[] =>
+        readdirSync(dir, { withFileTypes: true }).flatMap((ent) => {
+          const full = join(dir, ent.name)
+          return ent.isDirectory() ? walkTs(full) : ent.isFile() && ent.name.endsWith('.ts') ? [full] : []
+        })
+      const serverCode = walkTs(join(REPO_ROOT, 'apps/server', 'src'))
+        .filter((file) => !file.endsWith('input-usage.ts'))
+        .map((file) => lexSource(readFileSync(file, 'utf8')).code)
+      const readByName = (key: string): boolean => serverCode.some((code) => code.includes(`'${key}'`) || code.includes(`"${key}"`))
+      const stale = CODE_READ_INPUT_KEYS.filter((key) => !readByName(key))
+      check(CODE_READ_INPUT_KEYS.length >= 4 && stale.length === 0, `代码直读名单无陈名（每键都在服务端源码按名取用；陈名：${stale.join('、') || '无'}）`)
+      check(!readByName('probe_bogus_slot_key'), `负例：假键在源码里扫不到按名取用（实得 ${String(readByName('probe_bogus_slot_key'))}）`)
+
+      const factoryKeys = readdirSync(TEMPLATES_DIR)
+        .filter((n) => /\.ya?ml$/.test(n) && !n.startsWith(BRIDGED_RESIDUE_PREFIX))
+        .map((n) => n.replace(/\.ya?ml$/, ''))
+      check(factoryKeys.length >= 10, `出厂模板可枚举（读到 ${factoryKeys.length} 份）`)
+      const unregistered: string[] = []
+      for (const key of factoryKeys) {
+        const tpl = loadTemplate(key)
+        const referenced = referencedInputKeys(tpl)
+        for (const def of tpl.inputs) {
+          if (!referenced.has(def.key) && !CODE_READ_INPUT_KEYS.includes(def.key)) unregistered.push(`${key}.${def.key}`)
+        }
+      }
+      check(unregistered.length === 0, `出厂说明书零空转键：代码直读键漏登记即在此判红（漏登记：${unregistered.join('、') || '无'}）`)
+      const mengbao = loadTemplate('mengbao-episode')
+      const yamlBlind = mengbao.inputs.map((i) => i.key).filter((key) => !referencedInputKeys(mengbao).has(key))
+      check(yamlBlind.includes('continuity_context') && CODE_READ_INPUT_KEYS.includes('continuity_context'), `负例：承接包槽位在 YAML 面确实无人读、只靠名单豁免（YAML 盲区 ${yamlBlind.join('、') || '无'}）`)
+
+      // 目录面（模型唯一看得见的说明书）：无消费点的键要带着点名串出现，且追加在既有 token 之后不动原文
+      const { renderCatalogForPrompt, UNREFERENCED_INPUT_MARKER } = await import('../src/services/creation-chat/agent/template-catalog')
+      const catalogText = renderCatalogForPrompt([
+        {
+          key: 'probe-t',
+          name: '探针模板',
+          genre: 'other',
+          version: 1,
+          stepCount: 1,
+          reviewGate: false,
+          gates: [],
+          voiceTrack: false,
+          postEdit: false,
+          complianceCheck: false,
+          inputs: [
+            { key: 'tone', kind: 'text', required: false, label: '语气', unreferenced: true },
+            { key: 'brief', kind: 'text', required: true, label: '简报' },
+            { key: 'photos', kind: 'files', required: true, accept: ['.jpg', '.png'], unreferenced: true },
+            { key: 'mode', kind: 'select', required: false, options: ['a', 'b'], default: 'a', range: undefined, visibleWhen: 'x == 1', unreferenced: true },
+          ],
+        },
+      ] as never)
+      check(catalogText.includes(`tone(text,可选)「语气」${UNREFERENCED_INPUT_MARKER}`), `可选文本输入被点名（实得片段：${/tone\([^\n；]*/.exec(catalogText)?.[0] ?? '缺失'}）`)
+      check(catalogText.includes(`photos(files,必填)〔可收 .jpg/.png〕${UNREFERENCED_INPUT_MARKER}`), '点名串追加在可收格式之后，既有 token 原文不动')
+      check(catalogText.includes(`mode(select,可选，可选值=a|b，默认="a"，仅当 x == 1)${UNREFERENCED_INPUT_MARKER}`), '带可选值/默认/条件必填的输入点名位置一致')
+      check(catalogText.includes('brief(text,必填)「简报」') && !catalogText.includes('brief(text,必填)「简报」〔'), '有消费点的输入不带点名串（必填 token 未被污染）')
+      check(catalogText.split(UNREFERENCED_INPUT_MARKER).length - 1 === 3, `一枚输入最多带一次点名（出现 ${catalogText.split(UNREFERENCED_INPUT_MARKER).length - 1} 次）`)
+
+      // 披露清单的跨文件契约：回执里写出的键名必须全在搬运清单里，否则停在审阅闸的那次运行回填时静默丢一类披露
+      const runsSrc = readFileSync(join(REPO_ROOT, 'apps/server', 'src', 'services', 'creation-workspace', 'template-runs.ts'), 'utf8')
+      const runnerSrc = readFileSync(join(REPO_ROOT, 'apps/server', 'src', 'services', 'creation-workspace', 'runner.ts'), 'utf8')
+      const roster = [...(runsSrc.match(/INPUT_NOTICE_KEYS = \[([^\]]*)\]/)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1])
+      const written = [...runsSrc.matchAll(/notices\['([^']+)'\]/g)].map((m) => m[1])
+      check(roster.length >= 2 && written.length === roster.length && written.every((k) => roster.includes(k)) && roster.every((k) => written.includes(k)), `回执披露键与搬运清单逐一对齐（清单 ${roster.join('、') || '空'} / 写入 ${written.join('、') || '空'}）`)
+      check(runnerSrc.includes('INPUT_NOTICE_KEYS') && runnerSrc.includes('gate.inputNotices') && !runnerSrc.includes("['ignored_keys']"), '挂起态按清单搬运披露，不在 runner 里硬写单个键名')
+      const toolDesc = (await import('../src/services/creation-workspace/workspace-tools')).WORKSPACE_TOOL_SCHEMAS.find((t) => t.function.name === 'run_template')?.function.description ?? ''
+      const { WORKSPACE_PERSONA } = await import('../src/services/creation-workspace/context')
+      check(WORKSPACE_PERSONA.length > 0 && toolDesc.includes('ineffective_keys') && toolDesc.includes(UNREFERENCED_INPUT_MARKER), `工具说明同时点名无效标记与回执字段（实得含标记：${String(toolDesc.includes(UNREFERENCED_INPUT_MARKER))}）`)
+      check(!catalogText.includes('undefined'), '目录 token 不含 undefined（可选字段拼接没漏判）')
     },
   },
 })

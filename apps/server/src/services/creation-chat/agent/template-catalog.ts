@@ -7,9 +7,16 @@
  * 对话专用内部模板不进目录：那是 Agent 的 easy 模式专用执行载体，不是调度目标。
  */
 import { listTemplates, loadTemplate } from '../../../pipeline/loader'
+import { unconsumedInputKeys } from '../../../pipeline/input-usage'
 import type { TemplateGate, TemplateInputDef } from '../../../pipeline/types'
 import { formatInputRange } from '../../../pipeline/types'
 import { isCreationTemplate } from '../retired-easy-templates'
+
+/**
+ * 无消费点输入在目录文本里的点名串（模型侧唯一措辞真源）：目录行、工作区系统消息与工具说明
+ * 都插同一把常量，改措辞只需改这里，模型看到的三处说法不会各说各话。
+ */
+export const UNREFERENCED_INPUT_MARKER = '〔模板无步骤读取，填了不生效〕'
 
 export interface CatalogInput {
   key: string
@@ -26,6 +33,11 @@ export interface CatalogInput {
   range?: TemplateInputDef['range']
   /** 条件显隐表达式：表达为假时该输入不参与必填校验（同名字段在下游被剔除），必填与否随此条件切换 */
   visibleWhen?: string
+  /**
+   * 该输入在这份模板里没有任何消费点（步骤输入/参数/条件/闸门文案/defaults 都不读它，代码也不按名直读）：
+   * 填进去不改变任何产物。目录里点名它，模型才不会照说明书白填、更不会回头向用户承诺「已按此调整」。
+   */
+  unreferenced?: boolean
 }
 
 export interface CatalogEntry {
@@ -107,6 +119,8 @@ export function buildTemplateCatalog(): CatalogEntry[] {
     if (isCreationTemplate(meta.key)) continue
     try {
       const tpl = loadTemplate(meta.key)
+      // 说明书与消费面的差集在此现算：作者侧只警告不阻断，模型侧必须看得见哪条填了没用
+      const unreferenced = new Set(unconsumedInputKeys(tpl))
       out.push({
         key: meta.key,
         name: meta.name,
@@ -132,6 +146,7 @@ export function buildTemplateCatalog(): CatalogEntry[] {
           ...(i.default !== undefined ? { default: i.default } : {}),
           ...(i.range ? { range: i.range } : {}),
           ...(i.visible_when ? { visibleWhen: i.visible_when } : {}),
+          ...(unreferenced.has(i.key) ? { unreferenced: true } : {}),
         })),
       })
     } catch {
@@ -158,7 +173,8 @@ export function renderCatalogForPrompt(catalog: CatalogEntry[]): string {
         // 中文名与可接受格式追加在 token 之后：既有探针按完整 token 字面钉契约，追加不改动那部分文本
         const label = i.label && i.label !== i.key ? `「${i.label}」` : ''
         const accept = i.accept?.length ? `〔可收 ${i.accept.join('/')}〕` : ''
-        return `${i.key}(${i.kind}${i.required ? ',必填' : ',可选'}${opts}${def}${rng}${when})${label}${accept}`
+        const dead = i.unreferenced ? UNREFERENCED_INPUT_MARKER : ''
+        return `${i.key}(${i.kind}${i.required ? ',必填' : ',可选'}${opts}${def}${rng}${when})${label}${accept}${dead}`
       }).join('；')
       : '（无声明输入）'
     const next = t.next?.length ? `\n  推荐下游: ${t.next.join(', ')}` : ''

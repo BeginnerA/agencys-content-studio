@@ -402,7 +402,7 @@ export const HELP_GROUPS: HelpGroup[] = [
       },
       {
         name: '内插 {input.x}',
-        desc: '写在普通文本里做拼接，如文件名与提示词；{x:03d} 补零到三位。占位对应的输入缺失会直接报错（防残缺文件名）',
+        desc: '写在普通文本里做拼接，真会替换的只有两处：产物文件名 name_tpl 与人工闸提示语 gate.message。{x:03d} 补零到三位；占位对应的输入缺失会直接报错（防残缺文件名）。提示词正文不内插——指令原样送模型，花括号只会留在稿子里，取值靠步骤 inputs 带进去的「输入资料」小节',
         example: 'name_tpl: ep{episode_number:03d}-成片.md',
       },
     ],

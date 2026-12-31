@@ -8,12 +8,14 @@
  *    反向多出来的名字同样判红（说明服务端删了契约而说明还留着）。
  * 2. 弹层搜索筛选的判据被改宽或改窄——多关键词退化成并集、只命中分组标题时整组不放行、
  *    零命中仍把空分组渲染出来，这些在页面上都只表现为「搜不到」，人工回归难以稳定复现。
+ * 3. 「哪些位置会替换 {占位}」的说明与引擎实调点漂移——说明里多写一个位置，使用者就把占位留在
+ *    不会替换它的正文里（提示词原样送模型，花括号照原样进模型），界面不会报任何错。
  *
  * 契约清单取自 loader / types 源码文本而不是 import 模块：本分节所在探针不起服务端运行时，
  * loader 连带 db 引用，导入就要拉数据库夹具。判据面走 lexSource 的代码视图，
  * 加载器注释里举例写的动作名不会被当成契约。
  */
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { REPO_ROOT, quotedSource, type Checker } from './probe-lib'
 import { lexSource } from './lex-source'
@@ -77,6 +79,46 @@ function dictItemText(it: DictItem): string {
   return `${it.name} ${it.desc} ${it.example ?? ''}`.toLowerCase()
 }
 
+/**
+ * 从服务端源码取「占位真会被替换的位置」：扫 interpolate( 调用点，只取被替换的那个首参归类。
+ * 按整行匹配会把新加的内插面误归成已登记的位置（同一行常别着别的同名变量），针就空转了。
+ * 归不进去的形态返回 unknown:<文件>:<片段>，由判据判红——新增一个内插面时这里必须跟着登记，
+ * 否则「说明书说只有两处会替换」就成了没人核对的旧话（反方向漂移同样致命）。
+ * 只看代码视图：注释里举例如「值缺失 → 抛错（防止文件名/提示词带残缺占位）」不算调用点。
+ */
+export function serverInterpSurfaces(): string[] {
+  const root = join(REPO_ROOT, 'apps/server/src')
+  const out: string[] = []
+  for (const rel of readdirSync(root, { recursive: true })) {
+    if (!String(rel).endsWith('.ts')) continue
+    const file = String(rel)
+    const code = lexSource(readFileSync(join(root, file), 'utf8')).code
+    for (const line of code.split('\n')) {
+      // 函数定义本身写作 `export function interpolate(tpl: string, …)`，不是调用点
+      if (/\bfunction\s+interpolate\(/.test(line)) continue
+      const open = line.search(/\binterpolate\(/)
+      if (open < 0) continue
+      const arg = firstArg(line, open + 'interpolate('.length)
+      const token = /nameTpl|name_tpl/.test(arg) ? 'name_tpl' : /gate|message|\braw\b/.test(arg) ? 'gate.message' : `unknown:${file}:${arg.slice(0, 28)}`
+      if (!out.includes(token)) out.push(token)
+    }
+  }
+  return out
+}
+
+/** 取调用括号里的第一个实参文本：按嵌套深度找同层逗号或收尾括号 */
+function firstArg(line: string, from: number): string {
+  let depth = 1
+  for (let i = from; i < line.length; i++) {
+    const c = line[i]
+    if (c === '(' || c === '[' || c === '{') depth++
+    else if (c === ')' || c === ']' || c === '}') {
+      if (--depth === 0) return line.slice(from, i).trim()
+    } else if (c === ',' && depth === 1) return line.slice(from, i).trim()
+  }
+  return line.slice(from).trim()
+}
+
 /** 「模板字典对账 + 筛选判据」分节 */
 export function makeDictSection(check: Checker['check'], loadWebModule: WebModuleLoader): () => Promise<void> {
   return async () => {
@@ -122,6 +164,17 @@ export function makeDictSection(check: Checker['check'], loadWebModule: WebModul
     check(dupGroups.length === 0, `同组内字段名不重复（撞名组：${dupGroups.join('、') || '无'}）`)
     const thin = mod.HELP_GROUPS.flatMap((g) => g.items.filter((i) => !i.name.trim() || i.desc.trim().length < 6).map((i) => `${g.title}/${i.name}`))
     check(thin.length === 0, `每条说明都填了字段名与成句正文（空或过短项：${thin.join('、') || '无'}）`)
+
+    /* 「哪些位置会替换 {占位}」的说法与引擎实调点对账：两侧都缺方向都要针 */
+    const surfaces = serverInterpSurfaces()
+    const unknownSurfaces = surfaces.filter((s) => s.startsWith('unknown:'))
+    check(surfaces.length >= 2 && unknownSurfaces.length === 0, `服务端每处占位替换都归到已登记的位置（实得 ${surfaces.join('、') || '零处——扫描失效'}；未归类：${unknownSurfaces.join('、') || '无'}）`)
+    const interpItem = mod.HELP_GROUPS.flatMap((g) => g.items).find((it) => it.name.includes('内插'))
+    // 词表闭合到「真会接占位的字段名」：中文说法（提示词 / 指令）不进判据，免得否定句被当成主张
+    const interpVocab = ['name_tpl', 'prompt_tpl', 'prompt_inline', 'gate.message']
+    const claimed = interpVocab.filter((f) => (interpItem?.desc ?? '').includes(f))
+    check(!!interpItem && claimed.length > 0, `速查表有「内插」词条并点到具体字段（实得词条 ${interpItem?.name ?? '无'}）`)
+    check(surfaces.length >= 2 && claimed.length === surfaces.length && claimed.every((f) => surfaces.includes(f)), `说明书点名的内插面与引擎实调点一一对应（代码：${surfaces.join('、')}；说明书：${claimed.join('、') || '未点名'}）`)
 
     const staleCounts: string[] = []
     for (const text of mod.HELP_GROUPS.flatMap((g) => [g.title, g.note ?? '', ...g.items.map((i) => i.desc)])) {

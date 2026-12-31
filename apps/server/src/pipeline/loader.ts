@@ -6,6 +6,7 @@ import { createLogger } from '../logger'
 import type { Template, TemplateInputDef, TemplateMeta, TemplateStepDef } from './types'
 import { formatInputRange, isValidDateInput, rangeViolation } from './types'
 import { parseWhenExpr, whenRefs } from './refs'
+import { unconsumedInputKeys } from './input-usage'
 import { validateTemplateDefaults } from '../services/project-settings'
 
 const log = createLogger('loader')
@@ -532,6 +533,31 @@ function validateTemplateTextWith(text: string, expectKey: string | undefined, a
     // 而历史文件仍能加载执行（不误伤存量 run）。
     errors.push(...validateTemplateDefaults(rawObj['defaults'], tpl.inputs))
     errors.push(...defaultsProviderPinErrors(rawObj['defaults']))
+    // 说明书与步骤消费面必须对得上：没有任何取值点的声明键会让用户填了不生效，而二选一（require_any）
+    // 里混进这种键更糟——只填那一侧照样过启动校验，跑到需要值的步骤才炸，可能已烧掉一次付费调用。
+    // 判「无消费点」是保守结论（YAML 无引用且不在代码直读名单内），写在文本校验里而不是加载期，历史模板仍可加载。
+    const unconsumed = unconsumedInputKeys(tpl)
+    if (unconsumed.length) {
+      const dead = new Set(unconsumed)
+      const labelOf = (inputKey: string) => {
+        const def = tpl.inputs.find((i) => i.key === inputKey)
+        return `「${def?.label ?? inputKey}」(${inputKey})`
+      }
+      const deadGroup = (tpl.require_any ?? []).filter((inputKey) => dead.has(inputKey))
+      if (deadGroup.length) {
+        errors.push(
+          `require_any 组里的 ${deadGroup.map(labelOf).join('、')} 没有任何步骤引用它：填了等于没填，` +
+            '「至少填一项」会退化成必须填另一侧。请把它接进步骤输入/参数/条件，或从 require_any 里删掉',
+        )
+      }
+      for (const inputKey of unconsumed) {
+        if (deadGroup.includes(inputKey)) continue
+        warnings.push(
+          `输入${labelOf(inputKey)} 没有任何步骤引用它：${tpl.inputs.find((i) => i.key === inputKey)?.required ? '它还被标成必填，等于要求用户填一项不影响产物的东西' : '填了不会生效'}。` +
+            '确认无用的话从 inputs 里删掉，要生效就接进步骤',
+        )
+      }
+    }
     for (const miss of missingPromptsOf(tpl)) warnings.push(`params.prompt_tpl 引用的提示词文件不存在: ${miss}`)
     for (const nk of tpl.next ?? []) {
       if (!templateFileOf(nk)) warnings.push(`next 引用的模板不存在: ${nk}`)

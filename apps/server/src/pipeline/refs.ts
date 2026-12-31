@@ -239,6 +239,23 @@ export function evaluateWhen(
   return orExprs.some((raw) => evalWhenOp(parseWhenExpr(raw), ctx))
 }
 
+/** loader 静态校验用：提取单条表达式引用的 input 键（非法表达式按无引用处理，合法性由加载期另行判） */
+export function whenExprInputKeys(exprRaw: string): string[] {
+  try {
+    const key = whenRefs(parseWhenExpr(exprRaw)).inputKey
+    return key ? [key] : []
+  } catch {
+    return []
+  }
+}
+
+/** 串内被内插引用的 input 键：与 interpolate 共用同一个 INTERP，避免「怎么算引用了输入」在两侧分叉 */
+export function interpolatedInputKeys(text: string): string[] {
+  const keys: string[] = []
+  for (const match of text.matchAll(INTERP)) keys.push(match[1]!.replace(/^input\./, ''))
+  return keys
+}
+
 /** loader 静态校验用：提取单条表达式引用的 input 键 / 步骤键 */
 export function whenRefs(op: WhenOp): { inputKey?: string; stepKey?: string } {
   if (op.t === 'input_exists' || op.t === 'input_cmp') return { inputKey: op.key }

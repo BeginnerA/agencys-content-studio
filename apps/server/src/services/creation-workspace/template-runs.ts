@@ -18,6 +18,7 @@ import { creationSessions, pipelineRuns, pipelineSteps, projects, type CreationS
 import { engine } from '../../pipeline/engine'
 import { AGENT_LOOP_KIND } from '../../pipeline/agent-loop-kind'
 import { loadTemplate, templateForRun } from '../../pipeline/loader'
+import { unconsumedInputKeys } from '../../pipeline/input-usage'
 import { assertProjectAssets, interpolate } from '../../pipeline/refs'
 import type { Template } from '../../pipeline/types'
 import { createLogger } from '../../logger'
@@ -236,6 +237,13 @@ async function findRunTemplateMarker(agentRunId: number, markerKey: string): Pro
   return row ?? null
 }
 
+/**
+ * 回执里的「输入披露」字段名清单：这些键说明用户/模型要的调整到底有没有落到成品上。
+ * 运行停在人工审阅闸时当次回执不交给模型，续跑回填要按这份清单原样补回（见 runner 的挂起态搬运），
+ * 新增一类披露只需在这里加一个键，搬运侧不用逐字段再补一手。
+ */
+export const INPUT_NOTICE_KEYS = ['ignored_keys', 'ineffective_keys'] as const
+
 /** 启动一条模板运行：建 run、挂回会话、起跑，并等到稳定点（完成/失败/审阅闸）或等待超时 */
 export async function runTemplateAction(ctx: TemplateRunContext, args: Record<string, unknown>): Promise<AgentToolResult> {
   const templateKey = typeof args['template_key'] === 'string' ? args['template_key'].trim() : ''
@@ -255,8 +263,15 @@ export async function runTemplateAction(ctx: TemplateRunContext, args: Record<st
   // 未声明的输入键会在归一化阶段被丢弃（不报错）；回执点名这些键，模型才知道哪些要求没被采纳
   const declaredKeys = new Set(template.inputs.map((def) => def.key))
   const ignoredKeys = Object.keys(input).filter((key) => !key.startsWith('_') && !declaredKeys.has(key))
-  const withIgnored = (receipt: Record<string, unknown>): Record<string, unknown> =>
-    ignoredKeys.length ? { ...receipt, ignored_keys: ignoredKeys } : receipt
+  // 声明了却没有任何消费点的键：值照样进了 run.input，但成品不会因此改变。回执点名它，
+  // 模型才不会把「我填了」当成「我做到了」，也不会向用户复述一句起不了作用的调整。
+  const deadKeys = new Set(unconsumedInputKeys(template))
+  const ineffectiveKeys = Object.keys(input).filter((key) => deadKeys.has(key))
+  const notices: Record<string, unknown> = {}
+  if (ignoredKeys.length) notices['ignored_keys'] = ignoredKeys
+  if (ineffectiveKeys.length) notices['ineffective_keys'] = ineffectiveKeys
+  const withInputNotices = (receipt: Record<string, unknown>): Record<string, unknown> =>
+    Object.keys(notices).length ? { ...receipt, ...notices } : receipt
   for (const def of template.inputs) {
     if (def.kind !== 'files') continue
     const value = input[def.key]
@@ -277,7 +292,7 @@ export async function runTemplateAction(ctx: TemplateRunContext, args: Record<st
     const outcome = await waitTemplateRunOutcome(ctx, priorRunId, WORKSPACE_WAIT_DEFAULT_SECONDS)
     if (outcome.stoppedByCancel) return cancelledResult(priorRunId)
     if (!outcome.described) return fail('run_not_found', `模板运行 #${priorRunId} 在等待期间已不存在`)
-    return { ...withIgnored(outcome.described), idempotent_replay: true } as unknown as AgentToolResult
+    return { ...withInputNotices(outcome.described), idempotent_replay: true } as unknown as AgentToolResult
   }
   // 同一项目已有在途模板运行时拒绝再开一条：避免模型重复启动把同一次制作打两遍费
   const inFlight = await db
@@ -342,7 +357,7 @@ export async function runTemplateAction(ctx: TemplateRunContext, args: Record<st
   const outcome = await waitTemplateRunOutcome(ctx, run.id, WORKSPACE_WAIT_DEFAULT_SECONDS)
   if (outcome.stoppedByCancel) return cancelledResult(run.id)
   if (!outcome.described) return fail('run_not_found', `模板运行 #${run.id} 在等待期间已不存在`)
-  return withIgnored(outcome.described) as unknown as AgentToolResult
+  return withInputNotices(outcome.described) as unknown as AgentToolResult
 }
 
 /** 等待已有模板运行推进：阻塞到稳定点、审阅闸或等待超时后把当前状态与产物编号交回模型 */
@@ -352,8 +367,20 @@ export async function waitRunAction(ctx: TemplateRunContext, args: Record<string
   const row = await readRunRow(runId)
   if (!row || row.projectId !== ctx.session.projectId) return fail('run_not_found', `运行 #${runId} 不存在或不属于本项目`)
   if (row.templateKey === AGENT_LOOP_KIND) return fail('bad_run', 'run_id 需取自 run_template 的返回，不能是对话自身的运行编号')
-  const rawTimeout = Number(args['timeout_seconds'])
-  const timeoutSeconds = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(Math.floor(rawTimeout), WORKSPACE_WAIT_MAX_SECONDS) : WORKSPACE_WAIT_DEFAULT_SECONDS
+  // 等待时长不钳制：越界与乱值都响亮拒绝。静默收敛会把「模型以为等了 20 分钟」洗成「实际等了 5 分钟」，
+  // 也会把写错的取值洗成默认值——两种都让模型拿着错的前提继续向用户交代进度。
+  const rawTimeout = args['timeout_seconds']
+  let timeoutSeconds = WORKSPACE_WAIT_DEFAULT_SECONDS
+  if (rawTimeout !== undefined && rawTimeout !== null && rawTimeout !== '') {
+    const asked = Number(rawTimeout)
+    if (!Number.isInteger(asked) || asked < 1) {
+      return fail('bad_arguments', `timeout_seconds 需是不小于 1 的整数秒（收到 ${JSON.stringify(rawTimeout)}）；不填即按默认 ${WORKSPACE_WAIT_DEFAULT_SECONDS} 秒等待`)
+    }
+    if (asked > WORKSPACE_WAIT_MAX_SECONDS) {
+      return fail('bad_arguments', `timeout_seconds 上限 ${WORKSPACE_WAIT_MAX_SECONDS} 秒（收到 ${asked}）：到点返回的是当前状态，接着再调一次 wait_run 继续等即可，不必一次押更长`)
+    }
+    timeoutSeconds = asked
+  }
   const outcome = await waitTemplateRunOutcome(ctx, runId, timeoutSeconds)
   if (outcome.stoppedByCancel) return cancelledResult(runId)
   if (!outcome.described) return fail('run_not_found', `运行 #${runId} 在等待期间已不存在`)

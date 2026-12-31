@@ -4,7 +4,8 @@
  * 要拦的改坏有两类，都不会在写的时候暴露：
  * - 示例是手写的 YAML，任何一处越过加载器的静态校验（条件步引用了没声明的输入、默认值落在候选项之外、
  *   步骤依赖指向下游），使用者点「创建」就被服务端一句 template_invalid 挡回来，而界面不会告诉他原因；
- * - 示例自己跑不起来：占位符指向本步没有的输入，运行期报「输入缺失」，等于把新手教进死路。
+ * - 示例自己跑不起来：产物名占位指向没声明的输入，运行期抛「run.input 无键 x」；指令正文里的花括号
+ *   不会被替换，模型只会看到占位本身——两种都等于把新手教进死路。
  * 判据全部喂真校验闸（与创建按钮背后同一个函数），不另写一套宽松校验。
  *
  * 装载手法沿用字典与显隐分节：探针把自己的 node:vm 装载函数传进来，被测模块本身零 import。
@@ -60,19 +61,30 @@ export function makeSampleSection(
       '示例演示了条件显隐（启动表单确实按 visible_when 过滤字段，不写进示例就没人知道有这功能）',
     )
 
-    const badPlaceholders: string[] = []
+    const declaredKeys = new Set((res.template?.inputs ?? []).map((d) => d.key))
+    const danglingNames: string[] = []
+    const bracesInPrompt: string[] = []
     for (const s of steps) {
-      const texts = [String((s.params ?? {})['prompt_inline'] ?? ''), String((s.params ?? {})['name_tpl'] ?? '')]
-      for (const text of texts) {
-        for (const m of text.matchAll(/\{([\w-]+)(?::\d+d)?\}/g)) {
-          const name = m[1]!
-          if (!(name in s.inputs)) badPlaceholders.push(`${s.key}→{${name}}`)
-        }
+      // 占位替换只发生在文件名这一路，取值基准是本次启动输入（模板声明的 inputs 键），不是步 inputs 的解析结果
+      for (const m of String((s.params ?? {})['name_tpl'] ?? '').matchAll(/\{([\w-]+)(?::\d+d)?\}/g)) {
+        if (!declaredKeys.has(m[1]!)) danglingNames.push(`${s.key}→{${m[1]}}`)
+      }
+      // 指令正文原样送模型：花括号不会被替换，写进示例就是教新手往提示词里留残缺占位
+      for (const m of String((s.params ?? {})['prompt_inline'] ?? '').matchAll(/\{([\w-]+)(?::\d+d)?\}/g)) {
+        bracesInPrompt.push(`${s.key}→{${m[1]}}`)
       }
     }
     check(
-      steps.length > 0 && badPlaceholders.length === 0,
-      `每个占位符都能在本步 inputs 里找到同名键（缺位会在运行期报输入缺失；悬空占位：${badPlaceholders.join('、') || '无'}）`,
+      steps.length > 0 && danglingNames.length === 0,
+      `产物名占位的键都在声明的 inputs 里（运行期按启动输入取值，缺位直接抛错；悬空占位：${danglingNames.join('、') || '无'}）`,
+    )
+    check(
+      steps.length > 0 && bracesInPrompt.length === 0,
+      `指令正文不靠占位传值（prompt_inline 原样送模型，花括号不会被替换；出现处：${bracesInPrompt.join('、') || '无'}）`,
+    )
+    check(
+      steps.some((s) => /\{[\w-]+(?::\d+d)?\}/.test(String((s.params ?? {})['name_tpl'] ?? ''))),
+      '示例真演示过一次产物名占位（删到一处不剩，上面两条判据就只是空转）',
     )
 
     const nextKeys = [...yaml.matchAll(/^next:\s*\[([^\]]*)\]/gm)]

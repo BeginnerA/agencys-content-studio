@@ -4,6 +4,7 @@
  * 落库与挂起由 turn 引擎处理。
  */
 import type { ToolSchema } from '../creation-chat/agent-tool-schemas'
+import { UNREFERENCED_INPUT_MARKER } from '../creation-chat/agent/template-catalog'
 import { agentToolTitle } from '../creation-chat/agent-tool-schemas'
 import type { CreationVersion } from '../../db/schema'
 import { WORKSPACE_WAIT_DEFAULT_SECONDS, WORKSPACE_WAIT_MAX_SECONDS } from './contract'
@@ -100,7 +101,7 @@ export const WORKSPACE_TOOL_SCHEMAS: ToolSchema[] = [
     function: {
       name: 'run_template',
       description:
-        '按模板目录里的现成模板启动一次制作（模板真源执行：模板快照、步骤与产物都落成一条独立运行），并等到运行完成、失败或停在人工审阅闸（waiting_input）后返回结果。模板目录见系统消息的「可调度模板目录」，template_key 逐字取自目录，input 的键必须取自该模板声明的输入（未声明的键会被忽略，回执的 ignored_keys 会列出被丢弃的键）。input 取值约定：text/select/date 传字符串，int/float 传数字，bool 传布尔，files 传本项目资产编号数组（先 list_project_assets 查看），publications 传本项目发布记录编号数组（正整数；编号不确定时先向用户确认），multi_select 传选项字符串数组；省略的键取模板默认值。用户提供的照片/视频原片要直接拼成片时优先走模板（如 photo-montage 的 photos/clips 填原素材编号），不要把原片当参考另画新画面。停在人工审阅闸时本轮会自动挂出审阅卡等用户批准或驳回，由系统续跑并把结果回给你；你不需要也不能替用户决定。',
+        `按模板目录里的现成模板启动一次制作（模板真源执行：模板快照、步骤与产物都落成一条独立运行），并等到运行完成、失败或停在人工审阅闸（waiting_input）后返回结果。模板目录见系统消息的「可调度模板目录」，template_key 逐字取自目录，input 的键必须取自该模板声明的输入（未声明的键会被忽略，回执的 ignored_keys 会列出被丢弃的键；目录里标了${UNREFERENCED_INPUT_MARKER}的键填了不改变成品，回执的 ineffective_keys 会列出它们，别把它当成已完成的调整告诉用户）。input 取值约定：text/select/date 传字符串，int/float 传数字，bool 传布尔，files 传本项目资产编号数组（先 list_project_assets 查看），publications 传本项目发布记录编号数组（正整数；编号不确定时先向用户确认），multi_select 传选项字符串数组；省略的键取模板默认值。用户提供的照片/视频原片要直接拼成片时优先走模板（如 photo-montage 的 photos/clips 填原素材编号），不要把原片当参考另画新画面。停在人工审阅闸时本轮会自动挂出审阅卡等用户批准或驳回，由系统续跑并把结果回给你；你不需要也不能替用户决定。`,
       parameters: {
         type: 'object',
         properties: {
@@ -121,7 +122,7 @@ export const WORKSPACE_TOOL_SCHEMAS: ToolSchema[] = [
         type: 'object',
         properties: {
           run_id: { type: 'number', description: 'run_template 返回的运行编号' },
-          timeout_seconds: { type: 'number', description: `最多等待秒数（缺省 ${WORKSPACE_WAIT_DEFAULT_SECONDS}，上限 ${WORKSPACE_WAIT_MAX_SECONDS}）` },
+          timeout_seconds: { type: 'number', description: `最多等待秒数：不小于 1 且不大于 ${WORKSPACE_WAIT_MAX_SECONDS} 的整数；缺省 ${WORKSPACE_WAIT_DEFAULT_SECONDS}。到点只返回当前状态，接着再调 wait_run 即可，不要一次要超过上限的时长` },
         },
         required: ['run_id'],
       },
