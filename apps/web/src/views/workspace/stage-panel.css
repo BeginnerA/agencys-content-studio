@@ -507,44 +507,14 @@
   gap: 8px;
   overflow-x: auto;
   padding: 2px 2px 8px;
-  /* 细轨常驻占位、滑块默认隐形：悬停才显形，避免滚动条出现/消失挤动卡片行。
-     这里必须同时写标准面与伪元素两套——一旦设了 scrollbar-width，Chrome 会忽略
-     全局 ::-webkit-scrollbar 配色，只留浅色的原生细滚动条。 */
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
 }
 
-.ss-track:hover,
-.ss-track:focus-within,
-.as-track:hover,
-.as-track:focus-within {
-  scrollbar-color: color-mix(in srgb, var(--text-3) 70%, transparent)
-    transparent;
-}
-
+/* 细轨只改槽高：滑块隐形、悬停显形沿用全局滚动条那一套，这里不再重复配色。
+   槽位常驻占位，滚动条不会因出现／消失挤动卡片行。
+   不设 scrollbar-width——设了 Chrome 就整套改走标准面，这条 8px 槽高反而失效。 */
 .ss-track::-webkit-scrollbar,
 .as-track::-webkit-scrollbar {
   height: 8px;
-}
-
-.ss-track::-webkit-scrollbar-track,
-.as-track::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.ss-track::-webkit-scrollbar-thumb,
-.as-track::-webkit-scrollbar-thumb {
-  background: transparent;
-  border-radius: 8px;
-}
-
-.ss-track:hover::-webkit-scrollbar-thumb,
-.ss-track:focus-within::-webkit-scrollbar-thumb,
-.as-track:hover::-webkit-scrollbar-thumb,
-.as-track:focus-within::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--text-3) 70%, transparent);
-  border: 2px solid transparent;
-  background-clip: content-box;
 }
 
 .as-card {

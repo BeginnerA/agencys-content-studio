@@ -791,7 +791,6 @@ function closePinErr(): void {
   .ep-buttons {
     flex-wrap: nowrap;
     overflow-x: auto;
-    scrollbar-width: thin;
   }
   .ep-note {
     display: none;

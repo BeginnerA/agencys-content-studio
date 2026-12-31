@@ -120,7 +120,11 @@ a.chip:hover {
   outline-offset: 1px;
 }
 
-/* 滚动条 */
+/* 滚动条：槽位常占、滑块默认隐形，指针移入滚动区（或键盘焦点落在区内）才显形。
+   整套只在这里定义，页面容器和 Teleport 到 body 的浮层共用同一形态——弹窗挂在 body 下，
+   按页面容器圈选会漏掉它们，留下「页内隐形、弹窗常驻」两套。
+   槽宽仍是 10px 真占位且不动 scrollbar-width：多处滚动区按这个宽度做了外扩与右内边距补偿，
+   而一旦设标准面，Chrome 会整套改走原生配色、伪元素这里全部失效。 */
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
@@ -130,17 +134,34 @@ a.chip:hover {
   background: transparent;
 }
 
-::-webkit-scrollbar-thumb {
-  background: #232c44;
-  border-radius: 8px;
+*::-webkit-scrollbar-thumb {
+  background: transparent;
   border: 2px solid transparent;
+  border-radius: 8px;
   background-clip: content-box;
 }
 
-::-webkit-scrollbar-thumb:hover {
+*:hover::-webkit-scrollbar-thumb,
+*:focus-within::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-3) 70%, transparent);
+}
+
+/* 指针落在滑块本身时再压深一档，保留「直接指着滑块时更醒目」这一层 */
+*:hover::-webkit-scrollbar-thumb:hover {
   background: #33405f;
-  border: 2px solid transparent;
-  background-clip: content-box;
+}
+
+/* 标准面只圈给不认伪元素的引擎：在 Chromium 里设 scrollbar-color 会抢走上面整条自定义通道 */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-color: transparent transparent;
+  }
+
+  *:hover,
+  *:focus-within {
+    scrollbar-color: color-mix(in srgb, var(--text-3) 70%, transparent)
+      transparent;
+  }
 }
 
 /* ---------- 状态徽标（暗色：同色 13% 底 + 同色细边） ---------- */
