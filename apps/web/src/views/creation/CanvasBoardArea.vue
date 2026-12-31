@@ -15,6 +15,7 @@ const props = defineProps<{
     | 'episode'
     | 'setEpisode'
     | 'doc'
+    | 'loading'
     | 'nodes'
     | 'edges'
     | 'groups'
@@ -270,16 +271,17 @@ const editItems = computed<ActionMenuItem[]>(() => [
         </div>
       </div>
 
+      <div v-else-if="cv.loading && !cv.doc" class="cb-loading" role="status">
+        <Icon name="clock" :size="16" /> 正在加载画布…
+      </div>
+
       <!-- 空态引导 -->
-      <div v-else class="crt-guide">
+      <div v-else-if="!cv.doc" class="crt-guide">
         <div class="gd-card panel">
-          <Icon name="wand" :size="30" />
-          <div class="gd-t">创作画布</div>
+          <Icon name="wand" :size="28" />
+          <div class="gd-t">项目生产画布</div>
           <p class="muted gd-desc">
-            自由摆放素材与生成节点、拖拽端口连线组织引用关系；双击空白新建生成节点，就地生成
-            / 编辑，
-            产物可一键送去运行或导出为模板草案。左键拖拽框选（平移用空格 /
-            中键），Del 删除 / Ctrl+Z 撤销。
+            从左侧工具栏添加文本、图片、视频、音频、主体与合成节点；双击空白可快速新建图片节点，拖拽端口连线组织引用与生成。
           </p>
           <div class="gd-sec">
             <div class="gd-h">选择画布</div>
@@ -312,11 +314,17 @@ const editItems = computed<ActionMenuItem[]>(() => [
             type="button"
             class="btn primary"
             :disabled="cv.projectId == null"
+            title="新建一张项目生产画布"
             @click="cv.createCanvas"
           >
             <Icon name="plus" :size="13" /> 新建画布
           </button>
         </div>
+      </div>
+
+      <div v-else-if="!cv.nodes.length" class="cb-empty-hint" role="status">
+        <Icon name="grid-plus" :size="28" />
+        <span>双击画布新建节点，或从左侧工具栏添加素材与生成节点</span>
       </div>
       <slot />
     </div>
@@ -369,50 +377,71 @@ const editItems = computed<ActionMenuItem[]>(() => [
   line-height: 1.55;
 }
 .selection-bar {
+  position: absolute;
+  top: 76px;
+  left: 50%;
+  z-index: 6;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  flex: none;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border-strong);
-  background: var(--panel);
+  max-width: calc(100% - 170px);
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  box-shadow: var(--shadow);
+  transform: translateX(-50%);
+  backdrop-filter: blur(12px);
 }
 .selection-count {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   white-space: nowrap;
   color: var(--text-2);
   font-size: 12px;
 }
 .selection-count strong {
   color: var(--run);
-  font: 600 14px var(--mono);
+  font: 600 13.5px var(--mono);
 }
 .selection-tools {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 .selection-bar .btn {
-  min-height: 36px;
-  padding: 7px 10px;
+  min-height: 32px;
+  padding: 5px 9px;
+  border-radius: 9px;
   font-family: inherit;
+  font-size: 12px;
   white-space: nowrap;
 }
+.selection-bar :deep(.action-menu-trigger) {
+  min-height: 32px;
+  padding: 5px 9px;
+  border-radius: 9px;
+  font-size: 12px;
+}
 .selection-bar .clear-selection {
-  width: 28px;
-  min-height: 28px;
+  width: 26px;
+  min-height: 26px;
   padding: 0;
   justify-content: center;
   border-color: transparent;
   background: transparent;
 }
-@container board-area (max-width: 660px) {
+@container board-area (max-width: 760px) {
   .selection-bar {
+    top: 68px;
+    left: 12px;
+    right: 12px;
+    max-width: none;
     gap: 6px;
+    transform: none;
   }
   .selection-count {
     width: 100%;
@@ -425,12 +454,40 @@ const editItems = computed<ActionMenuItem[]>(() => [
   }
 }
 
+.cb-loading,
+.cb-empty-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  text-align: center;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.cb-empty-hint .ic {
+  color: var(--text-3);
+  opacity: 0.75;
+}
+
+.cb-empty-hint span {
+  max-width: 320px;
+  line-height: 1.7;
+}
+
 .crt-guide {
   display: flex;
   align-items: center;
   justify-content: center;
   height: 100%;
-  padding: 20px;
+  padding: 24px;
+  overflow-y: auto;
 }
 
 .gd-card {
@@ -438,8 +495,9 @@ const editItems = computed<ActionMenuItem[]>(() => [
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  max-width: 520px;
+  max-width: 480px;
   padding: 26px 28px;
+  border-radius: 18px;
   text-align: center;
 }
 
@@ -480,7 +538,7 @@ const editItems = computed<ActionMenuItem[]>(() => [
 
 .chipbtn:hover {
   border-color: var(--accent);
-  color: #fff;
+  color: var(--text);
 }
 
 /* 画布选择卡片：封面缩略（⑤） */

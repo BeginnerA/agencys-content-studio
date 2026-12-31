@@ -159,17 +159,19 @@ watch(
 
 .ai-drawer {
   position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 7;
+  top: 72px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 12;
   display: flex;
   flex-direction: column;
   gap: 9px;
-  width: min(340px, 100%);
+  width: min(340px, calc(100% - 32px));
   padding: 12px 12px 14px;
-  border-left: 1px solid var(--border);
-  box-shadow: -14px 0 30px rgb(0 0 0 / 34%);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: var(--shadow-lg);
   overflow-y: auto;
 }
 

@@ -525,20 +525,21 @@ function onPreviewChanged(updated: Asset): void {
 <style scoped>
 .ci {
   position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
+  top: 72px;
+  right: 16px;
+  bottom: 16px;
   width: 340px;
-  max-width: 92vw;
+  max-width: calc(100% - 32px);
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 14px 15px 18px;
   background: var(--panel);
-  border-left: 1px solid var(--border);
-  box-shadow: -14px 0 30px rgb(0 0 0 / 34%);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg);
   overflow-y: auto;
-  z-index: 6;
+  z-index: 12;
   animation: ci-in 0.18s ease;
 }
 

@@ -35,10 +35,10 @@ const { viewportEl, pan, zoom, onWheel, viewW, viewH } = vp
 
 /** 背景点阵网格：铺满整个视口并随 pan/zoom 同步（世界层 width/height=0，网格挂世界上不可见） */
 const gridStyle = computed(() => ({
-  backgroundImage: `radial-gradient(circle, rgb(148 163 184 / 15%) ${
+  backgroundImage: `radial-gradient(circle, color-mix(in srgb, var(--text-3) 30%, transparent) ${
     1 * zoom.value
-  }px, transparent ${1.3 * zoom.value}px)`,
-  backgroundSize: `${26 * zoom.value}px ${26 * zoom.value}px`,
+  }px, transparent ${1.4 * zoom.value}px)`,
+  backgroundSize: `${28 * zoom.value}px ${28 * zoom.value}px`,
   backgroundPosition: `${pan.value.x}px ${pan.value.y}px`,
 }))
 

@@ -139,18 +139,19 @@ function onUp(ev: PointerEvent): void {
 <style scoped>
 .cb-minimap {
   position: absolute;
-  top: 14px;
-  right: 14px;
+  right: 16px;
+  bottom: 68px;
   z-index: 4;
-  width: 168px;
-  height: 112px;
+  width: 148px;
+  height: 98px;
   padding: 4px;
   box-sizing: border-box;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--panel);
-  box-shadow: 0 6px 18px rgb(0 0 0 / 30%);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(12px);
 }
 
 .cb-minimap svg {
@@ -196,7 +197,7 @@ function onUp(ev: PointerEvent): void {
 }
 
 .mm-view {
-  fill: rgb(99 102 241 / 10%);
+  fill: color-mix(in srgb, var(--accent) 12%, transparent);
   stroke: var(--accent);
   stroke-width: 1.5;
   vector-effect: non-scaling-stroke;

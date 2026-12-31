@@ -1,700 +1,653 @@
 <script setup lang="ts">
+/**
+ * 画布工作台顶栏：左侧项目 / 画布切换与资产库入口，中部集筛选与项目钉住，
+ * 右侧撤销重做、总览、快照、导出、送去运行与更多菜单（画布管理 / 布局 / 阶段跳转）。
+ * 顶栏浮在画面上方，不占画布高度；选项与菜单由 use-canvas-topbar 装配。
+ */
+import { toRef } from 'vue'
+import ActionMenu from '../../components/common/ActionMenu.vue'
 import Icon from '../../components/common/Icon.vue'
-import { computed, ref, toRef } from 'vue'
-import ActionMenu, {
-  type ActionMenuItem,
-} from '../../components/common/ActionMenu.vue'
 import Select from '../../components/common/Select.vue'
-import type { CanvasViewState } from './use-canvas-view'
-import type { NodePreset } from './use-canvas-commands'
+import { useCanvasTopbar, type CanvasTopBarDeps } from './use-canvas-topbar'
 
-const props = defineProps<{
-  cv: Pick<
-    CanvasViewState,
-    | 'canvasNameInput'
-    | 'projSel'
-    | 'projects'
-    | 'renamingCanvas'
-    | 'canvasNameDraft'
-    | 'saveCanvasName'
-    | 'canvases'
-    | 'canvasSel'
-    | 'canvasId'
-    | 'episode'
-    | 'setEpisode'
-    | 'startRenameCanvas'
-    | 'projectId'
-    | 'createCanvas'
-    | 'duplicateCanvas'
-    | 'removeCanvas'
-    | 'openTrash'
-    | 'openSnaps'
-    | 'onCreateNode'
-    | 'doc'
-    | 'listErr'
-    | 'loading'
-    | 'canUndo'
-    | 'undoTitle'
-    | 'onUndo'
-    | 'canRedo'
-    | 'redoTitle'
-    | 'onRedo'
-    | 'boardRef'
-    | 'runAssetIds'
-    | 'openSendRun'
-    | 'draftBusy'
-    | 'openDraft'
-    | 'batchBusy'
-    | 'nodes'
-    | 'arrangeAll'
-    | 'exportBusy'
-    | 'onExportZip'
-    | 'imageBusy'
-    | 'onExportSvg'
-    | 'onExportPng'
-    | 'hasLiveTasks'
-    | 'cancelAllBusy'
-    | 'onCancelAllTasks'
-    | 'showOverview'
-    | 'showAdvice'
-    | 'openAdvice'
-  >
-  showPalette: boolean
-  showAi: boolean
-}>()
-const emit = defineEmits<{ togglePalette: []; toggleAi: [] }>()
+const props = defineProps<{ cv: CanvasTopBarDeps }>()
+const emit = defineEmits<{ toggleOverview: [] }>()
+
 const cv = props.cv
 const canvasNameInput = toRef(cv, 'canvasNameInput')
-
-const adding = ref(false)
-const episodeOptions = computed(() => {
-  const list = cv.doc?.episodes ?? []
-  const cur = cv.episode
-  if (cur != null && !list.some((e) => e.episodeId === cur)) {
-    return [
-      ...list,
-      {
-        episodeId: cur,
-        number: null as number | null,
-        title: null,
-        nodeCount: 0,
-      },
-    ]
-  }
-  return list
-})
-function onEpisodeChange(raw: string): void {
-  const n = Number(raw)
-  cv.setEpisode(raw !== '' && Number.isInteger(n) && n > 0 ? n : null)
-}
-const projectOptions = computed(() =>
-  cv.projects.length
-    ? cv.projects.map((p) => ({ value: String(p.id), label: p.name }))
-    : [{ value: '', label: '暂无项目' }],
-)
-const canvasOptions = computed(() =>
-  cv.canvases.length
-    ? cv.canvases.map((c) => ({ value: String(c.id), label: c.name }))
-    : [{ value: '', label: '暂无画布' }],
-)
-const episodeSelectOptions = computed(() => [
-  { value: '', label: '全集' },
-  ...episodeOptions.value.map((ep) => ({
-    value: String(ep.episodeId),
-    label:
-      ep.number != null
-        ? `第 ${ep.number} 集（${ep.nodeCount}）`
-        : `剧集 #${ep.episodeId}`,
-  })),
-])
-const NODE_KIND_ORDER: Array<[string, string]> = [
-  ['asset', '资产'],
-  ['gen', '生成'],
-  ['text', '文本'],
-  ['entity', '实体'],
-  ['variant', '形象'],
-  ['run', '运行'],
-]
-const statsTitle = computed(() => {
-  const by = cv.doc?.stats?.byKind ?? {}
-  const parts = NODE_KIND_ORDER.filter(([k]) => (by[k] ?? 0) > 0).map(
-    ([k, l]) => `${l} ${by[k]}`,
-  )
-  return parts.length ? `节点分布：${parts.join(' · ')}` : undefined
-})
-const documentItems = computed<ActionMenuItem[]>(() => [
-  {
-    id: 'new',
-    label: '新建画布',
-    icon: 'plus',
-    disabled: cv.projectId == null,
-    action: cv.createCanvas,
-  },
-  {
-    id: 'rename',
-    label: '重命名画布',
-    icon: 'pencil',
-    disabled: !cv.doc,
-    action: cv.startRenameCanvas,
-  },
-  {
-    id: 'duplicate',
-    label: '复制整张画布',
-    icon: 'copy',
-    detail: '保留节点与连线',
-    disabled: !cv.doc,
-    action: cv.duplicateCanvas,
-  },
-  {
-    id: 'snapshots',
-    label: '文档快照',
-    icon: 'clock',
-    detail: '保存或恢复画布状态',
-    separator: true,
-    disabled: !cv.doc,
-    action: cv.openSnaps,
-  },
-  {
-    id: 'trash',
-    label: '回收站',
-    icon: 'inbox',
-    disabled: cv.projectId == null,
-    action: cv.openTrash,
-  },
-  {
-    id: 'delete',
-    label: '删除当前画布',
-    icon: 'trash',
-    detail: '移入回收站，可恢复',
-    separator: true,
-    danger: true,
-    disabled: !cv.doc,
-    action: cv.removeCanvas,
-  },
-])
-const layoutItems = computed<ActionMenuItem[]>(() => [
-  {
-    id: 'layered',
-    label: '按连接关系分层',
-    icon: 'arrange',
-    detail: '上下游分层排列，可撤销',
-    action: () => cv.arrangeAll('layered'),
-  },
-  {
-    id: 'grid',
-    label: '按故事板序号排列',
-    icon: 'flow',
-    detail: '优先按序号排列为网格',
-    action: () => cv.arrangeAll('grid'),
-  },
-  {
-    id: 'force',
-    label: '力导向排列',
-    icon: 'wand',
-    detail: '按连线关系自动调整疏密',
-    action: () => cv.arrangeAll('force'),
-  },
-])
-const exportItems = computed<ActionMenuItem[]>(() => [
-  {
-    id: 'zip',
-    label: '打包产物 ZIP',
-    icon: 'download',
-    detail: '包含产物文件与清单',
-    action: cv.onExportZip,
-  },
-  {
-    id: 'png',
-    label: '导出布局图 PNG',
-    icon: 'photo',
-    detail: '2 倍清晰度',
-    action: cv.onExportPng,
-  },
-  {
-    id: 'svg',
-    label: '导出布局图 SVG',
-    icon: 'photo',
-    detail: '可缩放的矢量布局图',
-    action: cv.onExportSvg,
-  },
-  {
-    id: 'draft',
-    label: cv.draftBusy ? '生成草案中…' : '导出模板草案',
-    icon: 'doc',
-    separator: true,
-    detail: '生成 YAML 草案并校验',
-    disabled: cv.draftBusy,
-    action: cv.openDraft,
-  },
-])
-async function addNodeOf(preset: NodePreset): Promise<void> {
-  if (!cv.boardRef || adding.value || !cv.doc) return
-  adding.value = true
-  try {
-    await cv.onCreateNode(cv.boardRef.centerWorld(), preset)
-  } finally {
-    adding.value = false
-  }
-}
-// 「添加节点」菜单：一次覆盖文本 + 5 种生成类型（素材/实体/运行节点走各自专属入口）
-const nodeItems = computed<ActionMenuItem[]>(() => [
-  {
-    id: 'text',
-    label: '文本节点',
-    icon: 'doc',
-    detail: '提示词 / 旁白 / LLM 指令来源',
-    action: () => addNodeOf('text'),
-  },
-  {
-    id: 'image',
-    label: '图片生成',
-    icon: 'photo',
-    separator: true,
-    action: () => addNodeOf('image'),
-  },
-  {
-    id: 'video',
-    label: '视频生成',
-    icon: 'video',
-    action: () => addNodeOf('video'),
-  },
-  {
-    id: 'audio',
-    label: '音频配音（TTS）',
-    icon: 'speaker-wave',
-    action: () => addNodeOf('audio'),
-  },
-  {
-    id: 'llm',
-    label: 'LLM 文本处理',
-    icon: 'sparkles',
-    action: () => addNodeOf('llm'),
-  },
-  {
-    id: 'compose',
-    label: '音视频合成',
-    icon: 'film',
-    separator: true,
-    action: () => addNodeOf('compose'),
-  },
-])
+const {
+  projectOptions,
+  canvasOptions,
+  episodeSelectOptions,
+  onEpisodeChange,
+  statsTitle,
+  pinnedAspect,
+  pinnedStyleCount,
+  libraryLink,
+  projectSettingsLink,
+  sendRunTitle,
+  exportItems,
+  moreItems,
+} = useCanvasTopbar(cv)
 </script>
 
 <template>
-  <header class="canvas-header" @keydown.space.stop>
-    <div class="document-bar" aria-label="画布文档">
-      <div class="document-location">
-        <span class="canvas-mark"><Icon name="flow" :size="19" /></span>
-        <label class="location-field project-field">
-          <span>项目</span>
-          <Select
-            v-model="cv.projSel"
-            :options="projectOptions"
-            aria-label="项目"
-            :disabled="!cv.projects.length"
+  <header class="cb-top" @keydown.space.stop>
+    <div class="cb-top-left">
+      <RouterLink
+        class="cb-brand"
+        to="/"
+        title="百工工作室 · 返回项目列表"
+        aria-label="返回项目列表"
+      >
+        <svg viewBox="0 0 84 84" aria-hidden="true">
+          <defs>
+            <linearGradient id="cbmkbg" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="var(--accent-h)" />
+              <stop offset=".62" stop-color="var(--accent)" />
+              <stop offset="1" stop-color="var(--indigo-deep)" />
+            </linearGradient>
+            <linearGradient id="cbmkg" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="var(--ok)" />
+              <stop offset="1" stop-color="var(--ok)" />
+            </linearGradient>
+          </defs>
+          <rect width="84" height="84" rx="19" fill="url(#cbmkbg)" />
+          <rect
+            x="22"
+            y="33"
+            width="13"
+            height="24"
+            rx="3.5"
+            fill="var(--code-bg)"
           />
-        </label>
-        <Icon class="location-separator" name="chevron-right" :size="13" />
-        <label class="location-field canvas-field">
-          <span>创作画布</span>
-          <input
-            v-if="cv.renamingCanvas"
-            ref="canvasNameInput"
-            v-model="cv.canvasNameDraft"
-            aria-label="画布名称"
-            @keydown.enter.stop.prevent="cv.saveCanvasName"
-            @keydown.esc.stop.prevent="cv.renamingCanvas = false"
-            @blur="cv.saveCanvasName"
+          <rect
+            x="22"
+            y="33"
+            width="6.5"
+            height="24"
+            rx="3"
+            fill="var(--img-ph)"
           />
-          <Select
-            v-else
-            v-model="cv.canvasSel"
-            :options="canvasOptions"
-            aria-label="画布"
-            :disabled="!cv.canvases.length"
+          <rect
+            x="41.5"
+            y="28.5"
+            width="25"
+            height="33"
+            rx="8.5"
+            fill="url(#cbmkg)"
           />
-        </label>
-      </div>
-      <div class="document-actions">
-        <ActionMenu
-          :key="`document-${cv.projectId}-${cv.canvasId}`"
-          label="画布管理"
-          icon="doc"
-          :items="documentItems"
+          <rect
+            x="34.5"
+            y="38"
+            width="7"
+            height="14"
+            rx="2.4"
+            fill="url(#cbmkg)"
+          />
+        </svg>
+      </RouterLink>
+
+      <div class="cb-doc">
+        <Select
+          v-model="cv.projSel"
+          :options="projectOptions"
+          class="cb-select cb-project-select"
+          placeholder="选择项目"
+          aria-label="切换项目"
+          :disabled="!cv.projects.length"
         />
-        <ActionMenu
-          :key="`export-${cv.canvasId}`"
-          :label="cv.exportBusy ? '打包中…' : cv.imageBusy ? '导出中…' : '导出'"
-          icon="download"
-          align="end"
-          :items="exportItems"
-          :disabled="!cv.doc || cv.exportBusy || cv.imageBusy"
+        <span class="cb-doc-sep" aria-hidden="true">/</span>
+        <input
+          v-if="cv.renamingCanvas"
+          ref="canvasNameInput"
+          v-model="cv.canvasNameDraft"
+          class="cb-name-input"
+          aria-label="画布名称"
+          @keydown.enter.stop.prevent="cv.saveCanvasName"
+          @keydown.esc.stop.prevent="cv.renamingCanvas = false"
+          @blur="cv.saveCanvasName"
         />
-        <button
-          type="button"
-          class="btn send-run"
-          :disabled="!cv.doc || !cv.runAssetIds.length"
-          title="将画布素材预填到运行表单，确认后再运行"
-          @click="cv.openSendRun"
-        >
-          <Icon name="play" :size="14" /> 送去运行
-        </button>
+        <Select
+          v-else
+          v-model="cv.canvasSel"
+          :options="canvasOptions"
+          class="cb-select cb-canvas-select"
+          placeholder="选择画布"
+          aria-label="切换画布"
+          :disabled="!cv.canvases.length"
+        />
       </div>
+
+      <RouterLink
+        class="cb-asset-link"
+        :to="libraryLink"
+        title="切换到资产库列表视图"
+      >
+        <Icon name="list" :size="15" />
+        <span>资产管理</span>
+      </RouterLink>
+
+      <span
+        v-if="cv.listErr"
+        class="cb-list-warn"
+        role="status"
+        :title="cv.listErr"
+      >
+        <Icon name="alert" :size="14" />
+      </span>
     </div>
-    <div class="editing-bar" aria-label="画布编辑工具">
-      <div class="editing-tools">
-        <ActionMenu
-          :key="`addnode-${cv.canvasId}`"
-          :label="adding ? '添加中…' : '添加节点'"
-          icon="plus"
-          :items="nodeItems"
-          :disabled="!cv.doc || cv.loading || adding"
-        />
-        <div class="history-tools" role="group" aria-label="编辑历史">
-          <button
-            type="button"
-            class="btn icon-tool"
-            :disabled="!cv.canUndo"
-            :title="cv.undoTitle"
-            aria-label="撤销"
-            @click="cv.onUndo"
-          >
-            <Icon name="undo" :size="16" />
-          </button>
-          <button
-            type="button"
-            class="btn icon-tool"
-            :disabled="!cv.canRedo"
-            :title="cv.redoTitle"
-            aria-label="重做"
-            @click="cv.onRedo"
-          >
-            <Icon name="redo" :size="16" />
-          </button>
-        </div>
-        <ActionMenu
-          :key="`layout-${cv.canvasId}`"
-          label="整理布局"
-          icon="arrange"
-          :items="layoutItems"
-          :disabled="!cv.doc || cv.batchBusy || !cv.nodes.length"
-        />
-        <span
-          class="document-state"
-          :class="{ error: cv.listErr }"
-          role="status"
-          :title="cv.listErr || statsTitle"
-        >
-          {{
-            cv.listErr
-              ? '目录加载失败'
-              : cv.loading
-                ? '加载中…'
-                : cv.doc
-                  ? `${cv.nodes.length} 个节点`
-                  : '选择或新建画布'
-          }}
-        </span>
-        <label
-          v-if="cv.doc"
-          class="episode-field"
+
+    <div class="cb-top-center">
+      <template v-if="cv.doc">
+        <div
+          class="cb-chip cb-episode"
           title="按剧集过滤节点；无集关联的节点只在全集视图出现"
         >
-          <span>剧集</span>
+          <Icon name="film" :size="13" />
           <Select
             :model-value="cv.episode == null ? '' : String(cv.episode)"
             :options="episodeSelectOptions"
+            class="cb-episode-select"
             aria-label="按集过滤画布节点"
             @change="onEpisodeChange"
           />
-        </label>
-      </div>
-      <div class="view-tools" role="group" aria-label="面板与辅助工具">
-        <button
-          v-if="cv.hasLiveTasks"
-          type="button"
-          class="btn danger"
-          :disabled="cv.cancelAllBusy"
-          @click="cv.onCancelAllTasks"
+        </div>
+        <RouterLink
+          v-if="pinnedAspect"
+          class="cb-chip cb-pin"
+          :to="projectSettingsLink"
+          title="项目钉住的画幅；生成节点缺省继承，点击去项目设置修改"
         >
-          <Icon name="stop" :size="14" />
-          {{ cv.cancelAllBusy ? '停止中…' : '停止全部' }}
+          <Icon name="crop" :size="13" />
+          <span>{{ pinnedAspect }}</span>
+        </RouterLink>
+        <RouterLink
+          v-if="pinnedStyleCount"
+          class="cb-chip cb-pin"
+          :to="projectSettingsLink"
+          :title="`项目钉住 ${pinnedStyleCount} 个风格预设；生成继承，点击去项目设置修改`"
+        >
+          <Icon name="palette" :size="13" />
+          <span>风格 ×{{ pinnedStyleCount }}</span>
+        </RouterLink>
+      </template>
+    </div>
+
+    <div class="cb-top-right">
+      <span v-if="cv.doc" class="cb-count" :title="statsTitle">
+        {{ cv.nodes.length }} 个节点
+      </span>
+
+      <div class="cb-tool-group" role="group" aria-label="文档与视图操作">
+        <button
+          type="button"
+          class="cb-iconbtn"
+          :disabled="!cv.canUndo"
+          :title="cv.undoTitle"
+          aria-label="撤销"
+          @click="cv.onUndo"
+        >
+          <Icon name="undo" :size="16" />
         </button>
         <button
           type="button"
-          class="btn quiet"
-          :class="{ active: showPalette }"
-          :aria-pressed="showPalette"
-          :disabled="!cv.doc"
-          title="展开或收起项目素材"
-          @click="emit('togglePalette')"
+          class="cb-iconbtn"
+          :disabled="!cv.canRedo"
+          :title="cv.redoTitle"
+          aria-label="重做"
+          @click="cv.onRedo"
         >
-          <Icon name="photo" :size="15" /> 素材
+          <Icon name="redo" :size="16" />
         </button>
+        <span class="cb-tool-sep" aria-hidden="true" />
         <button
           type="button"
-          class="btn quiet"
-          :class="{ active: cv.showOverview }"
+          class="cb-iconbtn"
+          :class="{ on: cv.showOverview }"
           :aria-pressed="cv.showOverview"
           :disabled="!cv.doc"
-          title="查看节点状态并定位"
-          @click="cv.showOverview = !cv.showOverview"
+          title="节点总览：查看状态并定位"
+          aria-label="节点总览"
+          @click="emit('toggleOverview')"
         >
-          <Icon name="eye" :size="15" /> 总览
+          <Icon name="search" :size="16" />
         </button>
         <button
           type="button"
-          class="btn quiet"
-          :class="{ active: showAi }"
-          :aria-pressed="showAi"
-          :disabled="cv.projectId == null"
-          title="打开与 AI 对话侧面板（复用轻松创作工作区）"
-          @click="emit('toggleAi')"
-        >
-          <Icon name="chat" :size="15" /> 与 AI 对话
-        </button>
-        <button
-          type="button"
-          class="btn quiet"
+          class="cb-iconbtn"
           :disabled="!cv.doc"
-          title="查看 AI 编排建议，不自动执行"
-          @click="cv.openAdvice"
+          title="文档快照：保存或恢复画布状态"
+          aria-label="文档快照"
+          @click="cv.openSnaps"
         >
-          <Icon name="sparkles" :size="15" /> AI 建议
+          <Icon name="clock" :size="16" />
         </button>
       </div>
+
+      <ActionMenu
+        :key="`export-${cv.canvasId}`"
+        :label="cv.exportBusy ? '打包中…' : cv.imageBusy ? '导出中…' : '导出'"
+        icon="download"
+        align="end"
+        :items="exportItems"
+        :disabled="!cv.doc || cv.exportBusy || cv.imageBusy"
+      />
+
+      <button
+        type="button"
+        class="cb-send"
+        :disabled="!cv.doc || !cv.runAssetIds.length"
+        :title="sendRunTitle"
+        @click="cv.openSendRun"
+      >
+        <Icon name="play" :size="14" />
+        <span>送去运行</span>
+      </button>
+
+      <ActionMenu
+        :key="`more-${cv.projectId}-${cv.canvasId}`"
+        label="更多"
+        icon="more"
+        align="end"
+        :items="moreItems"
+      />
     </div>
   </header>
 </template>
 
 <style scoped>
-.canvas-header {
-  flex: none;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-}
-.document-bar,
-.editing-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 14px;
-}
-.document-bar {
-  border-bottom: 1px solid var(--border);
-}
-.document-location,
-.document-actions,
-.editing-tools,
-.view-tools,
-.history-tools {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.document-location {
-  flex: 1;
-}
-.document-actions,
-.view-tools {
-  flex: none;
-}
-.canvas-mark {
+.cb-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
   display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  flex: none;
-  border-radius: 10px;
-  background: var(--accent-weak);
-  color: var(--run);
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  height: 72px;
+  padding: 14px 16px 18px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--stage) 97%, transparent) 0%,
+    color-mix(in srgb, var(--stage) 82%, transparent) 58%,
+    transparent 100%
+  );
+  pointer-events: none;
 }
-.location-field {
+
+.cb-top > * {
+  pointer-events: auto;
+}
+
+.cb-top-left,
+.cb-top-right,
+.cb-top-center,
+.cb-doc {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   min-width: 0;
+}
+
+.cb-top-left {
+  justify-self: start;
+  gap: 6px;
+}
+
+.cb-top-center {
+  justify-self: center;
+  gap: 6px;
+}
+
+.cb-top-right {
+  justify-self: end;
+  gap: 6px;
+}
+
+.cb-brand {
+  display: block;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 7px;
+  box-shadow: 0 4px 14px -4px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.cb-brand svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.cb-doc {
   gap: 2px;
 }
-.location-field > span {
-  font-size: 11px;
-  color: var(--text-2);
-  padding-left: 6px;
-  white-space: nowrap;
-}
-.project-field {
-  flex: 0 1 174px;
-}
-.canvas-field {
-  flex: 0 1 240px;
-}
-.location-field input {
+
+.cb-doc-sep {
+  color: var(--text-3);
   font-size: 13px;
-  min-height: 30px;
-  padding: 3px 6px;
+  user-select: none;
+}
+
+.cb-select :deep(.u-select-trigger) {
+  min-height: 34px;
+  padding: 6px 8px;
+  border-color: transparent;
   background: transparent;
+  border-radius: 10px;
+}
+
+.cb-select :deep(.u-select-trigger:hover) {
+  background: var(--hover);
   border-color: transparent;
 }
-.location-field .u-select {
-  font-size: 13px;
+
+.cb-select.is-open :deep(.u-select-trigger) {
+  background: var(--raised);
+  border-color: var(--border-strong);
+  box-shadow: none;
 }
-.location-field :deep(.u-select-trigger) {
-  min-height: 30px;
-  padding: 3px 6px;
-  background: transparent;
-  border-color: transparent;
+
+.cb-project-select {
+  width: clamp(110px, 12vw, 180px);
 }
-.canvas-field .u-select {
+
+.cb-project-select :deep(.u-select-value) {
   font-weight: 600;
+  font-size: 14px;
 }
-.episode-field {
-  display: flex;
+
+.cb-canvas-select {
+  width: clamp(140px, 18vw, 260px);
+}
+
+.cb-canvas-select :deep(.u-select-value) {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.cb-name-input {
+  width: 140px;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--code-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.cb-asset-link {
+  display: inline-flex;
   align-items: center;
   gap: 5px;
-  flex: none;
-}
-.episode-field > span {
-  font-size: 12px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
   color: var(--text-2);
-  /* 中文可在任意字间断行，min-content 只有一个字宽；工具条挤压时不设 nowrap 就会竖排成两行 */
-  flex: none;
+  font-size: 13px;
   white-space: nowrap;
+  text-decoration: none;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
 }
-.episode-field .u-select {
-  /* 全局下拉是 width: 100%，在 flex 行里会占满整格宽度，把标签挤到只剩一字宽 */
-  width: auto;
-  min-width: 104px;
-  max-width: 168px;
-  font-size: 12.5px;
+
+.cb-asset-link:hover {
+  background: var(--hover);
+  color: var(--text);
+  text-decoration: none;
 }
-.episode-field :deep(.u-select-trigger) {
-  min-height: 30px;
-  padding: 3px 6px;
+
+.cb-list-warn {
+  display: inline-flex;
+  align-items: center;
+  color: var(--warn);
 }
-.location-field :deep(.u-select-trigger:hover),
-.location-field input {
-  border-color: var(--border-strong);
-  background: var(--code-bg);
-}
-.location-separator {
-  color: var(--text-2);
-}
-.canvas-header .btn {
-  min-height: 36px;
-  padding: 7px 10px;
+
+.cb-count {
+  margin-right: 2px;
+  color: var(--text-3);
+  font-size: 11.5px;
   white-space: nowrap;
-  font-family: inherit;
+  font-variant-numeric: tabular-nums;
 }
-.history-tools {
-  gap: 2px;
+
+.cb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
   padding: 0 8px;
-  border-right: 1px solid var(--border);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel) 86%, transparent);
+  color: var(--text-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+  text-decoration: none;
+  backdrop-filter: blur(12px);
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    color 0.15s ease;
 }
-.canvas-header .icon-tool {
-  width: 36px;
-  justify-content: center;
-  padding: 0;
+
+.cb-chip:hover {
+  border-color: var(--border-strong);
+  background: var(--raised);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.cb-episode {
+  padding-left: 8px;
+  padding-right: 2px;
+}
+
+.cb-episode .ic {
+  color: var(--text-3);
+  flex: none;
+}
+
+.cb-episode-select {
+  width: 92px;
+}
+
+.cb-episode-select :deep(.u-select-trigger) {
+  min-height: 26px;
+  padding: 2px 4px;
   border-color: transparent;
   background: transparent;
+  font-size: 11.5px;
 }
-.canvas-header .quiet {
+
+.cb-episode-select :deep(.u-select-trigger:hover) {
+  background: var(--hover);
   border-color: transparent;
+}
+
+.cb-episode-select.is-open :deep(.u-select-trigger) {
+  background: var(--raised);
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+
+.cb-tool-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+.cb-tool-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--border);
+}
+
+.cb-iconbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 9px;
   background: transparent;
   color: var(--text-2);
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
 }
-.canvas-header .quiet:hover {
+
+.cb-iconbtn:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text);
 }
-.canvas-header .quiet.active {
+
+.cb-iconbtn.on {
   background: var(--accent-weak);
   color: var(--text);
-  border-color: var(--border-strong);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
 }
-.send-run {
-  border-color: var(--accent);
+
+.cb-iconbtn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
 }
-.document-state {
+
+.cb-top-right :deep(.action-menu-trigger),
+.cb-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
   color: var(--text-2);
-  font-size: 12px;
+  font-family: inherit;
+  font-size: 12.5px;
   white-space: nowrap;
-  padding-left: 4px;
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
 }
-.document-state.error {
-  color: var(--bad);
+
+.cb-top-right :deep(.action-menu-trigger:hover:not(:disabled)),
+.cb-send:hover:not(:disabled) {
+  background: var(--raised);
+  border-color: var(--border-strong);
+  color: var(--text);
 }
-@container creation (max-width: 1050px) {
-  .canvas-mark {
+
+.cb-top-right :deep(.action-menu-trigger.is-open) {
+  background: var(--raised);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--text);
+}
+
+.cb-top-right :deep(.action-menu-trigger:disabled),
+.cb-send:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.cb-send {
+  padding: 0 12px;
+}
+
+.cb-send:disabled {
+  pointer-events: auto;
+}
+
+@media (max-width: 1280px) {
+  .cb-pin {
     display: none;
   }
-  .document-bar,
-  .editing-bar {
-    gap: 8px;
-    padding: 10px;
-  }
-  .document-state {
+
+  .cb-count {
     display: none;
   }
 }
-@container creation (max-width: 760px) {
-  .document-bar {
-    flex-wrap: wrap;
-  }
-  .document-location {
-    flex-basis: 100%;
-  }
-  .project-field,
-  .canvas-field {
-    flex: 1;
-  }
-  .document-actions {
-    margin-left: auto;
-    flex-wrap: wrap;
-  }
-  .editing-bar {
-    flex-wrap: wrap;
-  }
-  .view-tools {
-    margin-left: auto;
-    flex-wrap: wrap;
-  }
-}
-@container creation (max-width: 520px) {
-  .document-location {
-    flex-wrap: wrap;
-  }
-  .location-separator {
+
+@media (max-width: 1040px) {
+  .cb-asset-link span {
     display: none;
   }
-  .project-field,
-  .canvas-field {
-    flex: 1 1 100%;
+
+  .cb-project-select {
+    width: clamp(100px, 18vw, 160px);
+  }
+
+  .cb-canvas-select {
+    width: clamp(88px, 14vw, 128px);
   }
 }
-@container creation (max-width: 420px) {
-  .document-bar,
-  .editing-bar {
-    flex-wrap: wrap;
+
+@media (max-width: 900px) {
+  .cb-top-center {
+    display: none;
   }
-  .document-actions,
-  .view-tools {
-    flex: 1 1 100%;
-    margin-left: 0;
-    flex-wrap: wrap;
+
+  .cb-top {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
-  .editing-tools {
-    flex-wrap: wrap;
+
+  .cb-send span {
+    display: none;
+  }
+
+  .cb-send {
+    width: 34px;
+    padding: 0;
+  }
+
+  .cb-top-right :deep(.action-menu-trigger span) {
+    display: none;
+  }
+
+  .cb-top-right :deep(.action-menu-trigger) {
+    width: 34px;
+    padding: 0;
   }
 }
+
 @media (pointer: coarse) {
-  .canvas-header .btn {
+  .cb-iconbtn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .cb-top-right :deep(.action-menu-trigger),
+  .cb-send {
     min-height: 44px;
   }
 }
+
 @media (prefers-reduced-motion: reduce) {
-  .canvas-header .btn {
+  .cb-asset-link,
+  .cb-chip,
+  .cb-iconbtn,
+  .cb-top-right :deep(.action-menu-trigger),
+  .cb-send {
     transition: none;
   }
 }

@@ -31,6 +31,13 @@ const WORKSPACE_NAVS: NavItem[] = [
 ]
 const shownNavs = computed(() => (proMode.value ? NAVS : WORKSPACE_NAVS))
 
+// 画布工作台走沉浸式全屏：隐藏全局侧栏与主区内边距，由画布顶栏承担项目与资产库入口
+const immersive = computed(
+  () =>
+    /^\/projects\/\d+\/library$/.test(route.path) &&
+    route.query['view'] === 'canvas',
+)
+
 // 导航切换时联动菜单模式：/create* 归为精简；专业路由归为完整；/system（设置）保持当前模式不切换
 watch(
   () => route.path,
@@ -97,7 +104,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="layout">
+  <div class="layout" :class="{ immersive }">
     <aside class="side" :class="{ collapsed }">
       <div class="logo">
         <span class="mark" aria-label="百工工作室">
@@ -210,6 +217,15 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.layout.immersive .side {
+  display: none;
+}
+
+.layout.immersive .main {
+  padding: 0;
+  overflow: hidden;
+}
+
 /* 侧栏页脚版本徽标：随页脚文字另起一行，字号与页脚一致，配色走主题变量 */
 .foot .ver {
   display: block;

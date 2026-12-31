@@ -9,6 +9,7 @@ import { useLibraryShell } from './use-library-shell'
 const shell = useLibraryShell()
 const { projectId, episode, view, project, projectErr, loadProject, viewLink } =
   shell
+const isCanvas = computed(() => view.value === 'canvas')
 
 const sub = computed(() =>
   view.value === 'canvas'
@@ -18,45 +19,54 @@ const sub = computed(() =>
 </script>
 
 <template>
-  <div class="page lib-page" :class="{ 'is-canvas': view === 'canvas' }">
-    <ProjectStageNav
-      :project-id="projectId"
-      stage="library"
-      :episode="episode"
-    />
-    <div class="page-h">
-      <h1>{{ project?.name ?? '制作资产库' }}</h1>
-      <span class="sub">{{ sub }}</span>
-      <div class="view-switch" role="group" aria-label="视图切换">
-        <RouterLink
-          class="btn sm"
-          :class="{ primary: view === 'list' }"
-          :to="viewLink('list')"
-          :aria-current="view === 'list' ? 'page' : undefined"
-          title="列表视图：分类浏览、按集筛选与批量导出"
-        >
-          <Icon name="doc" :size="14" /> 列表视图
-        </RouterLink>
-        <RouterLink
-          class="btn sm"
-          :class="{ primary: view === 'canvas' }"
-          :to="viewLink('canvas')"
-          :aria-current="view === 'canvas' ? 'page' : undefined"
-          title="画布视图：在画布上排版、连线与就地生成"
-        >
-          <Icon name="flow" :size="14" /> 画布视图
-        </RouterLink>
+  <div class="page lib-page" :class="{ 'is-canvas': isCanvas }">
+    <template v-if="isCanvas">
+      <div v-if="projectErr" class="lib-banner bad lib-canvas-err" role="alert">
+        <Icon name="alert" :size="15" />
+        <span class="banner-text">项目信息加载失败：{{ projectErr }}</span>
+        <button type="button" class="btn sm" @click="loadProject">重试</button>
       </div>
-    </div>
+      <CreationCanvasPane />
+    </template>
+    <template v-else>
+      <ProjectStageNav
+        :project-id="projectId"
+        stage="library"
+        :episode="episode"
+      />
+      <div class="page-h">
+        <h1>{{ project?.name ?? '制作资产库' }}</h1>
+        <span class="sub">{{ sub }}</span>
+        <div class="view-switch" role="group" aria-label="视图切换">
+          <RouterLink
+            class="btn sm"
+            :class="{ primary: view === 'list' }"
+            :to="viewLink('list')"
+            :aria-current="view === 'list' ? 'page' : undefined"
+            title="列表视图：分类浏览、按集筛选与批量导出"
+          >
+            <Icon name="doc" :size="14" /> 列表视图
+          </RouterLink>
+          <RouterLink
+            class="btn sm"
+            :class="{ primary: view === 'canvas' }"
+            :to="viewLink('canvas')"
+            :aria-current="view === 'canvas' ? 'page' : undefined"
+            title="画布视图：在画布上排版、连线与就地生成"
+          >
+            <Icon name="flow" :size="14" /> 画布视图
+          </RouterLink>
+        </div>
+      </div>
 
-    <div v-if="projectErr" class="lib-banner bad" role="alert">
-      <Icon name="alert" :size="15" />
-      <span class="banner-text">项目信息加载失败：{{ projectErr }}</span>
-      <button type="button" class="btn sm" @click="loadProject">重试</button>
-    </div>
+      <div v-if="projectErr" class="lib-banner bad" role="alert">
+        <Icon name="alert" :size="15" />
+        <span class="banner-text">项目信息加载失败：{{ projectErr }}</span>
+        <button type="button" class="btn sm" @click="loadProject">重试</button>
+      </div>
 
-    <AssetLibraryListView v-if="view === 'list'" :shell="shell" />
-    <CreationCanvasPane v-else />
+      <AssetLibraryListView :shell="shell" />
+    </template>
   </div>
 </template>
 
@@ -67,8 +77,11 @@ const sub = computed(() =>
   gap: 12px;
 }
 .lib-page.is-canvas {
-  height: calc(100dvh - 44px);
-  min-height: 540px;
+  position: relative;
+  gap: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 .lib-page .page-h {
   margin-bottom: 2px;
@@ -102,6 +115,16 @@ const sub = computed(() =>
   color: var(--text);
   line-height: 1.5;
   word-break: break-word;
+}
+.lib-canvas-err {
+  position: absolute;
+  top: 80px;
+  left: 50%;
+  z-index: 30;
+  max-width: min(680px, calc(100% - 32px));
+  box-shadow: var(--shadow);
+  transform: translateX(-50%);
+  backdrop-filter: blur(12px);
 }
 /* 列表视图照画布视图同一形状收进一屏：定高 + 下限，而不是拿视口高度当开关。
    硬闸门（min-height: N）在笔记本上是断崖——视口差 1px 就从「列表内部滚」整页退回

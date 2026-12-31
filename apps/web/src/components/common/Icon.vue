@@ -128,6 +128,13 @@ const PATHS: Record<string, string> = {
     '<rect x="6" y="4" width="12" height="17" rx="2" /><path d="M9 4.5h6v3H9z" /><path d="M9 12h6M9 16h4" />',
   magnet:
     '<path d="M6 4v9a6 6 0 0 0 12 0V4h-4v9a2 2 0 0 1-4 0V4H6Z" /><path d="M6 8h4M14 8h4" />',
+  // 画布工作台：文本 / 指针 / 平移 / 新建节点 / 适应视口
+  type: '<path d="M4 7V4h16v3M9 20h6M12 4v16" />',
+  pointer: '<path d="m4 3 7 18 2.5-7.5L21 11 4 3Z" />',
+  move: '<path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" />',
+  'grid-plus':
+    '<rect x="3" y="3" width="7" height="7" rx="1.6" /><rect x="14" y="3" width="7" height="7" rx="1.6" /><rect x="3" y="14" width="7" height="7" rx="1.6" /><path d="M17.5 14v7M14 17.5h7" />',
+  fit: '<path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3" /><rect x="8.5" y="8.5" width="7" height="7" rx="1.4" />',
 }
 
 withDefaults(

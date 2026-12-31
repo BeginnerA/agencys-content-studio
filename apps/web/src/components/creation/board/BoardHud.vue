@@ -1,13 +1,20 @@
 <script setup lang="ts">
 /**
- * 创作画布 · 缩放栏 + 操作指南悬浮件（自 board/index.vue 原样搬出，行为零变更）：
- * 不拦截视口手势（pointerdown/dblclick/keydown 全部 stop）；zoomBy/fitView 经函数 props 直传，
- * 状态真源仍在父级 useBoardViewport / useBoardInteractions。
+ * 创作画布 · 左下视图控制条与操作指南。
+ * 指针工具、适应视口、缩放与连线显示收进一条悬浮胶囊；操作指南另挂圆形问号按钮向上展开。
+ * 不拦截视口手势（pointerdown / dblclick / keydown 全部 stop）；状态真源仍在父级。
  */
 import Icon from '../../common/Icon.vue'
 import type { BoardTool, EdgeStyle } from './internals'
 
-defineProps<{
+const EDGE_LABEL: Record<EdgeStyle, string> = {
+  curve: '曲线',
+  straight: '直线',
+  hidden: '隐藏',
+}
+const EDGE_ORDER: EdgeStyle[] = ['curve', 'straight', 'hidden']
+
+const props = defineProps<{
   zoom: number
   zoomBy: (f: number) => void
   fitView: () => void
@@ -16,376 +23,327 @@ defineProps<{
   edgeStyle: EdgeStyle
   setEdgeStyle: (s: EdgeStyle) => void
 }>()
+
+function cycleEdge(): void {
+  const next =
+    EDGE_ORDER[(EDGE_ORDER.indexOf(props.edgeStyle) + 1) % EDGE_ORDER.length]
+  props.setEdgeStyle(next ?? 'curve')
+}
 </script>
 
 <template>
-  <!-- 指针工具 + 边显示方式（左上角；不拦截视口手势） -->
   <div
-    class="cb-tools"
+    class="cb-hud"
     role="toolbar"
-    aria-label="画布指针工具与连线显示"
+    aria-label="画布视图控制"
     @pointerdown.stop
     @dblclick.stop
     @keydown.stop
   >
-    <div class="cb-seg" role="group" aria-label="指针工具">
+    <div class="cb-pill" role="group" aria-label="指针与缩放">
       <button
         type="button"
-        class="tb"
+        class="cb-hbtn"
         :class="{ on: tool === 'select' }"
         :aria-pressed="tool === 'select'"
         title="选择工具：框选与拖动节点（V）"
+        aria-label="选择工具"
         @click="setTool('select')"
       >
-        选择
+        <Icon name="pointer" :size="15" />
       </button>
       <button
         type="button"
-        class="tb"
+        class="cb-hbtn"
         :class="{ on: tool === 'pan' }"
         :aria-pressed="tool === 'pan'"
         title="平移工具：左键拖动画布（H）"
+        aria-label="平移工具"
         @click="setTool('pan')"
       >
-        平移
+        <Icon name="move" :size="15" />
+      </button>
+      <button
+        type="button"
+        class="cb-hbtn"
+        title="适应全部节点（F）"
+        aria-label="适应全部节点"
+        @click="fitView"
+      >
+        <Icon name="fit" :size="15" />
+      </button>
+      <span class="cb-sep" aria-hidden="true" />
+      <button
+        type="button"
+        class="cb-hbtn"
+        title="缩小"
+        aria-label="缩小"
+        @click="zoomBy(1 / 1.25)"
+      >
+        <Icon name="zoom-out" :size="14" />
+      </button>
+      <button
+        type="button"
+        class="cb-pct"
+        title="恢复 100% 缩放"
+        aria-label="恢复 100% 缩放"
+        @click="zoomBy(1 / zoom)"
+      >
+        {{ Math.round(zoom * 100) }}%
+      </button>
+      <button
+        type="button"
+        class="cb-hbtn"
+        title="放大"
+        aria-label="放大"
+        @click="zoomBy(1.25)"
+      >
+        <Icon name="zoom-in" :size="14" />
       </button>
     </div>
-    <div class="cb-seg" role="group" aria-label="连线显示">
+
+    <div class="cb-pill" role="group" aria-label="连线显示">
       <button
         type="button"
-        class="tb"
-        :class="{ on: edgeStyle === 'curve' }"
-        :aria-pressed="edgeStyle === 'curve'"
-        title="曲线显示连线"
-        @click="setEdgeStyle('curve')"
+        class="cb-hbtn"
+        :title="`连线显示：${EDGE_LABEL[edgeStyle]}（点击切换曲线 / 直线 / 隐藏）`"
+        :aria-label="`连线显示：${EDGE_LABEL[edgeStyle]}，点击切换`"
+        @click="cycleEdge"
       >
-        曲线
-      </button>
-      <button
-        type="button"
-        class="tb"
-        :class="{ on: edgeStyle === 'straight' }"
-        :aria-pressed="edgeStyle === 'straight'"
-        title="直线显示连线"
-        @click="setEdgeStyle('straight')"
-      >
-        直线
-      </button>
-      <button
-        type="button"
-        class="tb"
-        :class="{ on: edgeStyle === 'hidden' }"
-        :aria-pressed="edgeStyle === 'hidden'"
-        title="隐藏连线（仅隐藏显示，不删除边）"
-        @click="setEdgeStyle('hidden')"
-      >
-        隐藏
+        <Icon name="link" :size="15" />
       </button>
     </div>
-  </div>
 
-  <!-- 缩放控制（右下角；不拦截视口手势） -->
-  <div
-    class="cb-zoombar"
-    role="group"
-    aria-label="画布缩放"
-    @pointerdown.stop
-    @dblclick.stop
-    @keydown.stop
-  >
-    <button
-      type="button"
-      class="zb"
-      title="缩小"
-      aria-label="缩小"
-      @click="zoomBy(1 / 1.25)"
+    <details
+      class="cb-help"
+      @keydown.esc.prevent="
+        ($event.currentTarget as HTMLDetailsElement).open = false
+      "
     >
-      <Icon name="zoom-out" :size="13" />
-    </button>
-    <button
-      type="button"
-      class="pct"
-      title="恢复 100% 缩放"
-      aria-label="恢复 100% 缩放"
-      @click="zoomBy(1 / zoom)"
-    >
-      {{ Math.round(zoom * 100) }}%
-    </button>
-    <button
-      type="button"
-      class="zb"
-      title="放大"
-      aria-label="放大"
-      @click="zoomBy(1.25)"
-    >
-      <Icon name="zoom-in" :size="13" />
-    </button>
-    <button
-      type="button"
-      class="zb zb-fit"
-      title="适应全部节点（F）"
-      @click="fitView"
-    >
-      适应
-    </button>
-  </div>
+      <summary title="操作指南与快捷键" aria-label="操作指南与快捷键">
+        <Icon name="help" :size="16" />
+      </summary>
+      <div class="help-card">
+        <div class="help-head">
+          <strong>画布操作</strong>
+          <span>鼠标 + 快捷键速查</span>
+        </div>
 
-  <details
-    class="cb-help"
-    @pointerdown.stop
-    @dblclick.stop
-    @keydown.stop
-    @keydown.esc.prevent="
-      ($event.currentTarget as HTMLDetailsElement).open = false
-    "
-  >
-    <summary>
-      <Icon name="help" :size="13" />
-      <span>操作指南</span>
-    </summary>
-    <div class="help-card">
-      <div class="help-head">
-        <strong>画布操作</strong>
-        <span>鼠标 + 快捷键速查</span>
+        <section class="help-group">
+          <h4>视图</h4>
+          <dl>
+            <div class="help-row">
+              <dt>框选节点</dt>
+              <dd><kbd>空白处</kbd><span>左键拖动</span></dd>
+            </div>
+            <div class="help-row">
+              <dt>平移画布</dt>
+              <dd>
+                <kbd>空格</kbd><span>+</span><kbd>拖动</kbd><span>/ 中键 /</span
+                ><kbd>H</kbd>
+              </dd>
+            </div>
+            <div class="help-row">
+              <dt>指针工具</dt>
+              <dd>
+                <span>左下角切换</span><kbd>V</kbd><span>/</span><kbd>H</kbd>
+              </dd>
+            </div>
+            <div class="help-row">
+              <dt>连线显示</dt>
+              <dd><span>左下角连线按钮切换 曲线 / 直线 / 隐藏</span></dd>
+            </div>
+            <div class="help-row">
+              <dt>小地图</dt>
+              <dd><span>右下角缩略图，点击或拖拽定位</span></dd>
+            </div>
+            <div class="help-row">
+              <dt>缩放 / 适应</dt>
+              <dd><span>滚轮 /</span><kbd>F</kbd></dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="help-group">
+          <h4>节点</h4>
+          <dl>
+            <div class="help-row help-row-wide">
+              <dt>新建节点</dt>
+              <dd>左侧竖栏选择类型，或<kbd>双击空白</kbd>快速建图片节点</dd>
+            </div>
+            <div class="help-row">
+              <dt>复制 / 成组</dt>
+              <dd><kbd>Ctrl+D</kbd><span>/</span><kbd>Ctrl+G</kbd></dd>
+            </div>
+            <div class="help-row">
+              <dt>撤销 / 重做</dt>
+              <dd><kbd>Ctrl+Z</kbd><span>/</span><kbd>Ctrl+Shift+Z</kbd></dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="help-group">
+          <h4>选择与联动</h4>
+          <dl>
+            <div class="help-row">
+              <dt>多选 / 全选</dt>
+              <dd><kbd>Shift+单击</kbd><span>/</span><kbd>Ctrl+A</kbd></dd>
+            </div>
+            <div class="help-row">
+              <dt>删除 / 取消</dt>
+              <dd><kbd>Del</kbd><span>/</span><kbd>Esc</kbd></dd>
+            </div>
+            <div class="help-row help-row-wide">
+              <dt>选中联动</dt>
+              <dd>
+                <span class="link-dot link-next"></span>流动紫虚线 = 下一步
+                <span class="link-dot link-prev"></span>淡紫 = 上一步
+              </dd>
+            </div>
+          </dl>
+        </section>
       </div>
-
-      <section class="help-group">
-        <h4>视图</h4>
-        <dl>
-          <div class="help-row">
-            <dt>框选节点</dt>
-            <dd><kbd>空白处</kbd><span>左键拖动</span></dd>
-          </div>
-          <div class="help-row">
-            <dt>平移画布</dt>
-            <dd>
-              <kbd>空格</kbd><span>+</span><kbd>拖动</kbd><span>/ 中键 /</span
-              ><kbd>H</kbd>
-            </dd>
-          </div>
-          <div class="help-row">
-            <dt>指针工具</dt>
-            <dd>
-              <kbd>V</kbd><span>选择 /</span><kbd>H</kbd><span>平移</span>
-            </dd>
-          </div>
-          <div class="help-row">
-            <dt>连线显示</dt>
-            <dd><span>左上工具条切换 曲线 / 直线 / 隐藏</span></dd>
-          </div>
-          <div class="help-row">
-            <dt>小地图</dt>
-            <dd><span>右上缩略图，点击或拖拽定位</span></dd>
-          </div>
-          <div class="help-row">
-            <dt>缩放 / 适应</dt>
-            <dd><span>滚轮 /</span><kbd>F</kbd></dd>
-          </div>
-        </dl>
-      </section>
-
-      <section class="help-group">
-        <h4>节点</h4>
-        <dl>
-          <div class="help-row help-row-wide">
-            <dt>新建节点</dt>
-            <dd>
-              工具栏「添加节点」选类型（文本 / 图片 / 视频 / 音频 / LLM /
-              合成）；<kbd>双击空白</kbd>= 快速建图片节点
-            </dd>
-          </div>
-          <div class="help-row">
-            <dt>复制 / 成组</dt>
-            <dd><kbd>Ctrl+D</kbd><span>/</span><kbd>Ctrl+G</kbd></dd>
-          </div>
-          <div class="help-row">
-            <dt>撤销 / 重做</dt>
-            <dd><kbd>Ctrl+Z</kbd><span>/</span><kbd>Ctrl+Shift+Z</kbd></dd>
-          </div>
-        </dl>
-      </section>
-
-      <section class="help-group">
-        <h4>选择与联动</h4>
-        <dl>
-          <div class="help-row">
-            <dt>多选 / 全选</dt>
-            <dd><kbd>Shift+单击</kbd><span>/</span><kbd>Ctrl+A</kbd></dd>
-          </div>
-          <div class="help-row">
-            <dt>删除 / 取消</dt>
-            <dd><kbd>Del</kbd><span>/</span><kbd>Esc</kbd></dd>
-          </div>
-          <div class="help-row help-row-wide">
-            <dt>选中联动</dt>
-            <dd>
-              <span class="link-dot link-next"></span>流动紫虚线 = 下一步
-              <span class="link-dot link-prev"></span>淡紫 = 上一步
-            </dd>
-          </div>
-        </dl>
-      </section>
-    </div>
-  </details>
+    </details>
+  </div>
 </template>
 
 <style scoped>
-/* ---- 指针工具 / 边显示（左上角）---- */
-.cb-tools {
+.cb-hud {
   position: absolute;
-  top: 14px;
-  left: 14px;
-  z-index: 4;
+  left: 16px;
+  bottom: 16px;
+  z-index: 5;
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
 }
 
-.cb-seg {
+.cb-hud > * {
+  pointer-events: auto;
+}
+
+.cb-pill {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 3px;
-  background: var(--panel);
+  padding: 4px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
   border: 1px solid var(--border);
-  border-radius: 9px;
-  box-shadow: 0 6px 18px rgb(0 0 0 / 30%);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(12px);
 }
 
-.tb {
-  min-height: 28px;
-  padding: 5px 8px;
+.cb-hbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
   border: none;
-  border-radius: 6px;
-  background: none;
+  border-radius: 9px;
+  background: transparent;
   color: var(--text-2);
-  font: inherit;
-  font-size: 11px;
   cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
 }
 
-.tb:hover {
+.cb-hbtn:hover {
   background: var(--hover);
   color: var(--text);
 }
 
-.tb.on {
+.cb-hbtn.on {
   background: var(--accent-weak);
   color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
 }
 
-/* ---- 缩放栏 / 提示 ---- */
-.cb-zoombar {
-  position: absolute;
-  right: 14px;
-  bottom: 14px;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  background: var(--panel);
-  border: 1px solid var(--border);
+.cb-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--border);
+}
+
+.cb-pct {
+  min-width: 50px;
+  height: 32px;
+  padding: 0 6px;
+  border: none;
   border-radius: 9px;
-  padding: 3px;
-  box-shadow: 0 6px 18px rgb(0 0 0 / 30%);
-}
-
-.zb {
-  display: flex;
-  align-items: center;
-  border: none;
-  background: none;
+  background: transparent;
   color: var(--text-2);
-  padding: 6px 8px;
-  min-width: 32px;
-  min-height: 32px;
-  justify-content: center;
-  border-radius: 6px;
-  cursor: pointer;
   font: inherit;
-}
-
-.zb:hover {
-  background: var(--hover);
-  color: #fff;
-}
-
-.zb-fit {
-  font-size: 11px;
-}
-
-.pct {
-  min-width: 48px;
-  min-height: 32px;
-  border: none;
-  background: none;
-  font: inherit;
-  font-size: 11px;
-  color: var(--text-2);
-  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
-  padding: 4px 2px;
-  border-radius: 6px;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
 }
 
-.pct:hover {
+.cb-pct:hover {
   background: var(--hover);
-  color: #fff;
+  color: var(--text);
 }
 
 .cb-help {
-  position: absolute;
-  left: 14px;
-  bottom: 14px;
-  z-index: 4;
+  position: relative;
   font-size: 12px;
   color: var(--text-2);
 }
+
 .cb-help summary {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 40px;
-  padding: 6px 12px;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
   list-style: none;
   cursor: pointer;
-  background: var(--panel);
+  color: var(--text-2);
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(12px);
   transition:
+    background 0.15s ease,
     color 0.15s ease,
     border-color 0.15s ease;
 }
-.cb-help summary .ic {
-  color: var(--accent-h);
-  opacity: 0.85;
-}
+
 .cb-help summary::-webkit-details-marker {
   display: none;
 }
+
 .cb-help summary:hover,
 .cb-help[open] summary {
   color: var(--text);
   border-color: var(--border-strong);
 }
-.cb-help[open] summary .ic {
-  opacity: 1;
-}
+
 .help-card {
   position: absolute;
   left: 0;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 10px);
   width: 340px;
-  max-width: calc(100cqw - 28px);
-  max-height: calc(100cqh - 64px);
+  max-width: calc(100cqw - 32px);
+  max-height: calc(100cqh - 96px);
   padding: 0;
   overflow-y: auto;
   color: var(--text);
   background: var(--panel);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
+  border-radius: 16px;
   box-shadow: var(--shadow-lg);
 }
+
 .help-head {
   display: flex;
   flex-direction: column;
@@ -393,44 +351,52 @@ defineProps<{
   padding: 12px 14px;
   background: var(--grad-brand);
 }
+
 .help-head strong {
   font-size: 13px;
   letter-spacing: 0.02em;
-  color: #fff;
+  color: var(--text);
 }
+
 .help-head span {
   font-size: 11px;
-  color: rgb(255 255 255 / 78%);
+  color: color-mix(in srgb, var(--text) 78%, transparent);
 }
+
 .help-group {
   padding: 10px 14px;
 }
+
 .help-group + .help-group {
   border-top: 1px solid var(--border);
 }
+
 .help-group h4 {
   margin: 0 0 8px;
   font-size: 10px;
   font-weight: 600;
-  text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--text-3);
 }
+
 .help-group dl {
   display: grid;
   gap: 7px;
   margin: 0;
 }
+
 .help-row {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
 }
+
 .help-row dt {
   flex-shrink: 0;
   color: var(--text);
 }
+
 .help-row dd {
   display: flex;
   flex-wrap: wrap;
@@ -440,15 +406,18 @@ defineProps<{
   color: var(--text-2);
   text-align: right;
 }
+
 .help-row-wide {
   flex-direction: column;
   gap: 3px;
   align-items: flex-start;
 }
+
 .help-row-wide dd {
   gap: 4px;
   text-align: left;
 }
+
 .help-row kbd {
   padding: 1px 6px;
   font-family: var(--mono);
@@ -459,6 +428,7 @@ defineProps<{
   border-bottom-width: 2px;
   border-radius: 5px;
 }
+
 .link-dot {
   display: inline-block;
   width: 14px;
@@ -467,25 +437,40 @@ defineProps<{
   vertical-align: middle;
   border-top: 2px dashed var(--accent-h);
 }
+
 .link-prev {
-  border-top-color: rgb(139 92 246 / 45%);
+  border-top-color: color-mix(in srgb, var(--accent-h) 45%, transparent);
 }
-/* 容器查询依赖父级 .cb-viewport 的 container 声明（DOM 上下文，跨组件生效） */
-@container canvas-viewport (max-width: 340px) {
-  .cb-help {
-    bottom: 64px;
-  }
-  .cb-zoombar {
-    right: 8px;
+
+@container canvas-viewport (max-width: 420px) {
+  .cb-hud {
+    left: 10px;
     bottom: 10px;
   }
+
+  .cb-pct {
+    min-width: 44px;
+  }
 }
+
 @media (pointer: coarse) {
-  .zb,
-  .pct,
-  .tb,
+  .cb-hbtn,
+  .cb-pct {
+    width: 44px;
+    height: 44px;
+  }
+
   .cb-help summary {
-    min-height: 44px;
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cb-hbtn,
+  .cb-pct,
+  .cb-help summary {
+    transition: none;
   }
 }
 </style>
