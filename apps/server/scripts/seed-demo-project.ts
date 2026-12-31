@@ -117,7 +117,7 @@ export const EPISODES = (() => {
   })
 })()
 
-/** 头十镜里真正带台词的镜号（其余两镜无字幕，也没切口播条） */
+/** 头十镜里真正带台词的镜号（其余两镜无字幕，也没切台词原声条） */
 const VOICE_SHOTS = ['s01', 's02', 's03', 's04', 's05', 's06', 's09', 's10']
 /** 切条实测时长（秒），用于台词 est_ms 与音轨裁剪上界 */
 const VOICE_SECONDS: Record<string, number> = { s01: 5.773, s02: 24.372, s03: 3.84, s04: 8.908, s05: 6.478, s06: 7.001, s09: 4.441, s10: 6.165 }
@@ -320,6 +320,10 @@ function imagePrompt(s: Shot): string {
   return `${s.visual}；场景「${s.loc}」；人物：${s.cast.length > 0 ? s.cast.join('、') : '无人物出镜'}。${STYLE}`
 }
 
+function motionPrompt(s: Shot): string {
+  return `${s.motion}；保持画幅与光源方向不变`
+}
+
 function speakerOf(s: Shot): string {
   return SPEAKERS[s.id] ?? s.cast[0] ?? '屠夫'
 }
@@ -352,7 +356,7 @@ export function storyboardJson(ep: (typeof EPISODES)[number]): string {
   const shots = ep.shots.map((s) => ({
     id: s.id,
     image_prompt: imagePrompt(s),
-    motion_prompt: `${s.motion}；保持画幅与光源方向不变`,
+    motion_prompt: motionPrompt(s),
     lines: s.sub ? [{ id: `l${s.id.slice(1)}`, speaker: speakerOf(s), text: s.sub }] : [],
     duration: shotDurationSec(s),
     characters: s.cast.filter((n) => ENTITIES.some((e) => e.kind === 'character' && e.name === n)),
@@ -427,6 +431,7 @@ async function run(): Promise<void> {
   const { app } = await import('../src/app')
   const schema = await import('../src/db/schema')
   const { importFiles, writeTextAsset, absPathOf } = await import('../src/services/storage')
+  const { generatedAssetName } = await import('../src/services/asset-naming')
   const { probeMediaDuration, probeMediaSize } = await import('../src/services/ffmpeg')
   const { loadTemplate } = await import('../src/pipeline/loader')
   const { validateTextOutput } = await import('../src/pipeline/actions/text-output')
@@ -680,24 +685,33 @@ async function run(): Promise<void> {
     console.log(`文本产物 asset#${id} ${fmt} → ${count} 条`)
   }
 
-  // ---- 5. 媒资入库（首帧 / 镜头 / 口播 / 成片 / 参考图） ----
+  // ---- 5. 媒资入库（首帧 / 镜头 / 配音 / 成片 / 参考图） ----
   const ep1Shots = slots.map((x) => x.shot)
   const firstFrameId = new Map<string, number>()
   const clipId = new Map<string, number>()
   const voiceId = new Map<string, number>()
   for (const s of ep1Shots) {
-    const rows = await importFiles(pid, [{ name: `${s.id}-首帧.jpg`, data: new Uint8Array(fs.readFileSync(path.join(MEDIA, 'frames', `${s.id.slice(1)}.jpg`))) }], { purpose: 'first_frame', stepId: stepId('gen_frames') })
+    // 显示名与产线 ai-image 同一套派生（提示词片段-图片），镜头号留在参数里而非名字前缀
+    const name = `${generatedAssetName({ kindLabel: '图片', fallbackId: s.id, text: imagePrompt(s) })}.jpg`
+    const rows = await importFiles(pid, [{ name, data: new Uint8Array(fs.readFileSync(path.join(MEDIA, 'frames', `${s.id.slice(1)}.jpg`))) }], { purpose: 'first_frame', stepId: stepId('gen_frames') })
     firstFrameId.set(s.id, rows[0]!.id)
   }
   for (const s of ep1Shots) {
-    const rows = await importFiles(pid, [{ name: `${s.id}-镜头.mp4`, data: new Uint8Array(fs.readFileSync(path.join(MEDIA, 'clips', `${s.id}.mp4`))) }], { purpose: 'shot_video', stepId: stepId('gen_motion') })
+    // 显示名与产线 ai-video 同一套派生（运动提示片段-视频）
+    const name = `${generatedAssetName({ kindLabel: '视频', fallbackId: s.id, text: motionPrompt(s) })}.mp4`
+    const rows = await importFiles(pid, [{ name, data: new Uint8Array(fs.readFileSync(path.join(MEDIA, 'clips', `${s.id}.mp4`))) }], { purpose: 'shot_video', stepId: stepId('gen_motion') })
     clipId.set(s.id, rows[0]!.id)
   }
   for (const id of VOICE_SHOTS) {
-    const rows = await importFiles(pid, [{ name: `${id}-口播.mp3`, data: new Uint8Array(fs.readFileSync(path.join(MEDIA, 'audio', `l${id.slice(1)}.mp3`))) }], { purpose: 'voice', stepId: stepId('voice') })
+    const lineId = `l${id.slice(1)}`
+    // 显示名与产线 tts 同一套派生（台词片段-配音），不在示例里另立一套命名口径
+    const name = `${generatedAssetName({ kindLabel: '配音', fallbackId: lineId, text: shotById(id).sub })}.mp3`
+    const rows = await importFiles(pid, [{ name, data: new Uint8Array(fs.readFileSync(path.join(MEDIA, 'audio', `${lineId}.mp3`))) }], { purpose: 'voice', stepId: stepId('voice') })
     voiceId.set(id, rows[0]!.id)
   }
-  const finalRows = await importFiles(pid, [{ name: '001-成片.mp4', data: new Uint8Array(fs.readFileSync(path.join(MEDIA, 'final', 'ep01-final.mp4'))) }], { purpose: 'final_video', stepId: stepId('compose_video') })
+  // 显示名走合成节点同一套派生，取集标题；产线 ffmpeg 合并只留时间戳文件名，示例里要能一眼看出是哪一集
+  const finalName = `${generatedAssetName({ kindLabel: '成片', fallbackId: EPISODES[0]!.number, text: EPISODES[0]!.title })}.mp4`
+  const finalRows = await importFiles(pid, [{ name: finalName, data: new Uint8Array(fs.readFileSync(path.join(MEDIA, 'final', 'ep01-final.mp4'))) }], { purpose: 'final_video', stepId: stepId('compose_video') })
   const finalAssetId = finalRows[0]!.id
 
   const refAssetId = new Map<string, number>()
@@ -717,7 +731,7 @@ async function run(): Promise<void> {
     }
   }
   refAssetId.set('07', firstFrameId.get('s07')!)
-  console.log(`媒资：首帧 ${firstFrameId.size} / 镜头 ${clipId.size} / 口播 ${voiceId.size} / 成片 #${finalAssetId} / 参考图 ${refGroups.reduce((n, g) => n + g.srcs.length, 0)} 张`)
+  console.log(`媒资：首帧 ${firstFrameId.size} / 镜头 ${clipId.size} / 配音 ${voiceId.size} / 成片 #${finalAssetId} / 参考图 ${refGroups.reduce((n, g) => n + g.srcs.length, 0)} 张`)
 
   // ---- 6. 实体与分层参考图 ----
   const entityId = new Map<string, number>()
