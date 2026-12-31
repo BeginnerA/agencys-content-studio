@@ -264,12 +264,20 @@ function onRulerUp(): void {
 }
 
 // ---- 播放头拖动（与标尺共用 seek，命中区是一条加宽的透明竖条） ----
+const scrubbing = ref(false)
+
+function onScrubUp(): void {
+  scrubbing.value = false
+  onRulerUp()
+}
+
 function onPlayheadDown(ev: PointerEvent): void {
   if (ev.button !== 0) return
   ev.stopPropagation()
+  scrubbing.value = true
   emit('seek', rulerSec(ev))
   window.addEventListener('pointermove', onRulerMove)
-  window.addEventListener('pointerup', onRulerUp)
+  window.addEventListener('pointerup', onScrubUp)
 }
 
 function onTrackNameChange(trackId: string, ev: Event): void {
@@ -281,11 +289,12 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', onWindowPointerUp)
   window.removeEventListener('pointermove', onRulerMove)
   window.removeEventListener('pointerup', onRulerUp)
+  window.removeEventListener('pointerup', onScrubUp)
 })
 </script>
 
 <template>
-  <div class="tl-wrap">
+  <div class="tl-wrap" :class="{ scrubbing }">
     <div ref="headsEl" class="tl-heads">
       <div class="tl-heads-top">
         <span class="tl-heads-title">轨道</span>

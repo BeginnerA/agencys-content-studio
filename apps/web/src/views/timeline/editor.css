@@ -1221,18 +1221,19 @@ input.tl-name:hover {
   top: 0;
   bottom: 0;
   width: 0;
-  z-index: 3;
+  z-index: 5;
   touch-action: none;
 }
 
-/* 细线只有 2px 宽，鼠标很难压中；加一条透明竖条当命中区，并给双箭头游标提示可横向拖动 */
+/* 细线只有 2px 宽，鼠标很难压中；加一条透明竖条当命中区。
+   col-resize 是导演台 row-resize（↑═↓）的横置同款（←||→，双线夹双箭头），ew-resize 是单线版，不要混用 */
 .tl-playhead-hit {
   position: absolute;
   left: -5px;
   top: 0;
   bottom: 0;
   width: 12px;
-  cursor: ew-resize;
+  cursor: col-resize;
 }
 
 .tl-playhead-line {
@@ -1243,7 +1244,7 @@ input.tl-name:hover {
   width: 2px;
   margin-left: -1px;
   background: #60a5fa;
-  cursor: ew-resize;
+  cursor: col-resize;
 }
 
 .tl-playhead-knob {
@@ -1255,12 +1256,22 @@ input.tl-name:hover {
   border-radius: 50%;
   background: #60a5fa;
   box-shadow: 0 1px 3px rgb(0 0 0 / 45%);
-  cursor: ew-resize;
+  cursor: col-resize;
 }
 
 .tl-playhead:hover .tl-playhead-line,
 .tl-playhead:hover .tl-playhead-knob {
   background: #93c5fd;
+}
+
+/* 拖动途中指针多半已跑出细条，光标与选区跟整块画布走（同导演台分隔把手的处理） */
+.tl-wrap.scrubbing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.tl-wrap.scrubbing * {
+  cursor: col-resize;
 }
 
 /* ---------- 响应式档 ---------- */
