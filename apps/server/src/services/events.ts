@@ -24,6 +24,7 @@ export type StudioEvent =
   | { type: 'autoheal.updated'; runId: number; projectId: number; decision: string; reason: string }
   | { type: 'creation.event'; sessionId: number; turnId: number; seq: number; eventType: string; payload: Record<string, unknown> }
   | { type: 'canvas.agent'; canvasId: number; turnId: number; seq: number; eventType: string; payload: Record<string, unknown> }
+  | { type: 'stage3d.agent'; stageId: number; turnId: number; seq: number; eventType: string; payload: Record<string, unknown> }
 
 type Handler = (e: StudioEvent) => void
 

@@ -112,6 +112,8 @@ export {
   stage3dLibraryApi,
   stage3dLibraryAssetUrl,
 } from './stage3d'
+// 导演台 Agent（直接操作当前舞台的对话式助手）
+export { stage3dAgentApi } from './stage3d-agent'
 
 // 多轨剪辑器
 export { timelineApi } from './timeline'

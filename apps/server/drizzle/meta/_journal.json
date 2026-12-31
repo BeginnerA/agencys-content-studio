@@ -120,6 +120,13 @@
       "when": 1798867200000,
       "tag": "0016_canvas_agent",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1798953600000,
+      "tag": "0017_stage3d_agent",
+      "breakpoints": true
     }
   ]
 }

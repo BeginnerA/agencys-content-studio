@@ -23,6 +23,7 @@ import { finalizeStudioRooms, resolveStudioRooms } from './services/studio-rooms
 import { notifyCreationSettled, reconcileCreationSessions } from './services/creation-chat/store'
 import { recoverWorkspaceTurns } from './services/creation-workspace/turn-engine'
 import { recoverCanvasAgentTurns } from './services/canvas-agent/turn-engine'
+import { recoverStage3dAgentTurns } from './services/stage3d-agent/turn-engine'
 import { backfillLegacyRunChains } from './services/creation-chat/chain-backfill'
 import { refreshTemplateVectors } from './services/template-recommend'
 import { recoverInterruptedEditRenders } from './services/edit-timeline/render'
@@ -72,6 +73,10 @@ async function main(): Promise<void> {
     const recovered = await recoverCanvasAgentTurns()
     if (recovered) log.info(`canvas agent recover: turns=${recovered}`)
   } catch (err) { log.error('画布创作 Agent 轮次恢复失败（不阻塞启动）', err) }
+  try {
+    const recovered = await recoverStage3dAgentTurns()
+    if (recovered) log.info(`stage3d agent recover: turns=${recovered}`)
+  } catch (err) { log.error('导演台 Agent 轮次恢复失败（不阻塞启动）', err) }
   onRunSettled((runId) => { void notifyCreationSettled(runId).catch(() => log.warn('创作会话时间更新失败，可通过 HTTP 重拉状态')) })
 
   const httpServer = serve(

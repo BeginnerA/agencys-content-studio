@@ -9,6 +9,7 @@ import Icon from '../../components/common/Icon.vue'
 import Select from '../../components/common/Select.vue'
 import AssetPreviewer from '../../components/asset/previewer/index.vue'
 import type { Asset, Stage3dActor, Stage3dPoseAdjust } from '../../lib/types'
+import Stage3dAiPanel from './Stage3dAiPanel.vue'
 import Stage3dLeftPanel from './Stage3dLeftPanel.vue'
 import Stage3dObjectsPanel from './Stage3dObjectsPanel.vue'
 import Stage3dPosePresetModal from './Stage3dPosePresetModal.vue'
@@ -33,6 +34,7 @@ import Stage3dViewportOverlay from './Stage3dViewportOverlay.vue'
 const ed = useStage3dEditor()
 const {
   projectId,
+  stageId,
   doc,
   name,
   models,
@@ -91,6 +93,52 @@ const {
   uploadModels,
   setNotice,
 } = ed
+
+/** 「与 AI 对话」面板开关 */
+const showAi = ref(false)
+let stageSyncing = false
+let syncQueued = false
+
+function pruneSelection(): void {
+  const cur = selection.value
+  if (!cur || !doc.value) return
+  const alive =
+    cur.kind === 'actor'
+      ? doc.value.actors.some((a) => a.id === cur.id)
+      : doc.value.cameras.some((c) => c.id === cur.id)
+  if (!alive) selection.value = null
+}
+
+/** 助手写工具落库后重新拉取舞台文档：本地有未保存修改时跳过，避免覆盖用户正在编辑的内容 */
+async function onStageChanged(): Promise<void> {
+  if (dirty.value) {
+    setNotice(
+      '助手已修改舞台，但本地有未保存的修改，已跳过自动同步；请先保存或刷新',
+      true,
+    )
+    return
+  }
+  if (stageSyncing) {
+    syncQueued = true
+    return
+  }
+  stageSyncing = true
+  try {
+    do {
+      syncQueued = false
+      await load()
+      pruneSelection()
+    } while (syncQueued && !dirty.value)
+  } finally {
+    stageSyncing = false
+  }
+}
+
+/** 发起一轮前先把本地未保存的舞台改动落库，助手随后读到的是同一份文档 */
+async function onBeforeAgentSend(): Promise<boolean> {
+  if (!dirty.value) return true
+  return await save(engine ?? undefined)
+}
 
 const viewportEl = ref<HTMLDivElement | null>(null)
 const canvasEl = ref<HTMLCanvasElement | null>(null)
@@ -418,6 +466,15 @@ function onToggleCameraLocked(id: string): void {
         <span class="cur-cam muted"
           >当前机位：{{ activeCamera?.name ?? '无' }}</span
         >
+        <button
+          type="button"
+          class="btn sm"
+          :class="{ primary: showAi }"
+          title="打开与 AI 对话（导演台 Agent）"
+          @click="showAi = !showAi"
+        >
+          <Icon name="sparkles" :size="13" /> 与 AI 对话
+        </button>
       </div>
       <div class="bar-right">
         <Select
@@ -557,6 +614,14 @@ function onToggleCameraLocked(id: string): void {
         />
       </div>
     </div>
+
+    <Stage3dAiPanel
+      v-if="showAi && doc"
+      :stage-id="stageId"
+      :before-send="onBeforeAgentSend"
+      @close="showAi = false"
+      @changed="onStageChanged"
+    />
 
     <div
       v-if="notice"

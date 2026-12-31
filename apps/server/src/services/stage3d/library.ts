@@ -249,6 +249,14 @@ export function listStage3dItems(query: Stage3dItemQuery, dir = STAGE3D_LIBRARY_
 
 export type Stage3dAssetField = 'model' | 'cover'
 
+/** 按条目 id 查 catalog：放置预设角色 / 物体前校验条目存在与类别，不碰磁盘正文 */
+export function findStage3dLibraryItem(id: string, dir = STAGE3D_LIBRARY_DIR): Stage3dLibraryItem | null {
+  const rawId = (id ?? '').trim()
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(rawId)) return null
+  const { catalog } = loadCatalog(dir)
+  return catalog?.items.find((it) => it.id === rawId) ?? null
+}
+
 /** catalog 里的相对路径 → 库目录内的绝对路径（拒绝绝对路径、反斜杠上级段与越界落点） */
 function confineRelPath(rel: string, dir: string): string | null {
   const norm = rel.replace(/\\/g, '/')
