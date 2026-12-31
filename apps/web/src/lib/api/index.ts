@@ -67,6 +67,8 @@ export type { CanvasDocNode } from '../types'
 export { creationChatApi, newRequestKey } from './creation-chat'
 // 对话工作区（持续对话创作）
 export { workspaceApi } from './workspace'
+// 画布创作 Agent（直接操作当前画布的对话式助手）
+export { canvasAgentApi } from './canvas-agent'
 
 export {
   statsApi,

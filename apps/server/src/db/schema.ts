@@ -21,6 +21,12 @@ export {
   type CreationVersion,
 } from './workspace-schema'
 export { episodeLinks, editDocuments, type EpisodeLink, type EditDocumentRow } from './project-stage-schema'
+export {
+  canvasAgentTurns,
+  canvasAgentEvents,
+  type CanvasAgentTurn,
+  type CanvasAgentEvent,
+} from './canvas-agent-schema'
 
 /** agencys-content-studio schema —— 通用领域模型；时间戳统一 integer unix ms；JSON 字段统一 text + 应用层校验 */
 

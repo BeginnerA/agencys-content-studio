@@ -11,4 +11,5 @@
  */
 export const BUS_ONLY_EVENTS: Record<string, string> = {
   'creation.event': '对话工作区的轮次事件：仅由 SSE 端点按会话过滤后重新投影为工作区帧下发，不经 Socket.IO 房间投递，浏览器侧不存在该事件名',
+  'canvas.agent': '画布创作 Agent 的轮次事件：仅由画布 Agent 的 SSE 端点按画布过滤后重新投影为对话帧下发，不经 Socket.IO 房间投递，浏览器侧不存在该事件名',
 }

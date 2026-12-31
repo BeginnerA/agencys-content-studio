@@ -3,7 +3,6 @@
  * 领域错误沿用统一错误响应；未分类异常记响亮日志后回 503，不把缺陷伪装成业务拒绝。
  */
 import { Hono, type Context } from 'hono'
-import { streamSSE } from 'hono/streaming'
 import { and, asc, eq, gt } from 'drizzle-orm'
 import { ZodError } from 'zod'
 import { db } from '../db'
@@ -14,8 +13,8 @@ import { sessionRow } from '../services/creation-chat/store'
 import { CALLER_HEADER, CONFIRM_FOREIGN_QUERY } from '../services/run-delete'
 import { BudgetBlockedError } from '../services/budget'
 import { jsonError } from '../services/http-error'
-import { onStudioEvent } from '../services/events'
 import { createLogger } from '../logger'
+import { streamTurnEventFeed } from '../services/turn-event-feed'
 import { workspaceAnswerSchema, workspacePrepareSchema, workspaceTurnSchema, WORKSPACE_RUNTIME_VERSION } from '../services/creation-workspace/contract'
 import { answerTurn, cancelTurn, prepareWorkspace, startTurn } from '../services/creation-workspace/turn-engine'
 import { resumeTurn } from '../services/creation-workspace/resume'
@@ -105,7 +104,6 @@ workspaceRoutes.get('/creation-workspaces', route(async (c) => {
 }))
 
 // SSE 事件流：先回放 seq > after 的持久化事件，再实时推送（含瞬态叙述增量）。
-// 先订阅总线再回放，中间到达的实时事件先进缓冲，回放完按 seq 去重补发，避免丢事件。
 workspaceRoutes.get(`${BASE}/:id/events`, async (c) => {
   const sessionId = sessionIdOf(c)
   try {
@@ -115,89 +113,29 @@ workspaceRoutes.get(`${BASE}/:id/events`, async (c) => {
   }
   const afterRaw = Number(c.req.query('after') ?? '0')
   const after = Number.isFinite(afterRaw) && afterRaw > 0 ? Math.floor(afterRaw) : 0
-  type LiveItem = { seq: number; turnId: number; type: string; payload?: Record<string, unknown>; transient?: boolean; delta?: string }
-  return streamSSE(c, async (stream) => {
-    let lastSeq = after
-    let replayDone = false
-    let aborted = false
-    // 先写一条注释帧把响应头刷给客户端，EventSource 立即进入 open 态（否则要等到首个事件或心跳）
-    await stream.write(': connected\n\n').catch(() => {})
-    let unsubscribe = (): void => {}
-    let resolveDone: (() => void) | null = null
-    const donePromise = new Promise<void>((resolve) => {
-      resolveDone = resolve
-    })
-    const buffered: LiveItem[] = []
-    const write = (item: LiveItem): void => {
-      if (aborted) return
-      void stream.writeSSE({ data: JSON.stringify(item) }).catch(() => {})
-    }
-    const finish = (): void => {
-      if (aborted) return
-      aborted = true
-      unsubscribe()
-      resolveDone?.()
-    }
-    unsubscribe = onStudioEvent((e) => {
-      if (aborted || e.type !== 'creation.event' || e.sessionId !== sessionId) return
-      if (e.eventType === 'turn_delta') {
-        const delta = typeof e.payload.delta === 'string' ? e.payload.delta : ''
-        if (delta) write({ transient: true, seq: 0, turnId: e.turnId, type: 'turn_delta', delta })
-        return
-      }
-      const item: LiveItem = { seq: e.seq, turnId: e.turnId, type: e.eventType, payload: e.payload }
-      if (!replayDone) {
-        buffered.push(item)
-        return
-      }
-      if (item.seq > lastSeq) {
-        lastSeq = item.seq
-        write(item)
-      }
-    })
-    // 客户端断开有两条路：节点适配器取消响应流（触发 stream.onAbort）或请求信号中止；两条都收口
-    stream.onAbort(finish)
-    c.req.raw.signal.addEventListener('abort', finish, { once: true })
-    if (c.req.raw.signal.aborted) finish()
-    let replayCursor = after
-    while (!aborted) {
-      const replay = await db
+  return streamTurnEventFeed(c, {
+    streamId: sessionId,
+    after,
+    match: (e) =>
+      e.type === 'creation.event' && e.sessionId === sessionId
+        ? { streamId: e.sessionId, turnId: e.turnId, seq: e.seq, eventType: e.eventType, payload: e.payload }
+        : null,
+    replay: async (cursor, limit) => {
+      const rows = await db
         .select()
         .from(creationTurnEvents)
-        .where(and(eq(creationTurnEvents.sessionId, sessionId), gt(creationTurnEvents.seq, replayCursor)))
+        .where(and(eq(creationTurnEvents.sessionId, sessionId), gt(creationTurnEvents.seq, cursor)))
         .orderBy(asc(creationTurnEvents.seq))
-        .limit(1000)
-      for (const ev of replay) {
-        if (aborted) return
-        lastSeq = Math.max(lastSeq, ev.seq)
-        await stream.writeSSE({
-          data: JSON.stringify({
-            seq: ev.seq,
-            turnId: ev.turnId,
-            type: ev.type,
-            payload: parseJson<Record<string, unknown>>(ev.payload, {}),
-          }),
-        })
-      }
-      if (replay.length < 1000) break
-      replayCursor = lastSeq
-    }
-    if (aborted) return
-    replayDone = true
-    for (const item of buffered.splice(0)) {
-      if (aborted) return
-      if (item.seq > lastSeq) {
-        lastSeq = item.seq
-        write(item)
-      }
-    }
-    const heartbeat = setInterval(() => {
-      if (!aborted) void stream.write(': ping\n\n').catch(() => {})
-    }, 15000)
-    await donePromise
-    clearInterval(heartbeat)
+        .limit(limit)
+      return rows.map((ev) => ({
+        streamId: ev.sessionId,
+        turnId: ev.turnId,
+        seq: ev.seq,
+        eventType: ev.type,
+        payload: parseJson<Record<string, unknown>>(ev.payload, {}),
+      }))
+    },
   })
-
 })
 
 workspaceRoutes.get(`${BASE}/:id`, route(async (c) => c.json(await workspaceDetail(sessionIdOf(c)))))

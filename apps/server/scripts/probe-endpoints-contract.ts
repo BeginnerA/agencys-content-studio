@@ -150,8 +150,11 @@ const GAP_BASELINE = 76
  * 382 = 381 + 1（FBX 角色导入端点 POST /projects/:id/stage3d-characters，由 probe-m82 的 characters 分节以
  * app.request 的真实 HTTP 入口覆盖：二进制与文本两形文件头放行、伪正文与非 .fbx 拒收、量测越界拒收、
  * params 回显、同字节复用资产行、七次拒收零残留行；余量仍 76——总数升一枚而余量基线未动，即该枚落在覆盖侧）。
+ * 386 = 382 + 4（画布创作 Agent 四枚端点：GET /canvases/:id/agent、POST /canvases/:id/agent/turns、
+ * POST /canvases/:id/agent/turns/:turnId/cancel、GET /canvases/:id/agent/events，均由 probe-canvas-agent
+ * 的 routes 分节以 app.request 的真实 HTTP 请求覆盖；余量仍 76——总数升四枚而余量基线未动）。
  */
-const DECLARED_BASELINE = 382
+const DECLARED_BASELINE = 386
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const
 

@@ -18,6 +18,7 @@ import { creationRoutes } from './routes/creation'
 import { bgmLibraryRoutes } from './routes/bgm-library'
 import { creationChatRoutes } from './routes/creation-chat'
 import { workspaceRoutes } from './routes/creation-workspace'
+import { canvasAgentRoutes } from './routes/canvas-agent'
 import { exportsRoutes } from './routes/exports'
 import { evalRoutes } from './routes/eval'
 import { globalPoolRoutes } from './routes/global-pool'
@@ -98,6 +99,7 @@ api.route('/', canvasRoutes)
 api.route('/', creationRoutes)
 api.route('/', creationChatRoutes)
 api.route('/', workspaceRoutes)
+api.route('/', canvasAgentRoutes)
 api.route('/', searchRoutes)
 api.route('/', evalRoutes)
 api.route('/', complianceRoutes)

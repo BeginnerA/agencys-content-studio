@@ -113,6 +113,13 @@
       "when": 1798780800000,
       "tag": "0015_edit_documents",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1798867200000,
+      "tag": "0016_canvas_agent",
+      "breakpoints": true
     }
   ]
 }
