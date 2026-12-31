@@ -1,0 +1,88 @@
+/**
+ * 3D 导演台左侧栏（272px 定宽）的分组筛选标签。
+ * 角色 / 物体页分组少，用 flow 一行排开；动作页有十组且带条数，按内容宽度换行会排成
+ * 「2 / 2 / 2 / 3 / 1」的参差行，所以走两列等宽栅格：左右两边都齐边，条数靠右自成一列。
+ */
+.s3d-chips {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.s3d-chips.flow {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.s3d-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 0.16s,
+    border-color 0.16s,
+    color 0.16s;
+}
+
+.s3d-chip:hover {
+  border-color: var(--border-strong);
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* 选中态与素材卡同源（强调色描边 + 弱底）；原先用 --raised 时选中与 hover 同档，分不出「当前在哪一组」 */
+.s3d-chip.on {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.s3d-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.s3d-chip-count {
+  flex: none;
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.s3d-chip.on .s3d-chip-count {
+  color: var(--accent-h);
+}
+
+/* 长尾分组的展开 / 收起：整行虚线，与「继续加载」同一套动作形态 */
+.s3d-chip-more {
+  grid-column: 1 / -1;
+  height: 26px;
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    border-color 0.16s,
+    color 0.16s;
+}
+
+.s3d-chip-more:hover {
+  border-color: var(--border-strong);
+  color: var(--text-2);
+}

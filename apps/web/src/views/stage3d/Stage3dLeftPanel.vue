@@ -239,17 +239,17 @@ onMounted(() => void bootLibrary())
     <div class="s3d-scroll">
       <!-- 角色：我的角色 + 素材库角色 -->
       <template v-if="tab === 'actors'">
-        <div class="filter-row" role="group" aria-label="角色筛选">
+        <div class="s3d-chips flow" role="group" aria-label="角色筛选">
           <button
             v-for="f in ACTOR_FILTERS"
             :key="f.value"
             type="button"
-            class="filter-chip"
+            class="s3d-chip"
             :class="{ on: actorFilter === f.value }"
             :aria-pressed="actorFilter === f.value"
             @click="actorFilter = f.value"
           >
-            {{ f.label }}
+            <span class="s3d-chip-label">{{ f.label }}</span>
           </button>
         </div>
 
@@ -354,17 +354,17 @@ onMounted(() => void bootLibrary())
 
       <!-- 物体：我的 GLB 模型 + 素材库几何体 / 简模 -->
       <template v-else-if="tab === 'models'">
-        <div class="filter-row" role="group" aria-label="物体筛选">
+        <div class="s3d-chips flow" role="group" aria-label="物体筛选">
           <button
             v-for="f in MODEL_FILTERS"
             :key="f.value"
             type="button"
-            class="filter-chip"
+            class="s3d-chip"
             :class="{ on: modelFilter === f.value }"
             :aria-pressed="modelFilter === f.value"
             @click="modelFilter = f.value"
           >
-            {{ f.label }}
+            <span class="s3d-chip-label">{{ f.label }}</span>
           </button>
         </div>
 
@@ -638,3 +638,4 @@ onMounted(() => void bootLibrary())
 </template>
 
 <style scoped src="./stage3d-left-panel.css" />
+<style scoped src="./stage3d-chips.css" />

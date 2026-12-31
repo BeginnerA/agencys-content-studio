@@ -104,41 +104,6 @@
   text-align: center;
 }
 
-.mt-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.mt-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-2);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.mt-chip:hover {
-  color: var(--text);
-  background: var(--hover);
-}
-
-.mt-chip.on {
-  background: var(--raised);
-  color: var(--text);
-  font-weight: 600;
-}
-
-.mt-count {
-  color: var(--text-3);
-  font-size: 11px;
-}
-
 .mt-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

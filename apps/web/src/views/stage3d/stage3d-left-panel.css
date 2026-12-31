@@ -85,36 +85,6 @@
   gap: 14px;
 }
 
-.filter-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.filter-chip {
-  padding: 6px 12px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-2);
-  font-size: 12.5px;
-  cursor: pointer;
-  transition:
-    background 0.16s,
-    color 0.16s;
-}
-
-.filter-chip:hover {
-  color: var(--text);
-  background: var(--hover);
-}
-
-.filter-chip.on {
-  background: var(--raised);
-  color: var(--text);
-  font-weight: 600;
-}
-
 .s3d-group {
   display: flex;
   flex-direction: column;

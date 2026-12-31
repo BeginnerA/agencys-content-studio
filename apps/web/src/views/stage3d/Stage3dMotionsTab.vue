@@ -34,25 +34,39 @@ const emit = defineEmits<{
 const PAGE_SIZE = 60
 /** 时长低于该值的片段本质是定帧姿势，滑杆没有可拖的区间，位置读数换成「定姿」徽标 */
 const STATIC_POSE_SEC = 0.1
+/** 分组按条数降序，前若干组常显；剩下的长尾（个位数到十几条）折进「更多」，不占整行 */
+const HEAD_GROUPS = 5
 
 const items = ref<Stage3dLibraryItem[]>([])
 const total = ref(0)
 const group = ref('')
+const expanded = ref(false)
 const loading = ref(false)
 const fetchErr = ref('')
 const brokenCover = ref<Record<string, boolean>>({})
 let fetchSeq = 0
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
-const chips = computed(() => {
-  const groups = props.status?.groups?.motion ?? []
-  const all = {
+const groups = computed(() => props.status?.groups?.motion ?? [])
+const tailGroups = computed(() => groups.value.slice(HEAD_GROUPS))
+// 搜索态下不折叠：分组按全库条数排序，命中当前关键词的那组很可能正落在长尾里
+const searching = computed(() => props.query.trim().length > 0)
+const showAllGroups = computed(() => expanded.value || searching.value)
+const visibleGroups = computed(() => {
+  if (showAllGroups.value) return groups.value
+  const head = groups.value.slice(0, HEAD_GROUPS)
+  // 折叠时长尾里被选中的那组仍留在视野里，否则选中态会跟着「收起」一起消失
+  const pinned = tailGroups.value.filter((g) => g.key === group.value)
+  return [...head, ...pinned]
+})
+const chips = computed(() => [
+  {
     key: '',
     label: '全部',
     count: props.status?.counts?.motion ?? 0,
-  }
-  return [all, ...groups]
-})
+  },
+  ...visibleGroups.value,
+])
 
 const hasMore = computed(() => items.value.length < total.value)
 const boundRef = computed(() => props.actor?.motionRef ?? '')
@@ -173,17 +187,28 @@ onBeforeUnmount(() => {
       先在舞台上选中一个预设角色，再回来挑动作。上传模型与内置人台不支持动作骨架。
     </div>
 
-    <div class="mt-chips" role="group" aria-label="动作分组">
+    <div class="s3d-chips" role="group" aria-label="动作分组">
       <button
         v-for="g in chips"
         :key="g.key || 'all'"
         type="button"
-        class="mt-chip"
+        class="s3d-chip"
         :class="{ on: group === g.key }"
         :aria-pressed="group === g.key"
         @click="group = g.key"
       >
-        {{ g.label }} <span class="mt-count">{{ g.count }}</span>
+        <span class="s3d-chip-label">{{ g.label }}</span>
+        <!-- 条数是全库口径，搜索态下与当前清单不同源，宁可不显示也不给错值 -->
+        <span v-if="!searching" class="s3d-chip-count">{{ g.count }}</span>
+      </button>
+      <button
+        v-if="tailGroups.length > 0 && !searching"
+        type="button"
+        class="s3d-chip-more"
+        :aria-expanded="expanded"
+        @click="expanded = !expanded"
+      >
+        {{ expanded ? '收起分组' : `更多分组 ${tailGroups.length} 类` }}
       </button>
     </div>
 
@@ -236,3 +261,4 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped src="./stage3d-motions-tab.css" />
+<style scoped src="./stage3d-chips.css" />
