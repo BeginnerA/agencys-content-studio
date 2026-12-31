@@ -8,9 +8,10 @@ import { db } from '../../db'
 import { assets, projects, type Asset, type CreationSession, type CreationTurn, type CreationVersion } from '../../db/schema'
 import { assetToVisionDataUri } from '../asset-ref'
 import { buildProjectMemoryContext } from '../creation-chat/memory-context'
-import { buildTemplateCatalog, renderCatalogForPrompt } from '../creation-chat/agent/template-catalog'
+import { buildTemplateCatalog, renderCatalogForPrompt, UNREFERENCED_INPUT_MARKER } from '../creation-chat/agent/template-catalog'
 import { todayStamp } from '../date-stamp'
 import { WORKSPACE_TOOL_NAMES } from './workspace-tools'
+import { isSettledTurnStatus } from './contract'
 
 /** 模型消息里图片资产的占位 URL：loop_state 只存这把小标记，真实 data URI 在发请求前展开 */
 const ASSET_IMAGE_MARKER = /^acs-asset:\/\/(\d+)$/
@@ -149,6 +150,17 @@ export interface BuildTurnMessagesInput {
   vision: boolean
 }
 
+/** 已收口轮次里没送出去的用户补充话：只从该轮状态快照取，脏数据按「没有」处理，不让历史装配整轮失败 */
+function unconsumedPendingNotes(turn: CreationTurn): string[] {
+  if (!isSettledTurnStatus(turn.status) || !turn.loopState) return []
+  try {
+    const parsed = JSON.parse(turn.loopState) as { pendingNotes?: unknown }
+    return Array.isArray(parsed.pendingNotes) ? parsed.pendingNotes.map((note) => String(note)).filter(Boolean) : []
+  } catch {
+    return []
+  }
+}
+
 export async function buildTurnMessages(input: BuildTurnMessagesInput): Promise<Record<string, unknown>[]> {
   const [project] = await db
     .select({ name: projects.name, brief: projects.brief })
@@ -164,7 +176,7 @@ export async function buildTurnMessages(input: BuildTurnMessagesInput): Promise<
   const catalog = buildTemplateCatalog()
   if (catalog.length) {
     systemParts.push(
-      `【可调度模板目录】用 run_template 制作时 template_key 必须逐字取自下列 key，input 的键必须取自该模板的「输入」声明（未声明的键会被忽略、不会报错，回执的 ignored_keys 会列出被丢弃的键；未写的键取默认值）：\n${renderCatalogForPrompt(catalog)}`,
+      `【可调度模板目录】用 run_template 制作时 template_key 必须逐字取自下列 key，input 的键必须取自该模板的「输入」声明（未声明的键会被忽略、不会报错，回执的 ignored_keys 会列出被丢弃的键；未写的键取默认值；标了${UNREFERENCED_INPUT_MARKER}的键不要填，它改了成品也不会有任何变化，更不能向用户说已按它调整）：\n${renderCatalogForPrompt(catalog)}`,
     )
   }
   if (memoryContext) systemParts.push(memoryContext)
@@ -173,7 +185,13 @@ export async function buildTurnMessages(input: BuildTurnMessagesInput): Promise<
   const history = input.historyTurns.slice(-8)
   for (const turn of history) {
     if (turn.status === 'waiting_user') continue
-    messages.push({ role: 'user', content: clip(turn.userContent, 1200) })
+    // 挂起期间说的话先攒在本轮状态上，正常续跑时会随消息链送出；本轮若在送出之前就收口（取消、失败、重启中断），
+    // 时间线里用户看得见这句，历史装配就要把它带回下一轮——否则用户问「我刚说的那句加上了吗」只能靠模型猜。
+    const stranded = unconsumedPendingNotes(turn)
+    const strandedBlock = stranded.length
+      ? `\n（用户在等助手处理卡片期间还说了这些，当时没送到助手：${stranded.slice(-4).map((note) => clip(note, 600)).join(' / ')}）`
+      : ''
+    messages.push({ role: 'user', content: `${clip(turn.userContent, 1200)}${strandedBlock}` })
     const summary = turn.status === 'completed'
       ? turn.summary || '（已交付）'
       : turn.status === 'completed_awaiting_delivery'

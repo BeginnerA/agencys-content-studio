@@ -6,13 +6,17 @@
  * 审阅闸挂起为审阅卡（载荷/事件/在途防重/答复校验）、审阅卡批准续跑到完成 / 驳回按停型闸终止两条腿。
  * 手动执行：cd apps/server && npx tsx scripts/probe-workspace-templates.ts
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
+import { isolatedEnv, makeChecker, REPO_ROOT, runSections, type Checker } from './probe-lib'
 
 const { cleanup: envCleanup } = isolatedEnv('workspace-templates')
 
-/** 直通模板：一个字面文本步骤（零网络、零计费），带一个可选文件输入用于资产归属校验 */
+/**
+ * 直通模板：一个字面文本步骤（零网络、零计费）。
+ * 输入面故意留两种「填了没作用」的形态各一：photos 是只用来验资产归属的可选文件输入，
+ * mood 声明了却没有任何步骤读它（说明书与消费面差集）——两者都是下面「无效旋钮披露」断言的承载夹具。
+ */
 const TPL_PLAIN = `key: probe-ws-template
 version: 1
 name: 工作区模板直通探针
@@ -25,6 +29,10 @@ inputs:
   - key: photos
     label: 照片
     kind: files
+    required: false
+  - key: mood
+    label: 氛围
+    kind: text
     required: false
 steps:
   - key: write
@@ -45,6 +53,10 @@ inputs:
     label: 简报
     kind: text
     required: true
+  - key: mood
+    label: 氛围
+    kind: text
+    required: false
 steps:
   - key: write
     action: literal
@@ -67,7 +79,8 @@ async function main(): Promise<void> {
   const { loadTemplate } = await import('../src/pipeline/loader')
   const { resolveDefaultTemplateKey } = await import('../src/services/creation-chat/project-meta')
   const { runTemplateAction } = await import('../src/services/creation-workspace/template-runs')
-  const { WORKSPACE_TOOL_NAMES } = await import('../src/services/creation-workspace/workspace-tools')
+  const { WORKSPACE_WAIT_MAX_SECONDS, WORKSPACE_WAIT_DEFAULT_SECONDS } = await import('../src/services/creation-workspace/contract')
+  const { WORKSPACE_TOOL_NAMES, WORKSPACE_TOOL_SCHEMAS } = await import('../src/services/creation-workspace/workspace-tools')
 
   await initDb()
 
@@ -123,7 +136,7 @@ async function main(): Promise<void> {
 
   const deliverables = { sessionId: 0, projectId: 0, plainRunId: 0, plainAssetId: 0, turn1RunId: 0 }
 
-  const sections = ['setup', 'run', 'deliver', 'gate']
+  const sections = ['setup', 'run', 'deliver', 'gate', 'dead-input']
   const runners: Record<string, () => Promise<void>> = {
     async setup() {
       const tplDir = join(process.env.CSTUDIO_WORKSPACE!, 'templates')
@@ -193,6 +206,37 @@ async function main(): Promise<void> {
 
     async deliver() {
       const { sessionId, projectId, plainRunId, plainAssetId, turn1RunId } = deliverables
+      // 越界与乱值的等待时长：四枚都要被响亮拒绝（静默钳制会把「模型以为等了 20 分钟」洗成「实际等了 5 分钟」）
+      const runsBeforeReject = (await templateRunsOf(projectId)).length
+      const overAsk = scriptedChat([
+        {
+          toolCalls: [call('wt-over', 'wait_run', { run_id: plainRunId, timeout_seconds: 999999 }), call('wt-zero', 'wait_run', { run_id: plainRunId, timeout_seconds: 0 }), call('wt-text', 'wait_run', { run_id: plainRunId, timeout_seconds: 'abc' }), call('wt-frac', 'wait_run', { run_id: plainRunId, timeout_seconds: 2.5 })],
+        },
+        { content: '收到，按可用时长继续。' },
+      ])
+      const overStarted = await engine.startTurn({ sessionId, content: '继续等这版', requestKey: 'probe_wst_turn_wait_over' }, { chat: overAsk.chat as never, resolveEndpoint: fakeEndpoint })
+      await overStarted.done
+      const [overTurn] = await db.select().from(creationTurns).where(eq(creationTurns.id, overStarted.turnId))
+      const runsAfterReject = (await templateRunsOf(projectId)).length
+      const overResults = toolResultsOf(overTurn!)
+      const overRejects = overResults.filter((r) => r.ok === false) as Array<{ error?: { code?: string; message?: string } }>
+      check(overRejects.length === 4, `四枚越界等待全被拒（实得 ${overRejects.length}）`)
+      check(
+        overRejects.every((r) => r.error?.code === 'bad_arguments'),
+        '越界等待拒绝码为 bad_arguments（不再静默收敛取值）',
+      )
+      check(overRejects[0]?.error?.message?.includes(`上限 ${WORKSPACE_WAIT_MAX_SECONDS} 秒`) === true, `超上限的拒绝点名上限真源（实得：${overRejects[0]?.error?.message ?? '无'}）`)
+      const askedWords = ['999999', '0', '"abc"', '2.5']
+      check(
+        askedWords.every((w) => overRejects.some((r) => String(r.error?.message).includes(w))),
+        `每条拒绝都回显收到的原值（缺 ${askedWords.filter((w) => !overRejects.some((r) => String(r.error?.message).includes(w))).join('、') || '无'}）`,
+      )
+      check(
+        overRejects.slice(1).every((r) => String(r.error?.message).includes(String(WORKSPACE_WAIT_DEFAULT_SECONDS))),
+        '拒绝话给出缺省时长，模型知道省掉该键即可',
+      )
+      check(runsAfterReject === runsBeforeReject, `越界拒绝在启动运行之前就返回，零新建运行（前后 ${runsBeforeReject} → ${runsAfterReject}）`)
+
       const script = scriptedChat([{ toolCalls: [call('wait-bad', 'wait_run', { run_id: turn1RunId })] }, { toolCalls: [call('wait-ok', 'wait_run', { run_id: plainRunId })] }, { toolCalls: [call('present-1', 'present_result', { summary: '按模板把素材拼成了成片', asset_ids: [plainAssetId] })] }, { content: '已经交付一版。' }])
       const started = await engine.startTurn({ sessionId, content: '交付这版', requestKey: 'probe_wst_turn_deliver' }, { chat: script.chat as never, resolveEndpoint: fakeEndpoint })
       await started.done
@@ -340,7 +384,7 @@ async function main(): Promise<void> {
       // 第三条闸门 run：批准时改写待审文本（textOverride）并把决定/附言交给模型（gate_decision）
       const overrideText = '审阅时改写后的口播稿正文'
       const overrideNote = '批注：语速放慢一点'
-      const overrideScript = scriptedChat([{ toolCalls: [call('gate3-start', 'run_template', { template_key: 'probe-ws-template-gate', input: { brief: '闸门稿件丙', probe_ghost_key: '模型自己造的输入键' } })] }, { content: '已按改写稿继续。' }])
+      const overrideScript = scriptedChat([{ toolCalls: [call('gate3-start', 'run_template', { template_key: 'probe-ws-template-gate', input: { brief: '闸门稿件丙', mood: '审阅时填的无效旋钮', probe_ghost_key: '模型自己造的输入键' } })] }, { content: '已按改写稿继续。' }])
       const overrideStart = await engine.startTurn({ sessionId, content: '再来一版改好的', requestKey: 'probe_wst_turn_gate3_start' }, { chat: overrideScript.chat as never, resolveEndpoint: fakeEndpoint })
       await overrideStart.done
       const runsAfterThird = await templateRunsOf(projectId)
@@ -359,11 +403,59 @@ async function main(): Promise<void> {
       const { readTextAsset } = await import('../src/services/storage')
       const overrideBody = overrideIds[0] ? await readTextAsset(overrideIds[0]) : ''
       check(overrideIds.length === 1 && overrideBody === overrideText, `对话里改写待审文本后批准，运行内该资产正文等于改写值（实得正文前字：${overrideBody.slice(0, 24)}）`)
-      const overrideReceipt = toolResultsOf(overrideDone!).find((r) => r.status === 'completed') as { gate_decision?: { approved?: boolean; note?: string }; ignored_keys?: unknown[] } | undefined
+      const overrideReceipt = toolResultsOf(overrideDone!).find((r) => r.status === 'completed') as { gate_decision?: { approved?: boolean; note?: string }; ignored_keys?: unknown[]; ineffective_keys?: unknown[] } | undefined
       check(overrideReceipt?.gate_decision?.approved === true && overrideReceipt?.gate_decision?.note === overrideNote, '批准附言随 gate_decision 回到工具回执（进模型消息链）')
-      // 运行停在闸门时当次回执不交给模型，未声明键的披露必须随状态存住、回填时补回；否则模型会以为这项要求已生效
       check(Array.isArray(overrideReceipt?.ignored_keys) && overrideReceipt!.ignored_keys!.includes('probe_ghost_key'), `停在审阅闸的运行被丢弃的未声明输入键随回填回执交代给模型（实得 ${JSON.stringify(overrideReceipt?.ignored_keys ?? null)}）`)
+      check(Array.isArray(overrideReceipt?.ineffective_keys) && overrideReceipt!.ineffective_keys!.includes('mood'), `停在审阅闸时挂起的当次回执不交给模型，无消费点键的披露必须随状态存住、回填时补回（实得 ${JSON.stringify(overrideReceipt?.ineffective_keys ?? null)}）`)
       check(JSON.stringify(overrideDone?.loopState ?? '').includes(overrideNote), '批准附言进了模型消息链（loopState）')
+    },
+
+    async 'dead-input'() {
+      // 说明书里声明、却没有任何步骤消费的输入：目录要点名它，回执也要点名它——否则模型把「我填了」当成「我做到了」
+      const { buildTemplateCatalog, renderCatalogForPrompt } = await import('../src/services/creation-chat/agent/template-catalog')
+      const catalogText = renderCatalogForPrompt(buildTemplateCatalog())
+      check(catalogText.includes('mood(text,可选)「氛围」〔模板无步骤读取，填了不生效〕'), '目录把无消费点的输入标成填了不生效（完整 token 逐字钉）')
+      check(catalogText.includes('brief(text,必填)「简报」') && !catalogText.includes('brief(text,必填)「简报」〔'), '有消费点的输入不带无效标记，必填 token 原文不动')
+
+      const prepared = await engine.prepareWorkspace({ content: '把这段简报做成一版', requestKey: 'probe_wst_dead_prepare' })
+      const script = scriptedChat([
+        {
+          toolCalls: [call('rt-clean', 'run_template', { template_key: 'probe-ws-template', input: { brief: '只填有效输入的正文' } }), call('rt-dead', 'run_template', { template_key: 'probe-ws-template', input: { brief: '带无效旋钮的正文', mood: '轻快', probe_ghost_key: '目录外的键' } })],
+        },
+        { content: '已按模板完成两版。' },
+      ])
+      const started = await engine.startTurn({ sessionId: prepared.sessionId, content: '把这段简报做成一版', requestKey: 'probe_wst_dead_turn' }, { chat: script.chat as never, resolveEndpoint: fakeEndpoint })
+      await started.done
+      const systemText = String((script.calls[0]?.[0] as { content?: unknown } | undefined)?.content ?? '')
+      check(systemText.includes('〔模板无步骤读取，填了不生效〕的键不要填'), '系统消息解释了无效标记的处置：不要填，也不能据此向用户交代')
+      const [turn] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
+      check(turn?.status === 'completed', '无效旋钮披露轮正常收口')
+      const receipts = toolResultsOf(turn!).filter((r) => r.ok === true) as Array<{ run_id?: number; ineffective_keys?: unknown[]; ignored_keys?: unknown[]; asset_ids?: number[] }>
+      check(receipts.length === 2, `两条模板运行都完成（实得 ${receipts.length}）`)
+      const clean = receipts[0]
+      const dead = receipts[1]
+      check(clean?.ineffective_keys === undefined && clean?.ignored_keys === undefined, '只填有效输入时回执不带任何无效披露（不给模型制造噪声）')
+      check(JSON.stringify(dead?.ineffective_keys) === JSON.stringify(['mood']), `声明了却无消费点的键随回执点名（实得 ${JSON.stringify(dead?.ineffective_keys ?? null)}）`)
+      check(JSON.stringify(dead?.ignored_keys) === JSON.stringify(['probe_ghost_key']), '未声明键与无消费点键各自点名，不串台')
+      const [deadRun] = await db
+        .select()
+        .from(pipelineRuns)
+        .where(eq(pipelineRuns.id, Number(dead?.run_id)))
+      check(JSON.parse(String(deadRun?.input ?? '{}')).mood === '轻快', '被点名的键取值照旧落进 run.input（披露针对被接受的值，不是被丢弃的值）')
+      const deadAssetIds = dead?.asset_ids ?? []
+      const { readTextAsset } = await import('../src/services/storage')
+      const body = deadAssetIds[0] ? await readTextAsset(deadAssetIds[0]) : ''
+      check(deadAssetIds.length === 1 && body === '带无效旋钮的正文', '填了无效旋钮后产物正文没变（不生效落在成品上，不止回执一句话）')
+      check(prepared.projectId > 0, '无效旋钮披露轮的项目已立项')
+
+      // 钳制机制退场核对：wait_run 里不再出现「取小 + 取整」这类静默收敛取值的写法
+      const runsSrc = readFileSync(join(REPO_ROOT, 'apps/server', 'src', 'services', 'creation-workspace', 'template-runs.ts'), 'utf8')
+      const waitBody = runsSrc.slice(runsSrc.indexOf('export async function waitRunAction'), runsSrc.indexOf('export async function cancelActiveTemplateRuns'))
+      check(waitBody.length > 200 && !waitBody.includes('Math.min(') && !waitBody.includes('Math.floor('), `等待时长不做静默钳制（钳制调用点已撤：Math.min ${String(waitBody.includes('Math.min('))} / Math.floor ${String(waitBody.includes('Math.floor('))}）`)
+      check(waitBody.includes('WORKSPACE_WAIT_MAX_SECONDS') && !/timeout_seconds[^\n]*\d{2,}/.test(waitBody.replace(/WORKSPACE_WAIT_MAX_SECONDS|WORKSPACE_WAIT_DEFAULT_SECONDS/g, '')), '上限只引契约常量，不在话术里写死数字')
+      const waitParams = WORKSPACE_TOOL_SCHEMAS.find((tool) => tool.function.name === 'wait_run')?.function.parameters as { properties?: { timeout_seconds?: { description?: string } } } | undefined
+      const schemaDesc = waitParams?.properties?.timeout_seconds?.description ?? ''
+      check(schemaDesc.includes(`不大于 ${WORKSPACE_WAIT_MAX_SECONDS}`) && schemaDesc.includes(String(WORKSPACE_WAIT_DEFAULT_SECONDS)), `工具参数说明的时长口径与拒绝话术同源（实得：${schemaDesc.slice(0, 40) || '空'}）`)
     },
   }
 

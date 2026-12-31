@@ -44,3 +44,10 @@ export const ACTIVE_TURN_STATUSES: readonly TurnStatus[] = ['queued', 'running',
 export function isActiveTurnStatus(status: string): boolean {
   return (ACTIVE_TURN_STATUSES as readonly string[]).includes(status)
 }
+
+/** 收口状态清单：进入这些状态后本轮不再续跑，历史装配与状态写入都据此判定（两处共用同一份，口径不会分叉） */
+export const SETTLED_TURN_STATUSES: readonly TurnStatus[] = ['completed', 'completed_awaiting_delivery', 'failed', 'cancelled']
+
+export function isSettledTurnStatus(status: string): boolean {
+  return (SETTLED_TURN_STATUSES as readonly string[]).includes(status)
+}

@@ -18,7 +18,6 @@ import {
   aborts,
   activeDone,
   cancelled,
-  failTurn,
   launchTurnLoop,
   runWorkspaceTurn,
   settleCancelled,
@@ -26,12 +25,13 @@ import {
   type LoopState,
   type WorkspaceTurnDeps,
 } from './runner'
+import { failTurn, recoverWorkspaceTurns } from './turn-terminal'
 import { isContinueCommand } from './continue-command'
 import { resumeLatestInterruptedTurn } from './resume'
 import { cancelActiveTemplateRuns, applyTemplateGateDecision } from './template-runs'
 
 export type { WorkspaceTurnDeps } from './runner'
-export { recoverWorkspaceTurns } from './runner'
+export { recoverWorkspaceTurns }
 
 export interface PrepareWorkspaceInput {
   content: string

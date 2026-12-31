@@ -1,7 +1,7 @@
 /**
  * 对话工作区探针：真库隔离环境 + 注入假模型通道与假工具执行（零网络、零计费）。
  * 覆盖：准备会话幂等、发起轮次立即返回与后台收口、ask_user 挂起与回答续跑、
- * present_result 防伪与版本创建、propose_changes 挂起与批准/拒绝、并发轮次拒绝、挂起期间补充的话记账并随消息链进模型、取消、启动恢复与读模型回放、
+ * present_result 防伪与版本创建、propose_changes 挂起与批准/拒绝、并发轮次拒绝、挂起期间补充的话记账并随消息链进模型、交付当轮再开卡时回答仍送回模型、取消、启动恢复与读模型回放、
  * 条目级删除（同主回收影子项目 / 异主归属闸零写入与旧入口降级口径 / 在途轮次与在途 run 拒绝 / 已立项只删对话 / 旧版会话挡下）。
  * 手动执行：cd apps/server && npx tsx scripts/probe-workspace.ts
  */
@@ -105,7 +105,7 @@ async function main(): Promise<void> {
   let turn1Id = 0
   let turn2Id = 0
 
-  const sections: string[] = ['prepare', 'deliver', 'modify', 'reject-and-validate', 'cancel-and-read', 'multi-tool', 'awaiting-delivery', 'run-finalize', 'routes', 'recover', 'continue-command', 'pending-note', 'resume', 'delete']
+  const sections: string[] = ['prepare', 'deliver', 'modify', 'reject-and-validate', 'cancel-and-read', 'multi-tool', 'awaiting-delivery', 'run-finalize', 'routes', 'recover', 'continue-command', 'pending-note', 'present-then-card', 'stranded-note', 'resume', 'delete']
   const runners: Record<string, () => Promise<void>> = {
     async prepare() {
       const again = await engine.prepareWorkspace({
@@ -411,7 +411,7 @@ async function main(): Promise<void> {
       })
       await db.insert(assets).values({ projectId: awaitingProjectId, runId: tplRun!.id, kind: 'video', purpose: 'final_video', name: '模板成片.mp4', mime: 'video/mp4', createdAt: tplNow, updatedAt: tplNow })
       const [tplTurn] = await db.insert(creationTurns).values({ sessionId: awaitingSessionId, requestKey: 'probe_ws_turn_template_awaiting', userContent: '模板成片后失败', status: 'running', runId: agentRun!.id, createdAt: tplNow, updatedAt: tplNow }).returning()
-      const { failTurn } = await import('../src/services/creation-workspace/runner')
+      const { failTurn } = await import('../src/services/creation-workspace/turn-terminal')
       await failTurn(tplTurn!.id, awaitingSessionId, '模型请求失败：假模型脚本已耗尽')
       const [tplTurnDone] = await db.select().from(creationTurns).where(eq(creationTurns.id, tplTurn!.id))
       const [tplRunDone] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, agentRun!.id))
@@ -594,6 +594,117 @@ async function main(): Promise<void> {
       const clientReads = /extra\s*(?:\.\s*noteRecorded|\[\s*['"]noteRecorded['"]\s*\])/.test(clientSrc)
       const viewClears = /state\.noteRecorded[\s\S]{0,40}draft\.value\s*=\s*['"]['"]/.test(viewSrc)
       check(clientReads && viewClears, `前端读的服务端字段名与提交后清草稿的判据都在册（读字段 ${clientReads} / 清草稿 ${viewClears}）`)
+    },
+
+    async 'present-then-card'() {
+      // 模型常在交付同一批里顺手问一句「要不要配乐」。旧语义把「已交付」当成整轮的收尾许可，
+      // 于是回答卡片时不调模型、直接按交付摘要收口——卡片回答与挂起期的补充话都送不到模型，
+      // 「回答卡片时会一起带给助手」这句承诺落空。这里钉住：开卡即撤销无模型收口的资格，交付本身不回退。
+      const isolated = await engine.prepareWorkspace({ content: '交付当轮再开卡用例', requestKey: 'probe_ws_prepare_present_card' })
+      const sid = isolated.sessionId
+      const pid = isolated.projectId
+      const nowMs = Date.now()
+      const [cardAsset] = await db.insert(assets).values({ projectId: pid, kind: 'video', purpose: 'final_video', name: '交付当轮成片.mp4', mime: 'video/mp4', createdAt: nowMs, updatedAt: nowMs }).returning()
+      const cardAssetId = cardAsset!.id
+      const fakeTool = async (_turn: unknown, name: string) => {
+        if (name === 'compose') return { ok: true as const, asset_ids: [cardAssetId], step_id: 1 }
+        return { ok: false as const, error: { code: 'unexpected_tool', message: `探针未预期工具 ${name}` }, step_attribution: 'not_created' as const }
+      }
+      const answerText = '这次不要配乐'
+      const noteText = '背景音乐要轻快的爵士'
+      const script = scriptedChat([{ toolCalls: [toolCall('pc1', 'compose', {})] }, { toolCalls: [toolCall('pc2', 'present_result', { summary: '开业片第一版已出', asset_ids: [cardAssetId] }), toolCall('pc3', 'ask_user', { question: '要不要配背景音乐？', options: ['要', '不要'] })] }, { content: '收到，那就不配配乐。' }])
+      const deps = { chat: script.chat as never, resolveEndpoint: fakeEndpoint, executeTool: fakeTool as never }
+      const started = await engine.startTurn({ sessionId: sid, content: '做一条门店开业片', requestKey: 'probe_ws_present_card_turn' }, deps)
+      await started.done
+      const [waitRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
+      const pending = JSON.parse(waitRow?.pendingPayload ?? 'null') as { callId?: string } | null
+      check(waitRow?.status === 'waiting_user' && waitRow?.pendingKind === 'ask' && !!pending?.callId, '交付当轮再开卡仍停在待回答（卡片在册）')
+      const detailDelivered = (await reader.workspaceDetail(sid)) as { versions: Array<{ id: number; summary: string | null }> }
+      check(detailDelivered.versions.length === 1 && detailDelivered.versions[0]?.summary === '开业片第一版已出', '交付的版本已落库（回答卡片不该让它重做一次）')
+      let noteRecorded = false
+      try {
+        await engine.startTurn({ sessionId: sid, content: noteText, requestKey: 'probe_ws_present_card_note' }, { chat: scriptedChat([]).chat as never, resolveEndpoint: fakeEndpoint })
+      } catch (error) {
+        noteRecorded = (error as { extra?: Record<string, unknown> }).extra?.noteRecorded === true
+      }
+      check(noteRecorded, '交付当轮的挂起卡也接住补充话（与未交付轮同一口径）')
+      const callsBeforeAnswer = script.calls.length
+      const answered = await engine.answerTurn({ sessionId: sid, turnId: started.turnId, callId: pending!.callId!, answer: answerText }, deps)
+      await answered.done
+      const newCalls = script.calls.length - callsBeforeAnswer
+      check(newCalls >= 1, `回答已交付轮的卡片后仍会再问模型（新增 ${newCalls} 次调用；旧行为是 0 次，卡片回答与补充话都送不到模型）`)
+      const chain = (script.calls[callsBeforeAnswer] ?? []) as Array<{ role?: string; tool_call_id?: string; content?: string }>
+      const receipt = chain.find((m) => m.role === 'tool' && m.tool_call_id === 'pc3')
+      const noteIndex = chain.findIndex((m) => m.role === 'user' && String(m.content ?? '').includes(noteText))
+      const receiptIndex = chain.findIndex((m) => m === receipt)
+      check(!!receipt && String(receipt.content).includes(answerText), `卡片回答按原 callId 回填成工具回执交给模型（实得 ${JSON.stringify(receipt?.content ?? null)}）`)
+      check(noteIndex > receiptIndex, `挂起期补充话排在卡片回执之后一起进链（回执 #${receiptIndex}，补充 #${noteIndex}）`)
+      const [doneRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
+      check(doneRow?.status === 'completed' && doneRow?.summary === '收到，那就不配配乐。', `收口摘要取回答之后的模型话术（实得 ${JSON.stringify(doneRow?.summary ?? null)}）`)
+      const detailAfter = (await reader.workspaceDetail(sid)) as { versions: Array<{ id: number }> }
+      check(detailAfter.versions.length === 1, `回答卡片不重复建版本（实得 ${detailAfter.versions.length} 版）`)
+    },
+
+    async 'stranded-note'() {
+      // 补充话只攒在挂起那一轮的状态上：若这轮在送出之前就被取消或失败收口，这句话就留在终态轮次的快照里。
+      // 时间线照常显示它（用户看得见），历史装配却不带它（模型看不见）——用户问「我刚说的那句加上了吗」只能靠猜。
+      const strandedText = '再加一句领导致谢'
+      const isolated = await engine.prepareWorkspace({ content: '收口后遗留补充话用例', requestKey: 'probe_ws_prepare_stranded' })
+      const sid = isolated.sessionId
+      const cardScript = scriptedChat([{ toolCalls: [toolCall('sn1', 'ask_user', { question: '横版还是竖版？', options: ['横版', '竖版'] })] }])
+      const started = await engine.startTurn({ sessionId: sid, content: '做一条年会回顾片', requestKey: 'probe_ws_stranded_turn' }, { chat: cardScript.chat as never, resolveEndpoint: fakeEndpoint })
+      await started.done
+      const [waitRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
+      const pending = JSON.parse(waitRow?.pendingPayload ?? 'null') as { callId?: string } | null
+      let strandedRecorded = false
+      try {
+        await engine.startTurn({ sessionId: sid, content: strandedText, requestKey: 'probe_ws_stranded_note' }, { chat: scriptedChat([]).chat as never, resolveEndpoint: fakeEndpoint })
+      } catch (error) {
+        strandedRecorded = (error as { extra?: Record<string, unknown> }).extra?.noteRecorded === true
+      }
+      check(strandedRecorded && !!pending?.callId, '取消前的补充话已落账（用例前置）')
+      await engine.cancelTurn(sid, started.turnId)
+      const [cancelledRow] = await db.select().from(creationTurns).where(eq(creationTurns.id, started.turnId))
+      const cancelledState = JSON.parse(cancelledRow?.loopState ?? '{}') as { pendingNotes?: string[] }
+      check(cancelledRow?.status === 'cancelled' && (cancelledState.pendingNotes ?? []).includes(strandedText), '取消后本轮收口为 cancelled，补充话仍留在该轮快照里（前置读数）')
+      const nextScript = scriptedChat([{ content: '好的，那句致谢加进去。' }])
+      const next = await engine.startTurn({ sessionId: sid, content: '继续，我刚说的那句加上了吗', requestKey: 'probe_ws_stranded_next' }, { chat: nextScript.chat as never, resolveEndpoint: fakeEndpoint })
+      await next.done
+      const chain = JSON.stringify(nextScript.calls[0] ?? [])
+      const occurrences = chain.split(strandedText).length - 1
+      check(occurrences === 1, `取消轮里没送出的补充话在下一轮补带给模型、且只带一次（实得 ${occurrences} 次）`)
+      check(chain.includes('当时没送到助手'), '补带时说明这句话的来历，模型不会把它当成上一轮已经做过的要求')
+      const shownEvents = await db.select().from(creationTurnEvents).where(eq(creationTurnEvents.turnId, started.turnId)).orderBy(asc(creationTurnEvents.seq))
+      const shownInTimeline = shownEvents.some((e) => e.type === 'user_message' && String(e.payload ?? '').includes(strandedText))
+      check(shownInTimeline, '时间线仍显示这句（与模型读到的口径一致，不再是界面看得见、助手看不见）')
+      // 反例：补充话已在被回答的那一轮送出去了（状态已清空），下一轮不得再谎称「没送到」
+      const deliveredText = '字幕用白色描边'
+      const secondCard = scriptedChat([{ toolCalls: [toolCall('sn2', 'ask_user', { question: '字幕什么颜色？', options: ['白色', '黄色'] })] }, { content: '收到，按白色描边做。' }])
+      const second = await engine.startTurn({ sessionId: sid, content: '字幕再处理一下', requestKey: 'probe_ws_stranded_second' }, { chat: secondCard.chat as never, resolveEndpoint: fakeEndpoint })
+      await second.done
+      const [secondWait] = await db.select().from(creationTurns).where(eq(creationTurns.id, second.turnId))
+      const secondPending = JSON.parse(secondWait?.pendingPayload ?? 'null') as { callId?: string } | null
+      try {
+        await engine.startTurn({ sessionId: sid, content: deliveredText, requestKey: 'probe_ws_stranded_second_note' }, { chat: scriptedChat([]).chat as never, resolveEndpoint: fakeEndpoint })
+      } catch {
+        // 期望就是「已记在本轮上」的拒绝，无需读结论（下面的状态断言负责）
+      }
+      await (
+        await engine.answerTurn({ sessionId: sid, turnId: second.turnId, callId: secondPending?.callId ?? '', answer: '白色' }, { chat: secondCard.chat as never, resolveEndpoint: fakeEndpoint })
+      ).done
+      const [secondDone] = await db.select().from(creationTurns).where(eq(creationTurns.id, second.turnId))
+      const secondState = JSON.parse(secondDone?.loopState ?? '{}') as { pendingNotes?: string[] }
+      check(secondDone?.status === 'completed' && (secondState.pendingNotes ?? []).length === 0, '回答卡片时补充话已送出并清空（用例前置）')
+      const thirdScript = scriptedChat([{ content: '上一句描边已经生效。' }])
+      const third = await engine.startTurn({ sessionId: sid, content: '描边的事确认一下', requestKey: 'probe_ws_stranded_third' }, { chat: thirdScript.chat as never, resolveEndpoint: fakeEndpoint })
+      await third.done
+      const thirdChain = JSON.stringify(thirdScript.calls[0] ?? [])
+      check(!thirdChain.includes(deliveredText), '已送出过的补充话不在下一轮重复补带，也不被标注成「没送到」')
+      // 补带面（历史装配）与写侧终态闸共用一份清单：新状态漏分类时会两边都不管，这句针把它钉成互斥全覆盖
+      const { TURN_STATUSES, isActiveTurnStatus, SETTLED_TURN_STATUSES } = await import('../src/services/creation-workspace/contract')
+      const unclassified = TURN_STATUSES.filter((s) => !isActiveTurnStatus(s) && !SETTLED_TURN_STATUSES.includes(s))
+      const overlap = SETTLED_TURN_STATUSES.filter((s) => isActiveTurnStatus(s))
+      check(unclassified.length === 0 && overlap.length === 0, `轮次状态非在途即收口，两份清单互斥且全覆盖（漏分类 ${unclassified.join('/') || '无'} / 重叠 ${overlap.join('/') || '无'}）`)
     },
 
     async resume() {

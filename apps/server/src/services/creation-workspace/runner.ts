@@ -5,13 +5,13 @@
  * 每个工具结果之后都写回 creation_turns.loop_state，进程中断后可从断点续跑同一条消息链：
  * 缺少回执的 tool_call 用同一 callId 重放，步骤幂等键含 callId，已完成步骤只复放产物、不重复计费。
  */
-import { and, asc, eq, inArray, ne } from 'drizzle-orm'
+import { and, asc, eq, ne } from 'drizzle-orm'
+import { completeTurn, failTurn, finalizeTurn } from './turn-terminal'
 import { db } from '../../db'
 import {
   creationSessions,
   creationTurns,
   pipelineRuns,
-  pipelineSteps,
   type CreationSession,
   type CreationTurn,
   type PipelineRun,
@@ -24,7 +24,7 @@ import { assertBudgetAllows, BudgetBlockedError } from '../budget'
 import { recordLlmUsage } from '../usage'
 import { AGENT_TOOL_SCHEMAS } from '../creation-chat/agent-tool-schemas'
 import { agentLoopSpec, executeAgentTool, type AgentToolResult } from '../creation-chat/agent-tools'
-import { createAgentLoopRunRow, findFinalVideoAssetOfRuns } from '../creation-chat/agent-loop'
+import { createAgentLoopRunRow } from '../creation-chat/agent-loop'
 import {
   chatWithToolsStream,
   type ToolChannelEndpoint,
@@ -32,8 +32,8 @@ import {
 } from '../creation-chat/agent-tool-channel'
 import { appendWorkspaceEvent, emitWorkspaceDelta } from './events'
 import { buildTurnMessages, expandMessageImages } from './context'
-import { executeTemplateTool, isTemplateToolName, waitTemplateRunOutcome } from './template-runs'
-import { WORKSPACE_MAX_STEPS, WORKSPACE_RUNTIME_VERSION, type TurnStatus } from './contract'
+import { executeTemplateTool, INPUT_NOTICE_KEYS, isTemplateToolName, waitTemplateRunOutcome } from './template-runs'
+import { WORKSPACE_MAX_STEPS, WORKSPACE_RUNTIME_VERSION } from './contract'
 import {
   WORKSPACE_TOOL_SCHEMAS,
   buildProposalPreview,
@@ -56,9 +56,6 @@ import {
 const log = createLogger('creation-workspace')
 
 const ALL_TOOL_SCHEMAS = [...AGENT_TOOL_SCHEMAS, ...WORKSPACE_TOOL_SCHEMAS]
-const TERMINAL: readonly TurnStatus[] = ['completed', 'completed_awaiting_delivery', 'failed', 'cancelled']
-const RESTART_INTERRUPTED = '服务重启导致本轮中断，可点击「恢复」或发送「继续」从断点续跑'
-
 /** 循环状态快照：挂起续跑与诊断用；knownAssetIds 含当前版本资产，交付防伪据此判定 */
 export interface LoopState extends ActionResultState {
   messages: Record<string, unknown>[]
@@ -72,8 +69,11 @@ export interface LoopState extends ActionResultState {
     brief: string
     /** 用户在审阅卡上的决定（批准/驳回与附言）：回填回执时随 gate_decision 一并交给模型 */
     decision?: { approved: boolean; note?: string }
-    /** 发起运行时被模板丢弃的未声明输入键：挂起分支不把当次回执交给模型，不随状态存住，回填后模型就永远不知道自己哪些要求没被采纳 */
-    ignoredKeys?: string[]
+    /**
+     * 发起运行时的输入披露（被丢弃的未声明键、填了不改变成品的无消费点键）：挂起分支不把当次回执交给模型，
+     * 不随状态存住，回填后模型就永远不知道自己哪些要求没被采纳、哪些调整其实没生效。
+     */
+    inputNotices?: Record<string, unknown>
   }
   /** 挂起等回答期间用户又发来的话：先攒在本轮状态上，续跑时补成一条用户消息（不丢掉用户说过的内容） */
   pendingNotes?: string[]
@@ -116,6 +116,16 @@ function parseToolArgs(raw: string): Record<string, unknown> {
   }
 }
 
+/** 从工具回执里摘出输入披露（键名取自清单真源）：无披露时返回 undefined，避免给挂起态塞空对象 */
+function inputNoticesOf(receipt: Record<string, unknown>): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {}
+  for (const key of INPUT_NOTICE_KEYS) {
+    const value = receipt[key]
+    if (Array.isArray(value) && value.length) out[key] = value.map(String)
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
 async function budgetBlockMessage(projectId: number): Promise<string | null> {
   try {
     await assertBudgetAllows({ projectId })
@@ -126,82 +136,9 @@ async function budgetBlockMessage(projectId: number): Promise<string | null> {
   }
 }
 
-// ---------- 终态收口 ----------
-
-async function finalizeTurn(
-  turnId: number,
-  sessionId: number,
-  patch: { status: TurnStatus; summary?: string | null; error?: string | null },
-): Promise<boolean> {
-  return creationWrite(() =>
-    db.transaction(async (tx) => {
-      const [turn] = await tx.select().from(creationTurns).where(eq(creationTurns.id, turnId)).limit(1)
-      if (!turn || (TERMINAL as readonly string[]).includes(turn.status)) return false
-      const now = Date.now()
-      await tx
-        .update(creationTurns)
-        .set({
-          status: patch.status,
-          summary: patch.summary ?? turn.summary,
-          error: patch.error ?? null,
-          pendingKind: null,
-          pendingPayload: null,
-          completedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(creationTurns.id, turnId))
-      if (turn.runId) {
-        // 工作区轮次内建的 agent-loop 运行行随轮次终态一起收口；不广播 settle，避免触发只服务旧自主循环的自愈再入。
-        await tx
-          .update(pipelineRuns)
-          .set({
-            status:
-              patch.status === 'completed' || patch.status === 'completed_awaiting_delivery' || patch.status === 'failed'
-                ? patch.status
-                : 'cancelled',
-            error: patch.error ?? null,
-            completedAt: now,
-            updatedAt: now,
-          })
-          .where(eq(pipelineRuns.id, turn.runId))
-      }
-      await tx
-        .update(creationSessions)
-        .set({ status: 'idle', activeTurnId: null, updatedAt: now })
-        .where(and(eq(creationSessions.id, sessionId), eq(creationSessions.activeTurnId, turnId)))
-      return true
-    }),
-  )
-}
-
-async function completeTurn(turnId: number, sessionId: number, summary: string): Promise<void> {
-  const changed = await finalizeTurn(turnId, sessionId, { status: 'completed', summary, error: null })
-  if (changed) await appendWorkspaceEvent(turnId, sessionId, 'turn_finished', { status: 'completed', summary })
-}
-
-/** 失败收口的实际终态：本轮内置 run（含经 run_template 拉起的模板运行）已产出成片时记「已完成待交付」而非 failed */
-async function failedTerminalStatusOf(turn: Pick<CreationTurn, 'runId'>): Promise<TurnStatus> {
-  if (!turn.runId) return 'failed'
-  const markers = await db
-    .select({ output: pipelineSteps.output })
-    .from(pipelineSteps)
-    .where(and(eq(pipelineSteps.runId, turn.runId), eq(pipelineSteps.actionKey, 'run_template')))
-  const runIds: number[] = [turn.runId]
-  for (const marker of markers) {
-    const runId = Number(parseJson<Record<string, unknown>>(marker.output, {})['run_id'])
-    if (Number.isInteger(runId) && runId > 0 && !runIds.includes(runId)) runIds.push(runId)
-  }
-  return (await findFinalVideoAssetOfRuns(runIds)) !== null ? 'completed_awaiting_delivery' : 'failed'
-}
-
-export async function failTurn(turnId: number, sessionId: number, message: string): Promise<void> {
-  const [row] = await db.select({ runId: creationTurns.runId }).from(creationTurns).where(eq(creationTurns.id, turnId)).limit(1)
-  const status = row ? await failedTerminalStatusOf(row) : 'failed'
-  const changed = await finalizeTurn(turnId, sessionId, { status, error: message })
-  if (!changed) return
-  await appendWorkspaceEvent(turnId, sessionId, 'error', { message })
-  await appendWorkspaceEvent(turnId, sessionId, 'turn_finished', { status, error: message })
-}
+// ---------- 取消收口 ----------
+// 其余终态（完成/失败/启动恢复）在 turn-terminal.ts；这条留在循环内核是因为它要先清在途登记表，
+// 而那张登记表（cancelled / aborts / activeDone）由本模块持有。
 
 export async function settleCancelled(turnId: number, sessionId: number): Promise<void> {
   cancelled.delete(turnId)
@@ -247,6 +184,8 @@ async function saveLoopState(turnId: number, state: LoopState): Promise<void> {
   await db.update(creationTurns).set({ loopState: JSON.stringify(state), updatedAt: Date.now() }).where(eq(creationTurns.id, turnId))
 }
 
+/** 开卡就是把「本轮还欠模型一次判断」重新挂上：同批里 present_result 置的收尾标记必须在此撤掉，
+ *  否则回答卡片后重进循环会在模型看到回答之前就按旧摘要收口，卡片回答与挂起期的补充话永远送不到模型。 */
 async function suspendTurn(
   turnId: number,
   sessionId: number,
@@ -255,6 +194,8 @@ async function suspendTurn(
   pending: Record<string, unknown>,
 ): Promise<void> {
   state.steps += 1
+  state.presented = false
+  state.presentedSummary = undefined
   const now = Date.now()
   await creationWrite(() =>
     db.transaction(async (tx) => {
@@ -409,8 +350,8 @@ async function runToolCall(ctx: ToolRunContext, tc: ToolCallShape, tcIndex: numb
     if (gate) {
       const payload = gatePendingPayload(tc.id, gate)
       await appendWorkspaceEvent(turnId, sessionId, 'gate_waiting', payload)
-      const carried = ((result as unknown as Record<string, unknown>)['ignored_keys'] ?? []) as unknown[]
-      active.awaitingGate = { callId: tc.id, runId: gate.runId, toolName: tc.name, brief: toolBriefOf(tc.name, args), ...(carried.length ? { ignoredKeys: carried.map(String) } : {}) }
+      const notices = inputNoticesOf(result as unknown as Record<string, unknown>)
+      active.awaitingGate = { callId: tc.id, runId: gate.runId, toolName: tc.name, brief: toolBriefOf(tc.name, args), ...(notices ? { inputNotices: notices } : {}) }
       active.messages.push(...suspendedToolResults(ctx.toolCalls, tcIndex, tc.id, '模板运行停在人工审阅闸，等待用户在审阅卡上批准或驳回。'))
       await suspendTurn(turnId, sessionId, active, 'gate', payload)
       return { kind: 'suspended' }
@@ -540,7 +481,7 @@ async function settleAwaitingGate(turn: CreationTurn, session: CreationSession, 
   const receipt = {
     ...payload,
     ...(gate.decision ? { gate_decision: gate.decision } : {}),
-    ...(gate.ignoredKeys?.length ? { ignored_keys: gate.ignoredKeys } : {}),
+    ...(gate.inputNotices ?? {}),
   }
   // 闸门续跑后的产物编号进本轮白名单：挂起分支在白名单累加之前就 return 了，
   // 不补上的话模型拿回执里真实产出的编号去交付会被判成编造（invalid_delivery）
@@ -770,25 +711,4 @@ export async function continueLoop(turnId: number, deps: WorkspaceTurnDeps): Pro
       log.error(`turn ${turnId} 循环异常（会话未知）`, error)
     }
   }
-}
-
-// ---------- 工作区专用工具执行体 ----------
-
-/** 启动期收口进程重启前遗留在 queued/running 的轮次；waiting_user 保留（挂起状态可继续回答） */
-export async function recoverWorkspaceTurns(): Promise<number> {
-  const stale = await db.select().from(creationTurns).where(inArray(creationTurns.status, ['queued', 'running']))
-  let count = 0
-  for (const turn of stale) {
-    const status = await failedTerminalStatusOf(turn)
-    const changed = await finalizeTurn(turn.id, turn.sessionId, {
-      status,
-      error: RESTART_INTERRUPTED,
-    })
-    if (changed) {
-      await appendWorkspaceEvent(turn.id, turn.sessionId, 'error', { message: RESTART_INTERRUPTED })
-      await appendWorkspaceEvent(turn.id, turn.sessionId, 'turn_finished', { status, error: RESTART_INTERRUPTED })
-      count += 1
-    }
-  }
-  return count
 }
