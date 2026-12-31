@@ -263,6 +263,15 @@ function onRulerUp(): void {
   window.removeEventListener('pointerup', onRulerUp)
 }
 
+// ---- 播放头拖动（与标尺共用 seek，命中区是一条加宽的透明竖条） ----
+function onPlayheadDown(ev: PointerEvent): void {
+  if (ev.button !== 0) return
+  ev.stopPropagation()
+  emit('seek', rulerSec(ev))
+  window.addEventListener('pointermove', onRulerMove)
+  window.addEventListener('pointerup', onRulerUp)
+}
+
 function onTrackNameChange(trackId: string, ev: Event): void {
   emit('renameTrack', trackId, (ev.target as HTMLInputElement).value)
 }
@@ -410,8 +419,10 @@ onBeforeUnmount(() => {
         <div
           class="tl-playhead"
           :style="{ left: playhead * pxPerSec + 'px' }"
-          aria-hidden="true"
+          title="按住可拖动播放头"
+          @pointerdown="onPlayheadDown"
         >
+          <span class="tl-playhead-hit" />
           <span class="tl-playhead-knob" />
           <span class="tl-playhead-line" />
         </div>

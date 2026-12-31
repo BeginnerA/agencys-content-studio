@@ -1222,7 +1222,17 @@ input.tl-name:hover {
   bottom: 0;
   width: 0;
   z-index: 3;
-  pointer-events: none;
+  touch-action: none;
+}
+
+/* 细线只有 2px 宽，鼠标很难压中；加一条透明竖条当命中区，并给双箭头游标提示可横向拖动 */
+.tl-playhead-hit {
+  position: absolute;
+  left: -5px;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  cursor: ew-resize;
 }
 
 .tl-playhead-line {
@@ -1233,6 +1243,7 @@ input.tl-name:hover {
   width: 2px;
   margin-left: -1px;
   background: #60a5fa;
+  cursor: ew-resize;
 }
 
 .tl-playhead-knob {
@@ -1244,6 +1255,12 @@ input.tl-name:hover {
   border-radius: 50%;
   background: #60a5fa;
   box-shadow: 0 1px 3px rgb(0 0 0 / 45%);
+  cursor: ew-resize;
+}
+
+.tl-playhead:hover .tl-playhead-line,
+.tl-playhead:hover .tl-playhead-knob {
+  background: #93c5fd;
 }
 
 /* ---------- 响应式档 ---------- */
