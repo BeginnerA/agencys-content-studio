@@ -1,0 +1,106 @@
+/**
+ * 轮次过程轨迹（工具调用行列表）的样式，由 TimelineTrace.vue 以 scoped 方式引入。
+ * 与 timeline-turn.css 分开是因为轨迹行已抽成子组件：scoped 样式只作用于本组件模板里的元素，
+ * 留在父表里会让子组件的行失去底框、字形颜色与省略号。
+ */
+.trace {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  max-width: 680px;
+}
+
+.tline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-3) 6%, transparent);
+  border: 1px solid var(--border);
+}
+
+.tline.fail {
+  border-color: color-mix(in srgb, var(--bad) 30%, transparent);
+}
+
+.tic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.spinner {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent-h) 30%, transparent);
+  border-top-color: var(--accent-h);
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 已结束轮次里没回执的那一步：静态灰点，不用转圈冒充还在忙 */
+.pdot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.mark {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.mark.ok {
+  color: var(--ok);
+}
+
+.mark.bad {
+  color: var(--bad);
+  font-weight: 700;
+}
+
+.mark.wait {
+  color: var(--warn);
+  font-weight: 700;
+}
+
+.ttitle {
+  color: var(--text);
+  flex: none;
+}
+
+.tbrief {
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.terr {
+  color: color-mix(in srgb, var(--bad) 60%, var(--text));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}

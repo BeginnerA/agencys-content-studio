@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import BudgetGuardNote from '../../components/common/BudgetGuardNote.vue'
+import TimelineTrace from './TimelineTrace.vue'
 import AssetPreviewer from '../../components/asset/previewer/index.vue'
 import InlineAssetPreview from '../../components/asset/previewer/InlineAssetPreview.vue'
 import { assetApi } from '../../lib/api'
@@ -425,25 +426,11 @@ onBeforeUnmount(() => {
             <span class="dot" /><span class="dot" /><span class="dot" />
             {{ waitingHint }}
           </div>
-          <div v-if="trace.length" class="trace">
-            <div
-              v-for="line in trace"
-              :key="line.callId"
-              class="tline"
-              :class="line.state"
-            >
-              <span class="tic" aria-hidden="true">
-                <span v-if="line.state === 'running'" class="spinner" />
-                <span v-else-if="line.state === 'fail'" class="mark bad"
-                  >!</span
-                >
-                <span v-else class="mark ok">✓</span>
-              </span>
-              <span class="ttitle">{{ line.title }}</span>
-              <span v-if="line.brief" class="tbrief">{{ line.brief }}</span>
-              <span v-if="line.error" class="terr">{{ line.error }}</span>
-            </div>
-          </div>
+          <TimelineTrace
+            v-if="trace.length"
+            :lines="trace"
+            :live="running || waiting"
+          />
           <button
             class="btn sm ghost cancel"
             type="button"
@@ -456,24 +443,11 @@ onBeforeUnmount(() => {
         <!-- 挂起：向用户提问 -->
         <template v-else-if="waiting && turn.pending?.kind === 'ask'">
           <div class="bubble">{{ turn.pending.question }}</div>
-          <div v-if="trace.length" class="trace">
-            <div
-              v-for="line in trace"
-              :key="line.callId"
-              class="tline"
-              :class="line.state"
-            >
-              <span class="tic" aria-hidden="true">
-                <span v-if="line.state === 'waiting'" class="mark wait">?</span>
-                <span v-else-if="line.state === 'fail'" class="mark bad"
-                  >!</span
-                >
-                <span v-else class="mark ok">✓</span>
-              </span>
-              <span class="ttitle">{{ line.title }}</span>
-              <span v-if="line.brief" class="tbrief">{{ line.brief }}</span>
-            </div>
-          </div>
+          <TimelineTrace
+            v-if="trace.length"
+            :lines="trace"
+            :live="running || waiting"
+          />
           <div class="askcard">
             <div class="opts">
               <button
@@ -637,22 +611,7 @@ onBeforeUnmount(() => {
               <span>过程 {{ trace.length }} 步</span>
               <Icon class="fold-chev" name="chevron-down" :size="14" />
             </summary>
-            <div class="trace">
-              <div
-                v-for="line in trace"
-                :key="line.callId"
-                class="tline"
-                :class="line.state"
-              >
-                <span class="tic" aria-hidden="true">
-                  <span v-if="line.state === 'fail'" class="mark bad">!</span>
-                  <span v-else class="mark ok">✓</span>
-                </span>
-                <span class="ttitle">{{ line.title }}</span>
-                <span v-if="line.brief" class="tbrief">{{ line.brief }}</span>
-                <span v-if="line.error" class="terr">{{ line.error }}</span>
-              </div>
-            </div>
+            <TimelineTrace :lines="trace" />
           </details>
         </template>
 
@@ -679,22 +638,7 @@ onBeforeUnmount(() => {
               <span>过程 {{ trace.length }} 步</span>
               <Icon class="fold-chev" name="chevron-down" :size="14" />
             </summary>
-            <div class="trace">
-              <div
-                v-for="line in trace"
-                :key="line.callId"
-                class="tline"
-                :class="line.state"
-              >
-                <span class="tic" aria-hidden="true">
-                  <span v-if="line.state === 'fail'" class="mark bad">!</span>
-                  <span v-else class="mark ok">✓</span>
-                </span>
-                <span class="ttitle">{{ line.title }}</span>
-                <span v-if="line.brief" class="tbrief">{{ line.brief }}</span>
-                <span v-if="line.error" class="terr">{{ line.error }}</span>
-              </div>
-            </div>
+            <TimelineTrace :lines="trace" />
           </details>
         </template>
 
@@ -721,22 +665,7 @@ onBeforeUnmount(() => {
               <span>过程 {{ trace.length }} 步</span>
               <Icon class="fold-chev" name="chevron-down" :size="14" />
             </summary>
-            <div class="trace">
-              <div
-                v-for="line in trace"
-                :key="line.callId"
-                class="tline"
-                :class="line.state"
-              >
-                <span class="tic" aria-hidden="true">
-                  <span v-if="line.state === 'fail'" class="mark bad">!</span>
-                  <span v-else class="mark ok">✓</span>
-                </span>
-                <span class="ttitle">{{ line.title }}</span>
-                <span v-if="line.brief" class="tbrief">{{ line.brief }}</span>
-                <span v-if="line.error" class="terr">{{ line.error }}</span>
-              </div>
-            </div>
+            <TimelineTrace :lines="trace" />
           </details>
         </template>
 
