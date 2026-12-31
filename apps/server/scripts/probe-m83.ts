@@ -306,6 +306,15 @@ async function main(): Promise<void> {
         })
         const snapped = snapDoc.body?.document?.doc?.tracks?.[0]?.clips?.[0]
         check(snapDoc.status === 201 && snapped?.startSec === 1 && snapped?.inSec === 0 && snapped?.outSec === 2, `时间字段按 fps 对齐到帧格（实得 ${JSON.stringify(snapped)}）`)
+
+        // 纯函数侧：文字片段未填 fontSize 时，drawtext 缺省字号按画幅短边取（与字幕烧录同口径），
+        // 竖屏 720×1280 不再按帧高得 64；直测组装器本身，不依赖 ffmpeg
+        const { buildMultiTrackArgs } = await import('../src/services/edit-timeline/args')
+        const plainTextDoc = { version: 1, tracks: [{ id: 'tt', kind: 'text', name: '字幕', muted: false, locked: false, clips: [clip({ id: 't1', assetId: null, startSec: 0, inSec: 0, outSec: 1, text: '缺省字号' })] }] }
+        const portraitFs = /fontsize=(\d+)/.exec(buildMultiTrackArgs(plainTextDoc as never, {}, 'o.mp4', { fps: 25, width: 720, height: 1280, fontFile: 'C:/fonts/f.ttf' }).filterComplex)?.[1]
+        const landFs = /fontsize=(\d+)/.exec(buildMultiTrackArgs(plainTextDoc as never, {}, 'o.mp4', { fps: 25, width: 1280, height: 720, fontFile: 'C:/fonts/f.ttf' }).filterComplex)?.[1]
+        check(portraitFs === '36' && landFs === '36', `文字轨缺省字号取短边，横竖同占屏（竖 720×1280 → ${portraitFs}，非帧高 64；横 1280×720 → ${landFs}）`)
+
         check(egress === 0, 'validation 节全程零出网')
       },
 

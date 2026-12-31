@@ -1,10 +1,11 @@
 import type { SubtitleStyleConfig } from '../../../services/brand-config'
 
-/** 字幕字号唯一算式：短边 × size_pct（下限 16px）。
+/** 字号唯一算式：短边 × size_pct（下限 minPx，缺省 16px）。
  * 按短边而非帧高：竖屏 720×1280 若按高取 4% 得 51px，同一句话在竖屏比横屏（720 高 → 29px）大近一倍，
- * 且行宽被窄边挤成两三行——观感即「字幕偏大」。短边口径让两种画幅的字幕占屏比例一致。 */
-export function subtitleFontSize(width: number, height: number, sizePct = 0.04): number {
-  return Math.max(16, Math.round(Math.min(width, height) * sizePct))
+ * 且行宽被窄边挤成两三行——观感即「字幕偏大」。短边口径让两种画幅的字号占屏比例一致。
+ * 字幕烧录、片头尾卡内标题、多轨文字轨缺省字号都从这里取数，只允许 minPx/size_pct 因载体不同而不同。 */
+export function subtitleFontSize(width: number, height: number, sizePct = 0.04, minPx = 16): number {
+  return Math.max(minPx, Math.round(Math.min(width, height) * sizePct))
 }
 
 /** 字幕 ASS 风格缺省（字号按输出短边自适应，边距/描边按高度；模板可用 defaults.video.subtitle_style 整体覆盖）。

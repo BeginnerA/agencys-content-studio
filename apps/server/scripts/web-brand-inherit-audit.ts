@@ -124,9 +124,14 @@ export function makeBrandInheritSection(check: Checker['check'], load: WebModule
     const subSrc = readServer(join('pipeline', 'actions', 'ffmpeg-merge', 'subtitle-style.ts'))
     check(/size_pct \?\? 0\.04/.test(subSrc) && m.SUB_DEFAULTS.size === 4, '界面字号默认与服务端 buildSubtitleStyle 的 size_pct 0.04 对齐')
     // 字号口径：服务端取成片短边（竖屏不再按帧高放大），界面预览以「模拟帧锁 16:9」为前提才等价——两头都要钉住
-    check(/Math\.max\(16,\s*Math\.round\(Math\.min\(width, height\)/.test(subSrc), '服务端字号算式 = 短边 × size_pct 且带 16px 下限（subtitleFontSize 唯一收口）')
+    check(/Math\.max\(minPx,\s*Math\.round\(Math\.min\(width, height\)/.test(subSrc) && /minPx = 16/.test(subSrc), '服务端字号算式 = 短边 × size_pct，缺省下限 16px（subtitleFontSize 唯一收口）')
     // 反向那条走剥注释的代码视图：注释里写「不再按 height * size_pct」是正常说明，不该把闸判红
     check(!/height \* size_pct|height \* sizePct|height \* \(cfg\.size_pct/.test(lexSource(subSrc).code), '服务端不再有按帧高取字号的旁路（口径只有一处）')
+    // 另外两个字号载体（多轨文字轨缺省、片头尾卡内标题）必须调同一个算式：各自抄一份百分比乘法，竖屏就又放大近一倍
+    const timelineSrc = lexSource(readServer(join('services', 'edit-timeline', 'args.ts'))).code
+    const cardSrc = lexSource(readServer(join('pipeline', 'actions', 'ffmpeg-merge', 'title-card.ts'))).code
+    check(timelineSrc.includes('subtitleFontSize(') && !/Math\.round\((?:opts\.)?height \* 0\.05\)/.test(timelineSrc), '多轨文字轨缺省字号取短边算式，没有另抄 height × 0.05')
+    check(cardSrc.includes('subtitleFontSize(') && !/Math\.round\(Math\.max\(1, height\)/.test(cardSrc), '卡内标题字号取短边算式，没有另抄帧高公式')
     const previewSrc = webCode(join(BRAND_DIR, 'BrandPreview.vue'))
     check(/aspect-ratio:\s*16 \/ 9/.test(previewSrc) && /container-type:\s*size/.test(previewSrc) && /fontSize: `\$\{sizeCqh\.toFixed\(2\)\}cqh`/.test(previewSrc), '预览字幕用 cqh 的前提仍在：模拟帧锁 16:9 且自身是尺寸容器（短边=高），改竖幅框要连字号口径一起改')
     check(/margin_v_pct \?\? 0\.02/.test(subSrc) && m.SUB_DEFAULTS.marginV === 2, '界面底边距默认与服务端 0.02 对齐')

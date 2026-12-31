@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { wrapSingleLine, estimateMaxCharsPerLine } from './subtitle-wrap'
+import { subtitleFontSize } from './subtitle-style'
 import type { SubtitleStyleConfig } from '../../../services/brand-config'
 
 /**
@@ -75,9 +76,10 @@ export function toDrawtextColor(hex: string): string {
   return /^#[0-9a-fA-F]{6}$/.test(hex) ? `0x${hex.slice(1).toUpperCase()}` : '0xFFFFFF'
 }
 
-/** 卡内字号：标题组 size_pct（缺省 0.055 观感）；下限 24px 保证小画幅可读 */
-export function cardFontSize(height: number, style: SubtitleStyleConfig): number {
-  return Math.max(24, Math.round(Math.max(1, height) * (style.size_pct ?? 0.055)))
+/** 卡内字号：标题组 size_pct（缺省 0.055 观感）按画幅**短边**取百分比，与字幕烧录同口径；下限 24px 保证小画幅可读。
+ * 竖屏 720×1280 从 70px 收到 40px——按帧高时同一行标题在竖屏被窄边挤成三行，观感即「字太大还出框」。 */
+export function cardFontSize(width: number, height: number, style: SubtitleStyleConfig): number {
+  return subtitleFontSize(width, height, style.size_pct ?? 0.055, 24)
 }
 
 /** 逐行按宽度预算 \N 语义预换行（复用 subtitle-wrap 预算），返回物理行序列（行序自上而下） */
@@ -115,7 +117,7 @@ export function buildTitleCardArgs(p: {
   const height = Math.max(2, Math.round(p.height))
   const style = p.style ?? {}
   const alignment = p.alignment ?? style.alignment ?? 5
-  const fs = cardFontSize(height, style)
+  const fs = cardFontSize(width, height, style)
   const rows = layoutCardLines(p.lines, width, fs)
   if (rows.length === 0) throw new Error('title-card: 无有效文字行')
   const lineH = Math.round(fs * 1.3)

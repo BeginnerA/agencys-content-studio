@@ -9,6 +9,7 @@
  * 轨类型层序固定为 video → overlay → text → audio；同类型内按文档轨序叠放（后轨在上）。
  */
 import { escapeDrawtext, escapeFilterPath, toDrawtextColor } from '../../pipeline/actions/ffmpeg-merge/title-card'
+import { subtitleFontSize } from '../../pipeline/actions/ffmpeg-merge/subtitle-style'
 import { clipDurationSec, clipEndSec, docTotalSec, type EditClip, type EditDoc, type EditTrack } from './doc'
 
 export type MultiTrackAssetKind = 'video' | 'image' | 'audio'
@@ -109,7 +110,9 @@ function resolveAsset(assetMap: MultiTrackAssetMap, clip: EditClip): MultiTrackA
 
 function buildTextFilter(clip: EditClip, opts: { width: number; height: number; fontFile: string }): string {
   const style = clip.style ?? {}
-  const fs = style.fontSize ?? Math.max(16, Math.round(opts.height * 0.05))
+  // 缺省字号按画幅短边取百分比，与字幕烧录同口径：竖屏 720×1280 从 64px 收到 36px；横屏短边即高度，取值不变。
+  // 描边宽与上下边距仍按帧高（这两项在竖屏上不会把文字挤出画面）。
+  const fs = style.fontSize ?? subtitleFontSize(opts.width, opts.height, 0.05)
   const color = toDrawtextColor(style.color ?? '#ffffff')
   const outlineColor = toDrawtextColor(style.outlineColor ?? '#000000')
   const ow = style.outlineWidth ?? Math.max(1, Math.round(opts.height * 0.0009))
