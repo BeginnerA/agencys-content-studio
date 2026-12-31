@@ -36,6 +36,9 @@ const textStyleSchema = z.strictObject({
   outlineColor: hexColor.optional(),
   outlineWidth: z.number().finite().min(0).max(20).optional(),
   align: z.enum(['top', 'center', 'bottom']).optional(),
+  /** 自由摆放时文字块中心的归一化坐标（画布宽/高 0..1）；缺省走 align 的默认位置 */
+  x: z.number().finite().min(0).max(1).optional(),
+  y: z.number().finite().min(0).max(1).optional(),
 })
 
 const clipBaseShape = {

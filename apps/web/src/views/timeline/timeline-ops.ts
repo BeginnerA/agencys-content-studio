@@ -256,6 +256,28 @@ export function fmtShortTime(sec: number): string {
   return `${m}:${rest.toFixed(2).padStart(5, '0')}`
 }
 
+/** 剪辑器时间码（HH:MM:SS:FF），按帧率取帧位；越界值先钳到 0 */
+export function fmtTimecode(sec: number, fps: number): string {
+  const safeFps = fps > 0 ? Math.round(fps) : 25
+  const s = Math.max(0, sec)
+  // 先按整帧取整，避免 0.9999 帧被拆成「下一秒 0 帧」再回退成 24 帧的跳变
+  const totalFrames = Math.round(s * safeFps)
+  const frames = totalFrames % safeFps
+  const wholeSec = Math.floor(totalFrames / safeFps)
+  const h = Math.floor(wholeSec / 3600)
+  const m = Math.floor((wholeSec % 3600) / 60)
+  const ss = wholeSec % 60
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(h)}:${pad(m)}:${pad(ss)}:${pad(frames)}`
+}
+
+/** 时间轴标尺主刻度标签（mm:ss），分钟超过 99 时照常展开 */
+export function fmtRulerClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec + 1e-6))
+  const m = Math.floor(s / 60)
+  return `${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+}
+
 export interface AppendMediaItem {
   assetId: number
   kind: string

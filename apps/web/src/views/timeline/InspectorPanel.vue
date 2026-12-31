@@ -138,7 +138,48 @@ function setTransitionType(value: string): void {
 }
 
 function setAlign(value: TextAlign): void {
-  patchStyle({ align: value })
+  if (locked.value || !props.clip) return
+  const style = { ...(props.clip.style ?? {}) }
+  delete style.x
+  delete style.y
+  style.align = value
+  emit('updateProps', { style })
+}
+
+const textHasFreePos = computed(() => {
+  const st = props.clip?.style
+  return st?.x !== undefined || st?.y !== undefined
+})
+
+function alignRatio(align?: EditTextStyle['align']): number {
+  if (align === 'top') return 0.06
+  if (align === 'center') return 0.5
+  return 0.94
+}
+
+const textPosX = computed(() => Math.round((props.clip?.style?.x ?? 0.5) * 100))
+const textPosY = computed(() =>
+  Math.round(
+    (props.clip?.style?.y ?? alignRatio(props.clip?.style?.align)) * 100,
+  ),
+)
+
+function onPosNum(axis: 'x' | 'y', ev: Event): void {
+  const n = readNum(ev)
+  if (n === null || locked.value || !props.clip) return
+  const v = Math.max(0, Math.min(1, Math.round(n) / 100))
+  const st = props.clip.style ?? {}
+  const x = axis === 'x' ? v : (st.x ?? 0.5)
+  const y = axis === 'y' ? v : (st.y ?? alignRatio(st.align))
+  patchStyle({ x, y })
+}
+
+function clearPos(): void {
+  if (locked.value || !props.clip) return
+  const style = { ...(props.clip.style ?? {}) }
+  delete style.x
+  delete style.y
+  emit('updateProps', { style })
 }
 
 function setTransitionDur(ev: Event): void {
@@ -204,6 +245,122 @@ function onTransformNum(
         <span class="muted insp-id">{{ clip.id }}</span>
       </div>
       <div v-if="locked" class="insp-locked">该轨道已锁定，解锁后可编辑</div>
+
+      <template v-if="track.kind === 'text'">
+        <div class="insp-section">
+          <div class="insp-label">内容</div>
+          <textarea
+            class="insp-textarea"
+            rows="3"
+            maxlength="2000"
+            :disabled="locked"
+            :value="clip.text ?? ''"
+            placeholder="字幕文字"
+            @change="setText"
+          />
+          <div class="muted insp-hint">
+            在预览画面里直接拖动文字可自由摆位，拖四角圆柄可缩放字号。
+          </div>
+        </div>
+        <div class="insp-section">
+          <div class="insp-label">排版</div>
+          <label class="insp-field">
+            <span>字号（px，空=自动）</span>
+            <input
+              type="number"
+              min="8"
+              max="500"
+              :disabled="locked"
+              :value="clip.style?.fontSize ?? ''"
+              placeholder="自动"
+              @change="onFontSize"
+            />
+          </label>
+          <div class="insp-two">
+            <!-- 取色只认收尾那一枚 change：这里的每次写入都要存一份整篇文档快照进撤销栈，
+                 拖拽过程实时上抛会把 100 格历史灌满 -->
+            <label class="insp-field">
+              <span>文字颜色</span>
+              <ColorField
+                :model-value="clip.style?.color ?? '#ffffff'"
+                :disabled="locked"
+                aria-label="文字颜色"
+                @change="patchStyle({ color: $event })"
+              />
+            </label>
+            <label class="insp-field">
+              <span>描边颜色</span>
+              <ColorField
+                :model-value="clip.style?.outlineColor ?? '#000000'"
+                :disabled="locked"
+                aria-label="描边颜色"
+                @change="patchStyle({ outlineColor: $event })"
+              />
+            </label>
+          </div>
+          <div class="insp-two">
+            <label class="insp-field">
+              <span>描边宽度</span>
+              <input
+                type="number"
+                min="0"
+                max="20"
+                step="0.5"
+                :disabled="locked"
+                :value="clip.style?.outlineWidth ?? ''"
+                placeholder="自动"
+                @change="onOutlineWidth"
+              />
+            </label>
+            <label class="insp-field">
+              <span>默认对齐</span>
+              <Select
+                :model-value="clip.style?.align ?? 'bottom'"
+                :options="ALIGN_OPTIONS"
+                :disabled="locked"
+                @change="setAlign"
+              />
+            </label>
+          </div>
+          <div class="insp-two">
+            <label class="insp-field">
+              <span>位置 X（%）</span>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="1"
+                :disabled="locked"
+                :value="textPosX"
+                @change="onPosNum('x', $event)"
+              />
+            </label>
+            <label class="insp-field">
+              <span>位置 Y（%）</span>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="1"
+                :disabled="locked"
+                :value="textPosY"
+                @change="onPosNum('y', $event)"
+              />
+            </label>
+          </div>
+          <div class="insp-actions">
+            <button
+              type="button"
+              class="btn sm"
+              :disabled="locked || !textHasFreePos"
+              title="回到按对齐方式摆放的位置"
+              @click="clearPos"
+            >
+              <Icon name="refresh" :size="12" /> 重置为对齐位置
+            </button>
+          </div>
+        </div>
+      </template>
 
       <div class="insp-section">
         <div class="insp-label">时间</div>
@@ -303,79 +460,6 @@ function onTransformNum(
               @change="setFade('fadeOutSec', $event)"
             />
           </label>
-        </div>
-      </template>
-
-      <template v-if="track.kind === 'text'">
-        <div class="insp-section">
-          <div class="insp-label">文字</div>
-          <textarea
-            class="insp-textarea"
-            rows="3"
-            maxlength="2000"
-            :disabled="locked"
-            :value="clip.text ?? ''"
-            placeholder="字幕文字"
-            @change="setText"
-          />
-          <label class="insp-field">
-            <span>字号（px，空=自动）</span>
-            <input
-              type="number"
-              min="8"
-              max="500"
-              :disabled="locked"
-              :value="clip.style?.fontSize ?? ''"
-              placeholder="自动"
-              @change="onFontSize"
-            />
-          </label>
-          <div class="insp-two">
-            <!-- 取色只认收尾那一枚 change：这里的每次写入都要存一份整篇文档快照进撤销栈，
-                 拖拽过程实时上抛会把 100 格历史灌满 -->
-            <label class="insp-field">
-              <span>文字颜色</span>
-              <ColorField
-                :model-value="clip.style?.color ?? '#ffffff'"
-                :disabled="locked"
-                aria-label="文字颜色"
-                @change="patchStyle({ color: $event })"
-              />
-            </label>
-            <label class="insp-field">
-              <span>描边颜色</span>
-              <ColorField
-                :model-value="clip.style?.outlineColor ?? '#000000'"
-                :disabled="locked"
-                aria-label="描边颜色"
-                @change="patchStyle({ outlineColor: $event })"
-              />
-            </label>
-          </div>
-          <div class="insp-two">
-            <label class="insp-field">
-              <span>描边宽度</span>
-              <input
-                type="number"
-                min="0"
-                max="20"
-                step="0.5"
-                :disabled="locked"
-                :value="clip.style?.outlineWidth ?? ''"
-                placeholder="自动"
-                @change="onOutlineWidth"
-              />
-            </label>
-            <label class="insp-field">
-              <span>位置</span>
-              <Select
-                :model-value="clip.style?.align ?? 'bottom'"
-                :options="ALIGN_OPTIONS"
-                :disabled="locked"
-                @change="setAlign"
-              />
-            </label>
-          </div>
         </div>
       </template>
 
@@ -496,22 +580,10 @@ function onTransformNum(
     </template>
 
     <template v-else>
-      <div class="insp-head">
-        <Icon name="info" :size="14" />
-        <span class="insp-title">未选中片段</span>
-      </div>
-      <div class="muted insp-help">
-        <p>点击时间轴片段可编辑属性；拖动片段移动，拉左右边缘裁剪。</p>
-        <p>
-          播放头位置可设置起点：空格播放/暂停，<kbd>Ctrl</kbd>+<kbd>Z</kbd>
-          撤销，<kbd>Ctrl</kbd>+<kbd>C</kbd>/<kbd>V</kbd> 复制粘贴，<kbd
-            >Delete</kbd
-          >
-          删除。
-        </p>
-        <p>
-          轨道头可改名、静音、锁定；「素材」把项目资产加入该轨，「文字」新建字幕片段。
-        </p>
+      <div class="insp-empty">
+        <span class="insp-empty-ic"><Icon name="sliders" :size="26" /></span>
+        <div class="insp-empty-title">这里还是空的</div>
+        <div class="insp-empty-sub">点击时间轴上的元素，编辑它的属性</div>
       </div>
     </template>
   </aside>

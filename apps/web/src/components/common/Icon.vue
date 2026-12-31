@@ -121,6 +121,13 @@ const PATHS: Record<string, string> = {
     '<circle cx="12" cy="12" r="10" /><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />',
   info: '<circle cx="12" cy="12" r="10" /><path d="M12 16v-4" /><path d="M12 8h.01" />',
   help: '<circle cx="12" cy="12" r="10" /><path d="M9.1 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" /><path d="M12 17h.01" />',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" />',
+  'lock-open':
+    '<rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 7.5-2" />',
+  clipboard:
+    '<rect x="6" y="4" width="12" height="17" rx="2" /><path d="M9 4.5h6v3H9z" /><path d="M9 12h6M9 16h4" />',
+  magnet:
+    '<path d="M6 4v9a6 6 0 0 0 12 0V4h-4v9a2 2 0 0 1-4 0V4H6Z" /><path d="M6 8h4M14 8h4" />',
 }
 
 withDefaults(

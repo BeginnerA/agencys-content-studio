@@ -1,71 +1,58 @@
-/* 多轨剪辑器页面样式（编辑器页与组件共用；颜色沿用全局主题变量） */
+/* 多轨剪辑器页面样式（编辑器外壳、预览监视器、属性面板与时间轴画布共用；颜色沿用全局主题变量） */
 
+/* 剪辑台收进一屏并抵掉布局层呼吸位：整页按「顶栏 + 四栏工作面 + 底部时间轴」分高。
+   高度锁在 100dvh，余量交给 .tl-body 吃掉，时间轴定高在底部；矮屏档只在下面收顶棚。 */
 .tl-page {
+  margin: -22px -26px;
+  padding: 10px 12px;
+  height: 100dvh;
+  min-height: 520px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px 24px;
-  min-height: 0;
+  gap: 8px;
 }
 
-/* 把剪辑器收进一屏：预览列与属性列各自内部滚动，轨道区固定在下方。
-   不锁定时轨道面板会被顶到首屏之外（笔记本 620px 视口实测整页多滚 222px，
-   可见的是预览而非时间轴），剪辑页就没有可用的工作区了。
-   定高加下限、不设视口闸门：闸门一断就从「面板内滚」整页退回「滚动条在全局」，
-   而下限以下只溢出那段差值，预览列照旧内滚、轨道区靠 min-height 保住一条可操作的面板
-   （下限 140/180 只够标尺加一行车道，能看到几行由视口决定，多出来的行面板内竖滚）。
-   480 = 顶栏约 50 + 轨道区下限 140 + 预览列至少还能露出货
-   44 = 布局层 .main 的上下 padding，页面滚动真源仍是它 */
-.tl-page {
-  height: calc(100dvh - 44px);
-  min-height: 480px;
-  padding-bottom: 12px;
-}
-
-/* 竖向余量交给轨道面板，不给预览列：预览是定比例画面，硬撑只会多出黑边；
-   轨道区多出来的高度是「往下加轨、拖播放头」的工作面，播放头竖线一路到底，读起来是画布。
-   轨道多到顶过上限时，预览列与轨道区各自内滚。 */
-.tl-main {
-  flex: 0 1 auto;
-  min-height: 0;
-}
-
-.tl-preview-col {
-  min-height: 0;
-  overflow-y: auto;
-}
+/* ---------- 顶栏 ---------- */
 
 .tl-topbar {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
-  padding: 8px 12px;
+  padding: 6px 10px;
   border-radius: 12px;
 }
 
 .tl-back {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 13px;
-  white-space: nowrap;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--text-2);
+  flex: none;
+}
+
+.tl-back:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 
 /* 文档名是标题，不是表单字段。全局字段原语写作 `input[type='text']`（特异度 0,1,1），
-   会压过裸类名 `.tl-doc-name`（0,1,0），把标题撑成一只满宽、带卯槽底的大输入框；
-   这里用 `input.tl-doc-name`（0,2,1）夺回控制权。 */
+   会压过裸类名 `.tl-doc-name`（0,1,0）；这里用 `input.tl-doc-name`（0,2,1）夺回控制权。 */
 input.tl-doc-name {
-  flex: 1;
+  flex: 0 1 auto;
+  width: 28ch;
   min-width: 120px;
   max-width: 46ch;
-  width: auto;
-  padding: 2px 7px;
+  padding: 3px 7px;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   color: var(--text);
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: 0.2px;
 }
@@ -80,65 +67,85 @@ input.tl-doc-name:focus {
   border-color: var(--accent);
   background: var(--panel-2);
   box-shadow: none;
+  outline: none;
 }
 
-.tl-tools {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-left: auto;
-}
-
-/* 顶栏控件同高，否则 19px 的图标钮配 32px 的主按钮看着像三层 */
-.tl-tools .btn {
-  min-height: 30px;
-  padding: 4px 11px;
-  font-size: 12.5px;
-}
-
-/* 纯图标钮取方盒，命中区不小于 30×30 */
-.tl-tools .btn.tl-tool {
-  width: 30px;
-  padding: 0;
-  justify-content: center;
-}
-
-/* 删除钮不带全局 `.btn.danger`：那条规则常驻红边，未选片段时它仍红着（禁用只压到
-   0.45 不透明度），等于让一枚点不动的图标钮占住顶栏第二响的位置。
-   静止态与撤销/重做同形，悬停才亮红——与列表页卡片上的删除钮一致。 */
-.tl-tools .btn.tl-del:hover:not(:disabled) {
-  color: var(--bad);
-  border-color: color-mix(in srgb, var(--bad) 45%, transparent);
-  background: var(--bad-weak);
-}
-
-/* 没有未保存改动时，保存退成一行读数，把响亮位让给「渲染成片」 */
-.tl-saved {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 999px;
-  background: var(--ok-weak);
-  color: var(--ok);
-  font-size: 12px;
+.tl-saved-state {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-3);
   white-space: nowrap;
 }
 
-.tl-sep {
-  width: 1px;
-  height: 20px;
-  background: var(--border-strong);
-  margin: 0 2px;
+.tl-saved-state.dirty {
+  color: var(--warn);
+}
+
+.tl-topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tl-export-wrap {
+  position: relative;
+}
+
+.tl-export-btn {
+  min-height: 32px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+.tl-export-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  width: 252px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+}
+
+.tl-export-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tl-export-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+
+.tl-export-render {
+  justify-content: center;
+}
+
+.tl-export-links {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.tl-export-sep {
+  height: 1px;
+  background: var(--border);
 }
 
 .banner {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 12px;
+  padding: 6px 12px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--panel);
@@ -159,64 +166,55 @@ input.tl-doc-name:focus {
   overflow-wrap: anywhere;
 }
 
-.tl-main {
-  display: grid;
-  grid-template-columns: minmax(300px, 1.5fr) minmax(260px, 320px);
-  gap: 10px;
-  align-items: stretch;
-}
-
-.tl-preview-col {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  min-width: 0;
-}
-
-.tl-transport {
-  display: flex;
+/* 渲染状态是圆点读数，词表与工程列表页同一套；带版本号的整句说明收进悬浮层 */
+.pv-stat {
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  font-size: 12.5px;
+  gap: 6px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  color: var(--text-3);
 }
 
-.tl-time {
-  font-variant-numeric: tabular-nums;
-  color: var(--text-2);
+.pv-stat::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
 }
 
-.tl-zoom {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
+.pv-stat.rendering {
+  color: var(--run);
 }
 
-.tl-zoom input[type='range'] {
-  width: 120px;
+.pv-stat.rendering::before {
+  animation: pv-blink 1.1s ease-in-out infinite;
 }
 
-.tl-render-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 12.5px;
+.pv-stat.ready {
+  color: var(--ok);
 }
 
-.tl-render-line.stale .muted {
+.pv-stat.ready.stale {
   color: var(--warn);
 }
 
-.tl-export {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 12.5px;
+.pv-stat.failed {
+  color: var(--bad);
+}
+
+@keyframes pv-blink {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+.pv-cap {
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
 }
 
 .tl-inline-check {
@@ -224,25 +222,216 @@ input.tl-doc-name:focus {
   align-items: center;
   gap: 4px;
   color: var(--text-2);
+  font-size: 12px;
 }
 
-/* ---------- 预览舞台 ---------- */
+/* ---------- 四栏工作面：工具轨 + 资源面板 + 预览监视器 + 属性检查器 ---------- */
 
-.pv-stage {
-  width: 100%;
+.tl-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 46px minmax(230px, 290px) minmax(0, 1fr) minmax(
+      250px,
+      310px
+    );
+  gap: 8px;
+}
+
+.tl-rail {
   display: flex;
-  justify-content: center;
-  background: var(--bg);
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 0;
+  border-radius: 12px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--panel);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.tl-rail-btn {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.tl-rail-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.tl-rail-btn.active {
+  background: var(--accent-weak);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--run);
+}
+
+.tl-side {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
   overflow: hidden;
 }
 
+/* 预览监视器：台面取比页面底还深一档的观看台色，画面浮在正中 */
+.tl-stage-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background:
+    radial-gradient(58% 44% at 50% 40%, rgb(99 102 241 / 11%), transparent 74%),
+    var(--stage);
+}
+
+.tl-stage-col:fullscreen {
+  background: var(--bg);
+}
+
+/* 控件坞：左时间码、中播控、右适配与全屏，三格等宽撑满监视器底边 */
+.pv-controls {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border);
+  background: rgb(148 163 184 / 5%);
+  font-size: 12.5px;
+}
+
+.pv-time {
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pv-time-cur {
+  color: var(--run);
+}
+
+.pv-time-sep,
+.pv-time-total {
+  color: var(--text-3);
+}
+
+.pv-transport {
+  justify-self: center;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pv-play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    transform 0.12s ease;
+}
+
+.pv-play:hover {
+  background: var(--hover);
+}
+
+.pv-play:active {
+  transform: scale(0.93);
+}
+
+.pv-controls-right {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pv-fit .u-select {
+  width: 84px;
+  font-size: 12px;
+}
+
+.pv-fit .u-select-trigger {
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 12px;
+}
+
+.pv-fs {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.pv-fs:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* --- 预览舞台 --- */
+
+/* 舞台只作画面盒的居中容器与尺寸参照，台面本身在面板上：它按尺寸容器登记，
+   画面盒才能拿 `cqh` / `cqw` 跨轴向反算。字幕字号按画面盒宽度换算，画面盒必须与素材画幅同形。 */
+.pv-stage {
+  container-type: size;
+  flex: 1 1 auto;
+  min-height: 140px;
+  padding: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 等比适配（contain）：宽取「舞台宽」与「舞台高 × 画幅」里的小的那个，高由比例反算 */
 .pv-frame {
   position: relative;
-  width: 100%;
-  max-height: 44vh;
+  flex: none;
+  width: min(100cqw, calc(100cqh * var(--pv-ar, 1.7778)));
+  aspect-ratio: var(--pv-ar, 1.7778);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
   background: #000;
+  box-shadow: var(--stage-lift);
   overflow: hidden;
 }
 
@@ -258,6 +447,13 @@ input.tl-doc-name:focus {
   width: 100%;
   height: 100%;
   object-fit: contain;
+  pointer-events: none;
+}
+
+.pv-stage.pv-fill .pv-main,
+.pv-stage.pv-fill .pv-layer img,
+.pv-stage.pv-fill .pv-layer video {
+  object-fit: cover;
 }
 
 .pv-empty {
@@ -282,43 +478,112 @@ input.tl-doc-name:focus {
   width: 100%;
   height: 100%;
   object-fit: contain;
+  pointer-events: none;
 }
 
-.pv-text {
+/* 文字层：外层只负责对齐或自由坐标定位，内层盒承接点击与拖拽，选中后四角出缩放柄 */
+.pv-text-wrap {
   position: absolute;
   left: 0;
   right: 0;
   padding: 0 5%;
   text-align: center;
-  line-height: 1.25;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
   pointer-events: none;
-  paint-order: stroke fill;
 }
 
-.pv-text.bottom {
+.pv-text-wrap.bottom {
   bottom: 6%;
 }
 
-.pv-text.center {
+.pv-text-wrap.center {
   top: 50%;
   transform: translateY(-50%);
 }
 
-.pv-text.top {
+.pv-text-wrap.top {
   top: 6%;
+}
+
+.pv-text-wrap.free {
+  right: auto;
+  bottom: auto;
+  padding: 0;
+  width: max-content;
+  max-width: 92%;
+  transform: translate(-50%, -50%);
+}
+
+.pv-text {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  padding: 4px 8px;
+  line-height: 1.25;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+  cursor: move;
+  user-select: none;
+  paint-order: stroke fill;
+}
+
+.pv-text:hover {
+  outline: 1px dashed rgb(96 165 250 / 55%);
+  border-radius: 4px;
+}
+
+.pv-text.selected {
+  outline: 1.5px solid #60a5fa;
+  border-radius: 4px;
+}
+
+.pv-text.locked {
+  cursor: default;
+}
+
+.pv-text.locked.selected {
+  outline-style: dashed;
+}
+
+.pv-sel-handle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid #3b82f6;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 40%);
+  cursor: nwse-resize;
+}
+
+.pv-sel-handle.nw {
+  left: -5px;
+  top: -5px;
+}
+
+.pv-sel-handle.ne {
+  right: -5px;
+  top: -5px;
+  cursor: nesw-resize;
+}
+
+.pv-sel-handle.sw {
+  left: -5px;
+  bottom: -5px;
+  cursor: nesw-resize;
+}
+
+.pv-sel-handle.se {
+  right: -5px;
+  bottom: -5px;
 }
 
 .pv-audio {
   display: none;
 }
 
-/* ---------- 属性面板 ---------- */
+/* ---------- 属性检查器 ---------- */
 
-/* 不另设视口高度上限：属性列与预览列同处一条 grid 行，`align-items: stretch` 会把两栏
-   拉到同一底边；一旦这里写死 vh，两栏就各按各的算法收尾，实测差出 107px 的参差边。
-   内容超出时靠本条 overflow 内滚。 */
 .inspector {
   border-radius: 12px;
   padding: 10px 12px;
@@ -326,6 +591,7 @@ input.tl-doc-name:focus {
   flex-direction: column;
   gap: 10px;
   min-width: 0;
+  min-height: 0;
   overflow: auto;
 }
 
@@ -466,53 +732,178 @@ input.tl-doc-name:focus {
   flex-wrap: wrap;
 }
 
-.insp-help {
-  font-size: 12.5px;
-  line-height: 1.55;
+/* 空态照剪辑台惯例居中：图标 + 一句空态 + 一句动手指引，不当文档说明栏 */
+.insp-empty {
+  flex: 1;
+  min-height: 180px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px 12px;
+  text-align: center;
 }
 
-.insp-help p {
-  margin: 0;
-}
-
-.insp-help kbd {
-  padding: 1px 4px;
+.insp-empty-ic {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 4px;
+  border-radius: 14px;
   border: 1px solid var(--border-strong);
-  border-radius: 4px;
   background: var(--panel-2);
-  font-size: 11px;
+  color: var(--text-2);
 }
 
-/* ---------- 时间轴画布 ---------- */
+.insp-empty-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
 
-.tl-canvas-panel {
+.insp-empty-sub {
+  max-width: 18ch;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+/* ---------- 底部时间轴面板 ---------- */
+
+.tl-bottom {
+  flex: 0 0 38vh;
+  min-height: 210px;
+  max-height: 46vh;
+  display: flex;
+  flex-direction: column;
   border-radius: 12px;
   overflow: hidden;
 }
 
+.tl-tbar {
+  flex: none;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.tl-tbar-left,
+.tl-tbar-right {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tl-tbar-right {
+  justify-content: flex-end;
+}
+
+.tl-tbar-btn {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.tl-tbar-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.tl-tbar-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.tl-tbar-btn.active {
+  background: var(--accent-weak);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--run);
+}
+
+.tl-tbar-del:hover:not(:disabled) {
+  color: var(--bad);
+  background: var(--bad-weak);
+}
+
+.tl-tbar-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--border-strong);
+  flex: none;
+}
+
+.tl-scene {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.tl-scene:hover {
+  border-color: var(--border-strong);
+}
+
+.tl-scene-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-strong);
+}
+
+.tl-zoom {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tl-zoom input[type='range'] {
+  width: 110px;
+}
+
+/* ---------- 时间轴画布 ---------- */
+
 .tl-wrap {
   display: flex;
   flex: 1 1 auto;
-  min-height: 180px;
-  /* 上限只给轨道数爆多的文档兜底，正常四轨远够不到它 */
-  max-height: 62vh;
+  min-height: 0;
   overflow: hidden;
 }
 
 .tl-heads {
   flex: none;
-  width: 196px;
+  width: 220px;
   border-right: 1px solid var(--border);
   background: var(--panel);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  /* 轨道区底部的横向滚动条按全局 ::-webkit-scrollbar 占掉 10px 可视高度，
-     左列不减掉同宽就比轨道少滚 10px、滚到底时轨道名与轨道行错开一行距 */
-  padding-bottom: 10px;
+  /* 左列没有自己的滚动条，可滚范围要主动凑得与右列一致，否则滚到底轨道名会比对应行滞后 10px：
+     右列的可视高度被它自己的横向滚动条吃掉 10px，末尾又留了 10px 空档抬高可滚范围，合计 20px。 */
+  padding-bottom: 20px;
 }
 
 .tl-heads-top {
@@ -520,63 +911,78 @@ input.tl-doc-name:focus {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   padding: 0 6px;
   border-bottom: 1px solid var(--border);
   overflow: hidden;
-  /* 与右侧时间标尺同档吸顶：轨道多到需要在面板内竖滚时，两列的首行一起钉住，
-     否则滚到底部的轨道行看得到、标签看不到 */
   position: sticky;
   top: 0;
   z-index: 4;
 }
 
-.tl-count {
+.tl-heads-title {
+  margin-right: auto;
+  padding-left: 4px;
   font-size: 11px;
-  color: var(--text-2);
+  color: var(--text-3);
   white-space: nowrap;
 }
 
 .tl-add-btns {
   display: flex;
-  gap: 3px;
-  margin-left: auto;
-}
-
-.tl-add-btns .btn.sm {
-  padding: 2px 5px;
-  font-size: 11px;
+  align-items: center;
+  gap: 1px;
 }
 
 .tl-head {
-  /* 行高与右侧轨道行同算法摊开（见 `.tl-row`），两列共用同一条可用高度：
-     左列 34 表头 + 10 滚动条留白，右列 34 标尺 + 10 内容留白，缺一侧就整体错行 */
   flex: 1 1 60px;
   min-height: 60px;
   max-height: 110px;
   border-bottom: 1px solid var(--border);
-  padding: 5px 6px;
+  padding: 4px 5px;
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  justify-content: center;
+  align-items: center;
+  gap: 3px;
 }
 
 .tl-head.locked {
   opacity: 0.72;
 }
 
-.tl-head-row1,
-.tl-head-row2 {
-  display: flex;
+.tl-head.muted .tl-head-kind {
+  opacity: 0.5;
+}
+
+.tl-head-kind {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text-2);
+}
+
+.tl-head-kind.kind-video {
+  color: #60a5fa;
+}
+
+.tl-head-kind.kind-overlay {
+  color: #a78bfa;
+}
+
+.tl-head-kind.kind-text {
+  color: #2dd4bf;
+}
+
+.tl-head-kind.kind-audio {
+  color: #fbbf24;
 }
 
 /* 轨道名同样被全局字段原语压过：那个 input 没写 type，命中原语的 `input:not([type])`
-   （0,1,1），裸类名 `.tl-name`（0,1,0）压不住，于是轨道名带着 7px 内边距和槽底渲染成
-   一只表单输入框，两行内容 71px 塞进 60px 的格子上溢下溢各 5.5px——轨道标签与右侧
-   轨道行的分隔线就是这么错开的。加元素名夺回特异度。 */
+   （0,1,1），裸类名 `.tl-name`（0,1,0）压不住；加元素名夺回特异度。 */
 input.tl-name {
   flex: 1;
   min-width: 0;
@@ -596,20 +1002,35 @@ input.tl-name:hover {
   outline: none;
 }
 
-.tl-mini {
+/* 轨道头与工具条共用的纯图标按键：静音 / 锁定 / 移除空轨都收成一格图标位 */
+.tl-ic-btn {
   flex: none;
-  padding: 2px 5px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--panel-2);
-  color: var(--text-2);
-  font-size: 10.5px;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
   cursor: pointer;
+  padding: 0;
 }
 
-.tl-mini.on {
-  border-color: var(--accent, #6366f1);
+.tl-ic-btn:hover:not(:disabled) {
+  background: var(--hover);
   color: var(--text);
+}
+
+.tl-ic-btn.on {
+  color: var(--warn);
+  background: var(--warn-weak);
+}
+
+.tl-ic-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .tl-no-track {
@@ -631,7 +1052,6 @@ input.tl-name:hover {
   display: flex;
   flex-direction: column;
   min-height: 100%;
-  /* 与左列 `.tl-heads` 的 10px 滚动条留白同宽，两侧摊行高时可用高度才相等 */
   padding-bottom: 10px;
 }
 
@@ -657,19 +1077,29 @@ input.tl-name:hover {
 .tl-tick-bar {
   position: absolute;
   left: 0;
-  top: 20px;
+  top: 24px;
   bottom: 0;
   width: 1px;
+  background: var(--border);
+}
+
+.tl-tick.major .tl-tick-bar {
+  top: 20px;
   background: var(--border-strong);
 }
 
 .tl-tick-label {
   position: absolute;
   left: 4px;
-  top: 3px;
+  top: 4px;
   font-size: 10.5px;
-  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
   white-space: nowrap;
+}
+
+.tl-tick.major .tl-tick-label {
+  color: var(--text-2);
 }
 
 .tl-rows {
@@ -681,8 +1111,6 @@ input.tl-name:hover {
 
 .tl-row {
   position: relative;
-  /* 车道摊满面板余量，下限 60 保可读、上限 110 防单轨文档被拉成一屏高；
-     轨道多到下限之和超过面板时自然溢出，由 `.tl-scroll` 内滚 */
   flex: 1 1 60px;
   min-height: 60px;
   max-height: 110px;
@@ -704,7 +1132,6 @@ input.tl-name:hover {
 .tl-clip {
   position: absolute;
   top: 6px;
-  /* 上下各留 6px，片段盒随车道高度伸缩；车道在下限 60px 时结果与定高 48px 完全一致 */
   bottom: 6px;
   height: auto;
   border-radius: 8px;
@@ -733,7 +1160,7 @@ input.tl-name:hover {
 }
 
 .tl-clip.kind-text {
-  background: linear-gradient(180deg, #0f766e, #134e4a);
+  background: linear-gradient(180deg, #14b8a6, #0f766e);
 }
 
 .tl-clip.kind-audio {
@@ -741,8 +1168,8 @@ input.tl-name:hover {
 }
 
 .tl-clip.selected {
-  border-color: #fbbf24;
-  box-shadow: 0 0 0 2px rgb(251 191 36 / 45%);
+  border-color: var(--run);
+  box-shadow: 0 0 0 2px rgb(129 140 248 / 45%);
 }
 
 .tl-clip.dragging {
@@ -805,46 +1232,66 @@ input.tl-name:hover {
   bottom: 0;
   width: 2px;
   margin-left: -1px;
-  background: #f43f5e;
+  background: #60a5fa;
 }
 
 .tl-playhead-knob {
   position: absolute;
-  left: -5px;
-  top: 0;
-  width: 10px;
-  height: 10px;
-  border-radius: 0 0 5px 5px;
-  background: #f43f5e;
+  left: -6px;
+  top: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #60a5fa;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 45%);
 }
 
-@media (max-width: 980px) {
-  .tl-main {
-    grid-template-columns: 1fr;
-  }
+/* ---------- 响应式档 ---------- */
 
-  .inspector {
-    max-height: none;
+@media (max-width: 1100px) {
+  .tl-body {
+    grid-template-columns: 44px minmax(200px, 240px) minmax(0, 1fr) minmax(
+        220px,
+        250px
+      );
   }
 }
 
-/* 矮屏档：vh 上限是按大屏定的（预览 44vh + 轨道 52vh ≈ 96vh），加上顶栏与内边距
-   必然超出可用高度。这里把两块各自封顶，谁也不把谁挤出首屏。封顶后轨道区装不满四行：
-   620px 视口下 34vh 只有 211px，标尺 34 + 滚动条留白 10 之后剩 167px，四行下限之和 240px
-   超出，能露几行由视口决定，其余靠面板内竖滚 */
+@media (max-width: 940px) {
+  .tl-body {
+    grid-template-columns: 44px minmax(180px, 230px) minmax(0, 1fr);
+  }
+
+  .tl-body > .inspector {
+    display: none;
+  }
+}
+
+/* 矮屏档：时间轴收到更矮的一档，余量仍交给上方工作面 */
 @media (max-height: 700px) {
   .tl-page {
-    gap: 8px;
-    padding: 8px 12px;
+    gap: 6px;
+    padding: 8px 10px;
   }
+
   .tl-topbar {
-    padding: 6px 10px;
+    padding: 4px 8px;
   }
-  .pv-frame {
-    max-height: 30vh;
+
+  .tl-bottom {
+    flex-basis: 34vh;
+    min-height: 180px;
   }
-  .tl-wrap {
-    min-height: 140px;
-    max-height: 34vh;
+}
+
+/* 装饰性动效按降低动效偏好静止，渲染中的状态改由词本身承载 */
+@media (prefers-reduced-motion: reduce) {
+  .tl-rail-btn,
+  .pv-play {
+    transition: none;
+  }
+
+  .pv-stat.rendering::before {
+    animation: none;
   }
 }

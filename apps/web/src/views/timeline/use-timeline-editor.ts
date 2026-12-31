@@ -14,7 +14,6 @@ import type {
 } from '../../lib/types'
 import { useTimelineDoc } from './use-timeline-doc'
 import {
-  clampMoveStart,
   clipBoundaries,
   clipEnd,
   snapSec,
@@ -80,6 +79,7 @@ export function useTimelineEditor() {
   const playhead = ref(0)
   const playing = ref(false)
   const pxPerSec = ref(60)
+  const snapEnabled = ref(true)
 
   const renderStatus = ref<EditRenderStatus>('idle')
   const renderAssetId = ref<number | null>(null)
@@ -290,10 +290,34 @@ export function useTimelineEditor() {
     return true
   }
 
-  function dragClipBy(deltaSec: number): void {
+  /** 拖动跨轨：只接受同类型、未锁定的目标轨；移动后选区与拖拽目标一并跟过去 */
+  function switchDragTrack(targetTrackId: string): void {
+    const origin = dragOrigin
+    const docNow = doc.value
+    if (!origin || !docNow || targetTrackId === dragTrackId) return
+    const from = docNow.tracks.find((t) => t.id === dragTrackId)
+    const to = docNow.tracks.find((t) => t.id === targetTrackId)
+    if (!from || !to || to.locked || to.kind !== from.kind) return
+    d.mutateSilent((dDoc) => {
+      const srcTrack = dDoc.tracks.find((t) => t.id === dragTrackId)
+      const dstTrack = dDoc.tracks.find((t) => t.id === targetTrackId)
+      const clip = srcTrack?.clips.find((c) => c.id === dragClipId)
+      if (!srcTrack || !dstTrack || !clip) return
+      srcTrack.clips = srcTrack.clips.filter((c) => c.id !== dragClipId)
+      dstTrack.clips.push(clip)
+    })
+    dragTrackId = targetTrackId
+    if (dragging.value) {
+      dragging.value = { ...dragging.value, trackId: targetTrackId }
+    }
+    selection.value = { trackId: targetTrackId, clipId: dragClipId }
+  }
+
+  function dragClipBy(deltaSec: number, targetTrackId?: string): void {
     const origin = dragOrigin
     if (!origin) return
     const mode = dragging.value?.mode ?? 'move'
+    if (mode === 'move' && targetTrackId) switchDragTrack(targetTrackId)
     const fpsNow = fps.value
     const threshold = magnetThresholdSec()
     d.mutateSilent((docNow) => {
@@ -306,12 +330,17 @@ export function useTimelineEditor() {
         playhead.value,
       ]
       if (mode === 'move') {
+        // 水平自由落位：拖动中不受邻段夹紧，松手时再统一解开重叠
         const desired = Math.max(0, origin.startSec + deltaSec)
-        const snapped = snapWithMagnet(desired, candidates, threshold)
-        clip.startSec = clampMoveStart(track, dragClipId, snapped, fpsNow)
+        const snapped = snapEnabled.value
+          ? snapWithMagnet(desired, candidates, threshold)
+          : desired
+        clip.startSec = snapSec(Math.max(0, snapped), fpsNow)
       } else if (mode === 'trim-start') {
         const desired = Math.max(0, origin.startSec + deltaSec)
-        const snapped = snapWithMagnet(desired, candidates, threshold)
+        const snapped = snapEnabled.value
+          ? snapWithMagnet(desired, candidates, threshold)
+          : desired
         const target = trimStartTarget(track, dragClipId, snapped, fpsNow)
         if (target) {
           clip.startSec = target.startSec
@@ -320,7 +349,9 @@ export function useTimelineEditor() {
         }
       } else {
         const desired = clipEnd(origin) + deltaSec
-        const snapped = snapWithMagnet(desired, candidates, threshold)
+        const snapped = snapEnabled.value
+          ? snapWithMagnet(desired, candidates, threshold)
+          : desired
         const target = trimEndTarget(track, dragClipId, snapped, fpsNow)
         if (target) {
           clip.startSec = target.startSec
@@ -331,7 +362,43 @@ export function useTimelineEditor() {
     })
   }
 
+  /**
+   * 松手解开重叠：被拖片段留在落点，压到的其余片段右推到它结束点之后，
+   * 再按起点前向扫一遍把连锁重叠依次右推（同轨不重叠不变量在落点收口）。
+   */
+  function resolveDropOverlap(): void {
+    const trackId = dragTrackId
+    const clipId = dragClipId
+    if (!trackId || !clipId) return
+    d.mutateSilent((docNow) => {
+      const track = docNow.tracks.find((t) => t.id === trackId)
+      if (!track) return
+      const moved = track.clips.find((c) => c.id === clipId)
+      if (!moved) return
+      const eps = 1e-4
+      const movedEnd = clipEnd(moved)
+      const others = track.clips.filter((c) => c.id !== clipId)
+      for (const c of others) {
+        if (c.startSec < movedEnd - eps && clipEnd(c) > moved.startSec + eps) {
+          c.startSec = snapSec(movedEnd, fps.value)
+        }
+      }
+      const ordered = [...track.clips].sort(
+        (a, b) => a.startSec - b.startSec || a.id.localeCompare(b.id),
+      )
+      for (let i = 1; i < ordered.length; i += 1) {
+        const prev = ordered[i - 1]!
+        const cur = ordered[i]!
+        const prevEnd = clipEnd(prev)
+        if (cur.startSec < prevEnd - eps) {
+          cur.startSec = snapSec(prevEnd, fps.value)
+        }
+      }
+    })
+  }
+
   function endClipDrag(): void {
+    if (dragging.value?.mode === 'move') resolveDropOverlap()
     dragging.value = null
     dragOrigin = null
     dragTrackId = ''
@@ -487,6 +554,7 @@ export function useTimelineEditor() {
     playhead,
     playing,
     pxPerSec,
+    snapEnabled,
     renderStatus,
     renderAssetId,
     renderError,

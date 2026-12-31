@@ -170,7 +170,7 @@ const elapsed = computed(() => {
   border-radius: var(--radius);
   background:
     radial-gradient(70% 60% at 50% 40%, rgb(99 102 241 / 10%), transparent 70%),
-    #080c16;
+    var(--stage);
 }
 
 /* 9:16 竖屏成片：高度封顶，宽度随比例，避免大屏把舞台撑爆 */
@@ -182,7 +182,7 @@ const elapsed = computed(() => {
   border-radius: 10px;
   border: 1px solid rgb(148 163 184 / 22%);
   background: #000;
-  box-shadow: 0 20px 60px -24px #000;
+  box-shadow: var(--stage-lift);
 }
 
 .smeta {

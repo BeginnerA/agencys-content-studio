@@ -11,6 +11,7 @@ import type {
   EditTrack,
   EditTrackKind,
 } from '../../lib/types'
+import type { TextPreset } from './timeline-presets'
 import {
   assetAllowedOnTrack,
   clipDur,
@@ -250,6 +251,82 @@ export function useTimelineDoc() {
     return added
   }
 
+  /** 找第一条未锁定的同类型轨；没找到就按轨道类型新建一条（同一笔历史里完成） */
+  function trackForKind(d: EditDoc, kind: EditTrackKind): EditTrack {
+    const found = d.tracks.find((t) => t.kind === kind && !t.locked)
+    if (found) return found
+    const same = d.tracks.filter((t) => t.kind === kind).length
+    const base = defaultTrackName(kind)
+    const created: EditTrack = {
+      id: nextId('track'),
+      kind,
+      name: same > 0 ? `${base} ${same + 1}` : base,
+      muted: false,
+      locked: false,
+      clips: [],
+    }
+    d.tracks.push(created)
+    return created
+  }
+
+  /** 素材面板的一步入轨：图片/视频默认进视频轨（可指定叠加轨），音频进音频轨；缺轨自动补轨 */
+  function quickAddAsset(
+    asset: Asset,
+    atSec: number,
+    prefer?: EditTrackKind,
+  ): boolean {
+    if (!doc.value) return false
+    const kind: EditTrackKind =
+      prefer ?? (asset.kind === 'audio' ? 'audio' : 'video')
+    if (!assetAllowedOnTrack(kind, asset.kind)) return false
+    const dur = Math.max(
+      1 / fps.value,
+      snapSec(defaultClipDuration(asset.kind, asset.duration), fps.value),
+    )
+    const clipId = nextId('clip')
+    let trackId = ''
+    mutate((d) => {
+      const track = trackForKind(d, kind)
+      const start = findFreeStart(track, atSec, dur, fps.value)
+      track.clips.push({
+        id: clipId,
+        assetId: asset.id,
+        startSec: start,
+        inSec: 0,
+        outSec: dur,
+      })
+      trackId = track.id
+    })
+    if (!trackId) return false
+    selection.value = { trackId, clipId }
+    return true
+  }
+
+  /** 文本模板的一步入轨：在播放头处落一条带预设样式的字幕片段，缺字幕轨自动补轨 */
+  function quickAddText(preset: TextPreset, atSec: number): boolean {
+    if (!doc.value) return false
+    const dur = Math.max(1 / fps.value, snapSec(preset.durationSec, fps.value))
+    const clipId = nextId('clip')
+    let trackId = ''
+    mutate((d) => {
+      const track = trackForKind(d, 'text')
+      const start = findFreeStart(track, atSec, dur, fps.value)
+      track.clips.push({
+        id: clipId,
+        assetId: null,
+        startSec: start,
+        inSec: 0,
+        outSec: dur,
+        text: preset.text,
+        style: { ...preset.style },
+      })
+      trackId = track.id
+    })
+    if (!trackId) return false
+    selection.value = { trackId, clipId }
+    return true
+  }
+
   function removeClip(trackId: string, clipId: string): void {
     mutate((d) => {
       const t = d.tracks.find((x) => x.id === trackId)
@@ -359,6 +436,8 @@ export function useTimelineDoc() {
     toggleTrackLocked,
     addAssetClip,
     addTextClip,
+    quickAddAsset,
+    quickAddText,
     removeClip,
     updateClipProps,
     splitSelected,

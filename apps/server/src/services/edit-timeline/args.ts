@@ -114,17 +114,22 @@ function buildTextFilter(clip: EditClip, opts: { width: number; height: number; 
   const outlineColor = toDrawtextColor(style.outlineColor ?? '#000000')
   const ow = style.outlineWidth ?? Math.max(1, Math.round(opts.height * 0.0009))
   const marginV = Math.max(0, Math.round(opts.height * 0.06))
-  const y =
-    style.align === 'top'
-      ? `${marginV}`
-      : style.align === 'center'
-        ? '(h-text_h)/2'
-        : `h-text_h-${marginV}`
+  // 自由位置按中心坐标换算成 drawtext 左上角；表达式里不写 max/min，避免逗号切断 filter 参数
+  const xExpr =
+    style.x !== undefined ? `w*${NUM(style.x)}-text_w/2` : '(w-text_w)/2'
+  const yExpr =
+    style.y !== undefined
+      ? `h*${NUM(style.y)}-text_h/2`
+      : style.align === 'top'
+        ? `${marginV}`
+        : style.align === 'center'
+          ? '(h-text_h)/2'
+          : `h-text_h-${marginV}`
   const end = clipEndSec(clip)
   return (
     `drawtext=fontfile='${escapeFilterPath(opts.fontFile)}':text='${escapeDrawtext(clip.text ?? '')}':` +
     `fontsize=${fs}:fontcolor=${color}:borderw=${ow}:bordercolor=${outlineColor}:` +
-    `x=(w-text_w)/2:y=${y}:enable='between(t,${NUM(clip.startSec)},${NUM(end)})'`
+    `x=${xExpr}:y=${yExpr}:enable='between(t,${NUM(clip.startSec)},${NUM(end)})'`
   )
 }
 

@@ -1,0 +1,673 @@
+/* 剪辑器左侧资源面板样式（素材 / 文本 / 转场 / 字幕 / 设置）；五个面板共用同一套骨架 */
+
+.side-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.side-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 6px;
+}
+
+.side-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.side-count {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+.side-progress {
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.side-primary-btn {
+  margin-left: auto;
+}
+
+.side-file-input {
+  display: none;
+}
+
+/* 抬头固定在顶、其余内容整块滚动的通用滚动窗。设置面板没有素材列表那样的滚动位，
+   两块读数在矮屏上会直接顶出面板外框被裁掉，连顶部的画布读数都翻不到。 */
+.side-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.side-search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 10px 8px;
+  padding: 0 8px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text-3);
+}
+
+.side-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+
+.side-search input::placeholder {
+  color: var(--text-3);
+}
+
+.side-tip {
+  margin: 0 10px 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+/* 拖拽导入区：无素材时是主空态卡，列表已有内容时收成一条细条 */
+.side-drop {
+  flex: none;
+  margin: 0 10px 8px;
+  padding: 22px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    background 0.12s ease;
+}
+
+.side-drop:hover,
+.side-drop.over {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  color: var(--text);
+}
+
+.side-drop.compact {
+  flex-direction: row;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  border-radius: 9px;
+}
+
+.side-err {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 10px 6px;
+  font-size: 11.5px;
+  color: var(--bad);
+}
+
+/* 面板高度锁在剪辑器一屏内，卡片又都靠 overflow: hidden 裁圆角——滚动容器的自动最小尺寸是 0，
+   `auto` 行轨于是按 0 起算再瓜分容器里那点余量，几十张卡片会被压成每条几 px 的空壳，
+   列表也永远撑不出滚动。行轨按 max-content 定尺，卡片才拿回自身内容高度。 */
+.side-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 10px 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: max-content;
+  gap: 8px;
+  align-content: start;
+}
+
+.side-empty {
+  grid-column: 1 / -1;
+  padding: 18px 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-3);
+  text-align: center;
+}
+
+/* --- 素材卡片 --- */
+.asset-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    border-color 0.12s ease,
+    transform 0.12s ease;
+}
+
+.asset-card:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.asset-thumb {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 68px;
+  background: var(--stage);
+  color: var(--text-2);
+  overflow: hidden;
+}
+
+.asset-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.asset-badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: rgb(15 23 42 / 78%);
+  color: var(--text);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.asset-dur {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: rgb(15 23 42 / 78%);
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.asset-name {
+  padding: 0 6px 6px;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asset-add {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.asset-card:hover .asset-add,
+.asset-card:focus-visible .asset-add {
+  opacity: 1;
+}
+
+/* --- 文本预设 --- */
+.side-list.text-list {
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.text-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 0.12s ease;
+}
+
+.text-card:hover {
+  border-color: var(--accent);
+}
+
+.text-card-sample {
+  height: 64px;
+  display: flex;
+  padding: 8px 12px;
+  background:
+    radial-gradient(60% 80% at 50% 45%, rgb(99 102 241 / 16%), transparent 78%),
+    var(--stage);
+  font-weight: 700;
+  line-height: 1.2;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.text-card-sample.bottom {
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.text-card-sample.center {
+  align-items: center;
+  justify-content: center;
+}
+
+.text-card-sample.top {
+  align-items: flex-start;
+  justify-content: center;
+}
+
+.text-card-sample.preset-title span {
+  font-size: 22px;
+}
+
+.text-card-sample.preset-subtitle span {
+  font-size: 14px;
+}
+
+.text-card-sample.preset-bold span {
+  font-size: 24px;
+  color: #fde047;
+}
+
+.text-card-sample.preset-note span {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.text-card-sample.preset-top span {
+  font-size: 14px;
+}
+
+.text-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+}
+
+.text-card-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.text-card-desc {
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+/* --- 转场列表 --- */
+.side-list.tr-list {
+  grid-template-columns: 1fr;
+  gap: 6px;
+  flex: 0 1 auto;
+}
+
+.tr-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.tr-card:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.tr-card.active {
+  border-color: var(--run);
+  box-shadow: 0 0 0 1px rgb(129 140 248 / 40%);
+}
+
+.tr-card:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.tr-glyph {
+  flex: none;
+  position: relative;
+  width: 40px;
+  height: 26px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--stage);
+  border: 1px solid var(--border);
+}
+
+.tr-glyph span {
+  position: absolute;
+  inset: 0;
+  border-radius: 5px;
+}
+
+.tr-glyph span:first-child {
+  background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+}
+
+.tr-glyph span:last-child {
+  background: linear-gradient(135deg, #a78bfa, #6d28d9);
+  opacity: 0.75;
+}
+
+.tr-fade span:last-child {
+  background: linear-gradient(90deg, transparent, #a78bfa);
+}
+
+.tr-fadeblack span:last-child {
+  background: linear-gradient(90deg, #000, #a78bfa);
+}
+
+.tr-dissolve span:last-child {
+  opacity: 0.55;
+  mix-blend-mode: screen;
+}
+
+.tr-slideleft span:last-child {
+  transform: translateX(38%);
+}
+
+.tr-slideright span:last-child {
+  transform: translateX(-38%);
+}
+
+.tr-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tr-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tr-desc {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.tr-check {
+  flex: none;
+  color: var(--run);
+}
+
+.tr-controls {
+  flex: none;
+  margin-top: auto;
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.tr-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.tr-field input {
+  width: 96px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12px;
+}
+
+/* --- 字幕列表 --- */
+.side-list.cap-list {
+  grid-template-columns: 1fr;
+  gap: 5px;
+}
+
+.cap-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cap-row:hover {
+  border-color: var(--border-strong);
+}
+
+.cap-row.active {
+  border-color: var(--run);
+  box-shadow: 0 0 0 1px rgb(129 140 248 / 35%);
+}
+
+.cap-time {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.cap-text {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cap-track {
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.cap-edit {
+  flex: none;
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.cap-edit-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.cap-edit textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: inherit;
+}
+
+/* --- 设置面板 --- */
+.set-section {
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.set-section:first-of-type {
+  border-top: none;
+}
+
+.set-label {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+
+.set-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.set-grid > div {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+
+.set-grid dt {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.set-grid dd {
+  margin: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.set-tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.set-track {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+
+.set-track.locked {
+  opacity: 0.72;
+}
+
+.set-track.muted .set-track-name {
+  color: var(--text-3);
+}
+
+.set-track-ic {
+  flex: none;
+  display: inline-flex;
+  color: var(--text-2);
+}
+
+.set-track-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.set-track-count {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  margin-right: 2px;
+}
+
+.set-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.set-add .btn {
+  font-size: 11.5px;
+  padding: 3px 7px;
+}

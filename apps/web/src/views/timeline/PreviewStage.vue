@@ -3,18 +3,39 @@
  * 多轨预览舞台：按播放头对齐当前片段，视频层（同序叠放）+ 叠加层 + 文字层 + 音频同步播放。
  * 仅在播放头落入片段区间内时渲染该层；视频/音频元素随播放头 seek 同步，
  * 音频音量按片段 volume 与淡入淡出包络实时换算（预览上限钳到 1，与成片渲染的 0–2 增益范围区分）。
+ * 选中文字片段后可在画面上直接拖动摆位、拖四角柄缩放字号（写回 style.x/y 归一化中心坐标与 fontSize）。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { Asset, EditClip, EditDoc, EditTrack } from '../../lib/types'
+import type {
+  Asset,
+  EditClip,
+  EditDoc,
+  EditTextStyle,
+  EditTrack,
+} from '../../lib/types'
+import type { EditorFitMode } from './timeline-presets'
 import { clipDur, clipEnd } from './timeline-ops'
 
-const props = defineProps<{
-  doc: EditDoc
-  width: number
-  height: number
-  playhead: number
-  playing: boolean
-  assets: Record<number, Asset>
+const props = withDefaults(
+  defineProps<{
+    doc: EditDoc
+    width: number
+    height: number
+    playhead: number
+    playing: boolean
+    assets: Record<number, Asset>
+    fit?: EditorFitMode
+    selection?: { trackId: string; clipId: string } | null
+    beginTextEdit?: () => void
+    updateTextStyle?: (patch: Partial<EditTextStyle>) => void
+    endTextEdit?: () => void
+  }>(),
+  { fit: 'fit', selection: null },
+)
+
+const emit = defineEmits<{
+  selectText: [trackId: string, clipId: string]
+  clearSelection: []
 }>()
 
 interface ActiveClip {
@@ -22,12 +43,20 @@ interface ActiveClip {
   clip: EditClip
 }
 
-const stageEl = ref<HTMLDivElement | null>(null)
-const stageWidth = ref(320)
+const frameEl = ref<HTMLDivElement | null>(null)
+/** 画面盒的实际渲染宽度——字幕字号与描边按它换算，不能取舞台宽度：
+ *  舞台比画面宽时（竖屏素材），按舞台算会把字放大到素材之外 */
+const frameWidth = ref(320)
 let resizeObs: ResizeObserver | null = null
 
+/** 画幅比（宽 ÷ 高）：画面盒的等比适配由 CSS 用舞台高度乘这个数反算宽度，
+ *  缺高度时退回 16:9 而不是留空，否则画面盒会夹成零宽 */
+const arRatio = computed(() =>
+  props.height > 0 ? (props.width / props.height).toFixed(4) : '1.7778',
+)
+
 const scale = computed(() =>
-  props.width > 0 ? stageWidth.value / props.width : 1,
+  props.width > 0 ? frameWidth.value / props.width : 1,
 )
 
 function isActive(clip: EditClip): boolean {
@@ -89,6 +118,138 @@ function textStyle(clip: EditClip) {
     color: st.color ?? '#ffffff',
     webkitTextStroke: `${Math.max(0.5, outline * scale.value)}px ${st.outlineColor ?? '#000000'}`,
   }
+}
+
+// ---- 文字层自由摆位 / 缩放 ----
+function isSelectedText(layer: ActiveClip): boolean {
+  return (
+    props.selection?.trackId === layer.track.id &&
+    props.selection?.clipId === layer.clip.id
+  )
+}
+
+function alignYRatio(align?: EditTextStyle['align']): number {
+  if (align === 'top') return 0.06
+  if (align === 'center') return 0.5
+  return 0.94
+}
+
+function hasFreePos(clip: EditClip): boolean {
+  const st = clip.style ?? {}
+  return st.x !== undefined || st.y !== undefined
+}
+
+/** 自由位置：left/top 是文字块中心的归一化百分比，由 CSS translate(-50%,-50%) 居中 */
+function textPosStyle(clip: EditClip): Record<string, string> {
+  const st = clip.style ?? {}
+  if (st.x === undefined && st.y === undefined) return {}
+  const x = st.x ?? 0.5
+  const y = st.y ?? alignYRatio(st.align)
+  return { left: `${x * 100}%`, top: `${y * 100}%` }
+}
+
+interface TextDragState {
+  mode: 'move' | 'resize'
+  startClientX: number
+  startClientY: number
+  startX: number
+  startY: number
+  startFont: number
+  rect: DOMRect
+  centerClientX: number
+  centerClientY: number
+  startDist: number
+  moved: boolean
+}
+
+let textDrag: TextDragState | null = null
+
+function roundNorm(v: number): number {
+  return Math.round(v * 10000) / 10000
+}
+
+function onTextPointerDown(
+  ev: PointerEvent,
+  layer: ActiveClip,
+  mode: 'move' | 'resize',
+): void {
+  if (ev.button !== 0) return
+  const frame = frameEl.value
+  if (!frame) return
+  emit('selectText', layer.track.id, layer.clip.id)
+  if (layer.track.locked) return
+  const targetEl = ev.currentTarget as HTMLElement | null
+  // 点角柄时事件源是柄本身，盒心仍取文字盒，否则缩放会从角上起算导致位置与字号一起跳
+  const boxEl =
+    (targetEl?.closest('.pv-text') as HTMLElement | null) ?? targetEl
+  const rect = frame.getBoundingClientRect()
+  if (!boxEl || rect.width <= 0 || rect.height <= 0) return
+  const boxRect = boxEl.getBoundingClientRect()
+  // 未自由摆位时按当前对齐渲染出的实际盒心折算坐标，首次拖动不跳位
+  const rawX = (boxRect.left + boxRect.width / 2 - rect.left) / rect.width
+  const rawY = (boxRect.top + boxRect.height / 2 - rect.top) / rect.height
+  const startX = Math.max(0, Math.min(1, rawX))
+  const startY = Math.max(0, Math.min(1, rawY))
+  const centerClientX = rect.left + startX * rect.width
+  const centerClientY = rect.top + startY * rect.height
+  const st = layer.clip.style ?? {}
+  textDrag = {
+    mode,
+    startClientX: ev.clientX,
+    startClientY: ev.clientY,
+    startX,
+    startY,
+    startFont: st.fontSize ?? Math.max(16, Math.round(props.height * 0.05)),
+    rect,
+    centerClientX,
+    centerClientY,
+    startDist: Math.max(
+      6,
+      Math.hypot(ev.clientX - centerClientX, ev.clientY - centerClientY),
+    ),
+    moved: false,
+  }
+  window.addEventListener('pointermove', onTextPointerMove)
+  window.addEventListener('pointerup', onTextPointerUp)
+  window.addEventListener('pointercancel', onTextPointerUp)
+}
+
+function onTextPointerMove(ev: PointerEvent): void {
+  const st = textDrag
+  if (!st) return
+  const dxPx = ev.clientX - st.startClientX
+  const dyPx = ev.clientY - st.startClientY
+  if (!st.moved) {
+    if (Math.abs(dxPx) < 2 && Math.abs(dyPx) < 2) return
+    st.moved = true
+    props.beginTextEdit?.()
+  }
+  if (st.mode === 'move') {
+    const x = Math.max(0, Math.min(1, st.startX + dxPx / st.rect.width))
+    const y = Math.max(0, Math.min(1, st.startY + dyPx / st.rect.height))
+    props.updateTextStyle?.({ x: roundNorm(x), y: roundNorm(y) })
+  } else {
+    const dist = Math.hypot(
+      ev.clientX - st.centerClientX,
+      ev.clientY - st.centerClientY,
+    )
+    const k = dist / st.startDist
+    const fs = Math.max(8, Math.min(500, Math.round(st.startFont * k)))
+    props.updateTextStyle?.({
+      fontSize: fs,
+      x: roundNorm(st.startX),
+      y: roundNorm(st.startY),
+    })
+  }
+}
+
+function onTextPointerUp(): void {
+  window.removeEventListener('pointermove', onTextPointerMove)
+  window.removeEventListener('pointerup', onTextPointerUp)
+  window.removeEventListener('pointercancel', onTextPointerUp)
+  const moved = textDrag?.moved ?? false
+  textDrag = null
+  if (moved) props.endTextEdit?.()
 }
 
 // ---- 媒体元素同步 ----
@@ -207,18 +368,22 @@ watch(
 )
 
 onMounted(() => {
-  if (stageEl.value) {
-    stageWidth.value = stageEl.value.clientWidth || 320
+  if (frameEl.value) {
+    frameWidth.value = frameEl.value.clientWidth || 320
     resizeObs = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width
-      if (w && w > 0) stageWidth.value = w
+      if (w && w > 0) frameWidth.value = w
     })
-    resizeObs.observe(stageEl.value)
+    resizeObs.observe(frameEl.value)
   }
 })
 onBeforeUnmount(() => {
   resizeObs?.disconnect()
   resizeObs = null
+  window.removeEventListener('pointermove', onTextPointerMove)
+  window.removeEventListener('pointerup', onTextPointerUp)
+  window.removeEventListener('pointercancel', onTextPointerUp)
+  textDrag = null
   for (const el of videoEls.values()) el.pause()
   for (const el of audioEls.values()) el.pause()
   videoEls.clear()
@@ -227,9 +392,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="stageEl" class="pv-stage">
-    <div class="pv-frame" :style="{ aspectRatio: `${width} / ${height}` }">
-      <div class="pv-bg" />
+  <div class="pv-stage" :class="fit === 'fill' ? 'pv-fill' : 'pv-fit'">
+    <div ref="frameEl" class="pv-frame" :style="{ '--pv-ar': arRatio }">
+      <div class="pv-bg" @pointerdown.self="emit('clearSelection')" />
       <template v-for="layer in videoLayers" :key="`v-${layerKey(layer)}`">
         <img
           v-if="!isVideoClip(layer.clip)"
@@ -279,11 +444,43 @@ onBeforeUnmount(() => {
       <div
         v-for="t in textLayers"
         :key="`t-${layerKey(t)}`"
-        class="pv-text"
-        :class="t.clip.style?.align ?? 'bottom'"
-        :style="textStyle(t.clip)"
+        class="pv-text-wrap"
+        :class="[t.clip.style?.align ?? 'bottom', { free: hasFreePos(t.clip) }]"
+        :style="textPosStyle(t.clip)"
       >
-        {{ t.clip.text }}
+        <div
+          class="pv-text"
+          :class="{
+            selected: isSelectedText(t),
+            locked: t.track.locked,
+          }"
+          :style="textStyle(t.clip)"
+          @pointerdown.stop="onTextPointerDown($event, t, 'move')"
+        >
+          <span class="pv-text-inner">{{ t.clip.text }}</span>
+          <template v-if="isSelectedText(t)">
+            <span
+              class="pv-sel-handle nw"
+              title="拖动缩放字号"
+              @pointerdown.stop="onTextPointerDown($event, t, 'resize')"
+            />
+            <span
+              class="pv-sel-handle ne"
+              title="拖动缩放字号"
+              @pointerdown.stop="onTextPointerDown($event, t, 'resize')"
+            />
+            <span
+              class="pv-sel-handle sw"
+              title="拖动缩放字号"
+              @pointerdown.stop="onTextPointerDown($event, t, 'resize')"
+            />
+            <span
+              class="pv-sel-handle se"
+              title="拖动缩放字号"
+              @pointerdown.stop="onTextPointerDown($event, t, 'resize')"
+            />
+          </template>
+        </div>
       </div>
 
       <audio

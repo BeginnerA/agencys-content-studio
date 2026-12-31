@@ -275,6 +275,8 @@ async function main(): Promise<void> {
         await bad({ version: 1, tracks: [{ id: 'to', kind: 'overlay', name: '叠加', muted: false, locked: false, clips: [clip({ transform: { x: 0, y: 0, w: 0, h: 10, opacity: 1 } })] }] }, '叠加宽为 0')
         await bad({ version: 1, tracks: [{ id: 'tt', kind: 'text', name: '字幕', muted: false, locked: false, clips: [clip({ assetId: null, text: '字幕', style: { color: 'red' } })] }] }, '非法文字颜色')
         await bad({ version: 1, tracks: [{ id: 'tt', kind: 'text', name: '字幕', muted: false, locked: false, clips: [clip({ assetId: null, text: '字幕', style: { align: 'left' } })] }] }, '非法文字对齐')
+        await bad({ version: 1, tracks: [{ id: 'tt', kind: 'text', name: '字幕', muted: false, locked: false, clips: [clip({ assetId: null, text: '字幕', style: { x: 1.2 } })] }] }, '文字自由位置 X 越界')
+        await bad({ version: 1, tracks: [{ id: 'tt', kind: 'text', name: '字幕', muted: false, locked: false, clips: [clip({ assetId: null, text: '字幕', style: { y: -0.1 } })] }] }, '文字自由位置 Y 越界')
 
         const boundaryDoc = {
           version: 1,
@@ -288,13 +290,14 @@ async function main(): Promise<void> {
               clips: [clip({ startSec: 0, inSec: 0, outSec: 2 }), clip({ id: 'c2', startSec: 2, inSec: 0.5, outSec: 2.5, transition: { type: 'dissolve', durSec: 2 } })],
             },
             { id: 'to', kind: 'overlay', name: '叠加', muted: true, locked: true, clips: [clip({ id: 'o1', assetId: 2, startSec: 0.2, inSec: 0, outSec: 1, transform: { x: -10, y: 12, w: 80, h: 60, opacity: 0 } })] },
-            { id: 'tt', kind: 'text', name: '字幕', muted: false, locked: false, clips: [clip({ id: 't1', assetId: null, startSec: 0.5, inSec: 0, outSec: 1.5, text: '合法文字', style: { fontSize: 24, color: '#ffcc00', outlineColor: '#000000', outlineWidth: 2, align: 'top' } })] },
+            { id: 'tt', kind: 'text', name: '字幕', muted: false, locked: false, clips: [clip({ id: 't1', assetId: null, startSec: 0.5, inSec: 0, outSec: 1.5, text: '合法文字', style: { fontSize: 24, color: '#ffcc00', outlineColor: '#000000', outlineWidth: 2, align: 'top', x: 0.4, y: 0.8 } })] },
             { id: 'ta', kind: 'audio', name: '音频', muted: false, locked: false, clips: [clip({ id: 'a1', startSec: 0, inSec: 0, outSec: 3, volume: 2, fadeInSec: 0.5, fadeOutSec: 0.5 })] },
           ],
         }
         const okBoundary = await jreq('POST', `/api/v1/projects/${pid}/edit-documents`, { name: '边界合法', doc: boundaryDoc })
         check(okBoundary.status === 201 && okBoundary.body?.document?.clipCount === 5 && okBoundary.body?.document?.totalSec === 4, `边界合法文档放行（实得 ${okBoundary.status}/${okBoundary.body?.document?.clipCount}/${okBoundary.body?.document?.totalSec}/${JSON.stringify(okBoundary.body?.error)}）`)
         check(okBoundary.body?.document?.doc?.tracks?.[1]?.clips?.[0]?.transform?.x === -10 && okBoundary.body?.document?.doc?.tracks?.[2]?.clips?.[0]?.assetId === null, '叠加变换与文字空资产引用原样回读')
+        check(okBoundary.body?.document?.doc?.tracks?.[2]?.clips?.[0]?.style?.x === 0.4 && okBoundary.body?.document?.doc?.tracks?.[2]?.clips?.[0]?.style?.y === 0.8, `文字自由位置字段原样回读（实得 ${JSON.stringify(okBoundary.body?.document?.doc?.tracks?.[2]?.clips?.[0]?.style)}）`)
 
         const snapDoc = await jreq('POST', `/api/v1/projects/${pid}/edit-documents`, {
           name: '帧对齐',
@@ -461,7 +464,7 @@ async function main(): Promise<void> {
             name: '字幕',
             muted: false,
             locked: false,
-            clips: [{ id: 't1', assetId: null, startSec: 0.5, inSec: 0, outSec: 0.8, text: '测试字幕', style: { fontSize: 20, color: '#ffffff', align: 'bottom' } }],
+            clips: [{ id: 't1', assetId: null, startSec: 0.5, inSec: 0, outSec: 0.8, text: '测试字幕', style: { fontSize: 20, color: '#ffffff', align: 'bottom', x: 0.3, y: 0.7 } }],
           })
         }
         const doc = await mkDoc(pid, { name: '渲染样例', width: 160, height: 120, fps: 25, doc: { version: 1, tracks } })

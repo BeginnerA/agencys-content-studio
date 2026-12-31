@@ -21,6 +21,9 @@ export interface EditTextStyle {
   outlineColor?: string
   outlineWidth?: number
   align?: 'top' | 'center' | 'bottom'
+  /** 自由摆放时文字块中心的归一化坐标（画布宽/高 0..1）；缺省走 align 的默认位置 */
+  x?: number
+  y?: number
 }
 
 export interface EditClip {

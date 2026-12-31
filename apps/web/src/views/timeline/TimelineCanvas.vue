@@ -17,6 +17,7 @@ import {
   clipDur,
   clipEnd,
   docTotalSec,
+  fmtRulerClock,
   fmtShortTime,
   sortedClips,
 } from './timeline-ops'
@@ -31,7 +32,7 @@ const props = defineProps<{
   selection: { trackId: string; clipId: string } | null
   dragging: { trackId: string; clipId: string; mode: DragMode } | null
   beginClipDrag: (trackId: string, clipId: string, mode: DragMode) => boolean
-  dragClipBy: (deltaSec: number) => void
+  dragClipBy: (deltaSec: number, targetTrackId?: string) => void
   endClipDrag: () => void
 }>()
 
@@ -39,8 +40,6 @@ const emit = defineEmits<{
   select: [trackId: string, clipId: string]
   clearSelection: []
   seek: [sec: number]
-  pickAsset: [trackId: string]
-  addText: [trackId: string]
   addTrack: [kind: EditTrackKind]
   removeTrack: [trackId: string]
   renameTrack: [trackId: string, name: string]
@@ -48,6 +47,13 @@ const emit = defineEmits<{
   toggleLock: [trackId: string]
   fitZoom: [px: number]
 }>()
+
+const ADD_KINDS: Array<{ kind: EditTrackKind; icon: string; title: string }> = [
+  { kind: 'video', icon: 'video', title: '添加视频轨' },
+  { kind: 'overlay', icon: 'layers', title: '添加叠加轨' },
+  { kind: 'text', icon: 'doc', title: '添加字幕轨' },
+  { kind: 'audio', icon: 'music', title: '添加音频轨' },
+]
 
 const scrollEl = ref<HTMLDivElement | null>(null)
 const rulerEl = ref<HTMLDivElement | null>(null)
@@ -71,27 +77,43 @@ const timelineWidth = computed(() =>
   Math.max(400, Math.ceil(spanSec.value * props.pxPerSec)),
 )
 
-const TICK_STEPS = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300]
-const tickStep = computed(
-  () => TICK_STEPS.find((s) => s * props.pxPerSec >= 64) ?? 600,
+const TICK_MAJORS = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300]
+const majorStep = computed(
+  () => TICK_MAJORS.find((s) => s * props.pxPerSec >= 56) ?? 600,
 )
+
+/** 标尺刻度：主刻度落整秒（mm:ss），主步长为 1 秒时中点补一枚帧数标签（如 30fps 的 15f） */
 const ticks = computed(() => {
-  const step = tickStep.value
-  const out: Array<{ sec: number; left: number; label: string }> = []
-  for (let t = 0; t <= spanSec.value + 1e-6; t += step) {
+  const step = majorStep.value
+  const half = step / 2
+  const out: Array<{
+    sec: number
+    left: number
+    label: string
+    major: boolean
+  }> = []
+  const count = Math.floor(spanSec.value / half + 1e-6)
+  for (let i = 0; i <= count; i += 1) {
+    const t = i * half
     const sec = Math.round(t * 1000) / 1000
-    out.push({ sec, left: t * props.pxPerSec, label: tickLabel(sec) })
+    const major = i % 2 === 0
+    out.push({
+      sec,
+      left: t * props.pxPerSec,
+      label: major ? fmtRulerClock(sec) : minorTickLabel(t),
+      major,
+    })
   }
   return out
 })
 
-function tickLabel(sec: number): string {
-  if (sec >= 60) {
-    const m = Math.floor(sec / 60)
-    const s = Math.round(sec - m * 60)
-    return `${m}:${String(s).padStart(2, '0')}`
-  }
-  return Number.isInteger(sec) ? `${sec}s` : `${sec.toFixed(1)}s`
+function minorTickLabel(sec: number): string {
+  if (majorStep.value > 1) return ''
+  const totalFrames = sec * props.fps
+  const rounded = Math.round(totalFrames)
+  if (Math.abs(totalFrames - rounded) < 1e-6 && rounded > 0)
+    return `${rounded}f`
+  return `${sec}s`
 }
 
 function clipThumb(track: EditTrack, clip: EditClip): string | null {
@@ -173,7 +195,7 @@ function kindIcon(kind: EditTrackKind): string {
 }
 
 // ---- 片段拖拽 / 裁剪 ----
-let drag: { startX: number } | null = null
+let drag: { startX: number; mode: DragMode } | null = null
 
 function onClipPointerDown(
   ev: PointerEvent,
@@ -185,14 +207,28 @@ function onClipPointerDown(
   emit('select', track.id, clip.id)
   if (track.locked || ev.button !== 0) return
   if (!props.beginClipDrag(track.id, clip.id, mode)) return
-  drag = { startX: ev.clientX }
+  drag = { startX: ev.clientX, mode }
   window.addEventListener('pointermove', onWindowPointerMove)
   window.addEventListener('pointerup', onWindowPointerUp)
 }
 
+/** 指针纵坐标落在哪条轨道行上（与 doc.tracks 按序对齐），用于拖动跨轨 */
+function trackAtClientY(clientY: number): string | undefined {
+  const scroll = scrollEl.value
+  if (!scroll) return undefined
+  const rows = Array.from(scroll.querySelectorAll<HTMLElement>('.tl-row'))
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i]!.getBoundingClientRect()
+    if (clientY >= r.top && clientY <= r.bottom) return props.doc.tracks[i]?.id
+  }
+  return undefined
+}
+
 function onWindowPointerMove(ev: PointerEvent): void {
   if (!drag) return
-  props.dragClipBy((ev.clientX - drag.startX) / props.pxPerSec)
+  const targetTrack =
+    drag.mode === 'move' ? trackAtClientY(ev.clientY) : undefined
+  props.dragClipBy((ev.clientX - drag.startX) / props.pxPerSec, targetTrack)
 }
 
 function onWindowPointerUp(): void {
@@ -243,41 +279,18 @@ onBeforeUnmount(() => {
   <div class="tl-wrap">
     <div ref="headsEl" class="tl-heads">
       <div class="tl-heads-top">
-        <div class="tl-count">
-          {{ doc.tracks.length }} 轨 · {{ totalSec.toFixed(2) }}s
-        </div>
+        <span class="tl-heads-title">轨道</span>
         <div class="tl-add-btns">
           <button
+            v-for="k in ADD_KINDS"
+            :key="k.kind"
             type="button"
-            class="btn sm"
-            title="添加视频轨"
-            @click="emit('addTrack', 'video')"
+            class="tl-ic-btn"
+            :title="k.title"
+            :aria-label="k.title"
+            @click="emit('addTrack', k.kind)"
           >
-            <Icon name="plus" :size="12" /> 视频
-          </button>
-          <button
-            type="button"
-            class="btn sm"
-            title="添加叠加轨"
-            @click="emit('addTrack', 'overlay')"
-          >
-            <Icon name="plus" :size="12" /> 叠加
-          </button>
-          <button
-            type="button"
-            class="btn sm"
-            title="添加字幕轨"
-            @click="emit('addTrack', 'text')"
-          >
-            <Icon name="plus" :size="12" /> 字幕
-          </button>
-          <button
-            type="button"
-            class="btn sm"
-            title="添加音频轨"
-            @click="emit('addTrack', 'audio')"
-          >
-            <Icon name="plus" :size="12" /> 音频
+            <Icon :name="k.icon" :size="13" />
           </button>
         </div>
       </div>
@@ -285,70 +298,51 @@ onBeforeUnmount(() => {
         v-for="t in doc.tracks"
         :key="t.id"
         class="tl-head"
-        :class="{ locked: t.locked }"
+        :class="{ locked: t.locked, muted: t.muted }"
       >
-        <div class="tl-head-row1">
+        <span class="tl-head-kind" :class="`kind-${t.kind}`">
           <Icon :name="kindIcon(t.kind)" :size="13" />
-          <input
-            class="tl-name"
-            :value="t.name"
-            maxlength="80"
-            aria-label="轨道名称"
-            @change="onTrackNameChange(t.id, $event)"
-          />
-          <button
-            type="button"
-            class="tl-mini"
-            :class="{ on: t.muted }"
-            :aria-pressed="t.muted"
-            :title="t.muted ? '取消静音' : '静音该轨'"
-            @click="emit('toggleMute', t.id)"
-          >
-            {{ t.muted ? '静音' : '有声' }}
-          </button>
-          <button
-            type="button"
-            class="tl-mini"
-            :class="{ on: t.locked }"
-            :aria-pressed="t.locked"
-            :title="t.locked ? '解锁该轨' : '锁定该轨'"
-            @click="emit('toggleLock', t.id)"
-          >
-            {{ t.locked ? '锁定' : '解锁' }}
-          </button>
-        </div>
-        <div class="tl-head-row2">
-          <button
-            v-if="t.kind !== 'text'"
-            type="button"
-            class="btn sm"
-            :disabled="t.locked"
-            @click="emit('pickAsset', t.id)"
-          >
-            <Icon name="plus" :size="11" /> 素材
-          </button>
-          <button
-            v-else
-            type="button"
-            class="btn sm"
-            :disabled="t.locked"
-            @click="emit('addText', t.id)"
-          >
-            <Icon name="plus" :size="11" /> 文字
-          </button>
-          <button
-            type="button"
-            class="btn sm"
-            :disabled="t.locked || t.clips.length > 0"
-            title="空轨可移除"
-            @click="emit('removeTrack', t.id)"
-          >
-            <Icon name="trash" :size="11" />
-          </button>
-        </div>
+        </span>
+        <input
+          class="tl-name"
+          :value="t.name"
+          maxlength="80"
+          aria-label="轨道名称"
+          @change="onTrackNameChange(t.id, $event)"
+        />
+        <button
+          type="button"
+          class="tl-ic-btn"
+          :class="{ on: t.muted }"
+          :aria-pressed="t.muted"
+          :title="t.muted ? '取消静音' : '静音该轨'"
+          @click="emit('toggleMute', t.id)"
+        >
+          <Icon :name="t.muted ? 'speaker-x' : 'speaker-wave'" :size="13" />
+        </button>
+        <button
+          type="button"
+          class="tl-ic-btn"
+          :class="{ on: t.locked }"
+          :aria-pressed="t.locked"
+          :title="t.locked ? '解锁该轨' : '锁定该轨'"
+          @click="emit('toggleLock', t.id)"
+        >
+          <Icon :name="t.locked ? 'lock' : 'lock-open'" :size="13" />
+        </button>
+        <button
+          v-if="t.clips.length === 0"
+          type="button"
+          class="tl-ic-btn"
+          title="移除空轨"
+          aria-label="移除空轨"
+          @click="emit('removeTrack', t.id)"
+        >
+          <Icon name="trash" :size="12" />
+        </button>
       </div>
       <div v-if="doc.tracks.length === 0" class="tl-no-track">
-        还没有轨道，点上方按钮添加
+        还没有轨道，点上方图标或从左侧素材添加
       </div>
     </div>
 
@@ -359,10 +353,11 @@ onBeforeUnmount(() => {
             v-for="tk in ticks"
             :key="tk.sec"
             class="tl-tick"
+            :class="{ major: tk.major }"
             :style="{ left: tk.left + 'px' }"
           >
             <span class="tl-tick-bar" />
-            <span class="tl-tick-label">{{ tk.label }}</span>
+            <span v-if="tk.label" class="tl-tick-label">{{ tk.label }}</span>
           </div>
         </div>
         <div class="tl-rows">
