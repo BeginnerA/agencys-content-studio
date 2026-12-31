@@ -370,8 +370,8 @@ export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
   const smartCfg = m61StylePlan?.style && typeof m61StylePlan.style === 'object' ? m61StylePlan.style : null
   const styleCfg = smartCfg ? { ...smartCfg, ...(brand.subtitle ?? {}) } : (brand.subtitle ?? null)
   const style = styleCfg
-    ? buildSubtitleStyle(height, styleCfg).replace(/['"]/g, '')
-    : ((legacyStyle || defaultSubtitleStyle(height)) as string).replace(/['"]/g, '')
+    ? buildSubtitleStyle(width, height, styleCfg).replace(/['"]/g, '')
+    : ((legacyStyle || defaultSubtitleStyle(width, height)) as string).replace(/['"]/g, '')
   if (styleCfg && legacyStyle) {
     ctx.log(smartCfg ? '智能排版/结构化字幕配置已接管，subtitle_style 旧串被忽略' : '结构化字幕配置已接管，subtitle_style 旧串被忽略')
   } else if (smartCfg) {
@@ -733,7 +733,7 @@ export async function ffmpegMerge(ctx: StepContext): Promise<StepResult> {
 
 // runFfmpeg → ./exec.ts；recordMergeProvenance → ./merge-provenance.ts（行为保真拆分，index ≤800）
 
-export { defaultSubtitleStyle, toAssColor, buildSubtitleStyle } from './subtitle-style'
+export { defaultSubtitleStyle, toAssColor, buildSubtitleStyle, subtitleFontSize } from './subtitle-style'
 export { estimateMaxCharsPerLine, wrapSingleLine, wrapSrtText } from './subtitle-wrap'
 export { srtToAss, parseSrtCues } from './subtitle-ass'
 export { watermarkOverlayXY } from './watermark'

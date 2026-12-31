@@ -7,6 +7,7 @@ import { generatedAssetName } from '../../services/asset-naming'
 import { recordLlmUsage } from '../../services/usage'
 import { buildBilingualSrt } from '../../services/subtitle/srt'
 import { estimateMaxCharsPerLine } from './ffmpeg-merge/subtitle-wrap'
+import { subtitleFontSize } from './ffmpeg-merge/subtitle-style'
 import { numParam, clamp } from './ffmpeg-merge/util'
 import { sanitizeSubtitleStyle } from '../../services/brand-config'
 import type { SubtitleStyleConfig } from '../../services/brand-config'
@@ -515,7 +516,8 @@ export interface TitleStylePlan {
 
 /**
  * 规则排版（纯函数；探针直测）：标题组字号按「最长标题行单行可容纳」从
- * [0.06, 0.055, 0.05, 0.045, 0.04] 降序阶梯选取（宽度预算 = estimateMaxCharsPerLine，全部不适则取最小档）；
+ * [0.06, 0.055, 0.05, 0.045, 0.04] 降序阶梯选取（每档实际像素 = subtitleFontSize 短边×pct，
+ * 宽度预算 = estimateMaxCharsPerLine，预算与渲染字号同源；全部不适则取最小档）；
  * bold=true；有正文行时标题置顶（alignment 8）否则居中（5）；竖屏（高>宽）加粗描边 outline_pct 0.0018 抗亮底。
  * 正文组保持基线观感（0.04/底部/常规）——智能决策只作用于标题，正文零惊扰。
  */
@@ -530,7 +532,7 @@ export function planTitleStyle(
   const longest = titleTexts.reduce((m, t) => Math.max(m, Array.from(t).length), 1)
   let sizePct = 0.04
   for (const pct of [0.06, 0.055, 0.05, 0.045, 0.04]) {
-    if (estimateMaxCharsPerLine(width, Math.max(1, Math.round(height * pct))) >= longest) { sizePct = pct; break }
+    if (estimateMaxCharsPerLine(width, subtitleFontSize(width, height, pct)) >= longest) { sizePct = pct; break }
   }
   const titleStyle: SubtitleStyleConfig = {
     size_pct: sizePct,

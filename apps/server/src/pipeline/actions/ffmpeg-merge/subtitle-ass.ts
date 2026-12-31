@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { wrapSingleLine, estimateMaxCharsPerLine } from './subtitle-wrap'
-import { buildSubtitleStyle, assStyleRow, assStyleFontSize } from './subtitle-style'
+import { buildSubtitleStyle, assStyleRow, assStyleFontSize, subtitleFontSize } from './subtitle-style'
 import type { SubtitleStyleConfig } from '../../../services/brand-config'
 
 /**
@@ -12,7 +12,7 @@ import type { SubtitleStyleConfig } from '../../../services/brand-config'
  * ffmpeg 的 libass 不支持 CJK 换行 → 长句横向冲出画面。
  *
  * 修复：把喂给 subtitles 滤镜的文件换成**显式声明 PlayResX/PlayResY = 输出尺寸**的 ASS。
- * 如此 force_style 的 FontSize 即真实像素（公式 height×size_pct 名副其实），居中/边距按真实
+ * 如此 force_style 的 FontSize 即真实像素（公式 短边×size_pct 名副其实），居中/边距按真实
  * 像素计算，跨 ffmpeg 构建稳定；左右安全边距由 ASS Default Style 的 MarginL/MarginR 提供
  * （force_style 不含这两项，故 Style 值生效）。超长行仍以 \N 预换行兜底（见 subtitle-wrap）。
  *
@@ -74,7 +74,7 @@ export function parseSrtCues(srt: string): AssCue[] {
 
 /**
  * SRT → 完整 ASS 文档（PlayRes=输出尺寸；Default Style 带左右边距；事件文本按宽度 \N 预换行）。
- * fontSize / marginV 与 subtitle-style 基线公式同源（height×0.04 / height×0.02），
+ * fontSize / marginV 与 subtitle-style 基线公式同源（短边×0.04 / 高×0.02），
  * 但此处为真实像素（PlayResY=height，不再被二次放大）。marginL=marginR=width×0.05。
  * opts.fontSize 可传入 force_style 实际生效字号（自定义品牌放大时据此预算换行，防大字号仍溢出）。
  * opts.cutCues（字卡启用时）：裁前 N 个 cue（标题已由字卡呈现，防双呈现；仅影响烧录 ASS，
@@ -98,7 +98,7 @@ export function srtToAss(
   },
 ): string {
   const { width, height } = opts
-  const fontSize = Math.max(16, Math.round(opts.fontSize ?? height * 0.04))
+  const fontSize = Math.max(16, Math.round(opts.fontSize ?? subtitleFontSize(width, height)))
   const marginL = Math.round(width * 0.05)
   const marginV = Math.round(height * 0.02)
   const maxChars = estimateMaxCharsPerLine(width, fontSize)
@@ -128,7 +128,7 @@ export function srtToAss(
     .map((c, i) => {
       const named = opts.cueStyle ? opts.styles?.[opts.cueStyle[cut + i] ?? -1] : undefined
       const styleName = named?.name ?? 'Default'
-      const budget = named ? estimateMaxCharsPerLine(width, assStyleFontSize(named.cfg, height)) : maxChars
+      const budget = named ? estimateMaxCharsPerLine(width, assStyleFontSize(named.cfg, width, height)) : maxChars
       const wrapped = c.text
         .split('\n')
         .flatMap((l) => wrapSingleLine(l, budget))
@@ -144,7 +144,7 @@ export function srtToAss(
  * 烧录用 ASS 产物组（自 index.ts 拆出：≤800 行红线，行为零变更）：主路 + 每派生画幅各一份
  * 显式 PlayRes 的临时 ASS（文件名 .sub-<runId>-<stamp><tag>.ass 落 srt 同目录；新建文件路径逐一
  * 推入 opts.temps 供合成后清理，写入中途抛错时已落盘文件仍可回收）。派生路字号：品牌结构化
- * 字幕配置按该路高度重算，否则继承主路字号。调用方 catch 后回落 SRT 原样烧录。
+ * 字幕配置按该路短边重算，否则继承主路字号。调用方 catch 后回落 SRT 原样烧录。
  */
 export function buildAssBurnPaths(opts: {
   srtAbs: string
@@ -157,7 +157,7 @@ export function buildAssBurnPaths(opts: {
   temps: string[]
   /** 字卡已生成时裁前 N 个标题 cue（主/派生各路同裁；缺省/0 逐字节不变） */
   cutCues?: number
-  /** 分层排版：具名样式组 + cue→组下标（各组字号按各路高度重算，同一引用透传；缺省零 diff） */
+  /** 分层排版：具名样式组 + cue→组下标（各组字号按各路短边重算，同一引用透传；缺省零 diff） */
   styles?: Array<{ name: string; cfg: SubtitleStyleConfig }>
   cueStyle?: number[]
 }): string[] {
@@ -166,7 +166,7 @@ export function buildAssBurnPaths(opts: {
     return m ? Number(m[1]) : fb
   }
   const rawSrt = readFileSync(opts.srtAbs, 'utf8')
-  const mainFontSize = fsFromStyle(opts.style, Math.max(16, Math.round(opts.height * 0.04)))
+  const mainFontSize = fsFromStyle(opts.style, subtitleFontSize(opts.width, opts.height))
   const assDir = dirname(opts.srtAbs)
   const stamp = Date.now()
   // T7：多 Style 启用且主样式 cfg 在位 → Default 行按 cfg 全量生成（烧录链同步省略 force_style，由 index 传 assLayered）
@@ -181,7 +181,7 @@ export function buildAssBurnPaths(opts: {
   const paths = [writeAss(opts.width, opts.height, mainFontSize, '')]
   for (const t of opts.derived) {
     const fs = opts.brandSubtitle
-      ? fsFromStyle(buildSubtitleStyle(t.h, opts.brandSubtitle), Math.max(16, Math.round(t.h * (opts.brandSubtitle.size_pct ?? 0.04))))
+      ? fsFromStyle(buildSubtitleStyle(t.w, t.h, opts.brandSubtitle), subtitleFontSize(t.w, t.h, opts.brandSubtitle.size_pct ?? 0.04))
       : mainFontSize
     paths.push(writeAss(t.w, t.h, fs, `-${paths.length}`))
   }

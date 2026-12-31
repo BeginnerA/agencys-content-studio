@@ -114,7 +114,7 @@ export function wmEffective(
 /** 字幕样式的继承态显示值：与 buildSubtitleStyle 的字段缺省同形（也是表单各控件的初值来源） */
 export interface SubEffective {
   font: string
-  /** 显示 %（帧高） */
+  /** 显示 %（成片短边）：竖屏取窄边，与 subtitleFontSize 同口径 */
   size: number
   color: string
   outlineColor: string
@@ -256,7 +256,7 @@ export function layerSummary(
 ): string {
   if (kind === 'subtitle') {
     const s = subEffective(b.subtitle)
-    return `${label}：字体 ${s.font} · 字号 ${s.size}% 高 · 底边距 ${s.marginV}%`
+    return `${label}：字体 ${s.font} · 字号 ${s.size}% 短边 · 底边距 ${s.marginV}%`
   }
   if (kind === 'compliance') {
     const c = complianceEffective(b.compliance)

@@ -24,10 +24,10 @@ export interface WatermarkConfig extends BrandMaterialSlot {
   margin_px?: number
 }
 
-/** 字幕样式结构化配置（字段缺省 = 公式基线：字号 4% 高 / 底边距 2%） */
+/** 字幕样式结构化配置（字段缺省 = 公式基线：字号 4% 短边 / 底边距 2%） */
 export interface SubtitleStyleConfig {
   font?: string
-  /** FontSize = round(H × size_pct)（服务端 clamp 0.008–0.06） */
+  /** FontSize = max(16, round(min(W,H) × size_pct))——竖屏取窄边，服务端 clamp 0.008–0.06 */
   size_pct?: number
   color?: string
   outline_color?: string

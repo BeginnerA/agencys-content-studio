@@ -205,7 +205,7 @@ const {
           <span>字幕样式</span>
           <span v-if="scope === 'platform'" class="muted bs-tip"
             >平台默认（项目与单次运行可覆盖）；未配置时用默认基线（字号
-            {{ SUB_DEFAULTS.size }}% 高 / 底边距
+            {{ SUB_DEFAULTS.size }}% 短边 / 底边距
             {{ SUB_DEFAULTS.marginV }}%）</span
           >
           <span v-else class="muted bs-tip"

@@ -116,13 +116,19 @@ export function makeBrandInheritSection(check: Checker['check'], load: WebModule
     const wmLine = m.layerSummary('全局', PLAT, 'watermark')
     check(wmLine.startsWith('全局：') && wmLine.includes('wm.png') && wmLine.includes('左上') && wmLine.includes('50%'), '一行水印摘要含来源与参数，位置用档位中文名')
     check(m.layerSummary('全局', { intro: { file: 'in.mp4' } }, 'intro').includes('in.mp4'), '片头摘要读来源文件')
-    check(m.layerSummary('全局', {}, 'subtitle').includes('4%'), '字幕摘要按显示单位（缺省字号 4% 高）')
+    check(m.layerSummary('全局', {}, 'subtitle').includes('4%'), '字幕摘要按显示单位（缺省字号 4% 短边）')
     check(m.layerSummary('全局', {}, 'compliance').includes('角标启用'), '合规摘要按缺省即开措辞')
     check(m.layerSummary('继承', PLAT, 'outro').startsWith('继承：'), '前缀由 label 决定：project 说全局、run 说继承，生成逻辑一份')
 
     // ---------- 与服务端真源对账：界面缺省漂移即红 ----------
     const subSrc = readServer(join('pipeline', 'actions', 'ffmpeg-merge', 'subtitle-style.ts'))
     check(/size_pct \?\? 0\.04/.test(subSrc) && m.SUB_DEFAULTS.size === 4, '界面字号默认与服务端 buildSubtitleStyle 的 size_pct 0.04 对齐')
+    // 字号口径：服务端取成片短边（竖屏不再按帧高放大），界面预览以「模拟帧锁 16:9」为前提才等价——两头都要钉住
+    check(/Math\.max\(16,\s*Math\.round\(Math\.min\(width, height\)/.test(subSrc), '服务端字号算式 = 短边 × size_pct 且带 16px 下限（subtitleFontSize 唯一收口）')
+    // 反向那条走剥注释的代码视图：注释里写「不再按 height * size_pct」是正常说明，不该把闸判红
+    check(!/height \* size_pct|height \* sizePct|height \* \(cfg\.size_pct/.test(lexSource(subSrc).code), '服务端不再有按帧高取字号的旁路（口径只有一处）')
+    const previewSrc = webCode(join(BRAND_DIR, 'BrandPreview.vue'))
+    check(/aspect-ratio:\s*16 \/ 9/.test(previewSrc) && /container-type:\s*size/.test(previewSrc) && /fontSize: `\$\{sizeCqh\.toFixed\(2\)\}cqh`/.test(previewSrc), '预览字幕用 cqh 的前提仍在：模拟帧锁 16:9 且自身是尺寸容器（短边=高），改竖幅框要连字号口径一起改')
     check(/margin_v_pct \?\? 0\.02/.test(subSrc) && m.SUB_DEFAULTS.marginV === 2, '界面底边距默认与服务端 0.02 对齐')
     check(/outline_pct \?\? 0\.0009/.test(subSrc) && Math.abs(m.SUB_DEFAULTS.outline - 0.09) < 1e-9, '界面描边默认与服务端 0.0009 对齐')
     check(subSrc.includes('Noto Sans CJK SC') && m.SUB_DEFAULTS.font === 'Noto Sans CJK SC', '默认字体两侧同字')

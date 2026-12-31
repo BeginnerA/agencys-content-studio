@@ -7,6 +7,9 @@
  * 帧内几何一律用 `cqh`（1cqh = 帧高 1%，`.bp-frame` 声明 container-type: size），
  * 因此换算与预览框实际渲染尺寸无关：配置里的 `*_pct` 是 0–1 小数（与服务端 clamp 同单位），
  * 直接 ×100 即帧高百分比；`margin_px` / `shadow` 这类绝对像素按合成基线 1080p 高等比折算。
+ * 字幕字号在服务端按**成片短边**取百分比，这里仍写 cqh 而非 cqw/cqh 取小：模拟帧被 `aspect-ratio: 16 / 9`
+ * 锁死为横幅，短边恒等于高度，两种口径在本帧上数值相同。若将来预览支持竖幅框，字号那条要改成
+ * `min(cqw, cqh)`，否则竖帧里预览会比真实烧录大近一倍。
  */
 import { computed } from 'vue'
 import { brandAssetApi } from '../../lib/api'
@@ -78,6 +81,7 @@ const subCfg = computed(() => props.brand.subtitle ?? null)
 
 const subStyle = computed(() => {
   const s = subCfg.value
+  // 服务端字号 = 成片短边 × size_pct；模拟帧锁 16:9，短边即高度，故此处 cqh 与短边口径同值
   const sizeCqh = Math.max(
     px2cqh(SUB_MIN_PX),
     pct2cqh(s?.size_pct, SUB_DEFAULTS.size),

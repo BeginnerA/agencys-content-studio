@@ -26,9 +26,17 @@ export async function run(ctx: M19Ctx): Promise<void> {
     check(s4?.font === 'Source Han Sans' && s4?.alignment === 8, 'sanitizeSubtitleStyle font trim + alignment 枚举保留')
 
     // ---- buildSubtitleStyle 零漂移红线 ----
-    const { buildSubtitleStyle, defaultSubtitleStyle, toAssColor } = await import('../../../src/pipeline/actions/ffmpeg-merge')
-    const drift = [360, 720, 1080, 1920].filter((h) => buildSubtitleStyle(h, {}) !== defaultSubtitleStyle(h))
-    check(drift.length === 0, 'buildSubtitleStyle(H,{}) === defaultSubtitleStyle(H) 逐字相等（零漂移红线 H=360/720/1080/1920）')
+    const { buildSubtitleStyle, defaultSubtitleStyle, subtitleFontSize, toAssColor } = await import('../../../src/pipeline/actions/ffmpeg-merge')
+    const sizes: Array<[number, number]> = [[1280, 720], [720, 1280], [1920, 1080], [1080, 1920]]
+    const drift = sizes.filter(([w, h]) => buildSubtitleStyle(w, h, {}) !== defaultSubtitleStyle(w, h))
+    check(drift.length === 0, 'buildSubtitleStyle(W,H,{}) === defaultSubtitleStyle(W,H) 逐字相等（零漂移红线，横竖各两档）')
+
+    // ---- 字号口径：短边 × size_pct（下限 16px），横竖同占屏比例 ----
+    check(subtitleFontSize(1280, 720) === 29 && subtitleFontSize(1920, 1080) === 43, '横屏字号 = 短边(=高)×0.04（1280×720→29 / 1920×1080→43）')
+    check(subtitleFontSize(720, 1280) === 29 && subtitleFontSize(1080, 1920) === 43, '竖屏字号取窄边而非帧高（720×1280→29 而非 51 / 1080×1920→43 而非 77）')
+    check(subtitleFontSize(1280, 720) === subtitleFontSize(720, 1280), '同一素材横竖两种画幅字号相等（占屏比例一致，竖屏不再偏大）')
+    check(subtitleFontSize(200, 1280, 0.06) === 16, '极窄画幅 200×1280 取 0.06 仍落下限 16px（不出现不可读小字）')
+    check(subtitleFontSize(1080, 1920, 0.008) === 16 && subtitleFontSize(1080, 1920, 0.06) === 65, 'clamp 边界档位按短边取值（0.008→下限 16 / 0.06→65）')
 
     // ---- ASS 颜色转换 ----
     check(
@@ -38,19 +46,27 @@ export async function run(ctx: M19Ctx): Promise<void> {
     check(toAssColor('#ffffff') === '&H00FFFFFF', 'toAssColor 小写输入规范为大写')
 
     // ---- 字段覆盖 ----
-    const custom = buildSubtitleStyle(1000, { color: '#FF0000' })
+    const custom = buildSubtitleStyle(1000, 1000, { color: '#FF0000' })
     check(
       custom.includes('PrimaryColour=&H000000FF') && custom.includes('FontSize=40') && custom.includes('FontName=Noto Sans CJK SC'),
-      'color 覆盖仅改主色（其余基线保留，默认字号 1000×0.04=40）',
+      'color 覆盖仅改主色（其余基线保留，默认字号方幅 1000×0.04=40）',
     )
-    const f2 = buildSubtitleStyle(1000, { size_pct: 0.03, margin_v_pct: 0.05, outline_pct: 0.002, shadow: 2 })
+    const f2 = buildSubtitleStyle(1000, 1000, { size_pct: 0.03, margin_v_pct: 0.05, outline_pct: 0.002, shadow: 2 })
     check(f2.includes('FontSize=30') && f2.includes('MarginV=50') && f2.includes('Outline=2') && f2.includes('Shadow=2'), 'size/margin_v/outline/shadow 数值覆盖')
-    const f3 = buildSubtitleStyle(1000, { alignment: 8, bold: true })
+    const f3 = buildSubtitleStyle(1000, 1000, { alignment: 8, bold: true })
     check(f3.endsWith(',Alignment=8,Bold=1') && f3.startsWith('FontName=Noto Sans CJK SC,FontSize=40'), 'alignment/bold 末尾追加（不影响基线字段序）')
-    const snap = buildSubtitleStyle(1920, { font: 'Source Han Sans', size_pct: 0.018, color: '#FFFFFF', outline_color: '#000000', outline_pct: 0.0009, shadow: 0, margin_v_pct: 0.02 })
+    const snap = buildSubtitleStyle(1920, 1920, { font: 'Source Han Sans', size_pct: 0.018, color: '#FFFFFF', outline_color: '#000000', outline_pct: 0.0009, shadow: 0, margin_v_pct: 0.02 })
     check(
       snap === 'FontName=Source Han Sans,FontSize=35,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,MarginV=38',
-      '全字段快照（1920 重构；字段序与基线一致）',
+      '全字段快照（方幅 1920 重构；字段序与基线一致）',
+    )
+    // 竖屏基线：字号走短边，边距/描边仍按帧高（口径只换字号，不牵动其余字段）
+    const portrait = buildSubtitleStyle(720, 1280)
+    check(portrait.includes('FontSize=29') && portrait.includes('MarginV=26') && portrait.includes('Outline=1'), `竖屏 720×1280 基线：字号按窄边 29（旧按高 51）、MarginV=1280×0.02=26、Outline=1（实际 ${portrait}）`)
+    const landscape = buildSubtitleStyle(1280, 720)
+    check(
+      landscape === 'FontName=Noto Sans CJK SC,FontSize=29,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=1,Shadow=0,MarginV=14',
+      '横屏基线串逐字不变（短边=帧高，口径切换对横屏零影响）',
     )
 
     // ---- _compose.brand 写入（白名单 + clamp + 槽级清除） ----
@@ -75,14 +91,16 @@ export async function run(ctx: M19Ctx): Promise<void> {
 
   {
     // ---- 字幕预换行 + SRT→ASS（内置 libass 不换 CJK → 防横向溢出）----
-    const { estimateMaxCharsPerLine, wrapSingleLine, wrapSrtText, srtToAss } = await import('../../../src/pipeline/actions/ffmpeg-merge')
+    const { estimateMaxCharsPerLine, wrapSingleLine, wrapSrtText, srtToAss, subtitleFontSize } = await import('../../../src/pipeline/actions/ffmpeg-merge')
 
     // 预算（ASS PlayRes 语境：字号=真实像素）：竖屏 720×1280 / FontSize=23 → 单行字数预算，预算行必能装进可用宽（含 5% 边距）
     const budget720 = estimateMaxCharsPerLine(720, 23)
     check(budget720 >= 1 && budget720 * 23 <= 720, `estimateMaxCharsPerLine(720,23)=${budget720}：预算行（≥1em/字）必不溢出画面宽度`)
-    // 默认字号（0.04×1280=51）：系数 1.0 后预算从 9 → 12 字（长句不再被过早拆行），且预算字宽（12×51=612）仍 ≤ 扣边距后的可用宽 648
+    // 旧按帧高口径的竖屏默认字号 51（0.04×1280）：系数 1.0 后预算 = 12 字，预算字宽（12×51=612）仍 ≤ 扣边距后的可用宽 648
     const budget51 = estimateMaxCharsPerLine(720, 51)
     check(budget51 === 12 && budget51 * 51 <= 720 * 0.9, `estimateMaxCharsPerLine(720,51)=${budget51}：预算=可用宽/1em，不溢出且容 12 字单行`)
+    // 短边口径（29px）同宽多容 10 字——长句被拆成两三行的主因是字号过大，不是换行预算太紧
+    check(estimateMaxCharsPerLine(720, subtitleFontSize(720, 1280)) === 22, `竖屏默认字号预算 = ${estimateMaxCharsPerLine(720, subtitleFontSize(720, 1280))} 字（29px → 648/29=22）`)
     // 越宽预算越大；字号越大预算越小（单调）
     check(estimateMaxCharsPerLine(1280, 23) > estimateMaxCharsPerLine(720, 23), '宽度越大单行预算越大')
     check(estimateMaxCharsPerLine(720, 40) < estimateMaxCharsPerLine(720, 23), '字号越大单行预算越小')
@@ -119,8 +137,9 @@ export async function run(ctx: M19Ctx): Promise<void> {
     check(ass.includes('[Script Info]') && ass.includes('PlayResX: 720') && ass.includes('PlayResY: 1280'), 'srtToAss 头部声明 PlayResX/Y = 输出尺寸（修复二次放大）')
     check(ass.includes('ScaledBorderAndShadow: yes') && ass.includes('WrapStyle: 0'), 'srtToAss 关键 Script Info（缩放边框阴影 / 换行样式）')
     check(ass.includes('[V4+ Styles]') && ass.includes('Style: Default,Noto Sans CJK SC,'), 'srtToAss 输出 Default Style（字体基线与 force_style 同源）')
-    // Style 行含左右边距（width×0.05=36）与底部边距（height×0.02=26）、字号（1280×0.04≈51）
+    // Style 行含左右边距（width×0.05=36）与底部边距（height×0.02=26）、字号（短边 720×0.04=29）
     const styleLine = ass.split('\n').find((l) => l.startsWith('Style: Default,')) ?? ''
+    check(styleLine.includes('Noto Sans CJK SC,29,'), `srtToAss 竖屏默认字号取窄边 29 而非帧高 51（实际 ${styleLine}）`)
     check(styleLine.includes(',2,36,36,26,1'), `srtToAss Style 边距 Alignment=2/MarginL=R=36/MarginV=26（真实像素）`)
     // 时间戳：SRT 00:00:02,241 → ASS 0:00:02.24（厘秒）
     check(ass.includes('0:00:00.00,0:00:02.24'), 'srtToAss 时间戳 SRT hh:mm:ss,mmm → ASS h:mm:ss.cc')
@@ -132,7 +151,9 @@ export async function run(ctx: M19Ctx): Promise<void> {
     const dlg = longAss.split('\n').find((l) => l.startsWith('Dialogue: 0,')) ?? ''
     const marker = ',Default,,0,0,0,,'
     const textPart = dlg.slice(dlg.indexOf(marker) + marker.length)
-    check(textPart.split('\\N').every((seg) => Array.from(seg).length <= budget720), 'srtToAss 每个 \\N 段 ≤ 单行预算（不溢出）')
+    const budgetDefault = estimateMaxCharsPerLine(720, subtitleFontSize(720, 1280))
+    check(textPart.split('\\N').every((seg) => Array.from(seg).length <= budgetDefault), `srtToAss 每个 \\N 段 ≤ 生效字号（29px）的单行预算 ${budgetDefault}（夹具无标点，不留容差）`)
+    check((longAss.match(/\\N/g) ?? []).length === 1, `30 字长句在 29px 档只需拆一次（旧 51px 档需两次；实际 ${(longAss.match(/\\N/g) ?? []).length} 次）`)
     // {} 与反斜杠控制符转义（不破坏事件结构）
     const escAss = srtToAss(`1\n00:00:00,000 --> 00:00:01,000\n测{试}文\\本\n`, { width: 720, height: 1280 })
     check(!/测\{试\}/.test(escAss) && escAss.includes('测试文本'), 'srtToAss 转义剥离 {} 与 \\（防注入覆盖标签）')

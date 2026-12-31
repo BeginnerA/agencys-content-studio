@@ -125,7 +125,7 @@ function resetSubForm() {
       <span class="bg-lb"
         >自定义字幕样式<span class="muted bg-lb-tip"
           >run 级覆盖；未启用时跟随项目/平台配置，两者都未配置才用默认基线（字号
-          {{ SUB_DEFAULTS.size }}% 高 / 底边距
+          {{ SUB_DEFAULTS.size }}% 短边 / 底边距
           {{ SUB_DEFAULTS.marginV }}%）</span
         ></span
       >
@@ -237,7 +237,7 @@ function resetSubForm() {
         恢复默认
       </button>
       <span class="muted bg-lb-tip"
-        >保存后重新合成生效；字号占成片高度百分比</span
+        >保存后重新合成生效；字号占成片短边百分比（竖屏按窄边）</span
       >
     </div>
   </div>

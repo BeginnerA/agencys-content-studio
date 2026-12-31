@@ -72,9 +72,12 @@ await runSections({
       // 全档不适配 → 最小档 0.04 兜底
       const p4 = planTitleStyle([{ text: '一'.repeat(60), role: 'title' }], { width: 1920, height: 1080 })
       check(p4.styles[0]!.size_pct === 0.04, '60 字超宽标题 → 最小档 0.04 换行兜底')
-      // 竖屏：outline_pct 0.0018 加粗描边抗亮底；预算按 1080 宽（0.06→115px→8 字）
+      // 竖屏：outline_pct 0.0018 加粗描边抗亮底；预算按短边 1080（0.06→65px→14 字）
       const p5 = planTitleStyle([{ text: '六字标题哦哦', role: 'title' }], { width: 1080, height: 1920 })
       check(p5.styles[0]!.outline_pct === 0.0018 && p5.styles[0]!.size_pct === 0.06, `竖屏六字 → 0.06 + 粗描边（实际 ${JSON.stringify(p5.styles[0])}）`)
+      // 阶梯口径同渲染字号：竖屏 12 字标题按帧高预算只有 8 字（被迫降到最低档 0.04），按短边预算 14 字 → 保住最大档
+      const p6 = planTitleStyle([{ text: '一'.repeat(12), role: 'title' }], { width: 1080, height: 1920 })
+      check(p6.styles[0]!.size_pct === 0.06, `竖屏 12 字标题按短边预算保住最大档 0.06（实际 ${p6.styles[0]!.size_pct}）`)
 
       // —— parseStylePlan：清洗 / 校正 / 降级 ——
       const roles = [{ text: '标题', role: 'title' as const }, { text: '正文', role: 'body' as const }]
@@ -129,7 +132,7 @@ await runSections({
     // ================= ass：缺省零 diff + cutCues + 派生路 =================
     ass: async () => {
       const { srtToAss, buildAssBurnPaths, parseSrtCues } = await import('../src/pipeline/actions/ffmpeg-merge/subtitle-ass')
-      const { buildSubtitleStyle } = await import('../src/pipeline/actions/ffmpeg-merge/subtitle-style')
+      const { buildSubtitleStyle, defaultSubtitleStyle } = await import('../src/pipeline/actions/ffmpeg-merge/subtitle-style')
       const srt = [
         '1\n00:00:00,500 --> 00:00:04,500\n标题行甲\n',
         '2\n00:00:04,500 --> 00:00:08,500\n标题行乙\n',
@@ -168,9 +171,9 @@ await runSections({
       const lz1 = srtToAss(srtLong60, { width: 1280, height: 720 })
       const lz2 = srtToAss(srtLong60, { width: 1280, height: 720, styles: [{ name: 'Title1', cfg: { size_pct: 0.06 } }], cueStyle: [0] })
       check(((lz2.match(/\\N/g) ?? []).length) > ((lz1.match(/\\N/g) ?? []).length), '换行预算按各 cue 生效样式字号：60 字在大字组（0.06）拆行多于 Default（0.04）')
-      check(buildSubtitleStyle(720, {}) === (await import('../src/pipeline/actions/ffmpeg-merge/subtitle-style')).defaultSubtitleStyle(720), 'buildSubtitleStyle(H,{}) = defaultSubtitleStyle(H) 恒等保持')
+      check(buildSubtitleStyle(1280, 720, {}) === defaultSubtitleStyle(1280, 720) && buildSubtitleStyle(720, 1280, {}) === defaultSubtitleStyle(720, 1280), 'buildSubtitleStyle(W,H,{}) = defaultSubtitleStyle(W,H) 恒等保持（横竖各一次）')
 
-      // buildAssBurnPaths：主 + 派生同裁；合并 cfg 派生字号按该路高重算
+      // buildAssBurnPaths：主 + 派生同裁；合并 cfg 派生字号按该路短边重算
       const { mkdtempSync } = await import('node:fs')
       const { tmpdir } = await import('node:os')
       const { join } = await import('node:path')
@@ -183,17 +186,17 @@ await runSections({
       const mainAss = readFileSync(paths[0]!, 'utf8')
       check(eventsOf(mainAss) === 2 && mainAss.includes('PlayResY: 1080') && !mainAss.includes('标题行甲'), '主路同裁（FontSize=43 → 换行预算按 43）')
       const derAss = readFileSync(paths[1]!, 'utf8')
-      check(derAss.includes('Style: Default,Noto Sans CJK SC,96,') && derAss.includes('PlayResY: 1920'), `派生路字号按合并 cfg 重算（1920×0.05=96；实际 ${/SC,(\d+)/.exec(derAss)?.[1]}）`)
+      check(derAss.includes('Style: Default,Noto Sans CJK SC,54,') && derAss.includes('PlayResY: 1920'), `派生路字号按合并 cfg 的该路短边重算（1080×0.05=54，非帧高 1920×0.05=96；实际 ${/SC,(\d+)/.exec(derAss)?.[1]}）`)
       check(eventsOf(derAss) === 2, '派生路同裁 2 cue')
       for (const t of temps) unlinkSync(t)
       check(temps.every((t) => !existsSync(t)), 'temps 清单交回调用方清理（路径逐一登记）')
 
-      // T7：buildAssBurnPaths 多 Style 透传，具名组字号按各路高度重算；cueStyle 越界组落 Default
+      // T7：buildAssBurnPaths 多 Style 透传，具名组字号按各路短边重算；cueStyle 越界组落 Default
       const temps2: string[] = []
-      const paths2 = buildAssBurnPaths({ srtAbs, style: 'FontSize=43', width: 1920, height: 1080, runId: 2, brandSubtitle: null, temps: temps2, derived: [{ w: 1080, h: 1920 }], styles: [{ name: 'Title1', cfg: { size_pct: 0.06, alignment: 8, bold: true } }], cueStyle: [0, 0, 1, 1] })
+      const paths2 = buildAssBurnPaths({ srtAbs, style: 'FontSize=43', width: 1920, height: 1080, runId: 2, brandSubtitle: null, temps: temps2, derived: [{ w: 720, h: 1280 }], styles: [{ name: 'Title1', cfg: { size_pct: 0.06, alignment: 8, bold: true } }], cueStyle: [0, 0, 1, 1] })
       const main7 = readFileSync(paths2[0]!, 'utf8')
       const der7 = readFileSync(paths2[1]!, 'utf8')
-      check(main7.includes('Style: Title1,Noto Sans CJK SC,65,') && der7.includes('Style: Title1,Noto Sans CJK SC,115,'), `具名组字号按各路高重算（1080×0.06=65 / 1920×0.06=115；实际 ${/Style: Title1,Noto Sans CJK SC,(\d+)/.exec(der7)?.[1]}）`)
+      check(main7.includes('Style: Title1,Noto Sans CJK SC,65,') && der7.includes('Style: Title1,Noto Sans CJK SC,43,'), `具名组字号按各路短边重算（主路 1920×1080 → 1080×0.06=65 / 派生 720×1280 → 720×0.06=43，非帧高 1280×0.06=77；实际 ${/Style: Title1,Noto Sans CJK SC,(\d+)/.exec(der7)?.[1]}）`)
       check(main7.split('\n').filter((l) => l.startsWith('Dialogue: '))[2]!.includes(',Default,,') && der7.split('\n').filter((l) => l.startsWith('Dialogue: '))[0]!.includes(',Title1,,') && (der7.match(/^Style: /gm) ?? []).length === 2, '主/派生同映射：越界组回落 Default，Title1 接前两条（Default+具名共两行）')
       for (const t of temps2) unlinkSync(t)
 
@@ -596,7 +599,7 @@ await runSections({
         const pa = JSON.parse(fvA.params ?? '{}') as Record<string, any>
         check(pa.title_card?.title_lines === 2 && pa.title_card?.dur_sec === 8.5 && pa.title_style?.groups === 1, `溯源增键 title_card/title_style（实际 ${JSON.stringify(pa.title_card)}/${JSON.stringify(pa.title_style)}）`)
         check(pa.images === 2 && pa.motion_clips === 0, 'images 计数=2 排除卡段（卡不冒充照片）')
-        check(pa.subtitle === 1 && String(pa.subtitle_style ?? '').includes('FontSize=16') && String(pa.subtitle_style ?? '').includes('Alignment=5') && String(pa.subtitle_style ?? '').includes('Bold=1'), `主样式接管烧录（240×0.06=14→下限 16；实际串 ${pa.subtitle_style}）`)
+        check(pa.subtitle === 1 && String(pa.subtitle_style ?? '').includes('FontSize=16') && String(pa.subtitle_style ?? '').includes('Alignment=5') && String(pa.subtitle_style ?? '').includes('Bold=1'), `主样式接管烧录（短边 240×0.06=14→下限 16；实际串 ${pa.subtitle_style}）`)
         check(pa.timeline?.segments?.[0]?.assetId === -1 && pa.timeline.segments[0].startSec === 0 && Math.abs(pa.timeline.segments[0].durSec - 8.5) < 0.01, 'timeline 快照容错：卡段首段 assetId=-1 dur=8.5')
         // 卡呈现：成片 1s 处（卡在 [0,8.5)）含白色文字像素；底色 #101826 非纯色（文字存在证明）
         const w1 = await whitePixelsIn(absA, 1)

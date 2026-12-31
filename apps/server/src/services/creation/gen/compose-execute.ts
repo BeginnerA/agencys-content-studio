@@ -239,7 +239,7 @@ export async function executeComposeOnce(taskId: number, canvas: Canvas, node: C
   // 烧录喂「显式 PlayRes = 输出尺寸」的 ASS，不喂原始 SRT：SRT 不带 PlayRes，libass 按默认小 PlayResY
   // 解释 force_style 的 FontSize 再整体放大到输出高 → 有效字号 ∝ 高度²，长句横向冲出画面。
   // 与模板合成链同源（ffmpeg-merge 侧同用 buildAssBurnPaths）；转换失败回落 SRT 原样烧录，不阻断出片。
-  const style = buildSubtitleStyle(size.height)
+  const style = buildSubtitleStyle(size.width, size.height)
   const assTemps: string[] = []
   let subtitlePaths: string[] | undefined
   if (burnSubPath) {

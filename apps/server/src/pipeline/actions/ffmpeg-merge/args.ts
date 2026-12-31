@@ -370,7 +370,7 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
     videoOut = 'cmv'
   }
 
-  // 派生路：几何（与 A 派生端点同源 aspectGeometryFilter）→ 字幕（结构化配置按该路高度重算）→ 水印（[wm]split 分流后各取唯一标签 wm(k+1)）
+  // 派生路：几何（与 A 派生端点同源 aspectGeometryFilter）→ 字幕（结构化配置按该路短边重算）→ 水印（[wm]split 分流后各取唯一标签 wm(k+1)）
   const derived: ComposeDerivedOutput[] = []
   const derivedLabels: string[] = []
   maTargets.forEach((t, k) => {
@@ -379,7 +379,7 @@ export function buildComposeArgs(input: ComposeArgsInput): ComposeArgsResult {
     fcParts.push(`[${prev}]${aspectGeometryFilter(maStrategy, w, h)}[dv${k}]`)
     prev = `dv${k}`
     if (srtAbs) {
-      const st = maSubCfg ? buildSubtitleStyle(h, maSubCfg).replace(/['"]/g, '') : style
+      const st = maSubCfg ? buildSubtitleStyle(w, h, maSubCfg).replace(/['"]/g, '') : style
       fcParts.push(
         input.assLayered
           ? `[${prev}]subtitles='${basename(subPathFor(k + 1))}'[dsub${k}]`
