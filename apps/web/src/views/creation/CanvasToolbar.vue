@@ -235,6 +235,18 @@ const {
       />
 
       <button
+        v-if="cv.failedGenIds.length"
+        type="button"
+        class="cb-send cb-rerun-failed"
+        :disabled="cv.batchBusy"
+        :title="`只重跑最新任务失败的 ${cv.failedGenIds.length} 个节点（已成功节点复用产物，不重新生成）`"
+        @click="cv.rerunFailed"
+      >
+        <Icon name="refresh" :size="13" />
+        <span>重跑失败 {{ cv.failedGenIds.length }}</span>
+      </button>
+
+      <button
         type="button"
         class="cb-send"
         :disabled="!cv.doc || !cv.runAssetIds.length"
@@ -576,6 +588,17 @@ const {
 
 .cb-send:disabled {
   pointer-events: auto;
+}
+
+.cb-rerun-failed {
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--border));
+  color: color-mix(in srgb, var(--bad) 82%, var(--text));
+}
+
+.cb-rerun-failed:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bad) 14%, var(--panel));
+  border-color: color-mix(in srgb, var(--bad) 62%, var(--border));
+  color: var(--text);
 }
 
 @media (max-width: 1280px) {

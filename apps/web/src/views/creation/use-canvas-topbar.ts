@@ -41,6 +41,8 @@ export type CanvasTopBarDeps = Pick<
   | 'draftBusy'
   | 'openDraft'
   | 'batchBusy'
+  | 'failedGenIds'
+  | 'rerunFailed'
   | 'nodes'
   | 'arrangeAll'
   | 'exportBusy'

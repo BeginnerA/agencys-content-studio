@@ -399,14 +399,18 @@ creationRoutes.post('/canvases/:id/arrange', h(async (c) => {
   return c.json({ updated, positions })
 }))
 
-// POST /canvases/:id/run —— 批量执行 { nodeIds?, variants? } → { runId, started, skipped:[{nodeId,problems}] }
-//（一次执行 = 一个 pipeline_run；无就绪目标时 runId 为 null）
+// POST /canvases/:id/run —— 批量执行 { nodeIds?, variants?, onlyFailed? } → { runId, started, skipped:[{nodeId,problems}] }
+//（一次执行 = 一个 pipeline_run；onlyFailed=true 只重跑最新任务失败的节点，已成功节点不重新生成；无就绪目标时 runId 为 null）
 creationRoutes.post('/canvases/:id/run', h(async (c) => {
   const canvas = await findCanvas(idParam(c))
   if (!canvas) return notFound(c, `画布 ${c.req.param('id')}`)
-  // 宽容读体：web 全量执行不带 body（缺省 = 全画布）；variants/nodeIds 非法 → runCanvasNodes 领域错误 400
+  // 宽容读体：web 全量执行不带 body（缺省 = 全画布）；variants/nodeIds/onlyFailed 非法 → runCanvasNodes 领域错误 400
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
-  const { runId, started, skipped } = await runCanvasNodes(canvas, { nodeIds: body['nodeIds'], variants: body['variants'] })
+  const { runId, started, skipped } = await runCanvasNodes(canvas, {
+    nodeIds: body['nodeIds'],
+    variants: body['variants'],
+    onlyFailed: body['onlyFailed'],
+  })
   return c.json({ runId, started, skipped })
 }))
 

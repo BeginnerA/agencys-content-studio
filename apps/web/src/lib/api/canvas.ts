@@ -232,10 +232,10 @@ export const creationApi = {
       `/api/v1/nodes/${nodeId}/run`,
       variants === undefined ? undefined : { variants },
     ),
-  /** 批量执行（缺省全画布；只入队就绪节点，不级联等待） */
+  /** 批量执行（缺省全画布；只入队就绪节点，不级联等待；onlyFailed 只重跑最新任务失败的节点） */
   runBatch: (
     canvasId: number,
-    body?: { nodeIds?: number[]; variants?: number },
+    body?: { nodeIds?: number[]; variants?: number; onlyFailed?: boolean },
   ) => api.post<CanvasRunBatchResult>(`/api/v1/canvases/${canvasId}/run`, body),
   /** 执行成本预估（零副作用；nodeIds 缺省 = 全部 gen 节点） */
   runPreview: (canvasId: number, nodeIds?: number[]) =>

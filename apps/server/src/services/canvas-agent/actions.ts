@@ -281,9 +281,14 @@ async function runNodesAction(canvas: Canvas, args: Record<string, unknown>): Pr
     variants = Number(args['variants'])
     if (!Number.isInteger(variants) || variants < 1 || variants > 4) throw new ToolArgError('variants 需为 1-4 的整数')
   }
+  const onlyFailed = args['only_failed']
+  if (onlyFailed !== undefined && onlyFailed !== null && typeof onlyFailed !== 'boolean') {
+    throw new ToolArgError('only_failed 需为布尔值')
+  }
   const out = await runCanvasNodes(canvas, {
     ...(nodeIds ? { nodeIds } : {}),
     ...(variants !== undefined ? { variants } : {}),
+    ...(onlyFailed === true ? { onlyFailed: true } : {}),
   })
   let hint: string
   if (out.started.length > 0 && out.skipped.length > 0) hint = '已入队的任务请用 wait_nodes 等待；skipped 里的节点按 problems 补齐后重新 run_nodes'

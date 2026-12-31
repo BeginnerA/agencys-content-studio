@@ -19,7 +19,7 @@ async function main(): Promise<void> {
 
   const { db, initDb } = await import('../src/db')
   const { eq } = await import('drizzle-orm')
-  const { assets, canvasAgentEvents, canvasAgentTurns, canvasEdges, canvasNodes, projects } = await import('../src/db/schema')
+  const { assets, canvasAgentEvents, canvasAgentTurns, canvasEdges, canvasNodes, genTasks, projects } = await import('../src/db/schema')
   const { createCanvas } = await import('../src/services/creation/canvas')
   const actions = await import('../src/services/canvas-agent/actions')
   const engine = await import('../src/services/canvas-agent/turn-engine')
@@ -141,6 +141,22 @@ async function main(): Promise<void> {
       const runSkipped = await actions.executeCanvasTool(ctxFor, 'run_nodes', JSON.stringify({ node_ids: [notReadyId] }))
       const skippedList = (runSkipped as { skipped?: unknown[] }).skipped ?? []
       check(runSkipped.ok === true && (runSkipped as { run_id?: unknown }).run_id === null && skippedList.length === 1, 'run_nodes 未就绪节点进 skipped 且不建 run（零执行）')
+
+      // 只重跑失败节点：给未就绪节点落一条 failed 任务行后，only_failed 只选中它（就绪且从未运行的 genId 不入列），
+      // 它因未就绪进 skipped、无就绪目标故不建 run（零计费）
+      await db.insert(genTasks).values({
+        projectId,
+        canvasNodeId: notReadyId,
+        kind: 'image',
+        params: '{}',
+        status: 'failed',
+        errorMsg: 'probe 模拟失败',
+        createdAt: now,
+        updatedAt: now,
+      })
+      const runOnlyFailed = await actions.executeCanvasTool(ctxFor, 'run_nodes', JSON.stringify({ only_failed: true }))
+      const onlyFailedSkipped = (runOnlyFailed as { skipped?: Array<{ nodeId: number; problems: string[] }> }).skipped ?? []
+      check(runOnlyFailed.ok === true && (runOnlyFailed as { run_id?: unknown }).run_id === null && onlyFailedSkipped.length === 1 && onlyFailedSkipped[0]?.nodeId === notReadyId && (onlyFailedSkipped[0]?.problems ?? []).some((p) => p.includes('prompt 为空')), 'run_nodes only_failed=true 只选最新任务失败的节点（就绪且从未运行的节点不入队、不建 run）')
 
       const waitRes = await actions.executeCanvasTool(ctxFor, 'wait_nodes', JSON.stringify({ node_ids: [genId] }))
       const waitNodes = (waitRes as { nodes?: Array<{ status?: string }> }).nodes ?? []
@@ -287,6 +303,13 @@ async function main(): Promise<void> {
 
       const cancelMissing = await app.request(`/api/v1/canvases/${canvas.id}/agent/turns/999999/cancel`, { method: 'POST' })
       check(cancelMissing.status === 404, 'HTTP 取消不存在的轮次返回 404')
+
+      const badOnlyFailed = await app.request(`/api/v1/canvases/${canvas.id}/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ onlyFailed: 'yes' }),
+      })
+      check(badOnlyFailed.status === 400, 'HTTP canvases/run 非法 onlyFailed 返回 400')
 
       const eventsAbort = new AbortController()
       const eventsRes = await withTimeout(Promise.resolve(app.request(`/api/v1/canvases/${canvas.id}/agent/events?after=0`, { method: 'GET', signal: eventsAbort.signal })), 2500, null)

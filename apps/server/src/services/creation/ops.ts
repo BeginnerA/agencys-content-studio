@@ -4,14 +4,15 @@
  * - deleteNodes：批量删除（级联边 + 计数）；copyNodes：批量复制（深拷；集合内部边重映射重建）；
  * - chainNodes：规则式串联（相邻对按源产物类型自动选端口建边；失败 skip 记账 {from,to,reason}）；
  * - computeArrange / arrangeNodes：整理·对齐·分布（纯函数 + 落库；layered 层深=最长上游路径 / grid 行优先 / force d3 力导向 ）；
- * - runCanvasNodes：批量执行（仅入队就绪节点；未就绪/忙碌 → skipped 附 problems；variants 1-4 透传；不级联等待）；
+ * - runCanvasNodes：批量执行（仅入队就绪节点；未就绪/忙碌 → skipped 附 problems；variants 1-4 透传；不级联等待；
+ *   onlyFailed=true 只跑最新任务失败的节点，已成功节点复用产物不重复生成）；
  * - promptExpandNode：AI 扩写（text/gen 内容源 → chatCompleteDetailed → 不落库；用量经 recordLlmUsage）。
  * 依赖方向：creation-ops → creation / creation-gen / llm（单向）；本文件不经手 socket 事件（对齐文档层 CRUD）。
  */
 import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation, type SimulationLinkDatum, type SimulationNodeDatum } from 'd3-force'
-import { and, asc, eq, inArray, or } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, or } from 'drizzle-orm'
 import { db } from '../../db'
-import { assets, canvasEdges, canvasNodes } from '../../db/schema'
+import { assets, canvasEdges, canvasNodes, genTasks } from '../../db/schema'
 import type { Canvas, CanvasEdge, CanvasNode } from '../../db/schema'
 import { REF_CAP, safeParseSpec, safeParseTextSpec, type NodeSpec } from './spec'
 import { addEdge } from './edges'
@@ -543,19 +544,42 @@ export async function arrangeNodes(
 const NOT_READY_PREFIX = '节点未就绪：'
 
 /**
+ * 只重跑失败节点（onlyFailed）的节点筛选：保留「最新任务为 failed」的节点。
+ * 判定与画布读模型 node.status 同源（任务按 id 降序首条），已成功与从未运行的节点不在其列，
+ * 所以已成功节点的产物被复用、不重复生成也不重复计费；无人失败时返回空数组。
+ */
+async function filterLatestFailed(canvasNodeIds: number[]): Promise<number[]> {
+  if (canvasNodeIds.length === 0) return []
+  const rows = await db
+    .select({ canvasNodeId: genTasks.canvasNodeId, status: genTasks.status })
+    .from(genTasks)
+    .where(inArray(genTasks.canvasNodeId, canvasNodeIds))
+    .orderBy(desc(genTasks.id))
+  const latestStatus = new Map<number, string>()
+  for (const r of rows) {
+    if (r.canvasNodeId != null && !latestStatus.has(r.canvasNodeId)) latestStatus.set(r.canvasNodeId, r.status)
+  }
+  return canvasNodeIds.filter((id) => latestStatus.get(id) === 'failed')
+}
+
+/**
  * 批量执行：先逐个预检就绪节点（未就绪/忙碌 → skipped 附 problems），全部就绪目标合并为一个
  * pipeline_run（模板 canvas-exec，每就绪节点一个步骤、节点间连线成为步骤依赖，一次执行 = 一个 run）。
- * variants（1-4）透传（每节点 ×N 变体任务）；没有任何就绪目标时不建 run（runId 为 null）。
+ * variants（1-4）透传（每节点 ×N 变体任务）；onlyFailed=true 时目标只留最新任务失败的节点
+ * （已成功节点不重新生成）；没有任何就绪目标时不建 run（runId 为 null）。
  */
 export async function runCanvasNodes(
   canvas: Canvas,
-  opts: { nodeIds?: unknown; variants?: unknown },
+  opts: { nodeIds?: unknown; variants?: unknown; onlyFailed?: unknown },
 ): Promise<{
   runId: number | null
   started: Array<{ nodeId: number; taskId: number; taskIds: number[] }>
   skipped: Array<{ nodeId: number; problems: string[] }>
 }> {
-  const { nodeIds, variants } = opts
+  const { nodeIds, variants, onlyFailed } = opts
+  if (onlyFailed !== undefined && onlyFailed !== null && typeof onlyFailed !== 'boolean') {
+    throw new Error('onlyFailed 需为布尔值')
+  }
   let variantCount = 1
   if (variants !== undefined && variants !== null) {
     const v = Number(variants)
@@ -574,6 +598,7 @@ export async function runCanvasNodes(
     targets = parseNodeIds(nodeIds, 'nodeIds')
     await loadCanvasNodes(canvas, targets)
   }
+  if (onlyFailed === true) targets = await filterLatestFailed(targets)
   const entries: CanvasRunEntry[] = []
   const skipped: Array<{ nodeId: number; problems: string[] }> = []
   for (const id of targets) {

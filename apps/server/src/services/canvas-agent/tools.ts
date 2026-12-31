@@ -216,8 +216,9 @@ export const CANVAS_AGENT_TOOL_SCHEMAS: ToolSchema[] = [
       parameters: {
         type: 'object',
         properties: {
-          node_ids: { type: 'array', items: { type: 'number' }, description: '要执行的节点编号；省略 = 全画布全部 gen 节点' },
+          node_ids: { type: 'array', items: { type: 'number' }, description: '要执行的节点编号；省略 = 全画布全部 gen 节点（含已成功的，会重新生成并再次计费）' },
           variants: { type: 'number', description: '每个节点生成的变体数（1-4，缺省 1）' },
+          only_failed: { type: 'boolean', description: '只重跑最新任务失败的节点（已成功节点复用产物、不重新生成）；与 node_ids 同给时取交集' },
         },
       },
     },

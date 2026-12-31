@@ -183,6 +183,40 @@ export function useCanvasBatch(deps: Dependencies) {
     }
   }
 
+  /** 最新任务为失败的生成节点（与画布读模型 node.status 同源）；「重跑失败节点」的可见性与计数 */
+  const failedGenIds = computed(() =>
+    nodes.value
+      .filter((n) => n.kind === 'gen' && n.status === 'failed')
+      .map((n) => n.id),
+  )
+
+  /** 重跑失败节点：只入队最新任务失败的节点，已成功节点复用产物不重新生成（不入栈） */
+  async function rerunFailed(): Promise<void> {
+    const cid = canvasId.value
+    if (cid == null || !failedGenIds.value.length || batchBusy.value) return
+    const epoch = history.epoch.value
+    batchBusy.value = true
+    try {
+      const r = await creationApi.runBatch(cid, { onlyFailed: true })
+      if (!isCurrent(cid, epoch)) return
+      await loadDoc(true)
+      if (r.started.length && r.skipped.length)
+        toast(
+          `已入队 ${r.started.length} 个失败节点，跳过 ${r.skipped.length} 个（未就绪）`,
+        )
+      else if (r.started.length) toast(`已重跑 ${r.started.length} 个失败节点`)
+      else
+        toast(
+          `无可重跑节点：${r.skipped[0]?.problems.join('；') ?? '没有失败的节点'}`,
+        )
+    } catch (e) {
+      if (!isCurrent(cid, epoch)) return
+      toast(e instanceof Error ? e.message : String(e))
+    } finally {
+      batchBusy.value = false
+    }
+  }
+
   // ===== 一键停止全部（画布级在途任务；socket canvas.changed 驱动可见性） =====
   /** 在途 gen 任务（pending/processing；doc 由 socket 静默重拉） */
   const hasLiveTasks = computed(() =>
@@ -225,6 +259,8 @@ export function useCanvasBatch(deps: Dependencies) {
     batchNumber,
     batchChain,
     batchRun,
+    failedGenIds,
+    rerunFailed,
     hasLiveTasks,
     cancelAllBusy,
     onCancelAllTasks,
