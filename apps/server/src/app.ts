@@ -33,6 +33,7 @@ import { reviewRoutes } from './routes/review'
 import { seriesRoutes } from './routes/series'
 import { episodeLinksRoutes } from './routes/episode-links'
 import { stage3dRoutes } from './routes/stage3d'
+import { stage3dLibraryRoutes } from './routes/stage3d-library'
 import { editDocumentsRoutes } from './routes/edit-documents'
 import { shotsRoutes } from './routes/shots'
 import { statsRoutes } from './routes/stats'
@@ -76,6 +77,8 @@ api.route('/', reviewRoutes)
 api.route('/', seriesRoutes)
 api.route('/', episodeLinksRoutes)
 api.route('/', stage3dRoutes)
+/** 3D 导演台预设素材库端点（外部抓取件归一产物，只读）：库状态 / 分页清单 / 素材文件流 */
+api.route('/', stage3dLibraryRoutes)
 api.route('/', editDocumentsRoutes)
 api.route('/', shotsRoutes)
 api.route('/', composeRoutes)

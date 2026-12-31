@@ -49,6 +49,13 @@ export const COMPLIANCE_DIR = join(WORKSPACE_DIR, 'compliance')
 /** 平台品牌资材目录（水印/片头/片尾文件；品牌三层模型的平台级 file 键落点） */
 export const BRAND_DIR = join(WORKSPACE_DIR, 'brand')
 
+/**
+ * 3D 导演台预设素材库目录（即梦导演台抓取件经就绪脚本归一后的 catalog.json + models/ + covers/）。
+ * 与曲库同为「正文大、不入 git 的外部资产」，但这里只读：库内容由脚本整目录重写，平台不提供增删改入口。
+ * 目录缺席不是错误，由素材库状态接口报「未就绪」，编辑页据此把预设面板置灰。
+ */
+export const STAGE3D_LIBRARY_DIR = resolve(process.env.CSTUDIO_STAGE3D_LIBRARY ?? join(WORKSPACE_DIR, 'stage3d-library'))
+
 /** Web 构建产物目录（桌面端 / 单端口部署的静态托管源；默认 apps/web/dist） */
 export const WEB_DIST = resolve(process.env.CSTUDIO_WEB_DIST ?? join(ROOT, 'apps', 'web', 'dist'))
 

@@ -1,6 +1,6 @@
 /**
  * 3D 导演台舞台文档（doc）的版本化契约与默认值。
- * 舞台是一份项目内的三维场景：环境（背景 / 地面 / 灯光）、角色实例（模型或内置人台）、机位；
+ * 舞台是一份项目内的三维场景：环境（背景 / 地面 / 灯光）、角色实例（预设素材库条目 / 上传模型 / 内置人台）、机位；
  * 全量在本文件做 Zod 校验，服务端拒收任何非法结构（字段缺失、取值越界、id 重复、悬空机位引用）。
  */
 import { z } from 'zod'
@@ -46,6 +46,14 @@ const actorSchema = z.strictObject({
   transform: transformSchema,
   pose: z.enum(['stand', 'custom']),
   color: hexColor,
+  /** 预设素材库条目 id（角色体型 / 几何体 / 简模道具）；null = 内置人台或用户上传模型 */
+  presetRef: z.string().min(1).max(64).nullable().default(null),
+  /** presetRef 属于哪一类，决定按骨架加载还是程序化建模 */
+  presetKind: z.enum(['character', 'primitive', 'prop']).nullable().default(null),
+  /** 施加到该角色的动作条目 id：动作 clip 只认预设角色的骨架，故必须与 character 型 presetRef 同现 */
+  motionRef: z.string().min(1).max(64).nullable().default(null),
+  /** 动作播放头位置（秒）：保存舞台时定格在哪一帧，null = 取首帧 */
+  motionTime: z.number().finite().min(0).max(600).nullable().default(null),
 })
 
 const cameraSchema = z.strictObject({
@@ -69,6 +77,10 @@ const docSchema = z
     doc.actors.forEach((a, i) => {
       if (actorIds.has(a.id)) ctx.addIssue({ code: 'custom', path: ['actors', i, 'id'], message: `角色 id 重复: ${a.id}` })
       actorIds.add(a.id)
+      // 动作 clip 的轨道名对着预设角色的骨架，挂在内置人台 / 上传模型 / 物体上绑不出任何骨骼
+      if (a.motionRef !== null && a.presetKind !== 'character') {
+        ctx.addIssue({ code: 'custom', path: ['actors', i, 'motionRef'], message: `动作只能施加到预设角色（presetKind=character）：${a.id}` })
+      }
     })
     const cameraIds = new Set<string>()
     doc.cameras.forEach((c, i) => {
@@ -134,6 +146,10 @@ export function defaultStage3dDoc(): Stage3dDoc {
         transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
         pose: 'stand',
         color: '#8b5cf6',
+        presetRef: null,
+        presetKind: null,
+        motionRef: null,
+        motionTime: null,
       },
     ],
     cameras: [{ id: 'camera-1', name: '机位 1', position: [3, 1.8, 5], lookAt: [0, 1, 0], fov: 45 }],

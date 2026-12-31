@@ -21,6 +21,63 @@ export interface Stage3dActor {
   }
   pose: 'stand' | 'custom'
   color: string
+  /** 预设素材库条目 id（角色体型 / 几何体 / 简模道具）；null = 内置人台或上传模型 */
+  presetRef: string | null
+  presetKind: Stage3dPresetKind | null
+  /** 施加的动作条目 id，只跟随预设角色（服务端契约同款约束） */
+  motionRef: string | null
+  /** 动作播放头位置（秒）；null = 首帧 */
+  motionTime: number | null
+}
+
+/** 预设素材库里能被放进舞台的三类（动作是施加项，不是独立实例） */
+export type Stage3dPresetKind = 'character' | 'primitive' | 'prop'
+export type Stage3dAssetKind = Stage3dPresetKind | 'motion'
+
+export interface Stage3dLibraryGroup {
+  key: string
+  label: string
+  count: number
+}
+
+export interface Stage3dLibraryItem {
+  id: string
+  kind: Stage3dAssetKind
+  order: number
+  name: string
+  nameEn: string
+  desc: string
+  group: string
+  groupKey: string
+  /** 条目 id 拼进取文件端点；物体类无模型正文，只给封面 */
+  model: string | null
+  cover: string | null
+  bytes: number | null
+  coverBytes: number | null
+  durationSec: number | null
+  heightM: number | null
+  bones: number | null
+  bonesDriven: number | null
+  bonesUnbound: number | null
+}
+
+export interface Stage3dLibraryStatus {
+  dir: string
+  ready: boolean
+  reason: string | null
+  preparedAt: string | null
+  itemCount: number
+  counts: Record<string, number>
+  groups: Record<string, Stage3dLibraryGroup[]>
+}
+
+export interface Stage3dLibraryItems {
+  ready: boolean
+  reason: string | null
+  total: number
+  limit: number
+  offset: number
+  items: Stage3dLibraryItem[]
 }
 
 export interface Stage3dCamera {

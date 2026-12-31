@@ -2,11 +2,42 @@ import { api, LONG_TIMEOUT_MS } from './core'
 import { ApiError } from './core'
 import type { ApiErrorBody } from '../types'
 import type {
+  Stage3dAssetKind,
   Stage3dDoc,
+  Stage3dLibraryItems,
+  Stage3dLibraryStatus,
   Stage3dModelAsset,
   Stage3dRenderResult,
   Stage3dStageView,
 } from '../types'
+
+/** 素材正文的唯一取文件路径：fbx 装载层与封面标签都拼这里，端点改形只动一处 */
+export function stage3dLibraryAssetUrl(
+  id: string,
+  field: 'model' | 'cover',
+): string {
+  return `/api/v1/stage3d-library/asset?id=${encodeURIComponent(id)}&field=${field}`
+}
+
+export const stage3dLibraryApi = {
+  status: () => api.get<Stage3dLibraryStatus>('/api/v1/stage3d-library'),
+  items: (query: {
+    kind: Stage3dAssetKind
+    group?: string
+    q?: string
+    limit?: number
+    offset?: number
+  }) => {
+    const params = new URLSearchParams({ kind: query.kind })
+    if (query.group) params.set('group', query.group)
+    if (query.q) params.set('q', query.q)
+    if (query.limit != null) params.set('limit', String(query.limit))
+    if (query.offset != null) params.set('offset', String(query.offset))
+    return api.get<Stage3dLibraryItems>(
+      `/api/v1/stage3d-library/items?${params.toString()}`,
+    )
+  },
+}
 
 export const stage3dApi = {
   list: (projectId: number) =>

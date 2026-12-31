@@ -1,12 +1,19 @@
 /**
- * 3D 导演台 Three.js 引擎：场景渲染、灯光/地面、内置人台与 GLB 模型、机位预演、变换 gizmo 与机位出图。
+ * 3D 导演台 Three.js 引擎：场景渲染、灯光/地面、机位预演、变换 gizmo 与机位出图。
  * Vue 外壳只持有文档状态；本模块按文档增量同步场景对象，并把选择 / 变换事件回传外壳写回文档。
+ * 角色实例的外观与动作由素材装载层（use-stage3d-actor-layer）负责，本模块只管把它挂进场景。
  */
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import type { Stage3dActor, Stage3dDoc, Stage3dVec3 } from '../../lib/types'
+import { buildCameraMarker, disposeObject } from './stage3d-builders'
+import {
+  createStage3dActorLayer,
+  type Stage3dMotionInfo,
+} from './use-stage3d-actor-layer'
+
+export type { Stage3dMotionInfo }
 
 export type Stage3dSelection = { kind: 'actor' | 'camera'; id: string } | null
 export type Stage3dTransformMode = 'translate' | 'rotate' | 'scale'
@@ -23,6 +30,7 @@ export interface Stage3dEngineCallbacks {
   onActorTransform: (id: string, transform: Stage3dActor['transform']) => void
   onCameraPosition: (id: string, position: Stage3dVec3) => void
   onLabels?: (points: Stage3dLabelPoint[]) => void
+  onMotionTime?: (id: string, time: number, duration: number) => void
   onError?: (message: string) => void
 }
 
@@ -34,6 +42,9 @@ export interface Stage3dEngine {
   setViewAspect: (aspect: number) => void
   setPip: (on: boolean) => void
   resetView: () => void
+  setMotionPlaying: (actorId: string, playing: boolean) => void
+  seekMotion: (actorId: string, t: number) => void
+  getMotionInfo: (actorId: string) => Stage3dMotionInfo | null
   getPreviewPose: () => { position: Stage3dVec3; lookAt: Stage3dVec3 }
   renderPhoto: (
     width?: number,
@@ -107,75 +118,6 @@ function r2(n: number): number {
   return Math.round(n * 1000) / 1000
 }
 
-function disposeObject(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh
-    if (mesh.geometry) mesh.geometry.dispose()
-    const mat = (
-      mesh as unknown as { material?: THREE.Material | THREE.Material[] }
-    ).material
-    if (Array.isArray(mat)) mat.forEach((m) => m.dispose())
-    else if (mat) mat.dispose()
-  })
-}
-
-function enableMeshShadows(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    if ((obj as THREE.Mesh).isMesh) {
-      obj.castShadow = true
-      obj.receiveShadow = true
-    }
-  })
-}
-
-function buildMannequin(
-  color: string,
-  pose: Stage3dActor['pose'],
-): THREE.Group {
-  const g = new THREE.Group()
-  const mat = new THREE.MeshStandardMaterial({
-    color,
-    roughness: 0.72,
-    metalness: 0.06,
-  })
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.26, 0.72, 6, 16), mat)
-  body.position.y = 1.08
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 20, 16), mat)
-  head.position.y = 1.76
-  const legGeo = new THREE.CylinderGeometry(0.09, 0.08, 0.74, 12)
-  const legL = new THREE.Mesh(legGeo, mat)
-  legL.position.set(-0.13, 0.37, 0)
-  const legR = new THREE.Mesh(legGeo, mat)
-  legR.position.set(0.13, 0.37, 0)
-  const armGeo = new THREE.CylinderGeometry(0.07, 0.06, 0.62, 12)
-  const armL = new THREE.Mesh(armGeo, mat)
-  armL.position.set(-0.36, 1.2, 0)
-  armL.rotation.z = pose === 'custom' ? 1.2 : 0.16
-  const armR = new THREE.Mesh(armGeo, mat)
-  armR.position.set(0.36, 1.2, 0)
-  armR.rotation.z = pose === 'custom' ? -1.2 : -0.16
-  g.add(body, head, legL, legR, armL, armR)
-  enableMeshShadows(g)
-  g.userData.mat = mat
-  return g
-}
-
-function buildCameraMarker(color: string): THREE.Group {
-  const g = new THREE.Group()
-  const geo = new THREE.ConeGeometry(0.14, 0.38, 4)
-  geo.rotateX(-Math.PI / 2)
-  const mat = new THREE.MeshStandardMaterial({
-    color,
-    roughness: 0.5,
-    metalness: 0.2,
-  })
-  const cone = new THREE.Mesh(geo, mat)
-  g.add(cone)
-  enableMeshShadows(g)
-  g.userData.mat = mat
-  return g
-}
-
 export function createStage3dEngine(
   container: HTMLElement,
   canvas: HTMLCanvasElement,
@@ -188,7 +130,8 @@ export function createStage3dEngine(
   })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
   renderer.shadowMap.enabled = true
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap
+  // three r188 起 PCFSoftShadowMap 已移除，设了只会在控制台刷一条降级警告，直接声明实际生效的 PCF
+  renderer.shadowMap.type = THREE.PCFShadowMap
   const dpr = renderer.getPixelRatio()
 
   const scene = new THREE.Scene()
@@ -256,11 +199,13 @@ export function createStage3dEngine(
   let labelClock = 0
   let labelsInView = false
   let disposed = false
-  let loadSeq = 0
 
   const actorGroups = new Map<string, THREE.Group>()
   const cameraMarkers = new Map<string, THREE.Group>()
-  const modelLoadTokens = new Map<string, number>()
+  const layer = createStage3dActorLayer({
+    onError: (message) => cb.onError?.(message),
+    onMotionTime: (id, time, duration) => cb.onMotionTime?.(id, time, duration),
+  })
 
   function applyActorTransform(group: THREE.Group, actor: Stage3dActor): void {
     const t = actor.transform
@@ -273,57 +218,6 @@ export function createStage3dEngine(
     group.scale.set(t.scale[0] || 1, t.scale[1] || 1, t.scale[2] || 1)
   }
 
-  function loadActorModel(group: THREE.Group, actor: Stage3dActor): void {
-    const assetId = actor.modelAssetId
-    const token = ++loadSeq
-    modelLoadTokens.set(actor.id, token)
-    group.userData['loadingAssetId'] = assetId
-    if (assetId == null) return
-    const loader = new GLTFLoader()
-    loader
-      .loadAsync(`/api/v1/assets/${assetId}/file`)
-      .then((gltf) => {
-        if (disposed || modelLoadTokens.get(actor.id) !== token) return
-        const holder = new THREE.Group()
-        holder.add(gltf.scene)
-        enableMeshShadows(gltf.scene)
-        // 载入的模型与内置人台共用同一变换组：只替换子内容，保留 group 的 actorId 与变换
-        for (const child of [...group.children]) {
-          disposeObject(child)
-          group.remove(child)
-        }
-        group.add(holder)
-        group.userData['modelLoadedMarker'] = token
-      })
-      .catch((err: unknown) => {
-        if (disposed || modelLoadTokens.get(actor.id) !== token) return
-        cb.onError?.(
-          `模型资产 #${assetId} 加载失败，已保留内置人台（${err instanceof Error ? err.message : String(err)}）`,
-        )
-      })
-  }
-
-  function actorContentKey(actor: Stage3dActor): string {
-    // GLB 模型的外观由资产决定（颜色/姿态只作用于内置人台），避免改色触发模型重载
-    return actor.modelAssetId != null
-      ? `glb:${actor.modelAssetId}`
-      : `builtin:${actor.pose}:${actor.color}`
-  }
-
-  function rebuildActorContent(group: THREE.Group, actor: Stage3dActor): void {
-    for (const child of [...group.children]) {
-      disposeObject(child)
-      group.remove(child)
-    }
-    const mat = group.userData['mat'] as THREE.Material | undefined
-    if (mat) mat.dispose()
-    const mannequin = buildMannequin(actor.color, actor.pose)
-    for (const child of [...mannequin.children]) group.add(child)
-    group.userData['mat'] = mannequin.userData['mat'] as THREE.Material
-    group.userData['contentKey'] = actorContentKey(actor)
-    if (actor.modelAssetId != null) loadActorModel(group, actor)
-  }
-
   function syncActors(next: Stage3dDoc): void {
     const alive = new Set(next.actors.map((a) => a.id))
     for (const [id, group] of actorGroups) {
@@ -331,6 +225,7 @@ export function createStage3dEngine(
       actorsRoot.remove(group)
       if (transform.object === group) transform.detach()
       disposeObject(group)
+      layer.drop(id)
       actorGroups.delete(id)
     }
     for (const actor of next.actors) {
@@ -342,11 +237,12 @@ export function createStage3dEngine(
         actorsRoot.add(group)
       }
       group.name = actor.name
-      const contentKey = actorContentKey(actor)
-      if (group.userData['contentKey'] !== contentKey) {
+      if (group.userData['contentKey'] !== layer.contentKey(actor)) {
         if (transform.object === group) transform.detach()
-        rebuildActorContent(group, actor)
+        layer.rebuild(group, actor)
       }
+      layer.syncMotion(group, actor)
+      layer.syncColor(group, actor)
       applyActorTransform(group, actor)
     }
   }
@@ -576,7 +472,8 @@ export function createStage3dEngine(
     }
     const points: Stage3dLabelPoint[] = []
     for (const [id, group] of actorGroups) {
-      labelVec.set(group.position.x, group.position.y + 2.15, group.position.z)
+      const topY = (group.userData['topY'] as number | undefined) ?? 2.15
+      labelVec.set(group.position.x, group.position.y + topY, group.position.z)
       labelVec.project(previewCamera)
       if (labelVec.z < -1 || labelVec.z > 1) continue
       const x = (labelVec.x * 0.5 + 0.5) * viewW
@@ -589,9 +486,15 @@ export function createStage3dEngine(
   }
 
   let raf = 0
+  let lastTickMs = performance.now()
   function tick(): void {
     if (disposed) return
     raf = requestAnimationFrame(tick)
+    const now = performance.now()
+    // 单帧步长封顶 0.1s：切后台回来不拿巨大的 dt 把动作直接快进
+    const dt = Math.min(0.1, Math.max(0, (now - lastTickMs) / 1000))
+    lastTickMs = now
+    layer.update(dt, now)
     if (!cameraView) orbit.update()
     if (cameraView) {
       renderCameraView()
@@ -600,7 +503,6 @@ export function createStage3dEngine(
       renderer.render(scene, previewCamera)
       if (pipEnabled) renderPip()
     }
-    const now = performance.now()
     if (now - labelClock >= 100) {
       labelClock = now
       emitLabels()
@@ -657,6 +559,15 @@ export function createStage3dEngine(
       orbit.target.set(0, 1, 0)
       orbit.update()
     },
+    setMotionPlaying(actorId: string, playing: boolean): void {
+      layer.setPlaying(actorId, playing)
+    },
+    seekMotion(actorId: string, t: number): void {
+      layer.seek(actorId, t)
+    },
+    getMotionInfo(actorId: string): Stage3dMotionInfo | null {
+      return layer.info(actorId)
+    },
     getPreviewPose(): { position: Stage3dVec3; lookAt: Stage3dVec3 } {
       return {
         position: [
@@ -710,6 +621,7 @@ export function createStage3dEngine(
     },
     dispose(): void {
       disposed = true
+      layer.dispose()
       cancelAnimationFrame(raf)
       ro.disconnect()
       canvas.removeEventListener('pointerdown', onPointerDown)

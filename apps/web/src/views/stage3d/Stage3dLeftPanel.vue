@@ -1,36 +1,48 @@
 <script setup lang="ts">
 /**
- * 3D 导演台左侧素材面板：顶部四页签（角色 / 物体 / 图片 / 机位）+ 搜索框 + 分类筛选 + 双列素材卡。
- * 角色页 = 我的角色与项目角色预设；物体页 = 我的 GLB 模型与内置人台几何体；
+ * 3D 导演台左侧素材面板：顶部五页签（角色 / 动作 / 物体 / 图片 / 机位）+ 搜索框 + 分类筛选 + 双列素材卡。
+ * 角色页 = 我的角色 + 预设素材库角色；动作页 = 素材库动作与播放头控制条（见 Stage3dMotionsTab）；
+ * 物体页 = 我的 GLB 模型 + 素材库几何体 / 简模 + 内置人台；
  * 图片页 = 拍照登记的渲染图（点击进站内统一预览器）；机位页 = 当前视角新建与机位卡。
+ * 素材库清单在本组件开页时拉一次：角色 / 几何体 / 简模体量小直接全量，动作分页交给子组件。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
+import { stage3dLibraryApi, stage3dLibraryAssetUrl } from '../../lib/api'
 import type {
   Asset,
-  EntityItem,
   Stage3dActor,
   Stage3dCamera,
+  Stage3dLibraryItem,
+  Stage3dLibraryStatus,
   Stage3dModelAsset,
 } from '../../lib/types'
-import type { Stage3dSelection } from './use-stage3d-engine'
+import type { Stage3dMotionInfo, Stage3dSelection } from './use-stage3d-engine'
+import Stage3dMotionsTab from './Stage3dMotionsTab.vue'
 
 const props = defineProps<{
   actors: Stage3dActor[]
   cameras: Stage3dCamera[]
   activeCameraId: string | null
   selection: Stage3dSelection
-  entities: EntityItem[]
   models: Stage3dModelAsset[]
   renders: Asset[]
   uploading: boolean
   loadingRenders: boolean
+  /** 当前选中的预设角色（动作只吃这一类实例） */
+  motionActor: Stage3dActor | null
+  motionInfo: Stage3dMotionInfo | null
+  motionName: string | null
 }>()
 
 const emit = defineEmits<{
   'add-actor': []
-  'add-entity': [entity: EntityItem]
   'add-model': [model: Stage3dModelAsset]
+  'add-library': [item: Stage3dLibraryItem]
+  'apply-motion': [item: Stage3dLibraryItem]
+  'play-motion': [playing: boolean]
+  'seek-motion': [t: number]
+  'clear-motion': []
   upload: [files: File[]]
   'select-actor': [id: string]
   'remove-actor': [id: string]
@@ -42,12 +54,13 @@ const emit = defineEmits<{
   'reload-renders': []
 }>()
 
-type TabKey = 'actors' | 'models' | 'images' | 'cameras'
+type TabKey = 'actors' | 'motions' | 'models' | 'images' | 'cameras'
 type ActorFilter = 'all' | 'mine'
-type ModelFilter = 'all' | 'geometry' | 'mine'
+type ModelFilter = 'all' | 'primitive' | 'prop' | 'mine'
 
 const TABS: Array<{ key: TabKey; icon: string; label: string }> = [
   { key: 'actors', icon: 'user', label: '角色' },
+  { key: 'motions', icon: 'film', label: '动作' },
   { key: 'models', icon: 'cube', label: '物体' },
   { key: 'images', icon: 'photo', label: '图片' },
   { key: 'cameras', icon: 'camera', label: '机位' },
@@ -60,7 +73,8 @@ const ACTOR_FILTERS: Array<{ value: ActorFilter; label: string }> = [
 
 const MODEL_FILTERS: Array<{ value: ModelFilter; label: string }> = [
   { value: 'all', label: '全部' },
-  { value: 'geometry', label: '几何体' },
+  { value: 'primitive', label: '几何体' },
+  { value: 'prop', label: '简模' },
   { value: 'mine', label: '我的' },
 ]
 
@@ -68,9 +82,15 @@ const tab = ref<TabKey>('actors')
 const actorFilter = ref<ActorFilter>('all')
 const modelFilter = ref<ModelFilter>('all')
 const keyword = ref('')
-const brokenEntity = ref<Record<number, boolean>>({})
 const brokenRender = ref<Record<number, boolean>>({})
+const brokenCover = ref<Record<string, boolean>>({})
 const fileInput = ref<HTMLInputElement | null>(null)
+
+const libStatus = ref<Stage3dLibraryStatus | null>(null)
+const libErr = ref('')
+const characters = ref<Stage3dLibraryItem[]>([])
+const primitives = ref<Stage3dLibraryItem[]>([])
+const propItems = ref<Stage3dLibraryItem[]>([])
 
 // 搜索框是跨页签共用的，切页签后旧关键字会把新页签筛空
 watch(tab, () => {
@@ -88,9 +108,6 @@ function matchKw(...texts: Array<string | null | undefined>): boolean {
 const filteredActors = computed(() =>
   props.actors.filter((a) => matchKw(a.name)),
 )
-const filteredEntities = computed(() =>
-  props.entities.filter((e) => matchKw(e.name, ...e.aliases)),
-)
 const filteredModels = computed(() =>
   props.models.filter((m) => matchKw(m.name, m.name.replace(/\.glb$/i, ''))),
 )
@@ -100,42 +117,68 @@ const filteredRenders = computed(() =>
 const filteredCameras = computed(() =>
   props.cameras.filter((c) => matchKw(c.name)),
 )
+const filteredCharacters = computed(() =>
+  characters.value.filter((i) => matchKw(i.name, i.nameEn)),
+)
+const filteredPrimitives = computed(() =>
+  primitives.value.filter((i) => matchKw(i.name, i.nameEn)),
+)
+const filteredProps = computed(() =>
+  propItems.value.filter((i) => matchKw(i.name, i.nameEn)),
+)
 
-const actorPresetsVisible = computed(() => actorFilter.value === 'all')
+const libReady = computed(() => !!libStatus.value?.ready)
+/** 未就绪时的说明文案（含获取失败兜底）；就绪则为空串 */
+const libHint = computed(() => {
+  if (libErr.value) return `素材库状态获取失败：${libErr.value}`
+  if (!libStatus.value) return '正在读取预设素材库…'
+  return libStatus.value.reason ?? ''
+})
+
+const actorLibraryVisible = computed(() => actorFilter.value === 'all')
 const modelMineVisible = computed(
   () => modelFilter.value === 'all' || modelFilter.value === 'mine',
 )
-const modelGeometryVisible = computed(
-  () => modelFilter.value === 'all' || modelFilter.value === 'geometry',
+const modelPrimitiveVisible = computed(
+  () => modelFilter.value === 'all' || modelFilter.value === 'primitive',
 )
-
-function entityThumb(entity: EntityItem): string | null {
-  if (brokenEntity.value[entity.id]) return null
-  const first = entity.refAssets[0]
-  return first?.urls.thumb ?? first?.urls.file ?? null
-}
+const modelPropVisible = computed(
+  () => modelFilter.value === 'all' || modelFilter.value === 'prop',
+)
 
 function renderThumb(asset: Asset): string | null {
   if (brokenRender.value[asset.id]) return null
   return asset.urls.thumb ?? asset.urls.file
 }
 
+function libCover(item: Stage3dLibraryItem): string | null {
+  if (!item.cover || brokenCover.value[item.id]) return null
+  return stage3dLibraryAssetUrl(item.id, 'cover')
+}
+
 function actorSub(actor: Stage3dActor): string {
   if (actor.modelAssetId != null) return '模型'
+  if (actor.presetKind === 'character') return '预设角色'
+  if (actor.presetKind === 'primitive') return '几何体'
+  if (actor.presetKind === 'prop') return '简模'
   if (actor.entityId != null) return '预设'
   return '角色'
+}
+
+function heightSub(item: Stage3dLibraryItem): string {
+  return item.heightM ? `${item.heightM.toFixed(2)} m` : '角色'
 }
 
 function modelLabel(model: Stage3dModelAsset): string {
   return model.name.replace(/\.glb$/i, '') || model.name
 }
 
-function markEntityBroken(id: number): void {
-  brokenEntity.value = { ...brokenEntity.value, [id]: true }
-}
-
 function markRenderBroken(id: number): void {
   brokenRender.value = { ...brokenRender.value, [id]: true }
+}
+
+function markCoverBroken(id: string): void {
+  brokenCover.value = { ...brokenCover.value, [id]: true }
 }
 
 function onPickFiles(ev: Event): void {
@@ -144,6 +187,25 @@ function onPickFiles(ev: Event): void {
   input.value = ''
   if (files.length > 0) emit('upload', files)
 }
+
+async function bootLibrary(): Promise<void> {
+  try {
+    const [st, ch, pr, pp] = await Promise.all([
+      stage3dLibraryApi.status(),
+      stage3dLibraryApi.items({ kind: 'character', limit: 100 }),
+      stage3dLibraryApi.items({ kind: 'primitive', limit: 100 }),
+      stage3dLibraryApi.items({ kind: 'prop', limit: 100 }),
+    ])
+    libStatus.value = st
+    characters.value = ch.items
+    primitives.value = pr.items
+    propItems.value = pp.items
+  } catch (e) {
+    libErr.value = e instanceof Error ? e.message : String(e)
+  }
+}
+
+onMounted(() => void bootLibrary())
 </script>
 
 <template>
@@ -175,7 +237,7 @@ function onPickFiles(ev: Event): void {
     </div>
 
     <div class="s3d-scroll">
-      <!-- 角色：我的角色 + 项目角色预设 -->
+      <!-- 角色：我的角色 + 素材库角色 -->
       <template v-if="tab === 'actors'">
         <div class="filter-row" role="group" aria-label="角色筛选">
           <button
@@ -239,42 +301,58 @@ function onPickFiles(ev: Event): void {
           </div>
         </section>
 
-        <section v-if="actorPresetsVisible" class="s3d-group">
-          <div class="group-head"><span>预设</span></div>
-          <div v-if="filteredEntities.length === 0" class="group-hint">
+        <section v-if="actorLibraryVisible" class="s3d-group">
+          <div class="group-head"><span>角色库</span></div>
+          <div v-if="!libReady" class="group-hint">{{ libHint }}</div>
+          <div v-else-if="filteredCharacters.length === 0" class="group-hint">
             {{
-              entities.length === 0
-                ? '项目中还没有角色卡，创建后可在这里一键放置'
-                : '没有匹配的角色预设'
+              characters.length === 0
+                ? '素材库里没有角色条目'
+                : '没有匹配的角色'
             }}
           </div>
           <div v-else class="card-grid">
-            <div v-for="e in filteredEntities" :key="e.id" class="asset-card">
+            <div v-for="c in filteredCharacters" :key="c.id" class="asset-card">
               <button
                 type="button"
                 class="card-btn"
-                :title="`放置角色「${e.name}」`"
-                @click="emit('add-entity', e)"
+                :title="`放置预设角色「${c.name}」`"
+                @click="emit('add-library', c)"
               >
                 <span class="card-thumb">
                   <img
-                    v-if="entityThumb(e)"
-                    :src="entityThumb(e)!"
+                    v-if="libCover(c)"
+                    :src="libCover(c)!"
                     alt=""
                     loading="lazy"
-                    @error="markEntityBroken(e.id)"
+                    @error="markCoverBroken(c.id)"
                   />
                   <Icon v-else name="user" :size="24" />
                 </span>
-                <span class="card-title">{{ e.name }}</span>
-                <span class="card-sub">预设</span>
+                <span class="card-title">{{ c.name }}</span>
+                <span class="card-sub">{{ heightSub(c) }}</span>
               </button>
             </div>
           </div>
         </section>
       </template>
 
-      <!-- 物体：我的 GLB 模型 + 内置人台几何体 -->
+      <!-- 动作：素材库动作清单 + 选中角色的播放头控制条 -->
+      <Stage3dMotionsTab
+        v-else-if="tab === 'motions'"
+        :status="libStatus"
+        :load-error="libErr"
+        :query="kw"
+        :actor="motionActor"
+        :motion-name="motionName"
+        :info="motionInfo"
+        @apply="(it: Stage3dLibraryItem) => emit('apply-motion', it)"
+        @play="(p: boolean) => emit('play-motion', p)"
+        @seek="(t: number) => emit('seek-motion', t)"
+        @clear="emit('clear-motion')"
+      />
+
+      <!-- 物体：我的 GLB 模型 + 素材库几何体 / 简模 -->
       <template v-else-if="tab === 'models'">
         <div class="filter-row" role="group" aria-label="物体筛选">
           <button
@@ -335,7 +413,7 @@ function onPickFiles(ev: Event): void {
           </div>
         </section>
 
-        <section v-if="modelGeometryVisible" class="s3d-group">
+        <section v-if="modelPrimitiveVisible" class="s3d-group">
           <div class="group-head"><span>几何体</span></div>
           <div class="card-grid">
             <div class="asset-card">
@@ -350,6 +428,63 @@ function onPickFiles(ev: Event): void {
                 </span>
                 <span class="card-title">内置人台</span>
                 <span class="card-sub">几何体</span>
+              </button>
+            </div>
+            <div v-for="p in filteredPrimitives" :key="p.id" class="asset-card">
+              <button
+                type="button"
+                class="card-btn"
+                :title="`放置几何体「${p.name}」`"
+                @click="emit('add-library', p)"
+              >
+                <span class="card-thumb">
+                  <img
+                    v-if="libCover(p)"
+                    :src="libCover(p)!"
+                    alt=""
+                    loading="lazy"
+                    @error="markCoverBroken(p.id)"
+                  />
+                  <Icon v-else name="cube" :size="24" />
+                </span>
+                <span class="card-title">{{ p.name }}</span>
+                <span class="card-sub">几何体</span>
+              </button>
+            </div>
+          </div>
+          <div v-if="!libReady && primitives.length === 0" class="group-hint">
+            {{ libHint }}
+          </div>
+        </section>
+
+        <section v-if="modelPropVisible" class="s3d-group">
+          <div class="group-head"><span>简模</span></div>
+          <div v-if="!libReady" class="group-hint">{{ libHint }}</div>
+          <div v-else-if="filteredProps.length === 0" class="group-hint">
+            {{
+              propItems.length === 0 ? '素材库里没有简模条目' : '没有匹配的简模'
+            }}
+          </div>
+          <div v-else class="card-grid">
+            <div v-for="p in filteredProps" :key="p.id" class="asset-card">
+              <button
+                type="button"
+                class="card-btn"
+                :title="`放置简模「${p.name}」`"
+                @click="emit('add-library', p)"
+              >
+                <span class="card-thumb">
+                  <img
+                    v-if="libCover(p)"
+                    :src="libCover(p)!"
+                    alt=""
+                    loading="lazy"
+                    @error="markCoverBroken(p.id)"
+                  />
+                  <Icon v-else name="cube" :size="24" />
+                </span>
+                <span class="card-title">{{ p.name }}</span>
+                <span class="card-sub">简模</span>
               </button>
             </div>
           </div>

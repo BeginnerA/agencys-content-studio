@@ -105,7 +105,11 @@ export { assetsLibraryApi, episodeLinksApi } from './assets-library'
 export type { AssetLibraryQueryInput } from './assets-library'
 
 // 3D 导演台
-export { stage3dApi } from './stage3d'
+export {
+  stage3dApi,
+  stage3dLibraryApi,
+  stage3dLibraryAssetUrl,
+} from './stage3d'
 
 // 多轨剪辑器
 export { timelineApi } from './timeline'

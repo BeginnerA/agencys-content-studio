@@ -1,0 +1,233 @@
+.mt-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 播放头控制条：贴着页签顶部，播的永远是当前选中的预设角色 */
+.mt-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+
+.mt-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mt-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mt-clear {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.mt-clear:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.mt-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mt-play {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.mt-play:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+/* 宽度交给宿主：RangeField 根元素带本页作用域标记，直接盖在 input 上 */
+.mt-slider {
+  flex: 1;
+  min-width: 0;
+}
+
+.mt-pos {
+  flex: none;
+  min-width: 44px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 亚 0.1 秒的片段是定帧姿势，没有可拖的区间，读数位改挂徽标 */
+.mt-badge {
+  flex: none;
+  min-width: 44px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-weak);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.mt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mt-chip:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.mt-chip.on {
+  background: var(--raised);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.mt-count {
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.mt-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.mt-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  min-width: 0;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 0.16s,
+    border-color 0.16s;
+}
+
+.mt-card:hover {
+  border-color: var(--border-strong);
+  background: var(--raised);
+}
+
+.mt-card.on {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+}
+
+.mt-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--img-ph);
+  color: var(--text-3);
+}
+
+.mt-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mt-title {
+  overflow: hidden;
+  padding: 0 1px;
+  font-size: 11px;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mt-dur {
+  padding: 0 1px 1px;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.mt-more {
+  height: 32px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mt-more:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.mt-more:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.mt-hint {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+}

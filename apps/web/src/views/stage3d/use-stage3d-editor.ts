@@ -1,16 +1,16 @@
 /**
  * 3D 导演台编辑器状态与动作：舞台文档加载 / 保存、角色与机位增删改、灯光与环境编辑、
- * 角色预设与 GLB 模型放置、渲染图登记。Three.js 场景同步与拾取由 use-stage3d-engine 负责。
+ * 预设素材库与 GLB 模型放置、渲染图登记。Three.js 场景同步与拾取由 use-stage3d-engine 负责。
  */
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { entityApi, projectApi, stage3dApi } from '../../lib/api'
+import { projectApi, stage3dApi } from '../../lib/api'
 import type {
   Asset,
-  EntityItem,
   Stage3dActor,
   Stage3dCamera,
   Stage3dDoc,
+  Stage3dLibraryItem,
   Stage3dLight,
   Stage3dModelAsset,
   Stage3dStageView,
@@ -124,7 +124,6 @@ export function useStage3dEditor() {
   const name = ref('')
   const savedSnapshot = ref('')
   const models = ref<Stage3dModelAsset[]>([])
-  const entities = ref<EntityItem[]>([])
   const renders = ref<Asset[]>([])
   const loadingRenders = ref(false)
 
@@ -297,21 +296,17 @@ export function useStage3dEditor() {
     loading.value = true
     err.value = ''
     try {
-      const [sr, mr, er] = await Promise.all([
+      const [sr, mr] = await Promise.all([
         stage3dApi.get(stageId.value),
         stage3dApi
           .models(projectId.value)
           .catch(() => ({ items: [] as Stage3dModelAsset[] })),
-        entityApi
-          .list('character', `&project_id=${projectId.value}`)
-          .catch(() => ({ items: [] as EntityItem[] })),
       ])
       stage.value = sr.stage
       doc.value = cloneDoc(sr.stage.doc)
       name.value = sr.stage.name
       savedSnapshot.value = snapshotOf(sr.stage.name, sr.stage.doc)
       models.value = mr.items
-      entities.value = er.items
       resetHistory()
       void loadRenders()
     } catch (e) {
@@ -321,12 +316,20 @@ export function useStage3dEditor() {
     }
   }
 
-  async function save(): Promise<boolean> {
+  /** 保存时把正在播放的动作按当前帧定格进文档：打开舞台复现的就是保存那一刻的姿势 */
+  async function save(engine?: Stage3dEngine): Promise<boolean> {
     if (!doc.value || saving.value) return false
     const cleanName = name.value.trim()
     if (!cleanName) {
       setNotice('舞台名称不能为空', true)
       return false
+    }
+    if (engine) {
+      for (const a of doc.value.actors) {
+        if (!a.motionRef) continue
+        const info = engine.getMotionInfo(a.id)
+        if (info?.ready) a.motionTime = Math.round(info.time * 1000) / 1000
+      }
     }
     saving.value = true
     try {
@@ -403,6 +406,10 @@ export function useStage3dEditor() {
       },
       pose: 'stand',
       color: ACTOR_COLORS[d.actors.length % ACTOR_COLORS.length]!,
+      presetRef: null,
+      presetKind: null,
+      motionRef: null,
+      motionTime: null,
       ...patch,
     }
     d.actors.push(actor)
@@ -413,21 +420,41 @@ export function useStage3dEditor() {
     pushActor()
   }
 
-  /** 从项目角色卡放置角色：名字与绑定 id 跟随角色卡，颜色按角色 id 稳定取色 */
-  function addActorFromEntity(entity: EntityItem): void {
-    pushActor({
-      name: entity.name.slice(0, 80),
-      entityId: entity.id,
-      color: ACTOR_COLORS[entity.id % ACTOR_COLORS.length]!,
-    })
-  }
-
   /** 从模型库放置角色：绑定模型资产，名字取文件名去掉扩展名 */
   function addActorFromModel(model: Stage3dModelAsset): void {
     pushActor({
       name: model.name.replace(/\.glb$/i, '').slice(0, 80) || '模型角色',
       modelAssetId: model.id,
     })
+  }
+
+  /** 从预设素材库放置：角色按骨架装载、几何体与简模按程序化建模，动作条目不走这里（它是施加项） */
+  function addActorFromLibrary(item: Stage3dLibraryItem): void {
+    if (item.kind === 'motion') return
+    pushActor({
+      name: item.name.slice(0, 80),
+      presetRef: item.id,
+      presetKind: item.kind,
+    })
+  }
+
+  /** 给预设角色施加/更换动作：落位默认定格首帧，清动作时播放头一并归 null */
+  function setActorMotion(
+    actorId: string,
+    motionRef: string | null,
+    motionTime: number | null = 0,
+  ): void {
+    const a = doc.value?.actors.find((x) => x.id === actorId)
+    if (!a) return
+    a.motionRef = motionRef
+    a.motionTime = motionRef ? motionTime : null
+  }
+
+  /** 播放头写回文档（定姿）：非有限值与负数落 0，上限交给契约兜底 */
+  function setActorMotionTime(actorId: string, t: number): void {
+    const a = doc.value?.actors.find((x) => x.id === actorId)
+    if (!a || !a.motionRef) return
+    a.motionTime = Number.isFinite(t) && t > 0 ? Math.round(t * 1000) / 1000 : 0
   }
 
   function removeActor(id: string): void {
@@ -578,7 +605,6 @@ export function useStage3dEditor() {
     doc,
     name,
     models,
-    entities,
     renders,
     loadingRenders,
     loadRenders,
@@ -610,8 +636,10 @@ export function useStage3dEditor() {
     undo,
     redo,
     addActor,
-    addActorFromEntity,
     addActorFromModel,
+    addActorFromLibrary,
+    setActorMotion,
+    setActorMotionTime,
     removeActor,
     duplicateActor,
     removeSelected,

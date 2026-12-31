@@ -25,6 +25,7 @@ import {
   type Stage3dLabelPoint,
   type Stage3dTransformMode,
 } from './use-stage3d-engine'
+import { createStage3dMotionBridge } from './use-stage3d-motion'
 import { useStage3dShortcuts } from './use-stage3d-shortcuts'
 import Stage3dViewportOverlay from './Stage3dViewportOverlay.vue'
 
@@ -34,7 +35,6 @@ const {
   doc,
   name,
   models,
-  entities,
   renders,
   loadingRenders,
   loadRenders,
@@ -66,8 +66,10 @@ const {
   undo,
   redo,
   addActor,
-  addActorFromEntity,
   addActorFromModel,
+  addActorFromLibrary,
+  setActorMotion,
+  setActorMotionTime,
   removeActor,
   duplicateActor,
   removeSelected,
@@ -93,6 +95,18 @@ const pipOn = ref(true)
 const actorLabels = ref<Stage3dLabelPoint[]>([])
 const previewOpen = ref(false)
 const previewIndex = ref(0)
+
+// 动作控制条的读数、动作 id→中文名、文档写入全在桥里，外壳只接线不持有动作状态
+const motion = createStage3dMotionBridge({
+  doc,
+  selection,
+  selectedActor: () => selectedActor.value,
+  getEngine: () => engine,
+  setNotice,
+  setActorMotion,
+  setActorMotionTime,
+})
+const { motionInfo, motionActor, motionName } = motion
 
 function openRenderPreview(asset: Asset): void {
   const idx = renders.value.findIndex((r) => r.id === asset.id)
@@ -147,6 +161,7 @@ function initEngine(): void {
       actorLabels.value = points
     },
     onError: (msg) => setNotice(msg, true),
+    onMotionTime: motion.onMotionTime,
   })
   if (doc.value) engine.setDoc(doc.value)
   engine.setTransformMode(transformMode.value)
@@ -166,7 +181,10 @@ function initEngine(): void {
 
 async function boot(): Promise<void> {
   await load()
-  if (!err.value) initEngine()
+  if (!err.value) {
+    initEngine()
+    void motion.ensureLabels()
+  }
 }
 
 function setMode(mode: Stage3dTransformMode): void {
@@ -227,7 +245,7 @@ function onResetView(): void {
 }
 
 function onSave(): void {
-  void save()
+  void save(engine ?? undefined)
 }
 
 function onPhoto(): void {
@@ -392,14 +410,20 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
         :cameras="doc.cameras"
         :active-camera-id="doc.activeCameraId"
         :selection="selection"
-        :entities="entities"
         :models="models"
         :renders="renders"
         :uploading="uploading"
         :loading-renders="loadingRenders"
+        :motion-actor="motionActor"
+        :motion-info="motionInfo"
+        :motion-name="motionName"
         @add-actor="addActor"
-        @add-entity="addActorFromEntity"
         @add-model="addActorFromModel"
+        @add-library="addActorFromLibrary"
+        @apply-motion="motion.applyMotion"
+        @play-motion="motion.setPlaying"
+        @seek-motion="motion.seek"
+        @clear-motion="motion.clear"
         @upload="uploadModels"
         @select-actor="(id: string) => (selection = { kind: 'actor', id })"
         @remove-actor="removeActor"
