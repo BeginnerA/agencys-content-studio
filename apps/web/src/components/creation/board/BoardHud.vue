@@ -12,6 +12,12 @@ const EDGE_LABEL: Record<EdgeStyle, string> = {
   straight: '直线',
   hidden: '隐藏',
 }
+/** 按钮图标随当前档切换：曲线档画贝塞尔、直线档画直线、隐藏档连线打叉 */
+const EDGE_ICON: Record<EdgeStyle, string> = {
+  curve: 'edge-curve',
+  straight: 'edge-straight',
+  hidden: 'edge-hidden',
+}
 const EDGE_ORDER: EdgeStyle[] = ['curve', 'straight', 'hidden']
 
 const props = defineProps<{
@@ -110,7 +116,7 @@ function cycleEdge(): void {
         :aria-label="`连线显示：${EDGE_LABEL[edgeStyle]}，点击切换`"
         @click="cycleEdge"
       >
-        <Icon name="link" :size="15" />
+        <Icon :name="EDGE_ICON[edgeStyle]" :size="15" />
       </button>
     </div>
 
@@ -169,7 +175,9 @@ function cycleEdge(): void {
           <dl>
             <div class="help-row help-row-wide">
               <dt>新建节点</dt>
-              <dd>左侧竖栏选择类型，或<kbd>双击空白</kbd>快速建图片节点</dd>
+              <dd>
+                左侧竖栏一键新建常用类型，或<kbd>双击空白</kbd>弹出完整新建节点菜单
+              </dd>
             </div>
             <div class="help-row">
               <dt>复制 / 成组</dt>

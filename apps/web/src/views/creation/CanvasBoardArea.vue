@@ -26,7 +26,6 @@ const props = defineProps<{
     | 'onMoved'
     | 'onNudge'
     | 'onConnect'
-    | 'onCreateNode'
     | 'onDropFiles'
     | 'onDropAsset'
     | 'onDropEntity'
@@ -55,6 +54,10 @@ const props = defineProps<{
     | 'projectId'
     | 'createCanvas'
   >
+}>()
+/** 双击空白的落点上报给工作台：由父级弹「新建节点」菜单决定建什么、建在哪 */
+const emit = defineEmits<{
+  'create-node': [p: { x: number; y: number; clientX: number; clientY: number }]
 }>()
 const cv = props.cv
 const boardRef = toRef(cv, 'boardRef')
@@ -230,7 +233,7 @@ const editItems = computed<ActionMenuItem[]>(() => [
         @moved="cv.onMoved"
         @nudge="cv.onNudge"
         @connect="cv.onConnect"
-        @create-node="cv.onCreateNode"
+        @create-node="emit('create-node', $event)"
         @drop-files="cv.onDropFiles"
         @drop-asset="cv.onDropAsset"
         @drop-entity="cv.onDropEntity"
@@ -281,7 +284,7 @@ const editItems = computed<ActionMenuItem[]>(() => [
           <Icon name="wand" :size="28" />
           <div class="gd-t">项目生产画布</div>
           <p class="muted gd-desc">
-            从左侧工具栏添加文本、图片、视频、音频、主体与合成节点；双击空白可快速新建图片节点，拖拽端口连线组织引用与生成。
+            从左侧工具栏添加文本、图片、视频、音频、主体与合成节点；双击空白弹出新建节点菜单，拖拽端口连线组织引用与生成。
           </p>
           <div class="gd-sec">
             <div class="gd-h">选择画布</div>
@@ -324,7 +327,7 @@ const editItems = computed<ActionMenuItem[]>(() => [
 
       <div v-else-if="!cv.nodes.length" class="cb-empty-hint" role="status">
         <Icon name="grid-plus" :size="28" />
-        <span>双击画布新建节点，或从左侧工具栏添加素材与生成节点</span>
+        <span>双击画布空白弹出新建节点菜单，或从左侧工具栏快速添加</span>
       </div>
       <slot />
     </div>

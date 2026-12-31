@@ -408,13 +408,15 @@ export function useBoardInteractions(
     window.removeEventListener('keyup', onKeyUp)
   })
 
-  // ---- 双击空白建生成节点 / drop 文件 ----
+  // ---- 双击空白弹「新建节点」菜单（父级负责菜单与落库）/ drop 文件 ----
   function onDblClick(ev: MouseEvent): void {
     if (spaceDown.value || tool.value === 'pan') return
     const p = vp.screenToWorld(ev.clientX, ev.clientY)
     emit('create-node', {
       x: Math.round(p.x - NODE_W / 2),
       y: Math.round(p.y - 60),
+      clientX: ev.clientX,
+      clientY: ev.clientY,
     })
   }
   function onDragOver(ev: DragEvent): void {

@@ -29,7 +29,8 @@ export interface BoardEmits {
   moved: [moves: Array<{ id: number; x: number; y: number }>]
   nudge: [moves: Array<{ id: number; x: number; y: number }>]
   connect: [p: { from: number; to: number; port: string }]
-  'create-node': [p: { x: number; y: number }]
+  /** 双击空白：世界坐标为节点落点，client 坐标供父级把「新建节点」菜单锚到指针处 */
+  'create-node': [p: { x: number; y: number; clientX: number; clientY: number }]
   'drop-files': [p: { files: File[]; x: number; y: number }]
   'drop-asset': [p: { assetId: number; x: number; y: number }]
   'drop-entity': [p: { entityId: number; x: number; y: number }]

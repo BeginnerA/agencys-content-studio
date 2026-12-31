@@ -138,6 +138,13 @@ const PATHS: Record<string, string> = {
   'grid-plus':
     '<rect x="3" y="3" width="7" height="7" rx="1.6" /><rect x="14" y="3" width="7" height="7" rx="1.6" /><rect x="3" y="14" width="7" height="7" rx="1.6" /><path d="M17.5 14v7M14 17.5h7" />',
   fit: '<path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3" /><rect x="8.5" y="8.5" width="7" height="7" rx="1.4" />',
+  // 连线显示切换：两端点 + 中段形状（贝塞尔曲线 / 直线 / 中段打叉表示不显示）
+  'edge-curve':
+    '<circle cx="5" cy="18" r="1.5" /><circle cx="19" cy="6" r="1.5" /><path d="M6.2 16.6c8-1 3-9.2 11.6-9.2" />',
+  'edge-straight':
+    '<circle cx="5" cy="18" r="1.5" /><circle cx="19" cy="6" r="1.5" /><path d="m6.2 16.6 11.6-9.2" />',
+  'edge-hidden':
+    '<circle cx="5" cy="18" r="1.5" /><circle cx="19" cy="6" r="1.5" /><path d="M9.6 9.6 14.4 14.4M14.4 9.6 9.6 14.4" />',
 }
 
 withDefaults(

@@ -4,7 +4,7 @@
  * - 世界层 translate(pan) scale(zoom)；边 = SVG 三次贝塞尔；节点 = 绝对定位卡片（宽 220）
  * - 模式机：box（空白左键框选）/ pan（空格+左键 / 中键）/ node（多选整组拖拽）/ link（输出口→输入口）
  * - 键盘：Del 删除 · Ctrl+Z/Y 撤销重做 · Ctrl+D 复制 · Ctrl+A 全选 · 方向键微移 · 空格平移 · F 适应 · Esc 取消
- * - 落点：空白双击建生成节点；drop 文件由父级上传后建素材节点（本组件只报世界坐标与文件）
+ * - 落点：空白双击上报落点（世界 + 屏幕坐标），由父级弹「新建节点」菜单；drop 文件由父级上传后建素材节点（本组件只报世界坐标与文件）
  * - 视口：useBoardViewport（初始 = 画布持久化；settled 后 emit，父级防抖 PATCH）
  * - 选择模型破坏性变更：空白左键拖 = 框选（全包含判定）；平移改空格/中键（README 明示）
  * - 选中联动：节点选中 → 出边流动紫（下游）/入边静态淡紫（上游）+ 上下游节点紫环；边选中 → 两端节点紫环
@@ -485,7 +485,7 @@ onBeforeUnmount(() => {
       'kb-focus': showFocusRing,
     }"
     tabindex="0"
-    aria-label="创作画布（左拖框选 / 空格或中键拖动平移 / 滚轮缩放 / 双击空白建节点 / 拖入素材）"
+    aria-label="创作画布（左拖框选 / 空格或中键拖动平移 / 滚轮缩放 / 双击空白弹出新建节点菜单 / 拖入素材）"
     @focus="onViewportFocus"
     @blur="onViewportBlur"
     @pointerdown="onViewportPointerDown"

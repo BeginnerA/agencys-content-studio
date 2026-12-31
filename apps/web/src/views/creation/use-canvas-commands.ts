@@ -36,7 +36,7 @@ type Dependencies = Pick<
   Pick<CanvasDocument, 'loadDoc'> &
   Pick<CanvasTarget, 'loadPalette'>
 
-/** 「添加节点」菜单可创建的预设：text 独立节点 + gen 的 5 种生成类型（缺省 image 兼容画布双击） */
+/** 「添加节点」菜单可创建的预设：text 独立节点 + gen 的 5 种生成类型（缺省 image 仅作未指定时的兜底） */
 export type NodePreset = 'text' | GenKind
 const NODE_PRESET_LABEL: Record<NodePreset, string> = {
   text: '文本节点',
@@ -405,11 +405,10 @@ export function useCanvasCommands(deps: Dependencies) {
     const scope = captureScope()
     if (!scope) return
     const cid = scope.cid
-    const base =
-      p.x != null && p.y != null
-        ? { x: p.x, y: p.y }
-        : (boardRef.value?.centerWorld() ?? { x: 200, y: 160 })
-    const stagger = (nodes.value.length % 5) * 24
+    const at = p.x != null && p.y != null ? { x: p.x, y: p.y } : null
+    const base = at ?? boardRef.value?.centerWorld() ?? { x: 200, y: 160 }
+    // 显式落点（双击菜单）按点放置；视口中心入口才做散开，避免连续新建完全重叠
+    const stagger = at ? 0 : (nodes.value.length % 5) * 24
     try {
       const ids = await addNodesCommand(
         cid,

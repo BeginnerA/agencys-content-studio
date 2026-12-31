@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * 项目生产画布工作台（/projects/:id/library?view=canvas）。
- * 沉浸式全屏布局：顶栏浮在画面上，左侧新建轨道与菜单、左下视图控制、右下 AI 对话入口；
+ * 沉浸式全屏布局：顶栏浮在画面上，左侧快捷轨道、左下视图控制、右下 AI 对话入口；
+ * 完整「新建节点」菜单由双击画布空白处弹出并锚在指针位置；
  * 数据与写操作全部沿用 useCanvasView（socket 对账 / 命令栈 / 检查器 / 弹窗）。
  */
 import AssetPreviewer from '../../components/asset/previewer/index.vue'
@@ -14,6 +15,7 @@ import CanvasBoardArea from './CanvasBoardArea.vue'
 import CanvasCopyToModal from './CanvasCopyToModal.vue'
 import CanvasCreateRail from './CanvasCreateRail.vue'
 import CanvasEstimateModal from './CanvasEstimateModal.vue'
+import CanvasNodeMenu from './CanvasNodeMenu.vue'
 import CanvasOutputModals from './CanvasOutputModals.vue'
 import CanvasOverview from './CanvasOverview.vue'
 import CanvasRefModal from './CanvasRefModal.vue'
@@ -30,7 +32,20 @@ const showAi = ref(false)
 const showAssetPicker = ref(false)
 const showStage3dPicker = ref(false)
 const adding = ref(false)
+const stageEl = ref<HTMLElement | null>(null)
+/** 双击空白弹出的「新建节点」菜单：x/y 为菜单锚点（容器像素），wx/wy 为节点落点（世界坐标） */
+const nodeMenu = ref<{
+  x: number
+  y: number
+  wx: number
+  wy: number
+} | null>(null)
+/** 舞台选择后节点的落点；导轨入口不设，回退视口中心 */
+const stage3dAt = ref<{ x: number; y: number } | null>(null)
 const fileInput = toRef(cv, 'fileInput')
+const canAdd = computed(
+  () => cv.canvasId != null && cv.doc != null && !cv.loading,
+)
 const pickerProjectId = computed(
   () => cv.doc?.canvas.projectId ?? cv.projectId ?? 0,
 )
@@ -59,16 +74,76 @@ watch(showStage3dPicker, (open) => {
   cv.showOverview = false
 })
 
-async function addNode(preset: NodePreset): Promise<void> {
+async function addNode(
+  preset: NodePreset,
+  at?: { x: number; y: number },
+): Promise<void> {
   if (adding.value || !cv.doc || !cv.boardRef) return
   adding.value = true
   try {
-    const base = cv.boardRef.centerWorld()
-    const offset = (cv.nodes.length % 5) * 24
-    await cv.onCreateNode({ x: base.x + offset, y: base.y + offset }, preset)
+    let point = at
+    if (!point) {
+      const base = cv.boardRef.centerWorld()
+      const offset = (cv.nodes.length % 5) * 24
+      point = { x: base.x + offset, y: base.y + offset }
+    }
+    await cv.onCreateNode(point, preset)
   } finally {
     adding.value = false
   }
+}
+
+/** 双击空白：把菜单锚到指针处（容器像素），并记住世界坐标作为节点落点 */
+function onBoardCreateNode(p: {
+  x: number
+  y: number
+  clientX: number
+  clientY: number
+}): void {
+  const host = stageEl.value
+  if (!canAdd.value || !host) return
+  const rect = host.getBoundingClientRect()
+  nodeMenu.value = {
+    x: p.clientX - rect.left,
+    y: p.clientY - rect.top,
+    wx: p.x,
+    wy: p.y,
+  }
+}
+
+function onMenuAdd(preset: NodePreset): void {
+  const m = nodeMenu.value
+  nodeMenu.value = null
+  void addNode(preset, m ? { x: m.wx, y: m.wy } : undefined)
+}
+function onMenuPicker(kind: 'image' | 'video' | 'audio' | 'entity'): void {
+  nodeMenu.value = null
+  openPicker(kind)
+}
+function onMenuStage3d(): void {
+  const m = nodeMenu.value
+  nodeMenu.value = null
+  openStage3dPicker(m ? { x: m.wx, y: m.wy } : undefined)
+}
+function onMenuUpload(): void {
+  nodeMenu.value = null
+  cv.pickFiles()
+}
+function onMenuOverview(): void {
+  nodeMenu.value = null
+  cv.showOverview = true
+}
+function onMenuSnaps(): void {
+  nodeMenu.value = null
+  cv.openSnaps()
+}
+function onMenuTrash(): void {
+  nodeMenu.value = null
+  cv.openTrash()
+}
+function onMenuSendRun(): void {
+  nodeMenu.value = null
+  cv.openSendRun()
 }
 
 function openPicker(kind: 'image' | 'video' | 'audio' | 'entity'): void {
@@ -78,14 +153,17 @@ function openPicker(kind: 'image' | 'video' | 'audio' | 'entity'): void {
   else void cv.loadPalette()
 }
 
-function openStage3dPicker(): void {
+function openStage3dPicker(at?: { x: number; y: number }): void {
   if (cv.canvasId == null || !cv.doc) return
+  stage3dAt.value = at ?? null
   showStage3dPicker.value = true
 }
 
 async function onStage3dPicked(stageId: number): Promise<void> {
   showStage3dPicker.value = false
-  await cv.onAddStage3dNode({ stageId })
+  const at = stage3dAt.value
+  stage3dAt.value = null
+  await cv.onAddStage3dNode(at ? { stageId, x: at.x, y: at.y } : { stageId })
 }
 
 /** 检查器 refresh（抽帧等改节点数操作）：静默重拉文档 + 刷画布目录（下拉计数） */
@@ -108,8 +186,8 @@ function onInspectorRefresh(): void {
       <button type="button" class="btn sm" @click="cv.loadDoc()">重试</button>
     </div>
 
-    <div class="cb-stage">
-      <CanvasBoardArea :cv="cv">
+    <div ref="stageEl" class="cb-stage">
+      <CanvasBoardArea :cv="cv" @create-node="onBoardCreateNode">
         <CreationInspector
           v-if="cv.canvasId != null && (cv.selNode || cv.selEdge)"
           :node="cv.selNode"
@@ -133,23 +211,41 @@ function onInspectorRefresh(): void {
       </CanvasBoardArea>
 
       <CanvasCreateRail
-        :can-add="cv.canvasId != null && cv.doc != null && !cv.loading"
-        :can-send-run="cv.runAssetIds.length > 0"
+        :can-add="canAdd"
         @add="addNode"
         @picker="openPicker"
-        @stage3d="openStage3dPicker"
+        @stage3d="openStage3dPicker()"
         @upload="cv.pickFiles"
-        @overview="cv.showOverview = true"
-        @snaps="cv.openSnaps"
-        @trash="cv.openTrash"
-        @send-run="cv.openSendRun"
+      />
+
+      <CanvasNodeMenu
+        v-if="nodeMenu"
+        :x="nodeMenu.x"
+        :y="nodeMenu.y"
+        :can-add="canAdd"
+        :can-send-run="cv.runAssetIds.length > 0"
+        @add="onMenuAdd"
+        @picker="onMenuPicker"
+        @stage3d="onMenuStage3d"
+        @upload="onMenuUpload"
+        @overview="onMenuOverview"
+        @snaps="onMenuSnaps"
+        @trash="onMenuTrash"
+        @send-run="onMenuSendRun"
+        @close="nodeMenu = null"
       />
 
       <button
-        v-if="!showAi && !cv.showOverview && !cv.selNode && !cv.selEdge"
+        v-if="
+          !showAi &&
+          !cv.showOverview &&
+          !cv.selNode &&
+          !cv.selEdge &&
+          cv.canvasId != null
+        "
         type="button"
         class="cb-ai-fab"
-        title="打开与 AI 对话（复用轻松创作工作区）"
+        title="打开与 AI 对话（画布创作 Agent）"
         @click="showAi = true"
       >
         <Icon name="sparkles" :size="16" />
@@ -157,8 +253,8 @@ function onInspectorRefresh(): void {
       </button>
 
       <CanvasAiPanel
-        v-if="showAi && cv.projectId != null"
-        :project-id="cv.projectId"
+        v-if="showAi && cv.canvasId != null"
+        :canvas-id="cv.canvasId"
         @close="showAi = false"
       />
     </div>
@@ -312,6 +408,8 @@ function onInspectorRefresh(): void {
   font-size: 12.5px;
   box-shadow: var(--shadow-lg);
   transform: translateX(-50%);
+  /* 纯文本状态气泡，不承载操作；悬在画布上方时不能吞掉底部区域的双击建节点手势 */
+  pointer-events: none;
 }
 
 .toast-enter-active,
