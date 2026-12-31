@@ -17,6 +17,8 @@ import {
   aborts,
   cancelled,
   launchCanvasAgentTurn,
+  releaseCanvasAgentConfirmation,
+  resolveCanvasAgentConfirmation,
   type CanvasAgentDeps,
 } from './runner'
 import { canvasAgentWrite, finalizeTurnRow, turnRow } from './store'
@@ -91,9 +93,37 @@ export async function cancelCanvasAgentTurn(canvasId: number, turnId: number): P
   }
   cancelled.add(turnId)
   aborts.get(turnId)?.abort()
+  releaseCanvasAgentConfirmation(turnId)
   const changed = await finalizeTurnRow(turnId, { status: 'cancelled', error: '已取消' })
   if (changed) await appendCanvasAgentEvent(turnId, canvasId, 'turn_finished', { status: 'cancelled' })
   return { ok: true }
+}
+
+export interface ConfirmCanvasAgentTurnInput {
+  callId: string
+  approved: boolean
+}
+
+/** 用户对等待确认的执行请求作答：放行或拒绝后轮次回到 running 继续循环 */
+export async function confirmCanvasAgentTurn(
+  canvasId: number,
+  turnId: number,
+  input: ConfirmCanvasAgentTurnInput,
+): Promise<{ ok: true; approved: boolean }> {
+  const turn = await turnRow(turnId)
+  if (!turn || turn.canvasId !== canvasId) throw new CanvasAgentError('not_found', '轮次不存在', 404)
+  if (!isActiveCanvasAgentTurnStatus(turn.status)) {
+    throw new CanvasAgentError('not_pending', '当前轮次没有等待确认的执行请求', 409)
+  }
+  const resolved = resolveCanvasAgentConfirmation(
+    turnId,
+    input.callId,
+    input.approved ? 'approved' : 'rejected',
+  )
+  if (!resolved) {
+    throw new CanvasAgentError('not_pending', '待确认的执行请求与本次提交不匹配（可能已处理）', 409)
+  }
+  return { ok: true, approved: input.approved }
 }
 
 /** 启动恢复：上一进程遗留的活动态轮次一律按失败收口并说明服务重启中断 */

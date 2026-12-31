@@ -17,7 +17,11 @@ function errText(e: unknown): string {
 }
 
 function isActiveTurn(turn: CanvasAgentTurn): boolean {
-  return turn.status === 'queued' || turn.status === 'running'
+  return (
+    turn.status === 'queued' ||
+    turn.status === 'running' ||
+    turn.status === 'awaiting_confirmation'
+  )
 }
 
 export function useCanvasAgent(canvasId: Ref<number | null>) {
@@ -156,6 +160,10 @@ export function useCanvasAgent(canvasId: Ref<number | null>) {
     }
     if (!turn.events.some((e) => e.seq === seq)) turn.events.push(event)
     if (event.type === 'turn_started') turn.status = 'running'
+    if (event.type === 'confirmation_requested') {
+      turn.status = 'awaiting_confirmation'
+    }
+    if (event.type === 'confirmation_resolved') turn.status = 'running'
     if (event.type === 'narration') delete state.liveText[turnId]
     if (event.type === 'turn_finished') {
       const next =
@@ -242,6 +250,22 @@ export function useCanvasAgent(canvasId: Ref<number | null>) {
     }
   }
 
+  async function confirm(
+    turnId: number,
+    callId: string,
+    approved: boolean,
+  ): Promise<void> {
+    const id = currentCanvas
+    if (!id || !callId) return
+    state.error = ''
+    try {
+      await canvasAgentApi.confirm(id, turnId, { callId, approved })
+      await load(true)
+    } catch (e) {
+      state.error = errText(e)
+    }
+  }
+
   function dispose(): void {
     disposed = true
     reset()
@@ -258,5 +282,5 @@ export function useCanvasAgent(canvasId: Ref<number | null>) {
     { immediate: true },
   )
 
-  return { state, load, send, cancel, dispose }
+  return { state, load, send, cancel, confirm, dispose }
 }

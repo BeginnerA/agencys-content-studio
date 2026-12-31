@@ -212,7 +212,7 @@ export const CANVAS_AGENT_TOOL_SCHEMAS: ToolSchema[] = [
     type: 'function',
     function: {
       name: 'run_nodes',
-      description: '执行生成节点（入队即刻返回，不等完成）：只执行就绪的 gen 节点，未就绪的进 skipped 并给出 problems——按问题补齐后重试。执行会产生模型 / 媒体费用，先确认用户确实要出片。执行后用 wait_nodes 等任务落定。',
+      description: '执行生成节点（只入队就绪的 gen 节点，未就绪的进 skipped 并给出 problems——按问题补齐后重试）。调用后不会立即运行：本轮会暂停并弹出确认卡，用户确认后才真正入队；用户拒绝时回执 code=user_declined，不要重复调用，直接告诉用户画布已就绪即可。执行后用 wait_nodes 等任务落定。',
       parameters: {
         type: 'object',
         properties: {

@@ -11,8 +11,12 @@ import { findCanvas } from '../services/creation/canvas'
 import { BudgetBlockedError } from '../services/budget'
 import { createLogger } from '../logger'
 import { jsonError } from '../services/http-error'
-import { CanvasAgentError, canvasAgentTurnSchema } from '../services/canvas-agent/contract'
-import { cancelCanvasAgentTurn, startCanvasAgentTurn } from '../services/canvas-agent/turn-engine'
+import { CanvasAgentError, canvasAgentConfirmSchema, canvasAgentTurnSchema } from '../services/canvas-agent/contract'
+import {
+  cancelCanvasAgentTurn,
+  confirmCanvasAgentTurn,
+  startCanvasAgentTurn,
+} from '../services/canvas-agent/turn-engine'
 import { canvasAgentDetail } from '../services/canvas-agent/read'
 import { streamTurnEventFeed } from '../services/turn-event-feed'
 
@@ -96,6 +100,12 @@ canvasAgentRoutes.post(`${BASE}/:id/agent/turns`, route(async (c) => {
 canvasAgentRoutes.post(`${BASE}/:id/agent/turns/:turnId/cancel`, route(async (c) => {
   await cancelCanvasAgentTurn(canvasIdOf(c), turnIdOf(c))
   return c.json({ ok: true })
+}))
+
+// POST /canvases/:id/agent/turns/:turnId/confirm —— 确认或拒绝等待确认的执行请求 { callId, approved }
+canvasAgentRoutes.post(`${BASE}/:id/agent/turns/:turnId/confirm`, route(async (c) => {
+  const input = canvasAgentConfirmSchema.parse(await jsonBody(c))
+  return c.json(await confirmCanvasAgentTurn(canvasIdOf(c), turnIdOf(c), input))
 }))
 
 // GET /canvases/:id/agent/events?after=seq —— SSE 事件流：先回放持久化事件，再实时推送

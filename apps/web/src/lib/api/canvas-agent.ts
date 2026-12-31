@@ -16,6 +16,15 @@ export const canvasAgentApi = {
     api.post<{ ok: boolean }>(
       `${BASE}/${canvasId}/agent/turns/${turnId}/cancel`,
     ),
+  confirm: (
+    canvasId: number,
+    turnId: number,
+    body: { callId: string; approved: boolean },
+  ) =>
+    api.post<{ ok: boolean; approved: boolean }>(
+      `${BASE}/${canvasId}/agent/turns/${turnId}/confirm`,
+      body,
+    ),
   eventsUrl: (canvasId: number, after: number) =>
     `${BASE}/${canvasId}/agent/events?after=${Math.max(0, Math.floor(after))}`,
 }

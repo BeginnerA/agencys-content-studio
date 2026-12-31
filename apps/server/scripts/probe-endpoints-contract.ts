@@ -153,8 +153,11 @@ const GAP_BASELINE = 76
  * 386 = 382 + 4（画布创作 Agent 四枚端点：GET /canvases/:id/agent、POST /canvases/:id/agent/turns、
  * POST /canvases/:id/agent/turns/:turnId/cancel、GET /canvases/:id/agent/events，均由 probe-canvas-agent
  * 的 routes 分节以 app.request 的真实 HTTP 请求覆盖；余量仍 76——总数升四枚而余量基线未动）。
+ * 387 = 386 + 1（画布创作 Agent 执行确认端点 POST /canvases/:id/agent/turns/:turnId/confirm，由
+ * probe-canvas-agent 的 confirm 分节以 app.request 的真实 HTTP 请求覆盖放行 / 拒绝 / 坏 callId / 缺字段 /
+ * 不存在轮次 / 非等待态；余量仍 76——总数升一枚而余量基线未动）。
  */
-const DECLARED_BASELINE = 386
+const DECLARED_BASELINE = 387
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const
 

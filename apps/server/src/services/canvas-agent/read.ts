@@ -6,7 +6,7 @@ import { asc, desc, eq, inArray } from 'drizzle-orm'
 import { db } from '../../db'
 import { canvasAgentEvents, canvasAgentTurns } from '../../db/schema'
 import { findCanvas } from '../creation/canvas'
-import { CanvasAgentError } from './contract'
+import { CanvasAgentError, isActiveCanvasAgentTurnStatus } from './contract'
 
 export interface CanvasAgentEventView {
   seq: number
@@ -78,7 +78,7 @@ export async function canvasAgentDetail(canvasId: number): Promise<Record<string
     .where(eq(canvasAgentEvents.canvasId, canvasId))
     .orderBy(desc(canvasAgentEvents.seq))
     .limit(1)
-  const active = ordered.find((t) => t.status === 'queued' || t.status === 'running')
+  const active = ordered.find((t) => isActiveCanvasAgentTurnStatus(t.status))
   const turns: CanvasAgentTurnView[] = ordered.map((turn) => ({
     id: turn.id,
     requestKey: turn.requestKey,

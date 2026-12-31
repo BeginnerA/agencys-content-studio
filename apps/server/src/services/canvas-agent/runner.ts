@@ -49,6 +49,43 @@ export const cancelled = new Set<number>()
 export const aborts = new Map<number, AbortController>()
 export const activeDone = new Map<number, Promise<void>>()
 
+export type CanvasAgentConfirmationDecision = 'approved' | 'rejected' | 'cancelled'
+
+interface PendingConfirmation {
+  callId: string
+  resolve: (decision: CanvasAgentConfirmationDecision) => void
+}
+
+/** 本轮等待用户确认的执行请求（run_nodes 的真正入队入口）：进程内挂起，确认端点放行 */
+const pendingConfirmations = new Map<number, PendingConfirmation>()
+
+function awaitCanvasAgentConfirmation(turnId: number, callId: string): Promise<CanvasAgentConfirmationDecision> {
+  return new Promise((resolve) => {
+    pendingConfirmations.set(turnId, { callId, resolve })
+  })
+}
+
+/** 确认端点入口：仅当挂起的请求与 callId 匹配才放行，返回是否真的放行 */
+export function resolveCanvasAgentConfirmation(
+  turnId: number,
+  callId: string,
+  decision: 'approved' | 'rejected',
+): boolean {
+  const pending = pendingConfirmations.get(turnId)
+  if (!pending || pending.callId !== callId) return false
+  pendingConfirmations.delete(turnId)
+  pending.resolve(decision)
+  return true
+}
+
+/** 取消轮次时释放挂起的确认等待，让循环能走到取消收口（不当作确认结果记账） */
+export function releaseCanvasAgentConfirmation(turnId: number): void {
+  const pending = pendingConfirmations.get(turnId)
+  if (!pending) return
+  pendingConfirmations.delete(turnId)
+  pending.resolve('cancelled')
+}
+
 function errMsg(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -61,6 +98,22 @@ function parseToolArgs(raw: string): Record<string, unknown> {
   } catch {
     return {}
   }
+}
+
+/** 确认卡携带的执行请求摘要：目标节点列表（省略 = 全画布）与变体数 */
+function runConfirmationPayload(
+  tc: { id: string; name: string },
+  args: Record<string, unknown>,
+  title: string,
+  brief: string,
+): Record<string, unknown> {
+  const rawIds = args['node_ids']
+  const nodeIds = Array.isArray(rawIds)
+    ? rawIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+    : null
+  const rawVariants = args['variants']
+  const variants = typeof rawVariants === 'number' && Number.isInteger(rawVariants) ? rawVariants : null
+  return { callId: tc.id, name: tc.name, title, brief, node_ids: nodeIds, variants }
 }
 
 function parseLoopState(raw: string | null): CanvasAgentLoopState | null {
@@ -257,6 +310,51 @@ async function runLoop(turnId: number, deps: CanvasAgentDeps): Promise<void> {
         const args = parseToolArgs(tc.arguments)
         const title = canvasAgentToolTitle(tc.name)
         const brief = canvasAgentToolBrief(tc.name, args)
+        if (tc.name === 'run_nodes') {
+          // 执行画布会产生模型 / 媒体费用：先挂起本轮请用户确认，确认后才真正调用 run_nodes
+          const decisionPromise = awaitCanvasAgentConfirmation(turnId, tc.id)
+          await appendCanvasAgentEvent(
+            turnId,
+            canvasId,
+            'confirmation_requested',
+            runConfirmationPayload(tc, args, title, brief),
+          )
+          await canvasAgentWrite(() =>
+            db
+              .update(canvasAgentTurns)
+              .set({ status: 'awaiting_confirmation', updatedAt: Date.now() })
+              .where(and(eq(canvasAgentTurns.id, turnId), eq(canvasAgentTurns.status, 'running'))),
+          )
+          const decision = await decisionPromise
+          if (decision === 'cancelled' || (await stopIfCancelled(turnId, canvasId))) return
+          await canvasAgentWrite(() =>
+            db
+              .update(canvasAgentTurns)
+              .set({ status: 'running', updatedAt: Date.now() })
+              .where(and(eq(canvasAgentTurns.id, turnId), eq(canvasAgentTurns.status, 'awaiting_confirmation'))),
+          )
+          await appendCanvasAgentEvent(turnId, canvasId, 'confirmation_resolved', {
+            callId: tc.id,
+            name: tc.name,
+            title,
+            brief,
+            approved: decision === 'approved',
+          })
+          if (decision === 'rejected') {
+            state.steps += 1
+            const declined: CanvasToolResult = {
+              ok: false,
+              error: {
+                code: 'user_declined',
+                message:
+                  '用户未确认执行，本次没有运行任何节点；画布改动均已保留。请告知用户画布已就绪、需要时可再次确认执行，不要重复调用 run_nodes。',
+              },
+            }
+            state.messages.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(declined) })
+            await saveLoopState(turnId, JSON.stringify(state))
+            continue
+          }
+        }
         await appendCanvasAgentEvent(turnId, canvasId, 'tool_started', { callId: tc.id, name: tc.name, title, brief })
         let result: CanvasToolResult
         try {
@@ -289,6 +387,7 @@ async function runLoop(turnId: number, deps: CanvasAgentDeps): Promise<void> {
       }
     }
   } catch (error) {
+    releaseCanvasAgentConfirmation(turnId)
     if (canvasId) {
       await failTurn(turnId, canvasId, errMsg(error))
     } else {

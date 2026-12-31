@@ -2,7 +2,8 @@
  * 画布创作 Agent 探针：真库隔离环境 + 注入假模型通道（零网络、零计费）。
  * 覆盖：画布工具面（读状态 / 建文本·生成·素材节点 / 改节点 / 连线 / 删除 / 整理 / 未就绪跳过 / 等待 / 取消任务 / 未知工具与坏参数）、
  * 轮次循环与事件序列、多轮上下文（历史轮次与画布快照进系统消息、不引用轻松创作）、
- * 并发拒绝与请求键幂等、取消收口不重复记事件、读模型回放、HTTP 路由拒绝路径、启动恢复。
+ * 并发拒绝与请求键幂等、取消收口不重复记事件、读模型回放、HTTP 路由拒绝路径、启动恢复、
+ * run_nodes 执行前挂起等待用户确认（放行后才执行 / 拒绝交回 user_declined / 等待中取消不死等）。
  * 手动执行：cd apps/server && npx tsx scripts/probe-canvas-agent.ts
  */
 import { isolatedEnv, makeChecker, runSections, type Checker } from './probe-lib'
@@ -79,7 +80,7 @@ async function main(): Promise<void> {
   let textNodeId = 0
   let audioNodeId = 0
 
-  const sections = ['tools', 'turn', 'history-and-busy', 'cancel', 'routes', 'recover']
+  const sections = ['tools', 'turn', 'history-and-busy', 'cancel', 'routes', 'confirm', 'recover']
   const runners: Record<string, () => Promise<void>> = {
     async tools() {
       const empty = await actions.executeCanvasTool(ctxFor, 'get_canvas_state', '{}')
@@ -318,6 +319,106 @@ async function main(): Promise<void> {
 
       const detail = await reader.canvasAgentDetail(canvas.id)
       check(Number(detail.maxSeq ?? 0) > 0 && Array.isArray(detail.turns) && (detail.turns as unknown[]).length === 3, '读模型返回全部轮次（两轮完成加一轮已取消）与最大事件序号')
+    },
+
+    async confirm() {
+      const { app } = await import('../src/app')
+      const waitStatus = async (turnId: number, status: string): Promise<boolean> => {
+        for (let i = 0; i < 150; i += 1) {
+          const [row] = await db.select().from(canvasAgentTurns).where(eq(canvasAgentTurns.id, turnId))
+          if (row?.status === status) return true
+          await sleep(20)
+        }
+        return false
+      }
+      const unreadyRes = await actions.executeCanvasTool(ctxFor, 'add_gen_node', JSON.stringify({ genKind: 'image' }))
+      const unreadyId = Number((unreadyRes as { node_id?: unknown }).node_id)
+      check(unreadyRes.ok === true && unreadyId > 0, '确认用例准备：新建未就绪生成节点')
+      const tasksBefore = await db.select().from(genTasks).where(eq(genTasks.canvasNodeId, unreadyId))
+      const confirmUrl = (turnId: number) => `/api/v1/canvases/${canvas.id}/agent/turns/${turnId}/confirm`
+
+      const approveScript = scriptedChat([{ toolCalls: [toolCall('r1', 'run_nodes', { node_ids: [unreadyId] })] }, { content: '已确认执行；未就绪节点没有入队。' }])
+      const approveStarted = await engine.startCanvasAgentTurn({ canvasId: canvas.id, content: '执行这个节点', requestKey: 'probe_ca_confirm_approve' }, { chat: approveScript.chat as never, resolveEndpoint: fakeEndpoint })
+      const approveAwaiting = await waitStatus(approveStarted.turnId, 'awaiting_confirmation')
+      check(approveAwaiting, 'run_nodes 调用先暂停本轮为 awaiting_confirmation（不立即执行）')
+      const approveEventsBefore = await db.select().from(canvasAgentEvents).where(eq(canvasAgentEvents.turnId, approveStarted.turnId)).orderBy(canvasAgentEvents.seq)
+      check(approveEventsBefore.some((e) => e.type === 'confirmation_requested') && !approveEventsBefore.some((e) => e.type === 'tool_started'), '等待确认期间已落 confirmation_requested 且尚未开始执行')
+      const tasksDuringWait = await db.select().from(genTasks).where(eq(genTasks.canvasNodeId, unreadyId))
+      check(tasksDuringWait.length === tasksBefore.length, '等待确认期间没有创建任何生成任务（零计费）')
+
+      const wrongCall = await app.request(confirmUrl(approveStarted.turnId), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callId: 'bogus', approved: true }),
+      })
+      check(wrongCall.status === 409, 'HTTP 确认调用不匹配的 callId 返回 409')
+      const badConfirm = await app.request(confirmUrl(approveStarted.turnId), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callId: 'r1' }),
+      })
+      check(badConfirm.status === 422, 'HTTP 确认缺 approved 字段被契约拒绝（422）')
+
+      const approveRes = await app.request(confirmUrl(approveStarted.turnId), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callId: 'r1', approved: true }),
+      })
+      const approveBody = (await approveRes.json()) as { ok?: boolean; approved?: boolean }
+      check(approveRes.status === 200 && approveBody.ok === true && approveBody.approved === true, 'HTTP 确认放行返回 ok 与 approved')
+      await approveStarted.done
+      const [approveRow] = await db.select().from(canvasAgentTurns).where(eq(canvasAgentTurns.id, approveStarted.turnId))
+      check(approveRow?.status === 'completed', '确认后轮次跑完并完成')
+      const approveEvents = await db.select().from(canvasAgentEvents).where(eq(canvasAgentEvents.turnId, approveStarted.turnId)).orderBy(canvasAgentEvents.seq)
+      const approveTypes = approveEvents.map((e) => e.type)
+      check(approveTypes.join(',') === 'user_message,turn_started,confirmation_requested,confirmation_resolved,tool_started,tool_finished,narration,turn_finished', `确认放行后事件按次序落库（实得 ${approveTypes.join(',')}）`)
+      const resolvedApproved = approveEvents.find((e) => e.type === 'confirmation_resolved')
+      check((JSON.parse(resolvedApproved?.payload ?? '{}') as { approved?: boolean }).approved === true, '确认放行事件记为已批准')
+      const loopAfterApprove = String(approveRow?.loopState ?? '')
+      check(loopAfterApprove.includes('skipped') && approveScript.calls.length === 2, '确认后才执行工具并回传 skipped 给模型')
+
+      const rejectScript = scriptedChat([{ toolCalls: [toolCall('r2', 'run_nodes', { node_ids: [unreadyId] })] }, { content: '画布已搭好；需要运行时再告诉我。' }])
+      const rejectStarted = await engine.startCanvasAgentTurn({ canvasId: canvas.id, content: '帮我搭好并运行', requestKey: 'probe_ca_confirm_reject' }, { chat: rejectScript.chat as never, resolveEndpoint: fakeEndpoint })
+      check(await waitStatus(rejectStarted.turnId, 'awaiting_confirmation'), '第二次 run_nodes 同样先暂停等待确认')
+      const rejectRes = await app.request(confirmUrl(rejectStarted.turnId), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callId: 'r2', approved: false }),
+      })
+      const rejectBody = (await rejectRes.json()) as { ok?: boolean; approved?: boolean }
+      check(rejectRes.status === 200 && rejectBody.ok === true && rejectBody.approved === false, 'HTTP 拒绝执行返回 ok 与 approved=false')
+      await rejectStarted.done
+      const [rejectRow] = await db.select().from(canvasAgentTurns).where(eq(canvasAgentTurns.id, rejectStarted.turnId))
+      check(rejectRow?.status === 'completed', '用户拒绝后轮次完成（不挂起）')
+      const rejectEvents = await db.select().from(canvasAgentEvents).where(eq(canvasAgentEvents.turnId, rejectStarted.turnId)).orderBy(canvasAgentEvents.seq)
+      check(rejectEvents.some((e) => e.type === 'confirmation_resolved' && (JSON.parse(e.payload) as { approved?: boolean }).approved === false) && !rejectEvents.some((e) => e.type === 'tool_started'), '用户拒绝时只落拒绝事件，不执行 run_nodes')
+      check(String(rejectRow?.loopState ?? '').includes('user_declined'), '拒绝回执以 user_declined 交给模型')
+      const tasksAfterReject = await db.select().from(genTasks).where(eq(genTasks.canvasNodeId, unreadyId))
+      check(tasksAfterReject.length === 0, '拒绝执行后仍无任何生成任务（零计费）')
+
+      const cancelScript = scriptedChat([{ toolCalls: [toolCall('r3', 'run_nodes', { node_ids: [unreadyId] })] }])
+      const cancelStarted = await engine.startCanvasAgentTurn({ canvasId: canvas.id, content: '取消等待中的确认', requestKey: 'probe_ca_confirm_cancel' }, { chat: cancelScript.chat as never, resolveEndpoint: fakeEndpoint })
+      check(await waitStatus(cancelStarted.turnId, 'awaiting_confirmation'), '等待确认中的轮次可被取消用例准备')
+      await engine.cancelCanvasAgentTurn(canvas.id, cancelStarted.turnId)
+      const doneInTime = await Promise.race([cancelStarted.done.then(() => true), sleep(3000).then(() => false)])
+      check(doneInTime, '取消等待中的确认会释放挂起等待（循环不死等）')
+      const [cancelRow] = await db.select().from(canvasAgentTurns).where(eq(canvasAgentTurns.id, cancelStarted.turnId))
+      check(cancelRow?.status === 'cancelled', '等待确认中的轮次取消后终态为 cancelled')
+      const cancelEvents = await db.select().from(canvasAgentEvents).where(eq(canvasAgentEvents.turnId, cancelStarted.turnId))
+      check(cancelEvents.filter((e) => e.type === 'turn_finished').length === 1 && (JSON.parse(cancelEvents.find((e) => e.type === 'turn_finished')?.payload ?? '{}') as { status?: string }).status === 'cancelled', '取消等待中的轮次只记一次 turn_finished(cancelled)')
+
+      const missingConfirm = await app.request(`/api/v1/canvases/${canvas.id}/agent/turns/999999/confirm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callId: 'x', approved: true }),
+      })
+      check(missingConfirm.status === 404, 'HTTP 确认不存在的轮次返回 404')
+      const notPending = await app.request(confirmUrl(turn1Id), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callId: 'x', approved: true }),
+      })
+      check(notPending.status === 409, 'HTTP 对已完成轮次提交确认返回 409')
     },
 
     async recover() {

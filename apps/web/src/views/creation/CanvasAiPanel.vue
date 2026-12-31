@@ -25,15 +25,54 @@ const QUICK_PROMPTS = [
 ]
 
 const turns = computed<CanvasAgentTurn[]>(() => state.detail?.turns ?? [])
-const busy = computed(() =>
-  turns.value.some((t) => t.status === 'queued' || t.status === 'running'),
+const busy = computed(() => turns.value.some(isActive))
+const awaitingConfirm = computed(() =>
+  turns.value.some((t) => t.status === 'awaiting_confirmation'),
 )
 const canSend = computed(
   () => !!draft.value.trim() && !state.sending && !busy.value,
 )
 
+const confirming = ref(false)
+
 function isActive(turn: CanvasAgentTurn): boolean {
-  return turn.status === 'queued' || turn.status === 'running'
+  return (
+    turn.status === 'queued' ||
+    turn.status === 'running' ||
+    turn.status === 'awaiting_confirmation'
+  )
+}
+
+function confirmCallIdOf(ev: CanvasAgentEvent): string {
+  const callId = ev.payload['callId']
+  return typeof callId === 'string' ? callId : ''
+}
+
+function confirmCardState(
+  ev: CanvasAgentEvent,
+  turn: CanvasAgentTurn,
+): 'pending' | 'approved' | 'rejected' | 'expired' {
+  const callId = confirmCallIdOf(ev)
+  for (const e of turn.events) {
+    if (e.type === 'confirmation_resolved' && confirmCallIdOf(e) === callId) {
+      return e.payload['approved'] === true ? 'approved' : 'rejected'
+    }
+  }
+  return turn.status === 'awaiting_confirmation' ? 'pending' : 'expired'
+}
+
+async function onConfirm(
+  turnId: number,
+  callId: string,
+  approved: boolean,
+): Promise<void> {
+  if (confirming.value || !callId) return
+  confirming.value = true
+  try {
+    await agent.confirm(turnId, callId, approved)
+  } finally {
+    confirming.value = false
+  }
 }
 
 function narrationTextOf(ev: CanvasAgentEvent): string {
@@ -183,6 +222,49 @@ onBeforeUnmount(() => agent.dispose())
                 </span>
               </div>
             </template>
+            <template v-else-if="ev.type === 'confirmation_requested'">
+              <div class="ai-confirm" :class="confirmCardState(ev, turn)">
+                <div class="ai-confirm-h">
+                  <Icon name="alert" :size="13" />
+                  <span>需要你确认：{{ toolTitleOf(ev) }}</span>
+                </div>
+                <p class="ai-confirm-b">
+                  {{
+                    toolBriefOf(ev) || '执行画布上的生成节点'
+                  }}。确认后才会真正运行，会消耗模型 / 媒体费用。
+                </p>
+                <div
+                  v-if="confirmCardState(ev, turn) === 'pending'"
+                  class="ai-confirm-a"
+                >
+                  <button
+                    type="button"
+                    class="btn sm primary"
+                    :disabled="confirming"
+                    @click="onConfirm(turn.id, confirmCallIdOf(ev), true)"
+                  >
+                    <Icon name="check" :size="12" /> 确认执行
+                  </button>
+                  <button
+                    type="button"
+                    class="btn sm"
+                    :disabled="confirming"
+                    @click="onConfirm(turn.id, confirmCallIdOf(ev), false)"
+                  >
+                    不执行
+                  </button>
+                </div>
+                <div v-else class="ai-confirm-state mini">
+                  {{
+                    confirmCardState(ev, turn) === 'approved'
+                      ? '已确认执行'
+                      : confirmCardState(ev, turn) === 'rejected'
+                        ? '未执行（画布保持原样）'
+                        : '已失效'
+                  }}
+                </div>
+              </div>
+            </template>
             <template v-else-if="ev.type === 'turn_finished'">
               <div
                 v-if="ev.payload['status'] === 'failed' && turnErrorOf(ev)"
@@ -197,7 +279,13 @@ onBeforeUnmount(() => agent.dispose())
           <p v-if="liveTextOf(turn.id)" class="ai-narration streaming">
             {{ liveTextOf(turn.id) }}
           </p>
-          <div v-if="isActive(turn)" class="ai-running">
+          <div
+            v-if="turn.status === 'awaiting_confirmation'"
+            class="ai-running waiting"
+          >
+            <Icon name="alert" :size="12" /> 等待你确认是否执行…
+          </div>
+          <div v-else-if="isActive(turn)" class="ai-running">
             <Icon name="clock" :size="12" /> 正在处理…
           </div>
           <p
@@ -232,11 +320,13 @@ onBeforeUnmount(() => agent.dispose())
       <div class="ai-actions">
         <span class="ai-hint muted mini">
           {{
-            busy
-              ? '助手正在操作画布…'
-              : state.connected
-                ? '实时连接中'
-                : '未连接实时通道（自动重试）'
+            awaitingConfirm
+              ? '等待你确认是否执行生成…'
+              : busy
+                ? '助手正在操作画布…'
+                : state.connected
+                  ? '实时连接中'
+                  : '未连接实时通道（自动重试）'
           }}
         </span>
         <button
@@ -520,6 +610,69 @@ onBeforeUnmount(() => agent.dispose())
   gap: 5px;
   color: var(--text-3);
   font-size: 11.5px;
+}
+
+.ai-running.waiting {
+  color: var(--run);
+}
+
+.ai-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--run) 40%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--run) 8%, var(--panel-2));
+}
+
+.ai-confirm.approved,
+.ai-confirm.expired {
+  border-color: var(--border);
+  background: var(--panel-2);
+}
+
+.ai-confirm.rejected {
+  border-color: var(--border);
+  background: var(--panel-2);
+}
+
+.ai-confirm-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ai-confirm-h .ic {
+  flex: none;
+  color: var(--run);
+}
+
+.ai-confirm.approved .ai-confirm-h .ic,
+.ai-confirm.rejected .ai-confirm-h .ic,
+.ai-confirm.expired .ai-confirm-h .ic {
+  color: var(--text-3);
+}
+
+.ai-confirm-b {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.ai-confirm-a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ai-confirm-state {
+  color: var(--text-3);
 }
 
 .ai-compose {

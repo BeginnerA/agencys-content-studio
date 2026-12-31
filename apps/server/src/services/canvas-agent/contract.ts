@@ -28,8 +28,13 @@ export const canvasAgentTurnSchema = z.object({
   requestKey: requestKeySchema,
 }).strict()
 
-/** 活动态：同时只允许一条（发起下一轮前被并发闸拦下） */
-export const CANVAS_AGENT_ACTIVE_STATUSES = ['queued', 'running'] as const
+export const canvasAgentConfirmSchema = z.object({
+  callId: z.string().min(1).max(120),
+  approved: z.boolean(),
+}).strict()
+
+/** 活动态：同时只允许一条（发起下一轮前被并发闸拦下）；等待用户确认执行也算活动态 */
+export const CANVAS_AGENT_ACTIVE_STATUSES = ['queued', 'running', 'awaiting_confirmation'] as const
 
 export function isActiveCanvasAgentTurnStatus(status: string): boolean {
   return (CANVAS_AGENT_ACTIVE_STATUSES as readonly string[]).includes(status)

@@ -11,7 +11,7 @@ export const canvasAgentTurns = sqliteTable('canvas_agent_turns', {
   canvasId: integer('canvas_id').notNull(),
   requestKey: text('request_key').notNull(),
   userContent: text('user_content').notNull(),
-  /** queued|running|completed|failed|cancelled */
+  /** queued|running|awaiting_confirmation|completed|failed|cancelled */
   status: text('status').notNull().default('queued'),
   /** 循环状态快照：{ messages, rounds, steps }（诊断与断点续跑用） */
   loopState: text('loop_state'),

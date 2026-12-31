@@ -15,6 +15,8 @@ export type CanvasAgentEventType =
   | 'narration'
   | 'tool_started'
   | 'tool_finished'
+  | 'confirmation_requested'
+  | 'confirmation_resolved'
   | 'turn_finished'
 
 export async function appendCanvasAgentEvent(
