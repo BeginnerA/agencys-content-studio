@@ -1,6 +1,6 @@
 /**
- * 3D 导演台预设素材库探针（库状态 / 分页清单 / 素材文件流 / 舞台文档新字段 / 真实库盘面对账）——手动执行：
- *   cd apps/server && npx tsx scripts/probe-stage3d-library.ts [--section=status|items|asset|doc|real]
+ * 3D 导演台预设素材库探针（库状态 / 分页清单 / 素材文件流 / 舞台文档新字段 / 真实库盘面对账 / 机位视角封面）——手动执行：
+ *   cd apps/server && npx tsx scripts/probe-stage3d-library.ts [--section=status|items|asset|doc|real|covers]
  *
  * 隔离策略：isolatedEnv('slib', bridge templates) 一次性临时目录（独立 studio.db + workspace），
  * 并把 CSTUDIO_STAGE3D_LIBRARY 钉进临时夹具目录——必须先于任何 src 动态 import（env 单例首次加载固化）。
@@ -19,16 +19,22 @@
  *    catalog 路径越界拒 500 bad_catalog_path；正档回传 mime/ETag/Accept-Ranges/Cache-Control/Content-Length
  *    且字节与盘上一致；If-None-Match 命中 304；闭区间、开区间与「末尾 N 字节」后缀 Range 各返回精确切片；
  *    非法与越界 Range 拒 416；
- *  - doc：旧版角色 JSON（无预设四字段）照收并补 null 默认；预设角色携带动作放行并原样回读；
+ *  - doc：旧版角色 JSON（无预设四字段）照收并补 null 默认；旧版机位 JSON（无 roll 字段）照收并补 0；
+ *    机位 roll 原样回读、超 ±180 拒 400；预设角色携带动作放行并原样回读；
  *    动作挂到非 character 预设拒 400 bad_doc；motionTime 越界拒 400；只带播放头不带动作放行；
  *    未知字段（strictObject）拒收；PATCH 换 doc 同样过校验；
  *  - real：真实工作区素材库（缺目录显式跳过）——就绪态、counts 与条目自洽、groups 计数与清单自洽、
  *    sourceDir 在册、正文与封面逐条对盘（存在 + 字节数与记账一致）、角色有身高与骨架、
- *    动作骨骼零未绑（bonesDriven + bonesUnbound = bones，clip 全轨道可落骨架）。
+ *    动作骨骼零未绑（bonesDriven + bonesUnbound = bones，clip 全轨道可落骨架）；
+ *  - covers：机位预设的视角封面（web 静态资源）——预设表 id、取图函数模板串、盘上文件三方一一对应
+ *    （缺件 / 孤儿 / 非 WEBP / 画幅不是 320×180 各计一枚），页签在用取图函数且挂了 16:9 画框档，
+ *    并与即梦抓取目录的字节与 sha 记账对账（源目录缺席显式跳过）；卡片顺序钉在即梦面板的渲染序上
+ *    （不是名字序），源预设索引在场时再拿索引里逐条记的渲染序复核这份台账本身。
  *
  * 退出码：0 = 全部通过；1 = 有 FAIL。断言文案内不嵌 PASS/FAIL 词元。
  */
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { isolatedEnv, makeChecker, REPO_ROOT, runSections, type Checker } from './probe-lib'
 import { makeJreq } from './probes/voice-effective/lib'
@@ -38,7 +44,7 @@ const { tmp, cleanup: envCleanup } = isolatedEnv('slib', { bridge: ['templates']
 const LIB = join(tmp, 'lib')
 process.env.CSTUDIO_STAGE3D_LIBRARY = LIB
 
-const SECTIONS = ['status', 'items', 'asset', 'doc', 'real'] as const
+const SECTIONS = ['status', 'items', 'asset', 'doc', 'real', 'covers'] as const
 
 const PNG_1X1_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
 const PNG_BYTES = Buffer.from(PNG_1X1_BASE64, 'base64')
@@ -304,9 +310,14 @@ async function main(): Promise<void> {
         const legacy = await mkStage('旧版文档', { ...base, actors: [actor({})] })
         const la = legacy.body?.stage?.doc?.actors?.[0]
         check(legacy.status === 201 && la?.presetRef === null && la?.presetKind === null && la?.motionRef === null && la?.motionTime === null, `旧版角色 JSON（无预设四字段）照收并补 null（实得 ${legacy.status}）`)
+        check(legacy.status === 201 && legacy.body?.stage?.doc?.cameras?.[0]?.roll === 0, `旧版机位 JSON（无 roll 字段）照收并补 0（实得 ${legacy.body?.stage?.doc?.cameras?.[0]?.roll}）`)
+        const rolled = await mkStage('机位带倾斜', { ...base, cameras: [{ ...base.cameras[0], roll: 15 }] })
+        check(rolled.status === 201 && rolled.body?.stage?.doc?.cameras?.[0]?.roll === 15, `机位 roll 原样回读（实得 ${rolled.status}/${rolled.body?.stage?.doc?.cameras?.[0]?.roll}）`)
+        const rollHigh = await mkStage('机位倾斜越界', { ...base, cameras: [{ ...base.cameras[0], roll: 181 }] })
+        check(rollHigh.status === 400 && rollHigh.body?.error?.code === 'bad_doc', `机位 roll 超 180 拒 400 bad_doc（实得 ${rollHigh.status}/${rollHigh.body?.error?.code}）`)
 
         const defaultDoc = await jreq('POST', `/api/v1/projects/${pid}/stage3d-scenes`, { name: '默认文档' })
-        check(defaultDoc.status === 201 && defaultDoc.body?.stage?.doc?.actors?.[0]?.motionRef === null, '默认文档自带四新键且为空')
+        check(defaultDoc.status === 201 && defaultDoc.body?.stage?.doc?.actors?.length === 0 && defaultDoc.body?.stage?.doc?.cameras?.length === 0, '默认文档是空场景（不预置角色与机位）')
 
         const bound = await mkStage('角色带动作', { ...base, actors: [actor({ presetRef: 'char-01', presetKind: 'character', motionRef: 'mo-001', motionTime: 1.25 })] })
         const ba = bound.body?.stage?.doc?.actors?.[0]
@@ -400,6 +411,151 @@ async function main(): Promise<void> {
         const noDur = motions.filter((m) => (m.durationSec ?? 0) <= 0).length
         check(noDur === 0, `动作时长全部为正（违例 ${noDur}）`)
         check(egress === 0, 'real 节全程零出网')
+      },
+
+      /**
+       * 机位预设的视角封面（web 静态资源）三方对账：预设表里的 id、取图函数拼出的地址、盘上的文件。
+       * 走源码文本而不是 import 前端模块：服务端探针把 apps/web 的模块拉进编译面，
+       * 会把那边的 DOM 类型与 vue 依赖一起拖进来。
+       */
+      covers: async (): Promise<void> => {
+        const PRESET_FILE = join(REPO_ROOT, 'apps/web/src/views/stage3d/stage3d-camera-presets.ts')
+        const TAB_FILE = join(REPO_ROOT, 'apps/web/src/views/stage3d/Stage3dCamerasTab.vue')
+        const CSS_FILE = join(REPO_ROOT, 'apps/web/src/views/stage3d/stage3d-cards.css')
+        const PUBLIC_DIR = join(REPO_ROOT, 'apps/web/public')
+        const MIN_COVERS = 13
+        if (!existsSync(PRESET_FILE)) {
+          check(false, `机位预设源文件不在 ${PRESET_FILE}（改名或搬家需同步本探针）`)
+          return
+        }
+        const presetSrc = readFileSync(PRESET_FILE, 'utf8')
+        const hasTable = presetSrc.includes('export const STAGE3D_CAMERA_PRESETS')
+        const hasUrlFn = presetSrc.includes('export function stage3dCameraPresetCoverUrl')
+        check(hasTable && hasUrlFn, `预设表与取图函数都在册（表 ${hasTable} / 函数 ${hasUrlFn}）`)
+        const ids = [...new Set([...presetSrc.matchAll(/id:\s*'([a-z0-9_]+)'/g)].map((m) => m[1]).filter((v): v is string => typeof v === 'string' && v.length > 0))]
+        check(ids.length >= MIN_COVERS, `从预设表解析出 ${ids.length} 个 id（下限 ${MIN_COVERS}，解析不到说明条目形状变了）`)
+        // 卡片顺序按即梦面板的渲染序（源侧逐条记的渲染序），不是名字序：改回字母序会让面板排布与源侧对不上
+        const PANEL_ORDER = ['front_medium', 'front_close_up', 'front_wide', 'side_follow', 'side_close', 'rear_medium', 'high_angle_wide', 'three_quarter_high_angle', 'low_angle_up', 'low_angle_wide', 'over_shoulder', 'birds_eye', 'dutch_angle']
+        check(ids.join(' ') === PANEL_ORDER.join(' '), `预设表条目按面板渲染序排列（表内 ${ids.slice(0, 3).join(' ')}… / 应为 ${PANEL_ORDER.slice(0, 3).join(' ')}…）`)
+        const tpl = /`([^`]*\$\{id\}[^`]*)`/.exec(presetSrc)?.[1] ?? null
+        check(tpl !== null, `取图函数里读到含 \${id} 的模板串（实得 ${tpl}）`)
+        if (!tpl) return
+        const urlOf = (id: string): string => tpl.replace('${id}', id)
+        let shapeBad = 0
+        let miss = 0
+        let notWebp = 0
+        let dimsBad = 0
+        for (const id of ids) {
+          const url = urlOf(id)
+          if (!url.startsWith('/')) {
+            shapeBad += 1
+            continue
+          }
+          const abs = join(PUBLIC_DIR, ...url.slice(1).split('/'))
+          if (!existsSync(abs) || !statSync(abs).isFile()) {
+            miss += 1
+            continue
+          }
+          const buf = readFileSync(abs)
+          if (buf.length < 64 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP') {
+            notWebp += 1
+            continue
+          }
+          // VP8 关键帧头里的画幅：无 VP8X 扩展块的有损 webp 都落这里（源图正是这种形态）
+          if ((buf.readUInt16LE(26) & 0x3fff) !== 320 || (buf.readUInt16LE(28) & 0x3fff) !== 180) dimsBad += 1
+        }
+        check(shapeBad === 0, `取图地址都是站内绝对路径（违例 ${shapeBad}）`)
+        check(miss === 0, `${ids.length} 条预设的视角封面全部在盘（缺失 ${miss}）`)
+        check(notWebp === 0, `落盘封面都是非空 WEBP（违例 ${notWebp}）`)
+        check(dimsBad === 0, `落盘封面自然尺寸都是 320×180（违例 ${dimsBad}）`)
+        const dirAbs = join(PUBLIC_DIR, ...tpl.slice(0, tpl.indexOf('${id}')).replace(/^\//, '').split('/').filter(Boolean))
+        const files = existsSync(dirAbs) ? readdirSync(dirAbs).filter((f) => f.endsWith('.webp')) : []
+        const idSet = new Set(ids)
+        const orphans = files.filter((f) => !idSet.has(f.slice(0, -'.webp'.length)))
+        check(files.length >= MIN_COVERS, `封面目录枚举到 ${files.length} 张（下限 ${MIN_COVERS}，一枚都枚不到说明扫描根断了）`)
+        check(orphans.length === 0, `封面目录没有预设表之外的孤儿文件（${orphans.slice(0, 3).join(' ') || '无'}）`)
+        check(files.length === ids.length, `封面数与预设数一一对应（盘上 ${files.length} / 表内 ${ids.length}）`)
+        const tabSrc = existsSync(TAB_FILE) ? readFileSync(TAB_FILE, 'utf8') : ''
+        // 只判「函数名出现在文件里」会被 import 语句喂绿，判据取调用形状（带 .id 实参的调用）
+        check(/stage3dCameraPresetCoverUrl\(\s*[\w$.]+\.id\s*\)/.test(tabSrc), '机位页签在调用取图函数出图（只 import 不调用＝封面白落盘、卡片只剩图标）')
+        check(tabSrc.includes('card-thumb view') && tabSrc.includes('brokenCovers'), '机位页签给封面挂了 16:9 档并留了取图失败回落')
+        const cssSrc = existsSync(CSS_FILE) ? readFileSync(CSS_FILE, 'utf8') : ''
+        check(/\.card-thumb\.view\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/.test(cssSrc), '样式侧 .card-thumb.view 定义 16:9 画框（与封面同形）')
+
+        const CAT = join(REPO_ROOT, 'workspace/stage3d-library/catalog.json')
+        let sourceDir: unknown = null
+        if (existsSync(CAT)) {
+          try {
+            sourceDir = JSON.parse(readFileSync(CAT, 'utf8')).sourceDir
+          } catch {
+            sourceDir = null
+          }
+        }
+        const CAM_SRC = typeof sourceDir === 'string' ? join(sourceDir, '机位数据', '导演台机位预设') : null
+        if (!CAM_SRC || !existsSync(CAM_SRC)) {
+          checker.skip('本机没有即梦抓取目录的「机位数据/导演台机位预设」，封面与源数据记账的对账显式跳过')
+          return
+        }
+        let booked = 0
+        let slugOff = 0
+        let byteDiff = 0
+        let shaDiff = 0
+        for (const dir of readdirSync(CAM_SRC)) {
+          const jf = join(CAM_SRC, dir, '预设数据.json')
+          if (!existsSync(jf)) continue
+          let j: Record<string, unknown>
+          try {
+            j = JSON.parse(readFileSync(jf, 'utf8')) as Record<string, unknown>
+          } catch {
+            continue
+          }
+          const cov = (j['实测'] as Record<string, unknown> | undefined)?.['卡片'] as Record<string, unknown> | undefined
+          const cover = cov?.['封面'] as Record<string, unknown> | undefined
+          // 「当前视角」这张卡在源侧就没有图（DOM 内 img 节点数 0），不占对账名额
+          if (!cover || cover['文件'] !== '封面.webp') continue
+          booked += 1
+          const slug = typeof j.slug === 'string' ? j.slug : ''
+          if (!idSet.has(slug)) {
+            slugOff += 1
+            continue
+          }
+          const abs = join(PUBLIC_DIR, ...urlOf(slug).slice(1).split('/'))
+          if (!existsSync(abs)) {
+            byteDiff += 1
+            continue
+          }
+          const buf = readFileSync(abs)
+          if (cover['字节'] !== buf.length) byteDiff += 1
+          const sha = createHash('sha256').update(buf).digest('hex').slice(0, 12)
+          if (typeof cover['sha256_前12'] === 'string' && cover['sha256_前12'] !== sha) shaDiff += 1
+        }
+        check(booked >= MIN_COVERS, `源数据记了 ${booked} 张机位封面（下限 ${MIN_COVERS}）`)
+        check(slugOff === 0, `源数据每张有封面的预设 slug 都在预设表内（表外 ${slugOff}）`)
+        check(byteDiff === 0, `落盘封面与源数据记账的字节一致（不符 ${byteDiff}）`)
+        check(shaDiff === 0, `落盘封面与源数据记账的 sha256 前 12 位一致（不符 ${shaDiff}）`)
+        // 源预设索引逐条记了面板渲染序（items 数组本身按文案键字典序，得按渲染序重排）：用它复核上面那份台账与表内顺序
+        const IDX_FILE = join(CAM_SRC, '..', '_索引', '预设索引-导演台机位预设-14条.json')
+        if (!existsSync(IDX_FILE)) {
+          checker.skip('即梦抓取目录没有预设索引文件，卡片渲染序与源面板的对账显式跳过')
+        } else {
+          let idxOrder: string[] = []
+          try {
+            const idx = JSON.parse(readFileSync(IDX_FILE, 'utf8')) as Record<string, unknown>
+            const items = Array.isArray(idx['items']) ? (idx['items'] as Record<string, unknown>[]) : []
+            idxOrder = items
+              .filter((it) => typeof it['slug'] === 'string' && it['slug'] !== 'current_view')
+              .sort((a, b) => Number(a['渲染序'] ?? -1) - Number(b['渲染序'] ?? -1))
+              .map((it) => String(it['slug']))
+          } catch {
+            idxOrder = []
+          }
+          check(idxOrder.length >= MIN_COVERS, `源预设索引按渲染序给出 ${idxOrder.length} 个有封面的预设（下限 ${MIN_COVERS}）`)
+          if (idxOrder.length >= MIN_COVERS) {
+            check(PANEL_ORDER.join(' ') === idxOrder.join(' '), `探针的渲染序台账与源索引逐位一致（台账 ${PANEL_ORDER.slice(0, 3).join(' ')}… / 源 ${idxOrder.slice(0, 3).join(' ')}…）`)
+            check(ids.join(' ') === idxOrder.join(' '), `预设表条目顺序与源索引渲染序逐位一致（表内 ${ids.slice(0, 3).join(' ')}…）`)
+          }
+        }
+        check(egress === 0, 'covers 节全程零出网')
       },
     }
 

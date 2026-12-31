@@ -8,7 +8,7 @@ import Icon from '../../components/common/Icon.vue'
 import ShortcutGuide from '../../components/common/ShortcutGuide.vue'
 import type { Stage3dCamera } from '../../lib/types'
 import { STAGE3D_GUIDE } from './stage3d-guide'
-import type { Stage3dAspectKey } from './use-stage3d-editor'
+import type { Stage3dAspectKey } from './stage3d-presets'
 import type { Stage3dLabelPoint, Stage3dRect } from './use-stage3d-engine'
 
 const props = defineProps<{

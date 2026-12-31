@@ -1,6 +1,7 @@
 /**
  * 3D 导演台服务：舞台文档 CRUD、机位渲染图登记（落盘 + assets(kind='image', purpose='stage3d_render')）、
- * GLB 模型上传入口（assets(kind='model')）。本服务不产生任何供应商调用与用量。
+ * GLB 模型上传入口（assets(kind='model', purpose='stage3d_model')）、
+ * FBX 角色导入入口（assets(kind='model', purpose='stage3d_character')）。本服务不产生任何供应商调用与用量。
  */
 import { writeFileSync } from 'node:fs'
 import { and, desc, eq } from 'drizzle-orm'
@@ -48,12 +49,13 @@ function emptyDoc(): Stage3dDoc {
     version: 1,
     environment: {
       background: '#1b1f2a',
-      ground: { visible: true, color: '#2a2f3a', grid: true },
+      ground: { visible: true, color: '#2a2f3a', grid: true, opacity: 100 },
       lighting: [],
+      exposure: 1,
     },
     actors: [],
-    cameras: [{ id: 'camera-1', name: '机位 1', position: [3, 1.8, 5], lookAt: [0, 1, 0], fov: 45 }],
-    activeCameraId: 'camera-1',
+    cameras: [],
+    activeCameraId: null,
   }
 }
 
@@ -288,6 +290,23 @@ function isGlbMagic(bytes: Uint8Array): boolean {
 }
 
 /**
+ * FBX 文件头：客户端加载器按同样的两形放行——二进制正文以 Kaydara 签名字符串开头，
+ * 文本正文以「; FBX 」开头。逐字节比对而非整串解码，避免把正文按文本读一遍。
+ */
+const FBX_BINARY_MAGIC = 'Kaydara FBX Binary  '
+const FBX_ASCII_MAGIC = '; FBX '
+function hasMagic(bytes: Uint8Array, magic: string): boolean {
+  if (bytes.length < magic.length) return false
+  for (let i = 0; i < magic.length; i += 1) {
+    if (bytes[i] !== magic.charCodeAt(i)) return false
+  }
+  return true
+}
+function isFbxMagic(bytes: Uint8Array): boolean {
+  return hasMagic(bytes, FBX_BINARY_MAGIC) || hasMagic(bytes, FBX_ASCII_MAGIC)
+}
+
+/**
  * 上传 GLB 模型：仅接受 .glb 且文件头为 glTF 二进制；登记为 assets(kind='model', purpose='stage3d_model')。
  * 复用 importFiles 的 sha256 去重与落盘（kind 由 kindByExt 对 .glb 判定为 model）。
  */
@@ -305,6 +324,61 @@ export async function importStageModels(
   }
   const created = await importFiles(projectId, files, { purpose: 'stage3d_model' })
   return created
+}
+
+export interface Stage3dCharacterInput {
+  file: { name: string; data: Uint8Array }
+  name?: unknown
+  /** 期望身高（米）：界面上「高度（米）」那一栏，放置时按它等比例缩放 */
+  heightM?: unknown
+  /** 正文按厘米换算出的原始身高（米）：与 heightM 的比值就是放置缩放系数 */
+  detectedM?: unknown
+  bones?: unknown
+}
+
+/** 量测值落 params 的取值域：身高 0.05~30 米、骨骼数 0~4096，越界一律拒收而不是静默丢弃 */
+function readHeightM(raw: unknown): number | null {
+  if (raw === undefined || raw === null || raw === '') return null
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n < 0.05 || n > 30) throw new Stage3dError(400, 'bad_height', '高度需为 0.05~30 之间的米数')
+  return Math.round(n * 1000) / 1000
+}
+
+function readBones(raw: unknown): number | null {
+  if (raw === undefined || raw === null || raw === '') return null
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 0 || n > 4096) throw new Stage3dError(400, 'bad_bones', '骨骼数需为 0~4096 的整数')
+  return n
+}
+
+/**
+ * 导入 FBX 角色：仅接受 .fbx 且带 FBX 文件头（二进制或文本形），登记为 assets(kind='model', purpose='stage3d_character')。
+ * 名称缺省取文件名去扩展；客户端量测到的期望身高 / 原始换算身高 / 骨骼数写进 params 供素材卡回显与
+ * 放置换算（正文是否真为 Mixamo 骨架由客户端加载器判定，服务端不做 FBX 解析）。同字节重复导入复用既有
+ * 资产行，params 不随之改写。
+ */
+export async function importStageCharacter(projectId: number, input: Stage3dCharacterInput): Promise<Asset> {
+  const { file } = input
+  if (!file || !(file.data instanceof Uint8Array)) throw new Stage3dError(400, 'no_files', '未收到角色文件')
+  if (file.data.byteLength > MAX_MODEL_BYTES) throw new Stage3dError(413, 'too_large', '角色文件超过 256MB 上限')
+  if (!/\.fbx$/i.test(file.name)) throw new Stage3dError(400, 'bad_character', `仅支持 .fbx 角色文件: ${file.name}`)
+  if (!isFbxMagic(file.data)) throw new Stage3dError(400, 'bad_character', `文件内容不是合法 FBX: ${file.name}`)
+  const fallback = file.name.replace(/\.fbx$/i, '') || '导入角色'
+  const name = cleanName(input.name, fallback)
+  const heightM = readHeightM(input.heightM)
+  const detectedM = readHeightM(input.detectedM)
+  const bones = readBones(input.bones)
+  const created = await importFiles(projectId, [file], {
+    purpose: 'stage3d_character',
+    params: { modelKind: 'fbx', heightM, detectedM, bones },
+  })
+  const asset = created[0]!
+  // 名称由表单决定而非文件名（同字节复用既有行也按最新意图命名）
+  if (asset.name !== name) {
+    const rows = await db.update(assets).set({ name, updatedAt: Date.now() }).where(eq(assets.id, asset.id)).returning()
+    return rows[0] ?? asset
+  }
+  return asset
 }
 
 /** 按 id 批量取模型资产（供舞台列表/编辑器回显） */

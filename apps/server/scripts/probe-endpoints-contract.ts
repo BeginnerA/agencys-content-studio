@@ -147,8 +147,11 @@ const GAP_BASELINE = 76
  * 381 = 378 + 3（3D 导演台预设素材库三枚只读端点：GET /stage3d-library、GET /stage3d-library/items、
  * GET /stage3d-library/asset，均由 probe-stage3d-library 的 http 分节以 app.request 的真实 HTTP 入口覆盖，
  * 余量仍 76——总数升三枚而余量基线未动，即三枚全部落在覆盖侧）。
+ * 382 = 381 + 1（FBX 角色导入端点 POST /projects/:id/stage3d-characters，由 probe-m82 的 characters 分节以
+ * app.request 的真实 HTTP 入口覆盖：二进制与文本两形文件头放行、伪正文与非 .fbx 拒收、量测越界拒收、
+ * params 回显、同字节复用资产行、七次拒收零残留行；余量仍 76——总数升一枚而余量基线未动，即该枚落在覆盖侧）。
  */
-const DECLARED_BASELINE = 381
+const DECLARED_BASELINE = 382
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const
 

@@ -14,7 +14,7 @@ export function kindByExt(ext: string): Asset['kind'] {
   if (['.mp4', '.mov', '.webm', '.mkv', '.avi'].includes(e)) return 'video'
   if (['.mp3', '.wav', '.aac', '.m4a', '.flac'].includes(e)) return 'audio'
   if (['.md', '.txt', '.json', '.yaml', '.yml', '.csv', '.srt', '.vtt', '.log', '.ini', '.toml'].includes(e)) return 'text'
-  if (e === '.glb') return 'model'
+  if (e === '.glb' || e === '.fbx') return 'model'
   return 'archive'
 }
 
@@ -147,7 +147,7 @@ export interface ImportedFile {
 export async function importFiles(
   projectId: number,
   files: ImportedFile[],
-  opts: { stepId?: number; purpose?: string } = {},
+  opts: { stepId?: number; purpose?: string; params?: Record<string, unknown> } = {},
 ): Promise<Asset[]> {
   ensureProjectDirs(projectId)
   const created: Asset[] = []
@@ -188,6 +188,8 @@ export async function importFiles(
     const relPath = relPathOf(projectId, purpose, fileName)
     writeFileSync(absPathOf(relPath), data)
     const now = Date.now()
+    // 调用方给的 params（如 3D 导入角色的量测值）优先于 docx/epub 的转换回执
+    const paramsPayload = opts.params ?? (docImport ? { doc_import: docImport } : null)
     const row = await db
       .insert(assets)
       .values({
@@ -201,7 +203,7 @@ export async function importFiles(
         fileSize: data.byteLength,
         sha256: hash,
         relPath,
-        params: docImport ? JSON.stringify({ doc_import: docImport }) : undefined,
+        params: paramsPayload === null ? undefined : JSON.stringify(paramsPayload),
         tags: '[]',
         createdAt: now,
         updatedAt: now,

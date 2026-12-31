@@ -6,6 +6,7 @@ import {
   createStage,
   deleteStage,
   getStage,
+  importStageCharacter,
   importStageModels,
   listModelAssets,
   listStages,
@@ -22,6 +23,7 @@ import { HttpError, h, idParam, notFound } from './helpers'
  * - GET/PATCH/DELETE /stage3d-scenes/:sid —— 舞台文档读取 / 更新（doc 全量校验）/ 删除
  * - POST /stage3d-scenes/:sid/renders —— 登记机位渲染图 → 图片资产
  * - GET/POST /projects/:id/stage3d-models —— 模型资产列表 / GLB 上传（kind='model'）
+ * - POST /projects/:id/stage3d-characters —— FBX 角色导入（kind='model'，purpose='stage3d_character'）
  */
 export const stage3dRoutes = new Hono()
 
@@ -151,5 +153,46 @@ stage3dRoutes.post(
     }
     const created = await svc(() => importStageModels(projectId, files))
     return c.json({ items: created.map(toAssetView) }, 201)
+  }),
+)
+
+/**
+ * 导入 FBX 角色（multipart）：files 字段带一个 .fbx 正文，name/heightM/bones 为客户端量测回执。
+ * 骨架是否可用由客户端的 FBX 加载器判定（服务端不解析 FBX 正文），这里只把住扩展名、文件头与量测取值域。
+ */
+stage3dRoutes.post(
+  '/projects/:id/stage3d-characters',
+  h(async (c) => {
+    const projectId = idParam(c)
+    await requireLiveProject(projectId)
+    const form = await c.req.formData().catch(() => {
+      throw new HttpError(400, 'bad_form', '非 multipart/form-data 请求')
+    })
+    const field = (key: string): string | undefined => {
+      const value = form.get(key)
+      return typeof value === 'string' ? value : undefined
+    }
+    let picked: File | null = null
+    for (const value of form.values()) {
+      if (typeof value === 'string') continue
+      const file = value as File
+      if (file.name) {
+        picked = file
+        break
+      }
+    }
+    if (!picked) throw new HttpError(400, 'no_files', '未收到角色文件')
+    const file = picked
+    const data = new Uint8Array(await file.arrayBuffer())
+    const asset = await svc(() =>
+      importStageCharacter(projectId, {
+        file: { name: file.name, data },
+        name: field('name'),
+        heightM: field('heightM'),
+        detectedM: field('detectedM'),
+        bones: field('bones'),
+      }),
+    )
+    return c.json({ asset: toAssetView(asset) }, 201)
   }),
 )

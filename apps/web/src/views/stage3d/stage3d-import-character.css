@@ -1,0 +1,210 @@
+/* 「导入角色」弹窗：左侧占位预览 + 右侧表单与拖放区。宽度交给 Modal 的 width 参数，这里只管两栏内部。 */
+.ic-lead {
+  margin-bottom: 14px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+
+.ic-cols {
+  display: grid;
+  grid-template-columns: 252px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.ic-preview,
+.ic-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ic-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  aspect-ratio: 4 / 5;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+  color: var(--text-3);
+}
+
+.ic-stage.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.ic-stage-note {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.ic-stage-note.pass {
+  color: var(--accent);
+}
+
+.ic-pick {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 34px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background 0.16s,
+    border-color 0.16s,
+    color 0.16s;
+}
+
+.ic-pick:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  color: var(--text);
+}
+
+.ic-pick:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ic-note {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+
+.ic-fld {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.ic-label {
+  color: var(--text-2);
+}
+
+.ic-fld input[type='text'],
+.ic-fld input[type='number'] {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.ic-fld input[type='text']:focus,
+.ic-fld input[type='number']:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.ic-fld input::placeholder {
+  color: var(--text-3);
+}
+
+/* 单位贴在输入框右缘：外层负责边框与聚焦态，原生 input 去边框，数字右侧留出 m 的位置 */
+.ic-unit {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  transition: border-color 0.16s;
+}
+
+.ic-unit:focus-within {
+  border-color: var(--accent);
+}
+
+.ic-unit input[type='number'] {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 0 7px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.ic-unit input[type='number']:focus {
+  outline: none;
+}
+
+.ic-suffix {
+  padding: 0 10px;
+  font-style: normal;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+.ic-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 132px;
+  padding: 18px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    background 0.16s,
+    border-color 0.16s,
+    color 0.16s;
+}
+
+.ic-drop span {
+  line-height: 1.6;
+}
+
+.ic-drop:hover,
+.ic-drop.over {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  color: var(--text-2);
+}
+
+.ic-drop.pass {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.ic-drop.bad {
+  border-color: var(--bad);
+  background: var(--bad-weak);
+  color: var(--bad);
+}
+
+.ic-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.ic-foot-note {
+  font-size: 11.5px;
+  color: var(--text-3);
+}

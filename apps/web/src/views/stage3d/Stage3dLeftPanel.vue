@@ -1,66 +1,61 @@
 <script setup lang="ts">
 /**
- * 3D 导演台左侧素材面板：顶部五页签（角色 / 动作 / 物体 / 图片 / 机位）+ 搜索框 + 分类筛选 + 双列素材卡。
- * 角色页 = 我的角色 + 预设素材库角色；动作页 = 素材库动作与播放头控制条（见 Stage3dMotionsTab）；
+ * 3D 导演台左侧素材面板：顶部四页签（角色 / 物体 / 图片 / 机位）+ 搜索框 + 分类筛选 + 双列素材卡。
+ * 角色页 = 我的角色（导入的 FBX 角色资源）+ 预设素材库角色（添加角色走「导入角色」弹窗，见 Stage3dImportCharacterModal）；
  * 物体页 = 我的 GLB 模型 + 素材库几何体 / 简模 + 内置人台；
- * 图片页 = 拍照登记的渲染图（点击进站内统一预览器）；机位页 = 当前视角新建与机位卡。
- * 素材库清单在本组件开页时拉一次：角色 / 几何体 / 简模体量小直接全量，动作分页交给子组件。
+ * 图片页 = 拍照登记的渲染图（点击进站内统一预览器）；机位页（当前视角新建 + 机位预设 + 运镜）见 Stage3dCamerasTab。
+ * 已放置在场景里的角色与机位只在右侧「对象」面板显示，这里只列可放置的素材与预设。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import Icon from '../../components/common/Icon.vue'
 import { stage3dLibraryApi, stage3dLibraryAssetUrl } from '../../lib/api'
 import type {
   Asset,
-  Stage3dActor,
-  Stage3dCamera,
   Stage3dLibraryItem,
   Stage3dLibraryStatus,
   Stage3dModelAsset,
 } from '../../lib/types'
-import type { Stage3dMotionInfo, Stage3dSelection } from './use-stage3d-engine'
-import Stage3dMotionsTab from './Stage3dMotionsTab.vue'
+import Stage3dCamerasTab from './Stage3dCamerasTab.vue'
+import Stage3dImportCharacterModal from './Stage3dImportCharacterModal.vue'
+import type { Stage3dCameraPreset } from './stage3d-camera-presets'
+import type { Stage3dCameraMovePreset } from './stage3d-camera-moves'
 
 const props = defineProps<{
-  actors: Stage3dActor[]
-  cameras: Stage3dCamera[]
-  activeCameraId: string | null
-  selection: Stage3dSelection
   models: Stage3dModelAsset[]
   renders: Asset[]
   uploading: boolean
   loadingRenders: boolean
-  /** 当前选中的预设角色（动作只吃这一类实例） */
-  motionActor: Stage3dActor | null
-  motionInfo: Stage3dMotionInfo | null
-  motionName: string | null
+  /** 正在预览的运镜预设 id（null = 未在预览） */
+  cameraMoveId: string | null
+  /** 导入角色的保存通道（编辑器侧持有，素材列表要在它内部同步） */
+  importCharacter: (input: {
+    file: File
+    name: string
+    heightM: number
+    detectedM: number | null
+    bones: number
+  }) => Promise<Stage3dModelAsset>
 }>()
 
 const emit = defineEmits<{
   'add-actor': []
   'add-model': [model: Stage3dModelAsset]
+  'add-character': [asset: Stage3dModelAsset]
   'add-library': [item: Stage3dLibraryItem]
-  'apply-motion': [item: Stage3dLibraryItem]
-  'play-motion': [playing: boolean]
-  'seek-motion': [t: number]
-  'clear-motion': []
   upload: [files: File[]]
-  'select-actor': [id: string]
-  'remove-actor': [id: string]
   'add-camera': []
-  'select-camera': [id: string]
-  'set-active-camera': [id: string]
-  'remove-camera': [id: string]
+  'add-camera-preset': [preset: Stage3dCameraPreset]
+  'play-camera-move': [preset: Stage3dCameraMovePreset]
   'preview-render': [asset: Asset]
   'reload-renders': []
 }>()
 
-type TabKey = 'actors' | 'motions' | 'models' | 'images' | 'cameras'
+type TabKey = 'actors' | 'models' | 'images' | 'cameras'
 type ActorFilter = 'all' | 'mine'
 type ModelFilter = 'all' | 'primitive' | 'prop' | 'mine'
 
 const TABS: Array<{ key: TabKey; icon: string; label: string }> = [
   { key: 'actors', icon: 'user', label: '角色' },
-  { key: 'motions', icon: 'film', label: '动作' },
   { key: 'models', icon: 'cube', label: '物体' },
   { key: 'images', icon: 'photo', label: '图片' },
   { key: 'cameras', icon: 'camera', label: '机位' },
@@ -85,6 +80,7 @@ const keyword = ref('')
 const brokenRender = ref<Record<number, boolean>>({})
 const brokenCover = ref<Record<string, boolean>>({})
 const fileInput = ref<HTMLInputElement | null>(null)
+const showImportCharacter = ref(false)
 
 const libStatus = ref<Stage3dLibraryStatus | null>(null)
 const libErr = ref('')
@@ -105,17 +101,20 @@ function matchKw(...texts: Array<string | null | undefined>): boolean {
   return texts.some((t) => (t ?? '').toLowerCase().includes(q))
 }
 
-const filteredActors = computed(() =>
-  props.actors.filter((a) => matchKw(a.name)),
+/** 导入的 FBX 角色与上传的 GLB 物体同为 kind='model'，按 purpose 分流到角色页与物体页 */
+const myCharacters = computed(() =>
+  props.models.filter((m) => m.purpose === 'stage3d_character'),
+)
+const filteredMyCharacters = computed(() =>
+  myCharacters.value.filter((m) => matchKw(m.name)),
 )
 const filteredModels = computed(() =>
-  props.models.filter((m) => matchKw(m.name, m.name.replace(/\.glb$/i, ''))),
+  props.models
+    .filter((m) => m.purpose !== 'stage3d_character')
+    .filter((m) => matchKw(m.name)),
 )
 const filteredRenders = computed(() =>
   props.renders.filter((r) => matchKw(r.name)),
-)
-const filteredCameras = computed(() =>
-  props.cameras.filter((c) => matchKw(c.name)),
 )
 const filteredCharacters = computed(() =>
   characters.value.filter((i) => matchKw(i.name, i.nameEn)),
@@ -156,21 +155,22 @@ function libCover(item: Stage3dLibraryItem): string | null {
   return stage3dLibraryAssetUrl(item.id, 'cover')
 }
 
-function actorSub(actor: Stage3dActor): string {
-  if (actor.modelAssetId != null) return '模型'
-  if (actor.presetKind === 'character') return '预设角色'
-  if (actor.presetKind === 'primitive') return '几何体'
-  if (actor.presetKind === 'prop') return '简模'
-  if (actor.entityId != null) return '预设'
-  return '角色'
-}
-
 function heightSub(item: Stage3dLibraryItem): string {
   return item.heightM ? `${item.heightM.toFixed(2)} m` : '角色'
 }
 
 function modelLabel(model: Stage3dModelAsset): string {
   return model.name.replace(/\.glb$/i, '') || model.name
+}
+
+/** 导入角色卡：名称去 .fbx 后缀，副标题回显保存时选定的身高 */
+function charLabel(asset: Stage3dModelAsset): string {
+  return asset.name.replace(/\.fbx$/i, '') || asset.name
+}
+
+function charSub(asset: Stage3dModelAsset): string {
+  const h = Number(asset.params?.['heightM'])
+  return Number.isFinite(h) && h > 0 ? `${h.toFixed(2)} m` : '角色'
 }
 
 function markRenderBroken(id: number): void {
@@ -255,49 +255,38 @@ onMounted(() => void bootLibrary())
 
         <section class="s3d-group">
           <div class="group-head"><span>我的</span></div>
-          <button type="button" class="add-btn" @click="emit('add-actor')">
+          <button
+            type="button"
+            class="add-btn"
+            title="导入一个 Mixamo 骨架的 FBX 角色"
+            @click="showImportCharacter = true"
+          >
             <Icon name="plus" :size="15" /> 添加角色
           </button>
-          <div v-if="filteredActors.length > 0" class="card-grid">
+          <div v-if="filteredMyCharacters.length > 0" class="card-grid">
             <div
-              v-for="a in filteredActors"
-              :key="a.id"
+              v-for="m in filteredMyCharacters"
+              :key="m.id"
               class="asset-card"
-              :class="{
-                on: selection?.kind === 'actor' && selection.id === a.id,
-              }"
             >
               <button
                 type="button"
                 class="card-btn"
-                :title="`选中角色「${a.name}」`"
-                @click="emit('select-actor', a.id)"
+                :title="`放置角色「${m.name}」`"
+                @click="emit('add-character', m)"
               >
-                <span class="card-thumb">
-                  <Icon
-                    :name="a.modelAssetId != null ? 'cube' : 'user'"
-                    :size="26"
-                    :style="{ color: a.color }"
-                  />
-                </span>
-                <span class="card-title">{{ a.name }}</span>
-                <span class="card-sub">{{ actorSub(a) }}</span>
+                <span class="card-thumb"><Icon name="user" :size="24" /></span>
+                <span class="card-title">{{ charLabel(m) }}</span>
+                <span class="card-sub">{{ charSub(m) }}</span>
               </button>
-              <div class="card-acts">
-                <button
-                  type="button"
-                  class="card-act danger"
-                  title="删除角色"
-                  aria-label="删除角色"
-                  @click.stop="emit('remove-actor', a.id)"
-                >
-                  <Icon name="x" :size="12" />
-                </button>
-              </div>
             </div>
           </div>
-          <div v-else-if="actors.length > 0" class="group-hint">
-            没有匹配的角色
+          <div v-else class="group-hint">
+            {{
+              myCharacters.length === 0
+                ? '还没有导入的角色，点上方「添加角色」选一个 Mixamo 骨架的 FBX。'
+                : '没有匹配的角色素材'
+            }}
           </div>
         </section>
 
@@ -336,21 +325,6 @@ onMounted(() => void bootLibrary())
           </div>
         </section>
       </template>
-
-      <!-- 动作：素材库动作清单 + 选中角色的播放头控制条 -->
-      <Stage3dMotionsTab
-        v-else-if="tab === 'motions'"
-        :status="libStatus"
-        :load-error="libErr"
-        :query="kw"
-        :actor="motionActor"
-        :motion-name="motionName"
-        :info="motionInfo"
-        @apply="(it: Stage3dLibraryItem) => emit('apply-motion', it)"
-        @play="(p: boolean) => emit('play-motion', p)"
-        @seek="(t: number) => emit('seek-motion', t)"
-        @clear="emit('clear-motion')"
-      />
 
       <!-- 物体：我的 GLB 模型 + 素材库几何体 / 简模 -->
       <template v-else-if="tab === 'models'">
@@ -545,95 +519,31 @@ onMounted(() => void bootLibrary())
         </section>
       </template>
 
-      <!-- 机位：当前视角新建 + 机位卡 -->
-      <template v-else>
-        <section class="s3d-group">
-          <div class="group-head"><span>全部</span></div>
-          <div class="card-grid">
-            <div class="asset-card">
-              <button
-                type="button"
-                class="card-btn"
-                title="按当前视角添加机位"
-                @click="emit('add-camera')"
-              >
-                <span class="card-thumb"
-                  ><Icon name="camera" :size="26"
-                /></span>
-                <span class="card-title">当前视角</span>
-                <span class="card-sub">机位</span>
-              </button>
-            </div>
-            <div
-              v-for="c in filteredCameras"
-              :key="c.id"
-              class="asset-card"
-              :class="{
-                on: selection?.kind === 'camera' && selection.id === c.id,
-              }"
-            >
-              <button
-                type="button"
-                class="card-btn"
-                :title="`选中机位「${c.name}」`"
-                @click="emit('select-camera', c.id)"
-              >
-                <span
-                  class="card-thumb"
-                  :class="{ active: c.id === activeCameraId }"
-                >
-                  <Icon name="video" :size="24" />
-                </span>
-                <span class="card-title">{{ c.name }}</span>
-                <span
-                  class="card-sub"
-                  :class="{ current: c.id === activeCameraId }"
-                >
-                  {{ c.id === activeCameraId ? '当前机位' : '机位' }}
-                </span>
-              </button>
-              <div class="card-acts">
-                <button
-                  v-if="c.id !== activeCameraId"
-                  type="button"
-                  class="card-act"
-                  title="设为当前机位"
-                  aria-label="设为当前机位"
-                  @click.stop="emit('set-active-camera', c.id)"
-                >
-                  <Icon name="flag" :size="12" />
-                </button>
-                <button
-                  type="button"
-                  class="card-act danger"
-                  title="删除机位"
-                  aria-label="删除机位"
-                  @click.stop="emit('remove-camera', c.id)"
-                >
-                  <Icon name="x" :size="12" />
-                </button>
-              </div>
-            </div>
-          </div>
-          <div v-if="cameras.length === 0" class="group-hint">
-            暂无机位，点「当前视角」新建一个
-          </div>
-          <div
-            v-else-if="filteredCameras.length === 0 && kw"
-            class="group-hint"
-          >
-            没有匹配的机位
-          </div>
-          <div class="group-hint">
-            亮点为当前机位，拍照与镜头预览小窗都按它的取景出图
-          </div>
-        </section>
-      </template>
+      <!-- 机位：机位卡 / 机位预设 / 运镜，筛词由面板顶部的搜索框共用 -->
+      <Stage3dCamerasTab
+        v-else
+        :camera-move-id="cameraMoveId"
+        :query="kw"
+        @add-camera="emit('add-camera')"
+        @add-camera-preset="
+          (p: Stage3dCameraPreset) => emit('add-camera-preset', p)
+        "
+        @play-camera-move="
+          (p: Stage3dCameraMovePreset) => emit('play-camera-move', p)
+        "
+      />
 
       <div class="s3d-shortcuts">鼠标与快捷键速查：视口左下角「?」操作指南</div>
     </div>
+
+    <Stage3dImportCharacterModal
+      v-if="showImportCharacter"
+      :save="importCharacter"
+      @close="showImportCharacter = false"
+    />
   </aside>
 </template>
 
+<style scoped src="./stage3d-cards.css" />
 <style scoped src="./stage3d-left-panel.css" />
 <style scoped src="./stage3d-chips.css" />

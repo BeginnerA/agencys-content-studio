@@ -39,6 +39,29 @@ export const stage3dLibraryApi = {
   },
 }
 
+/**
+ * multipart 上传通道：api.post 会把请求体按 JSON 序列化，模型正文要原样送到服务端，
+ * 所以这里自带一份 fetch + 错误解析（错误体形状与 core.request 一致，仍抛 ApiError）。
+ */
+async function postForm<T>(path: string, form: FormData): Promise<T> {
+  const res = await fetch(path, { method: 'POST', body: form })
+  if (!res.ok) {
+    let code = `http_${res.status}`
+    let message = `HTTP ${res.status}`
+    try {
+      const data = (await res.json()) as ApiErrorBody
+      if (data?.error?.message) {
+        code = data.error.code
+        message = data.error.message
+      }
+    } catch {
+      /* 非 JSON */
+    }
+    throw new ApiError(res.status, code, message)
+  }
+  return (await res.json()) as T
+}
+
 export const stage3dApi = {
   list: (projectId: number) =>
     api.get<{ items: Stage3dStageView[] }>(
@@ -77,30 +100,39 @@ export const stage3dApi = {
     api.get<{ items: Stage3dModelAsset[] }>(
       `/api/v1/projects/${projectId}/stage3d-models`,
     ),
-  uploadModels: async (
-    projectId: number,
-    files: File[],
-  ): Promise<{ items: Stage3dModelAsset[] }> => {
+  uploadModels: (projectId: number, files: File[]) => {
     const form = new FormData()
     for (const f of files) form.append('files', f, f.name)
-    const res = await fetch(`/api/v1/projects/${projectId}/stage3d-models`, {
-      method: 'POST',
-      body: form,
-    })
-    if (!res.ok) {
-      let code = `http_${res.status}`
-      let message = `HTTP ${res.status}`
-      try {
-        const data = (await res.json()) as ApiErrorBody
-        if (data?.error?.message) {
-          code = data.error.code
-          message = data.error.message
-        }
-      } catch {
-        /* 非 JSON */
-      }
-      throw new ApiError(res.status, code, message)
-    }
-    return (await res.json()) as { items: Stage3dModelAsset[] }
+    return postForm<{ items: Stage3dModelAsset[] }>(
+      `/api/v1/projects/${projectId}/stage3d-models`,
+      form,
+    )
+  },
+  /**
+   * 导入一个 Mixamo 骨架 FBX 角色（服务端只验扩展名与文件头，骨架由前端加载器判定）。
+   * heightM 是用户选定身高，detectedM 是正文按厘米换算的原始身高，bones 是骨架骨骼数；
+   * 三者落进资产 params，放置时按 heightM/detectedM 等比例缩放。
+   */
+  importCharacter: (
+    projectId: number,
+    input: {
+      file: File
+      name: string
+      heightM: number | null
+      detectedM: number | null
+      bones: number | null
+    },
+  ) => {
+    const form = new FormData()
+    form.append('file', input.file, input.file.name)
+    form.append('name', input.name)
+    if (input.heightM !== null) form.append('heightM', String(input.heightM))
+    if (input.detectedM !== null)
+      form.append('detectedM', String(input.detectedM))
+    if (input.bones !== null) form.append('bones', String(input.bones))
+    return postForm<{ asset: Stage3dModelAsset }>(
+      `/api/v1/projects/${projectId}/stage3d-characters`,
+      form,
+    )
   },
 }

@@ -9,9 +9,15 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import type { Stage3dActor, Stage3dDoc, Stage3dVec3 } from '../../lib/types'
 import { buildCameraMarker, disposeObject } from './stage3d-builders'
 import {
+  cameraMovePose,
+  STAGE3D_CAMERA_MOVE_DURATION,
+  type Stage3dCameraPose,
+} from './stage3d-camera-moves'
+import {
   createStage3dActorLayer,
   type Stage3dMotionInfo,
 } from './use-stage3d-actor-layer'
+import { createStage3dPoseOverlay } from './stage3d-pose-overlay'
 
 export type { Stage3dMotionInfo }
 
@@ -31,6 +37,7 @@ export interface Stage3dEngineCallbacks {
   onCameraPosition: (id: string, position: Stage3dVec3) => void
   onLabels?: (points: Stage3dLabelPoint[]) => void
   onMotionTime?: (id: string, time: number, duration: number) => void
+  onCameraMoveEnd?: () => void
   onError?: (message: string) => void
 }
 
@@ -41,10 +48,15 @@ export interface Stage3dEngine {
   setCameraView: (on: boolean) => void
   setViewAspect: (aspect: number) => void
   setPip: (on: boolean) => void
+  /** 姿势编辑的骨架叠加层：传角色 id 显示，传 null 隐藏 */
+  setPoseOverlay: (actorId: string | null) => void
   resetView: () => void
   setMotionPlaying: (actorId: string, playing: boolean) => void
   seekMotion: (actorId: string, t: number) => void
   getMotionInfo: (actorId: string) => Stage3dMotionInfo | null
+  /** 运镜预览：从当前机位姿态出发按预设路径播 durationSec 秒（不改文档）；无可用机位返回 false */
+  startCameraMove: (moveId: string, durationSec?: number) => boolean
+  stopCameraMove: () => void
   getPreviewPose: () => { position: Stage3dVec3; lookAt: Stage3dVec3 }
   renderPhoto: (
     width?: number,
@@ -132,6 +144,8 @@ export function createStage3dEngine(
   renderer.shadowMap.enabled = true
   // three r188 起 PCFSoftShadowMap 已移除，设了只会在控制台刷一条降级警告，直接声明实际生效的 PCF
   renderer.shadowMap.type = THREE.PCFShadowMap
+  // 线性色调映射让「曝光」只做亮度倍率，不改材质原有的对比关系；默认文档的曝光 1.05 取自即梦面板
+  renderer.toneMapping = THREE.LinearToneMapping
   const dpr = renderer.getPixelRatio()
 
   const scene = new THREE.Scene()
@@ -199,6 +213,13 @@ export function createStage3dEngine(
   let labelClock = 0
   let labelsInView = false
   let disposed = false
+  // 运镜预览状态：播放期间每帧用 base + 预设路径覆盖出图相机，不改文档
+  let cameraMove: {
+    id: string
+    t: number
+    duration: number
+    base: Stage3dCameraPose
+  } | null = null
 
   const actorGroups = new Map<string, THREE.Group>()
   const cameraMarkers = new Map<string, THREE.Group>()
@@ -206,6 +227,8 @@ export function createStage3dEngine(
     onError: (message) => cb.onError?.(message),
     onMotionTime: (id, time, duration) => cb.onMotionTime?.(id, time, duration),
   })
+
+  const poseOverlay = createStage3dPoseOverlay(scene)
 
   function applyActorTransform(group: THREE.Group, actor: Stage3dActor): void {
     const t = actor.transform
@@ -237,12 +260,14 @@ export function createStage3dEngine(
         actorsRoot.add(group)
       }
       group.name = actor.name
+      group.visible = actor.visible !== false
       if (group.userData['contentKey'] !== layer.contentKey(actor)) {
         if (transform.object === group) transform.detach()
         layer.rebuild(group, actor)
       }
       layer.syncMotion(group, actor)
       layer.syncColor(group, actor)
+      layer.syncOpacity(group, actor)
       applyActorTransform(group, actor)
     }
   }
@@ -272,11 +297,16 @@ export function createStage3dEngine(
       marker.name = cam.name
       marker.position.set(cam.position[0], cam.position[1], cam.position[2])
       marker.lookAt(cam.lookAt[0], cam.lookAt[1], cam.lookAt[2])
+      if (cam.roll) marker.rotateZ(cam.roll * DEG)
     }
   }
 
   function syncEnvironment(next: Stage3dDoc): void {
     scene.background = new THREE.Color(next.environment.background)
+    const exposure = Number.isFinite(next.environment.exposure)
+      ? next.environment.exposure
+      : 1
+    renderer.toneMappingExposure = Math.max(0, exposure)
     const ground = next.environment.ground
     if (groundRoot.children.length === 0) {
       const planeGeo = new THREE.PlaneGeometry(24, 24)
@@ -302,6 +332,14 @@ export function createStage3dEngine(
     if (plane) {
       const mat = plane.material as THREE.MeshStandardMaterial
       mat.color.set(ground.color)
+      const opacity = Math.min(100, Math.max(0, ground.opacity ?? 100))
+      const wantTransparent = opacity < 100
+      if (mat.transparent !== wantTransparent) {
+        mat.transparent = wantTransparent
+        mat.depthWrite = !wantTransparent
+        mat.needsUpdate = true
+      }
+      mat.opacity = opacity / 100
       plane.visible = ground.visible
     }
     if (grid) grid.visible = ground.visible && ground.grid
@@ -323,7 +361,7 @@ export function createStage3dEngine(
         const p = l.position ?? [4, 6, 5]
         d.position.set(p[0], p[1], p[2])
         // 方向光投影出硬地面上的角色阴影，正交投影范围覆盖整块 24m 地面
-        d.castShadow = true
+        d.castShadow = l.shadow !== false
         d.shadow.mapSize.set(2048, 2048)
         d.shadow.camera.left = -14
         d.shadow.camera.right = 14
@@ -344,22 +382,39 @@ export function createStage3dEngine(
     }
   }
 
-  function syncShotCamera(next: Stage3dDoc): void {
-    const active =
-      next.cameras.find((c) => c.id === next.activeCameraId) ?? next.cameras[0]
-    if (!active) return
-    shotCamera.fov = active.fov
-    shotCamera.position.set(
-      active.position[0],
-      active.position[1],
-      active.position[2],
-    )
-    shotCamera.lookAt(active.lookAt[0], active.lookAt[1], active.lookAt[2])
+  /** 把机位姿态（位置 / 注视点 / 视野 / 倾斜）落到出图相机：取景视角、小窗预演与拍照共用 */
+  function applyShotCamera(cam: Stage3dCameraPose): void {
+    shotCamera.fov = cam.fov
+    shotCamera.position.set(cam.position[0], cam.position[1], cam.position[2])
+    shotCamera.lookAt(cam.lookAt[0], cam.lookAt[1], cam.lookAt[2])
+    // lookAt 先把朝向摆正（up=+Y），再绕本地 Z 轴（视线方向）转 roll 得到倾斜画面
+    if (cam.roll) shotCamera.rotateZ(cam.roll * DEG)
     shotCamera.updateProjectionMatrix()
   }
 
+  function syncShotCamera(next: Stage3dDoc): void {
+    const active =
+      next.cameras.find((c) => c.id === next.activeCameraId) ?? next.cameras[0]
+    if (active) applyShotCamera(active)
+  }
+
+  function isActorLocked(id: string): boolean {
+    return !!doc?.actors.find((a) => a.id === id)?.locked
+  }
+
+  function isCameraLocked(id: string): boolean {
+    return !!doc?.cameras.find((c) => c.id === id)?.locked
+  }
+
+  function selectionLocked(): boolean {
+    if (!selection) return false
+    return selection.kind === 'actor'
+      ? isActorLocked(selection.id)
+      : isCameraLocked(selection.id)
+  }
+
   function syncSelection(): void {
-    if (!selection || cameraView) {
+    if (!selection || cameraView || selectionLocked()) {
       transform.detach()
       return
     }
@@ -405,18 +460,16 @@ export function createStage3dEngine(
     ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1
     ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
     raycaster.setFromCamera(ndc, previewCamera)
-    const actorHits = raycaster.intersectObjects(actorsRoot.children, true)
-    if (actorHits.length > 0) {
-      const id = findAncestorData(actorHits[0]!.object, 'actorId')
-      if (id) {
+    for (const hit of raycaster.intersectObjects(actorsRoot.children, true)) {
+      const id = findAncestorData(hit.object, 'actorId')
+      if (id && !isActorLocked(id)) {
         cb.onSelect({ kind: 'actor', id })
         return
       }
     }
-    const camHits = raycaster.intersectObjects(camerasRoot.children, true)
-    if (camHits.length > 0) {
-      const id = findAncestorData(camHits[0]!.object, 'cameraId')
-      if (id) {
+    for (const hit of raycaster.intersectObjects(camerasRoot.children, true)) {
+      const id = findAncestorData(hit.object, 'cameraId')
+      if (id && !isCameraLocked(id)) {
         cb.onSelect({ kind: 'camera', id })
         return
       }
@@ -444,8 +497,10 @@ export function createStage3dEngine(
     const glY = viewH - rect.y - rect.h
     const prevHelperVisible = transformHelper.visible
     const prevCamerasVisible = camerasRoot.visible
+    const prevOverlayVisible = poseOverlay.isVisible()
     transformHelper.visible = false
     camerasRoot.visible = false
+    poseOverlay.setVisible(false)
     shotCamera.aspect = rect.w / Math.max(1, rect.h)
     shotCamera.updateProjectionMatrix()
     renderer.setScissorTest(true)
@@ -455,6 +510,7 @@ export function createStage3dEngine(
     renderer.setScissorTest(false)
     transformHelper.visible = prevHelperVisible
     camerasRoot.visible = prevCamerasVisible
+    poseOverlay.setVisible(prevOverlayVisible)
     shotCamera.aspect = viewAspect
     shotCamera.updateProjectionMatrix()
   }
@@ -472,6 +528,7 @@ export function createStage3dEngine(
     }
     const points: Stage3dLabelPoint[] = []
     for (const [id, group] of actorGroups) {
+      if (group.visible === false) continue
       const topY = (group.userData['topY'] as number | undefined) ?? 2.15
       labelVec.set(group.position.x, group.position.y + topY, group.position.z)
       labelVec.project(previewCamera)
@@ -495,6 +552,17 @@ export function createStage3dEngine(
     const dt = Math.min(0.1, Math.max(0, (now - lastTickMs) / 1000))
     lastTickMs = now
     layer.update(dt, now)
+    poseOverlay.update(actorGroups, cameraView)
+    if (cameraMove) {
+      cameraMove.t = Math.min(cameraMove.duration, cameraMove.t + dt)
+      const u = cameraMove.duration > 0 ? cameraMove.t / cameraMove.duration : 1
+      applyShotCamera(cameraMovePose(cameraMove.id, cameraMove.base, u))
+      if (u >= 1) {
+        cameraMove = null
+        if (doc) syncShotCamera(doc)
+        cb.onCameraMoveEnd?.()
+      }
+    }
     if (!cameraView) orbit.update()
     if (cameraView) {
       renderCameraView()
@@ -517,7 +585,7 @@ export function createStage3dEngine(
       syncLights(next)
       syncActors(next)
       syncCameras(next)
-      syncShotCamera(next)
+      if (!cameraMove) syncShotCamera(next)
       if (selection) {
         const stillThere =
           selection.kind === 'actor'
@@ -541,10 +609,11 @@ export function createStage3dEngine(
       cameraView = on
       camerasRoot.visible = !on
       transformHelper.visible = !on
+      if (on) poseOverlay.setVisible(false)
       orbit.enabled = !on
       if (on) transform.detach()
       else syncSelection()
-      if (doc) syncShotCamera(doc)
+      if (doc && !cameraMove) syncShotCamera(doc)
     },
     setViewAspect(aspect: number): void {
       viewAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9
@@ -553,6 +622,9 @@ export function createStage3dEngine(
     },
     setPip(on: boolean): void {
       pipEnabled = on
+    },
+    setPoseOverlay(actorId: string | null): void {
+      poseOverlay.setActor(actorId)
     },
     resetView(): void {
       previewCamera.position.set(4, 2.6, 6)
@@ -567,6 +639,40 @@ export function createStage3dEngine(
     },
     getMotionInfo(actorId: string): Stage3dMotionInfo | null {
       return layer.info(actorId)
+    },
+    startCameraMove(
+      moveId: string,
+      durationSec = STAGE3D_CAMERA_MOVE_DURATION,
+    ): boolean {
+      const active =
+        doc?.cameras.find((c) => c.id === doc?.activeCameraId) ??
+        doc?.cameras[0]
+      if (!active) return false
+      const duration =
+        Number.isFinite(durationSec) && durationSec > 0
+          ? durationSec
+          : STAGE3D_CAMERA_MOVE_DURATION
+      cameraMove = {
+        id: moveId,
+        t: 0,
+        duration,
+        base: {
+          position: [
+            active.position[0],
+            active.position[1],
+            active.position[2],
+          ],
+          lookAt: [active.lookAt[0], active.lookAt[1], active.lookAt[2]],
+          fov: active.fov,
+          roll: active.roll,
+        },
+      }
+      return true
+    },
+    stopCameraMove(): void {
+      if (!cameraMove) return
+      cameraMove = null
+      if (doc) syncShotCamera(doc)
     },
     getPreviewPose(): { position: Stage3dVec3; lookAt: Stage3dVec3 } {
       return {
@@ -585,21 +691,15 @@ export function createStage3dEngine(
       const active =
         doc?.cameras.find((c) => c.id === doc?.activeCameraId) ??
         doc?.cameras[0]
-      if (active) {
-        shotCamera.fov = active.fov
-        shotCamera.position.set(
-          active.position[0],
-          active.position[1],
-          active.position[2],
-        )
-        shotCamera.lookAt(active.lookAt[0], active.lookAt[1], active.lookAt[2])
-      }
+      if (active) applyShotCamera(active)
       shotCamera.aspect = width / height
       shotCamera.updateProjectionMatrix()
       const prevHelperVisible = transformHelper.visible
       const prevCamerasVisible = camerasRoot.visible
+      const prevOverlayVisible = poseOverlay.isVisible()
       transformHelper.visible = false
       camerasRoot.visible = false
+      poseOverlay.setVisible(false)
       renderer.setScissorTest(false)
       renderer.setPixelRatio(1)
       renderer.setSize(width, height, false)
@@ -610,6 +710,7 @@ export function createStage3dEngine(
       resize()
       transformHelper.visible = prevHelperVisible
       camerasRoot.visible = prevCamerasVisible
+      poseOverlay.setVisible(prevOverlayVisible)
       if (cameraView) {
         renderCameraView()
       } else {
@@ -632,6 +733,7 @@ export function createStage3dEngine(
       for (const group of [...actorsRoot.children, ...camerasRoot.children])
         disposeObject(group)
       disposeObject(groundRoot)
+      poseOverlay.dispose()
       for (const child of [...lightsRoot.children]) {
         const shadow = (child as { shadow?: { dispose: () => void } }).shadow
         shadow?.dispose()

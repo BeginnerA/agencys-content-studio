@@ -121,42 +121,62 @@
   gap: 8px;
 }
 
-.s3d-side {
+.s3d-right {
+  display: flex;
+  flex-direction: column;
+  /* 两块面板之间的缝由分隔把手自己占宽，缝就是拖动命中区 */
+  gap: 0;
   min-height: 0;
-  overflow-y: auto;
-  padding: 10px;
-  border-radius: var(--radius);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  font-size: 12.5px;
+  min-width: 0;
 }
 
-.sec {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.s3d-vsplit {
+  flex: none;
+  position: relative;
+  height: 8px;
+  margin-inline: 4px;
+  border-radius: 4px;
+  cursor: row-resize;
+  touch-action: none;
 }
 
-.sec-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-2);
-  font-weight: 600;
+/* 可见把手只有 8px，指针压到面板缝边缘时也得能起手，所以命中区上下各扩 3px */
+.s3d-vsplit::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -3px;
+  bottom: -3px;
 }
 
-.sec-head > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.s3d-vsplit::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 30px;
+  height: 3px;
+  margin: -1.5px 0 0 -15px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  transition: background 0.16s;
 }
 
-.tip {
-  font-size: 11.5px;
-  line-height: 1.5;
+.s3d-vsplit:hover::before,
+.s3d-vsplit:focus-visible::before,
+.s3d-right.dragging .s3d-vsplit::before {
+  background: var(--text-3);
+}
+
+/* 拖动途中指针多半已跑出把手，光标与选区都得跟着这一列走，不然读起来是选中文字而不是在拖面板 */
+.s3d-right.dragging {
+  user-select: none;
+}
+
+.s3d-right.dragging,
+.s3d-right.dragging :deep(*) {
+  cursor: row-resize;
 }
 
 .s3d-viewport {
@@ -174,129 +194,6 @@
   height: 100%;
   display: block;
   touch-action: none;
-}
-
-.props {
-  gap: 8px;
-}
-
-.fld {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 11.5px;
-  color: var(--text-2);
-}
-
-.fld.inline {
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.fld input[type='text'],
-.fld input[type='number'],
-.light-top input[type='number'] {
-  padding: 5px 7px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--code-bg);
-  color: var(--text);
-  font-size: 12.5px;
-}
-
-.fld .u-select,
-.light-top .u-select {
-  font-size: 12.5px;
-  color: var(--text);
-}
-
-.fld :deep(.u-select-trigger),
-.light-top :deep(.u-select-trigger) {
-  padding: 5px 7px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--code-bg);
-  color: var(--text);
-  font-size: 12.5px;
-}
-
-.fld .u-color,
-.light-top .u-color {
-  font-size: 12.5px;
-  color: var(--text);
-}
-
-/* 触发器住在组件的 scoped 面里，宿主样式只能从父作用域往里盖（与 .u-select-trigger 同一处理） */
-.fld :deep(.u-color-trigger),
-.light-top :deep(.u-color-trigger) {
-  min-height: 26px;
-  padding: 3px 6px;
-  border-color: var(--border);
-  border-radius: 6px;
-  background: var(--code-bg);
-}
-
-.light-top .u-color {
-  width: 34px;
-  flex: none;
-}
-
-.fld.inline input[type='checkbox'] {
-  width: 15px;
-  height: 15px;
-}
-
-.vec {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-}
-
-.vec input {
-  width: 100%;
-  min-width: 0;
-  padding: 4px 5px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--code-bg);
-  color: var(--text);
-  font-size: 12px;
-}
-
-.btn-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.lights-head {
-  margin-top: 4px;
-}
-
-.light-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  border-radius: 8px;
-  background: var(--panel-2);
-}
-
-.light-top {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-}
-
-.light-top .u-select {
-  flex: 1;
-  min-width: 0;
-}
-
-.light-top .intensity {
-  width: 56px;
-  flex: none;
 }
 
 .s3d-notice {
@@ -331,5 +228,14 @@
   .s3d-main {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(320px, 1fr) auto auto;
+  }
+
+  /* 右列改成纵向堆叠、两块面板各自按内容取高，配比把手在这一档没有可拖的对象 */
+  .s3d-right {
+    gap: 8px;
+  }
+
+  .s3d-vsplit {
+    display: none;
   }
 }

@@ -231,6 +231,7 @@ export const PURPOSE_TEXT: Record<string, string> = {
   reviewed: '已审阅',
   rework_plan: '返修方案',
   shot_video: '镜头视频',
+  stage3d_character: '3D 角色',
   stage3d_model: '3D 模型',
   stage3d_render: '3D 渲染图',
   'storyboard-single': '单镜分镜',

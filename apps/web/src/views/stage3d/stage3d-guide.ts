@@ -46,6 +46,19 @@ export const STAGE3D_GUIDE: GuideGroup[] = [
     ],
   },
   {
+    title: '面板',
+    rows: [
+      row(
+        '对象 / 属性高度',
+        T('拖右列两块面板之间的把手'),
+        K('↑'),
+        K('↓'),
+        T('或双击复位'),
+      ),
+      row('收起面板', T('两块面板右上角各自的折叠键')),
+    ],
+  },
+  {
     title: '文档',
     rows: [
       row('保存', K('Ctrl+S')),

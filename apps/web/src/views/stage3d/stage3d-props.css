@@ -1,0 +1,59 @@
+/**
+ * 3D 导演台属性面板各子件的共享表单样式：子件用 <style scoped src> 引它，
+ * 字段、按钮行与提示文案的外观只有一处真源。
+ */
+.fld {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.fld.inline {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.fld input[type='text'],
+.fld input[type='number'] {
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.fld .u-select {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+/* 触发器住在组件的 scoped 面里，宿主样式只能从父作用域往里盖（与 .u-select-trigger 同一处理） */
+.fld :deep(.u-select-trigger) {
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.fld.inline input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+}
+
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+}

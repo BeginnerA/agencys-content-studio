@@ -1,22 +1,22 @@
 <script setup lang="ts">
 /**
- * 3D 导演台编辑器：左侧场景树 / 中部 WebGL 视口 / 右侧属性面板。
+ * 3D 导演台编辑器：左侧素材面板 / 中部 WebGL 视口 / 右侧对象与属性双面板（两栏高度配比可拖）。
  * 舞台文档（doc）是唯一真源：所有属性编辑都改 doc，由引擎增量同步到三维场景。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import ColorField from '../../components/common/ColorField.vue'
 import Icon from '../../components/common/Icon.vue'
 import Select from '../../components/common/Select.vue'
 import AssetPreviewer from '../../components/asset/previewer/index.vue'
-import type { Asset, Stage3dActor, Stage3dLight } from '../../lib/types'
+import type { Asset, Stage3dActor, Stage3dPoseAdjust } from '../../lib/types'
 import Stage3dLeftPanel from './Stage3dLeftPanel.vue'
-import {
-  LIGHT_DEFAULT_INTENSITY,
-  useStage3dEditor,
-  type Stage3dAspectKey,
-  type Stage3dEnvPresetKey,
-} from './use-stage3d-editor'
+import Stage3dObjectsPanel from './Stage3dObjectsPanel.vue'
+import Stage3dPosePresetModal from './Stage3dPosePresetModal.vue'
+import Stage3dPropertiesPanel from './Stage3dPropertiesPanel.vue'
+import { clonePoseAdjust } from './stage3d-pose'
+import { useStage3dEditor } from './use-stage3d-editor'
+import { useStage3dSplit } from './use-stage3d-split'
+import type { Stage3dAspectKey } from './stage3d-presets'
 import {
   createStage3dEngine,
   fitAspectRect,
@@ -26,6 +26,7 @@ import {
   type Stage3dTransformMode,
 } from './use-stage3d-engine'
 import { createStage3dMotionBridge } from './use-stage3d-motion'
+import type { Stage3dCameraMovePreset } from './stage3d-camera-moves'
 import { useStage3dShortcuts } from './use-stage3d-shortcuts'
 import Stage3dViewportOverlay from './Stage3dViewportOverlay.vue'
 
@@ -67,13 +68,19 @@ const {
   redo,
   addActor,
   addActorFromModel,
+  addActorFromCharacter,
+  importCharacter,
   addActorFromLibrary,
   setActorMotion,
   setActorMotionTime,
   removeActor,
+  setActorVisible,
+  setActorLocked,
+  setCameraLocked,
   duplicateActor,
   removeSelected,
   addCamera,
+  addCameraFromPreset,
   removeCamera,
   setActiveCamera,
   usePreviewAsCamera,
@@ -82,7 +89,6 @@ const {
   applyEnvPreset,
   addActorModel,
   uploadModels,
-  vecHelper,
   setNotice,
 } = ed
 
@@ -95,6 +101,29 @@ const pipOn = ref(true)
 const actorLabels = ref<Stage3dLabelPoint[]>([])
 const previewOpen = ref(false)
 const previewIndex = ref(0)
+/** 正在预览的运镜预设（引擎侧播完自动清空）；再点同一张卡或换一张即停/重播 */
+const cameraMove = ref<{ id: string; name: string } | null>(null)
+/** 角色属性停在「姿势」页签时，视口显示该角色的骨架叠加层 */
+const poseMode = ref(false)
+/** 「预设动作姿势」弹窗开关 */
+const posePresetOpen = ref(false)
+
+// 右列两块面板的高度配比：把手只改对象面板那一档占比，属性面板吃剩下的空间
+const rightEl = ref<HTMLDivElement | null>(null)
+const objectsCollapsed = ref(false)
+const {
+  dragging: splitDragging,
+  splitStyle,
+  valueNow: splitValue,
+  valueText: splitValueText,
+  ariaMin: splitMin,
+  ariaMax: splitMax,
+  onPointerDown: onSplitDown,
+  onPointerMove: onSplitMove,
+  onPointerUp: onSplitUp,
+  onKeyDown: onSplitKey,
+  onDoubleClick: onSplitDblClick,
+} = useStage3dSplit({ container: rightEl, objectsCollapsed })
 
 // 动作控制条的读数、动作 id→中文名、文档写入全在桥里，外壳只接线不持有动作状态
 const motion = createStage3dMotionBridge({
@@ -106,7 +135,7 @@ const motion = createStage3dMotionBridge({
   setActorMotion,
   setActorMotionTime,
 })
-const { motionInfo, motionActor, motionName } = motion
+const { motionInfo, motionName } = motion
 
 function openRenderPreview(asset: Asset): void {
   const idx = renders.value.findIndex((r) => r.id === asset.id)
@@ -122,26 +151,6 @@ const frameBox = computed(() =>
 const pipBox = computed(() =>
   pipRect(vpSize.value.w, vpSize.value.h, aspectMeta.value.ratio),
 )
-
-const MODEL_OPTIONS = () => [
-  { value: '', label: '内置人台' },
-  ...models.value.map((m) => ({ value: String(m.id), label: m.name })),
-]
-const POSE_OPTIONS: Array<{
-  value: Stage3dActor['pose']
-  label: string
-}> = [
-  { value: 'stand', label: '站立' },
-  { value: 'custom', label: '展开' },
-]
-const LIGHT_TYPE_OPTIONS: Array<{
-  value: Stage3dLight['type']
-  label: string
-}> = [
-  { value: 'ambient', label: '环境光' },
-  { value: 'directional', label: '方向光' },
-  { value: 'point', label: '点光' },
-]
 
 function initEngine(): void {
   if (engine || !viewportEl.value || !canvasEl.value) return
@@ -162,6 +171,9 @@ function initEngine(): void {
     },
     onError: (msg) => setNotice(msg, true),
     onMotionTime: motion.onMotionTime,
+    onCameraMoveEnd: () => {
+      cameraMove.value = null
+    },
   })
   if (doc.value) engine.setDoc(doc.value)
   engine.setTransformMode(transformMode.value)
@@ -169,6 +181,7 @@ function initEngine(): void {
   engine.setCameraView(cameraView.value)
   engine.setViewAspect(aspectMeta.value.ratio)
   engine.setPip(pipOn.value)
+  syncPoseOverlay()
   const vp = viewportEl.value
   if (vp && !vpObserver) {
     vpSize.value = { w: vp.clientWidth, h: vp.clientHeight }
@@ -186,6 +199,23 @@ async function boot(): Promise<void> {
     void motion.ensureLabels()
   }
 }
+
+function onPoseMode(on: boolean): void {
+  poseMode.value = on
+}
+
+function onApplyPose(adjust: Stage3dPoseAdjust): void {
+  if (selectedActor.value)
+    selectedActor.value.poseAdjust = clonePoseAdjust(adjust)
+}
+
+function syncPoseOverlay(): void {
+  const id =
+    poseMode.value && selectedActor.value ? selectedActor.value.id : null
+  engine?.setPoseOverlay(id)
+}
+
+watch([poseMode, () => selectedActor.value?.id ?? ''], syncPoseOverlay)
 
 function setMode(mode: Stage3dTransformMode): void {
   // 机位只有位置参与运动，旋转 / 缩放对机位无意义
@@ -240,10 +270,6 @@ function onAspectChange(value: Stage3dAspectKey): void {
   if (hit) aspect.value = value
 }
 
-function onEnvPresetChange(value: Stage3dEnvPresetKey): void {
-  applyEnvPreset(value)
-}
-
 function onResetView(): void {
   engine?.resetView()
 }
@@ -260,6 +286,21 @@ function onAddCamera(): void {
   if (engine) addCamera(engine)
 }
 
+function onPlayCameraMove(preset: Stage3dCameraMovePreset): void {
+  if (!engine) return
+  if (cameraMove.value?.id === preset.id) {
+    engine.stopCameraMove()
+    cameraMove.value = null
+    return
+  }
+  if (!engine.startCameraMove(preset.id, preset.durationSec)) {
+    setNotice('当前舞台没有可用机位', true)
+    return
+  }
+  cameraMove.value = { id: preset.id, name: preset.name }
+  setNotice(`正在预览运镜「${preset.name}」：${preset.desc}`)
+}
+
 function onUsePreview(): void {
   const cam = selectedCamera.value
   if (engine && cam) usePreviewAsCamera(cam.id, engine)
@@ -269,26 +310,19 @@ function onModelChange(actor: Stage3dActor, value: string): void {
   addActorModel(actor, value)
 }
 
-function onLightType(light: Stage3dLight, value: Stage3dLight['type']): void {
-  light.type = value
-  light.intensity = LIGHT_DEFAULT_INTENSITY[value]
-  if (light.type !== 'ambient' && !light.position) light.position = [3, 5, 4]
-  if (light.type === 'ambient') delete light.position
+function onToggleActorVisible(id: string): void {
+  const actor = doc.value?.actors.find((a) => a.id === id)
+  if (actor) setActorVisible(id, actor.visible === false)
 }
 
-function onLightPos(light: Stage3dLight, idx: number, ev: Event): void {
-  const raw = Number((ev.target as HTMLInputElement).value)
-  if (!Number.isFinite(raw)) return
-  const pos: [number, number, number] = light.position
-    ? [light.position[0], light.position[1], light.position[2]]
-    : [3, 5, 4]
-  pos[idx] = raw
-  light.position = pos
+function onToggleActorLocked(id: string): void {
+  const actor = doc.value?.actors.find((a) => a.id === id)
+  if (actor) setActorLocked(id, !actor.locked)
 }
 
-function onNum(target: [number, number, number], idx: number, ev: Event): void {
-  const raw = Number((ev.target as HTMLInputElement).value)
-  if (Number.isFinite(raw)) vecHelper(target, idx, raw)
+function onToggleCameraLocked(id: string): void {
+  const camera = doc.value?.cameras.find((c) => c.id === id)
+  if (camera) setCameraLocked(id, !camera.locked)
 }
 </script>
 
@@ -410,31 +444,20 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
     <div v-else-if="doc" class="s3d-main">
       <!-- 左：素材面板（顶部页签 + 搜索 + 分类卡） -->
       <Stage3dLeftPanel
-        :actors="doc.actors"
-        :cameras="doc.cameras"
-        :active-camera-id="doc.activeCameraId"
-        :selection="selection"
         :models="models"
         :renders="renders"
         :uploading="uploading"
         :loading-renders="loadingRenders"
-        :motion-actor="motionActor"
-        :motion-info="motionInfo"
-        :motion-name="motionName"
+        :camera-move-id="cameraMove?.id ?? null"
+        :import-character="importCharacter"
+        @play-camera-move="onPlayCameraMove"
         @add-actor="addActor"
         @add-model="addActorFromModel"
+        @add-character="addActorFromCharacter"
         @add-library="addActorFromLibrary"
-        @apply-motion="motion.applyMotion"
-        @play-motion="motion.setPlaying"
-        @seek-motion="motion.seek"
-        @clear-motion="motion.clear"
         @upload="uploadModels"
-        @select-actor="(id: string) => (selection = { kind: 'actor', id })"
-        @remove-actor="removeActor"
         @add-camera="onAddCamera"
-        @select-camera="(id: string) => (selection = { kind: 'camera', id })"
-        @set-active-camera="setActiveCamera"
-        @remove-camera="removeCamera"
+        @add-camera-preset="addCameraFromPreset"
         @preview-render="openRenderPreview"
         @reload-renders="loadRenders"
       />
@@ -458,269 +481,67 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
         />
       </div>
 
-      <!-- 右：属性面板 -->
-      <aside class="s3d-side right panel" aria-label="属性">
-        <!-- 角色属性 -->
-        <section v-if="selectedActor" class="sec props">
-          <div class="sec-head">
-            <span><Icon name="cube" :size="13" /> 角色属性</span>
-          </div>
-          <label class="fld">
-            <span>名称</span>
-            <input v-model="selectedActor.name" type="text" maxlength="80" />
-          </label>
-          <label class="fld">
-            <span>模型</span>
-            <Select
-              :model-value="
-                selectedActor.modelAssetId == null
-                  ? ''
-                  : String(selectedActor.modelAssetId)
-              "
-              :options="MODEL_OPTIONS()"
-              @change="onModelChange(selectedActor, $event)"
-            />
-          </label>
-          <label class="fld">
-            <span>颜色</span>
-            <ColorField v-model="selectedActor.color" />
-          </label>
-          <label class="fld">
-            <span>姿态</span>
-            <Select v-model="selectedActor.pose" :options="POSE_OPTIONS" />
-          </label>
-          <div class="fld">
-            <span>位置（米）</span>
-            <div class="vec">
-              <input
-                v-for="i in 3"
-                :key="`ap${i}`"
-                type="number"
-                step="0.1"
-                :aria-label="`位置 ${['X', 'Y', 'Z'][i - 1]}`"
-                :value="selectedActor.transform.position[i - 1]"
-                @change="onNum(selectedActor.transform.position, i - 1, $event)"
-              />
-            </div>
-          </div>
-          <div class="fld">
-            <span>旋转（度）</span>
-            <div class="vec">
-              <input
-                v-for="i in 3"
-                :key="`ar${i}`"
-                type="number"
-                step="5"
-                :aria-label="`旋转 ${['X', 'Y', 'Z'][i - 1]}`"
-                :value="selectedActor.transform.rotation[i - 1]"
-                @change="onNum(selectedActor.transform.rotation, i - 1, $event)"
-              />
-            </div>
-          </div>
-          <div class="fld">
-            <span>缩放</span>
-            <div class="vec">
-              <input
-                v-for="i in 3"
-                :key="`as${i}`"
-                type="number"
-                step="0.1"
-                min="0.05"
-                :aria-label="`缩放 ${['X', 'Y', 'Z'][i - 1]}`"
-                :value="selectedActor.transform.scale[i - 1]"
-                @change="onNum(selectedActor.transform.scale, i - 1, $event)"
-              />
-            </div>
-          </div>
-          <div class="btn-row">
-            <button
-              type="button"
-              class="btn sm"
-              title="复制一个同款角色并偏移放置"
-              @click="duplicateActor(selectedActor.id)"
-            >
-              <Icon name="copy" :size="13" /> 复制角色
-            </button>
-            <button
-              type="button"
-              class="btn sm danger"
-              @click="removeActor(selectedActor.id)"
-            >
-              <Icon name="trash" :size="13" /> 删除角色
-            </button>
-          </div>
-        </section>
-
-        <!-- 机位属性 -->
-        <section v-else-if="selectedCamera" class="sec props">
-          <div class="sec-head">
-            <span><Icon name="video" :size="13" /> 机位属性</span>
-          </div>
-          <label class="fld">
-            <span>名称</span>
-            <input v-model="selectedCamera.name" type="text" maxlength="80" />
-          </label>
-          <div class="fld">
-            <span>位置（米）</span>
-            <div class="vec">
-              <input
-                v-for="i in 3"
-                :key="`cp${i}`"
-                type="number"
-                step="0.1"
-                :aria-label="`机位位置 ${['X', 'Y', 'Z'][i - 1]}`"
-                :value="selectedCamera.position[i - 1]"
-                @change="onNum(selectedCamera.position, i - 1, $event)"
-              />
-            </div>
-          </div>
-          <div class="fld">
-            <span>朝向目标</span>
-            <div class="vec">
-              <input
-                v-for="i in 3"
-                :key="`cl${i}`"
-                type="number"
-                step="0.1"
-                :aria-label="`朝向目标 ${['X', 'Y', 'Z'][i - 1]}`"
-                :value="selectedCamera.lookAt[i - 1]"
-                @change="onNum(selectedCamera.lookAt, i - 1, $event)"
-              />
-            </div>
-          </div>
-          <label class="fld">
-            <span>视野 fov（10–120°）</span>
-            <input
-              v-model.number="selectedCamera.fov"
-              type="number"
-              min="10"
-              max="120"
-              step="1"
-            />
-          </label>
-          <div class="btn-row">
-            <button
-              type="button"
-              class="btn sm"
-              :disabled="selectedCamera.id === doc.activeCameraId"
-              @click="setActiveCamera(selectedCamera.id)"
-            >
-              <Icon name="flag" :size="13" /> 设为当前机位
-            </button>
-            <button
-              type="button"
-              class="btn sm"
-              title="把当前编辑视角的相机位置与目标写入此机位"
-              @click="onUsePreview"
-            >
-              <Icon name="eye" :size="13" /> 用当前视角更新
-            </button>
-          </div>
-          <button
-            type="button"
-            class="btn sm danger"
-            @click="removeCamera(selectedCamera.id)"
-          >
-            <Icon name="trash" :size="13" /> 删除机位
-          </button>
-        </section>
-
-        <!-- 环境属性（未选中对象时） -->
-        <section v-else class="sec props">
-          <div class="sec-head">
-            <span><Icon name="sliders" :size="13" /> 环境</span>
-          </div>
-          <label class="fld">
-            <span>环境预设</span>
-            <Select
-              :model-value="envPreset"
-              :options="envPresetOptions"
-              aria-label="环境预设"
-              @change="onEnvPresetChange"
-            />
-          </label>
-          <label class="fld">
-            <span>背景色</span>
-            <ColorField v-model="doc.environment.background" />
-          </label>
-          <label class="fld inline">
-            <span>显示地面</span>
-            <input v-model="doc.environment.ground.visible" type="checkbox" />
-          </label>
-          <label class="fld">
-            <span>地面颜色</span>
-            <ColorField v-model="doc.environment.ground.color" />
-          </label>
-          <label class="fld inline">
-            <span>显示网格</span>
-            <input v-model="doc.environment.ground.grid" type="checkbox" />
-          </label>
-          <div class="sec-head lights-head">
-            <span><Icon name="sparkles" :size="13" /> 灯光</span>
-          </div>
-          <div
-            v-for="(l, idx) in doc.environment.lighting"
-            :key="`l-${idx}`"
-            class="light-row"
-          >
-            <div class="light-top">
-              <Select
-                :model-value="l.type"
-                :options="LIGHT_TYPE_OPTIONS"
-                aria-label="灯光类型"
-                @change="onLightType(l, $event)"
-              />
-              <ColorField v-model="l.color" swatch aria-label="灯光颜色" />
-              <input
-                v-model.number="l.intensity"
-                type="number"
-                min="0"
-                max="20"
-                step="0.1"
-                aria-label="灯光强度"
-                class="intensity"
-              />
-              <button
-                type="button"
-                class="btn sm"
-                title="删除灯光"
-                @click="removeLight(idx)"
-              >
-                <Icon name="x" :size="12" />
-              </button>
-            </div>
-            <div v-if="l.type !== 'ambient'" class="vec">
-              <input
-                v-for="i in 3"
-                :key="`lp${i}`"
-                type="number"
-                step="0.5"
-                :aria-label="`灯光位置 ${['X', 'Y', 'Z'][i - 1]}`"
-                :value="l.position?.[i - 1] ?? 0"
-                @change="onLightPos(l, i - 1, $event)"
-              />
-            </div>
-          </div>
-          <div class="btn-row">
-            <button type="button" class="btn sm" @click="addLight('ambient')">
-              + 环境光
-            </button>
-            <button
-              type="button"
-              class="btn sm"
-              @click="addLight('directional')"
-            >
-              + 方向光
-            </button>
-            <button type="button" class="btn sm" @click="addLight('point')">
-              + 点光
-            </button>
-          </div>
-          <div class="muted tip">
-            选中左侧角色或机位可编辑其属性；未选中时显示环境设置。
-          </div>
-        </section>
-      </aside>
+      <!-- 右：对象树 + 分隔把手 + 属性面板，把手决定两块面板各占多高 -->
+      <div
+        ref="rightEl"
+        class="s3d-right"
+        :class="{ dragging: splitDragging }"
+        :style="splitStyle"
+      >
+        <Stage3dObjectsPanel
+          v-model:collapsed="objectsCollapsed"
+          :actors="doc.actors"
+          :cameras="doc.cameras"
+          :active-camera-id="doc.activeCameraId"
+          :selection="selection"
+          @select-actor="(id: string) => (selection = { kind: 'actor', id })"
+          @select-camera="(id: string) => (selection = { kind: 'camera', id })"
+          @set-active-camera="setActiveCamera"
+          @toggle-actor-visible="onToggleActorVisible"
+          @toggle-actor-locked="onToggleActorLocked"
+          @toggle-camera-locked="onToggleCameraLocked"
+        />
+        <div
+          class="s3d-vsplit"
+          role="separator"
+          aria-orientation="horizontal"
+          tabindex="0"
+          aria-label="调整对象与属性面板的高度占比"
+          :aria-valuenow="splitValue"
+          :aria-valuemin="splitMin"
+          :aria-valuemax="splitMax"
+          :aria-valuetext="splitValueText"
+          title="拖动调整对象与属性面板的高度占比：上下键微调，双击复位"
+          @pointerdown="onSplitDown"
+          @pointermove="onSplitMove"
+          @pointerup="onSplitUp"
+          @pointercancel="onSplitUp"
+          @keydown="onSplitKey"
+          @dblclick="onSplitDblClick"
+        />
+        <Stage3dPropertiesPanel
+          :doc="doc"
+          :selected-actor="selectedActor"
+          :selected-camera="selectedCamera"
+          :models="models"
+          :env-preset="envPreset"
+          :env-preset-options="envPresetOptions"
+          :aspect="aspect"
+          :aspect-options="aspectOptions"
+          @model-change="onModelChange"
+          @duplicate-actor="duplicateActor"
+          @remove-actor="removeActor"
+          @set-active-camera="setActiveCamera"
+          @use-preview="onUsePreview"
+          @remove-camera="removeCamera"
+          @aspect-change="onAspectChange"
+          @apply-env-preset="applyEnvPreset"
+          @add-light="addLight"
+          @remove-light="removeLight"
+          @pose-mode="onPoseMode"
+          @open-pose-presets="posePresetOpen = true"
+        />
+      </div>
     </div>
 
     <div
@@ -741,6 +562,19 @@ function onNum(target: [number, number, number], idx: number, ev: Event): void {
       :assets="renders"
       :index="previewIndex"
       @close="previewOpen = false"
+    />
+
+    <Stage3dPosePresetModal
+      v-if="posePresetOpen && selectedActor"
+      :actor="selectedActor"
+      :motion-name="motionName"
+      :motion-info="motionInfo"
+      @close="posePresetOpen = false"
+      @apply="motion.applyMotion"
+      @play="motion.setPlaying"
+      @seek="motion.seek"
+      @clear="motion.clear"
+      @apply-pose="onApplyPose"
     />
   </div>
 </template>

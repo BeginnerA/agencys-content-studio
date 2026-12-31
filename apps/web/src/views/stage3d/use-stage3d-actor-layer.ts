@@ -1,9 +1,10 @@
 /**
- * 3D 导演台角色实例装载层：把文档里的 actor（上传 GLB / 预设角色 / 预设物体 / 内置人台）
- * 变成场景中的可视内容，并维护预设角色上的动作绑定与播放头。
+ * 3D 导演台角色实例装载层：把文档里的 actor（上传 GLB / 导入的 FBX 角色 / 预设角色 / 预设物体 / 内置人台）
+ * 变成场景中的可视内容，并维护 Mixamo 骨架上的动作绑定与播放头。
  *
  * 语义约定（与舞台文档契约一致）：
- * - 动作只跟随 presetKind=character 的实例（服务端 superRefine 已挡住其余组合）；
+ * - 动作只跟随 Mixamo 骨架实例（预设角色 presetKind=character 或 modelKind=fbx 的导入角色，
+ *   服务端 superRefine 已挡住其余组合）；
  * - 打开舞台默认「定格」在 motionTime 那一帧，播放只由编辑器点播放决定；
  * - 暂停 = tick 里不推进 mixer，绝不用 action.paused（其回执语义与逐帧定格互相打架）。
  *
@@ -12,7 +13,7 @@
  */
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import type { Stage3dActor } from '../../lib/types'
+import type { Stage3dActor, Stage3dVec3 } from '../../lib/types'
 import {
   buildMannequin,
   disposeObject,
@@ -28,8 +29,11 @@ import {
   bindStage3dMotion,
   cloneStage3dCharacter,
   loadStage3dCharacter,
+  loadStage3dCharacterAsset,
   loadStage3dMotionClips,
+  type Stage3dCharacterTemplate,
 } from './stage3d-fbx'
+import { STAGE3D_POSE_GROUPS, normalizeBoneName } from './stage3d-pose'
 
 export interface Stage3dMotionInfo {
   duration: number
@@ -56,6 +60,10 @@ interface MotionState {
   lastTime: number | null
   /** 上次向外壳播报播放头的时间戳（节流） */
   lastEmitMs: number
+  /** 归一骨骼名 → 骨骼（首个同名），随 root 重建失效 */
+  boneIndex: Map<string, THREE.Bone> | null
+  /** 已叠加到骨骼上的姿势微调逆四元数：重算前先撤销，避免静止帧把偏移越乘越大 */
+  poseApplied: Map<string, { bone: THREE.Bone; inverse: THREE.Quaternion }>
 }
 
 export interface Stage3dActorLayer {
@@ -64,6 +72,8 @@ export interface Stage3dActorLayer {
   syncMotion: (group: THREE.Group, actor: Stage3dActor) => void
   /** 物体类实例换色：只染 base 材质，不重建几何 */
   syncColor: (group: THREE.Group, actor: Stage3dActor) => void
+  /** 实例不透明度：按材质原始不透明度乘角色 opacity（0–100）；共享模板材质在实例挂载时已克隆归属 */
+  syncOpacity: (group: THREE.Group, actor: Stage3dActor) => void
   drop: (actorId: string) => void
   setPlaying: (actorId: string, playing: boolean) => void
   seek: (actorId: string, t: number) => void
@@ -97,6 +107,8 @@ export function createStage3dActorLayer(opts: {
         boundRef: '',
         lastTime: null,
         lastEmitMs: 0,
+        boneIndex: null,
+        poseApplied: new Map(),
       }
       states.set(id, s)
     }
@@ -104,8 +116,9 @@ export function createStage3dActorLayer(opts: {
   }
 
   function contentKey(actor: Stage3dActor): string {
-    // GLB 上传件优先：它自带外观与配色，预设字段只在该资产被移除后才生效
-    if (actor.modelAssetId != null) return `glb:${actor.modelAssetId}`
+    // 挂了模型资产的实例优先按资产装载：fbx 与 glb 用不同的加载器，缓存键也跟着格式分开
+    if (actor.modelAssetId != null)
+      return `${actor.modelKind}:${actor.modelAssetId}`
     if (actor.presetRef && actor.presetKind === 'character')
       return `char:${actor.presetRef}`
     if (actor.presetRef && actor.presetKind)
@@ -134,6 +147,28 @@ export function createStage3dActorLayer(opts: {
   function swapTo(group: THREE.Group, content: THREE.Object3D): void {
     clearChildren(group)
     group.add(content)
+  }
+
+  /**
+   * 克隆模板共享的材质供本实例独占：不透明度按实例改，直接改模板材质会串到同角色模板的其它实例；
+   * 克隆出来的材质撤掉 shared 标记，销毁时随实例一起释放。
+   */
+  function ownSharedMaterials(root: THREE.Object3D): void {
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh
+      if (!mesh.isMesh || !mesh.material) return
+      const cloneOne = (mat: THREE.Material): THREE.Material => {
+        if (!mat.userData['shared']) return mat
+        const copy = mat.clone()
+        copy.userData['shared'] = false
+        delete copy.userData['baseOpacity']
+        delete copy.userData['baseTransparent']
+        return copy
+      }
+      mesh.material = Array.isArray(mesh.material)
+        ? mesh.material.map(cloneOne)
+        : cloneOne(mesh.material)
+    })
   }
 
   function measureTop(group: THREE.Group): void {
@@ -173,6 +208,7 @@ export function createStage3dActorLayer(opts: {
         bound.action.play()
         bound.action.time = at
         bound.mixer.update(0)
+        applyPoseOffsets(s, true)
         opts.onMotionTime?.(actorId, at, clip.duration)
       })
       .catch((err: unknown) => {
@@ -188,11 +224,67 @@ export function createStage3dActorLayer(opts: {
     return Math.min(t, duration)
   }
 
+  const POSE_DEG = Math.PI / 180
+
+  function poseDelta(values: Stage3dVec3 | undefined): THREE.Quaternion | null {
+    const v = values ?? [0, 0, 0]
+    if (Math.abs(v[0]) < 1e-4 && Math.abs(v[1]) < 1e-4 && Math.abs(v[2]) < 1e-4)
+      return null
+    return new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(v[0] * POSE_DEG, v[1] * POSE_DEG, v[2] * POSE_DEG, 'XYZ'),
+    )
+  }
+
+  function boneLookup(s: MotionState): Map<string, THREE.Bone> | null {
+    if (!s.root) return null
+    if (!s.boneIndex) {
+      const map = new Map<string, THREE.Bone>()
+      s.root.traverse((obj) => {
+        const bone = obj as THREE.Bone
+        if (!bone.isBone) return
+        const key = normalizeBoneName(bone.name)
+        if (key && !map.has(key)) map.set(key, bone)
+      })
+      s.boneIndex = map
+    }
+    return s.boneIndex
+  }
+
+  /**
+   * 把姿势微调叠到当前骨骼姿态上：fresh = 骨骼刚被 mixer 重写过（不必撤销旧偏移），
+   * 否则先撤销上一帧偏移再叠新值，保证静止帧反复调用也不会越乘越大。
+   */
+  function applyPoseOffsets(s: MotionState, fresh: boolean): void {
+    if (!fresh) {
+      for (const item of s.poseApplied.values()) {
+        item.bone.quaternion.multiply(item.inverse)
+      }
+    }
+    s.poseApplied.clear()
+    const actor = s.actor
+    const lookup = boneLookup(s)
+    const adjust = actor?.poseAdjust
+    if (!lookup || !adjust) return
+    for (const g of STAGE3D_POSE_GROUPS) {
+      const delta = poseDelta(adjust[g.key])
+      if (!delta) continue
+      let bone: THREE.Bone | undefined
+      for (const name of g.bones) {
+        bone = lookup.get(name)
+        if (bone) break
+      }
+      if (!bone) continue
+      bone.quaternion.multiply(delta)
+      s.poseApplied.set(bone.uuid, { bone, inverse: delta.clone().invert() })
+    }
+  }
+
   /** 落帧并播报播放头：外部定格（拖动、撤销、保存回写）都走这同一条腿 */
   function applySeek(actorId: string, s: MotionState, t: number | null): void {
     if (!s.action || !s.mixer) return
     s.action.time = clampTime(t, s.duration)
     s.mixer.update(0)
+    applyPoseOffsets(s, true)
     opts.onMotionTime?.(actorId, s.action.time, s.duration)
   }
 
@@ -207,6 +299,8 @@ export function createStage3dActorLayer(opts: {
     s.duration = 0
     s.playing = false
     s.boundRef = ''
+    s.boneIndex = null
+    s.poseApplied.clear()
     // 重建后文档播放头就是新内容的定格基准，不能被 sync 当成「外部改动」再落一次
     s.lastTime = actor.motionTime ?? null
     group.userData['contentKey'] = contentKey(actor)
@@ -214,6 +308,11 @@ export function createStage3dActorLayer(opts: {
     if (key.startsWith('glb:')) {
       addMannequin(group, actor)
       loadGlb(group, actor, s.token)
+      return
+    }
+    if (key.startsWith('fbx:')) {
+      addMannequin(group, actor)
+      loadImportedCharacter(group, actor, s)
       return
     }
     if (key.startsWith('char:')) {
@@ -225,7 +324,9 @@ export function createStage3dActorLayer(opts: {
       buildObject(group, actor)
       if (actor.motionRef) {
         // 契约层禁止动作挂物体，走到这里说明文档绕过了校验——如实报错而不是静默丢动作
-        opts.onError(`动作只能施加到预设角色，${actor.name} 上的动作已忽略`)
+        opts.onError(
+          `动作只能施加到 Mixamo 骨架角色，${actor.name} 上的动作已忽略`,
+        )
       }
       return
     }
@@ -248,6 +349,7 @@ export function createStage3dActorLayer(opts: {
         enableMeshShadows(gltf.scene)
         swapTo(group, holder)
         measureTop(group)
+        syncOpacity(group, stateOf(actor.id).actor ?? actor)
       })
       .catch((err: unknown) => {
         if (disposed || loadTokens.get(actor.id) !== token) return
@@ -255,6 +357,25 @@ export function createStage3dActorLayer(opts: {
           `模型资产 #${assetId} 加载失败，已保留内置人台（${err instanceof Error ? err.message : String(err)}）`,
         )
       })
+  }
+
+  /** 骨架装到实例上：派生克隆、记下 root（动作绑定认它）、量出名称浮标高度，文档里已要求的动作补绑一次 */
+  function mountCharacter(
+    group: THREE.Group,
+    actor: Stage3dActor,
+    s: MotionState,
+    tpl: Stage3dCharacterTemplate,
+  ): void {
+    const clone = cloneStage3dCharacter(tpl)
+    ownSharedMaterials(clone)
+    swapTo(group, clone)
+    s.root = clone
+    s.boneIndex = null
+    s.poseApplied.clear()
+    measureTop(group)
+    syncOpacity(group, s.actor ?? actor)
+    applyPoseOffsets(s, true)
+    if (s.actor?.motionRef) bindMotion(actor.id, s)
   }
 
   function loadCharacter(
@@ -268,16 +389,34 @@ export function createStage3dActorLayer(opts: {
     loadStage3dCharacter(ref, null)
       .then((tpl) => {
         if (disposed || token !== loadTokens.get(actor.id)) return
-        const clone = cloneStage3dCharacter(tpl)
-        swapTo(group, clone)
-        s.root = clone
-        measureTop(group)
-        if (s.actor?.motionRef) bindMotion(actor.id, s)
+        mountCharacter(group, actor, s, tpl)
       })
       .catch((err: unknown) => {
         if (disposed || token !== loadTokens.get(actor.id)) return
         opts.onError(
           `预设角色 ${ref} 加载失败，已保留内置人台（${err instanceof Error ? err.message : String(err)}）`,
+        )
+      })
+  }
+
+  /** 导入的 FBX 角色：正文在项目资产端点上，装载路径与预设角色一致，故同样可施加预设动作 */
+  function loadImportedCharacter(
+    group: THREE.Group,
+    actor: Stage3dActor,
+    s: MotionState,
+  ): void {
+    const assetId = actor.modelAssetId
+    if (assetId == null) return
+    const token = s.token
+    loadStage3dCharacterAsset(assetId, null)
+      .then((tpl) => {
+        if (disposed || token !== loadTokens.get(actor.id)) return
+        mountCharacter(group, actor, s, tpl)
+      })
+      .catch((err: unknown) => {
+        if (disposed || token !== loadTokens.get(actor.id)) return
+        opts.onError(
+          `角色资产 #${assetId} 加载失败，已保留内置人台（${err instanceof Error ? err.message : String(err)}）`,
         )
       })
   }
@@ -330,6 +469,35 @@ export function createStage3dActorLayer(opts: {
     if (tinted) tintStage3dObject(tinted, actor.color)
   }
 
+  /** 单份材质的透明度：记住原始不透明度/透明显隐，之后每次按角色倍率相乘（玻璃等半透材质不丢本色） */
+  function applyMaterialOpacity(mat: THREE.Material, factor: number): void {
+    if (mat.userData['baseOpacity'] === undefined) {
+      mat.userData['baseOpacity'] = mat.opacity
+      mat.userData['baseTransparent'] = mat.transparent
+    }
+    const baseOpacity = mat.userData['baseOpacity'] as number
+    const baseTransparent = mat.userData['baseTransparent'] as boolean
+    const wantTransparent = baseTransparent || factor < 0.999
+    mat.opacity = baseOpacity * factor
+    if (mat.transparent !== wantTransparent) {
+      mat.transparent = wantTransparent
+      mat.needsUpdate = true
+    }
+  }
+
+  function syncOpacity(group: THREE.Group, actor: Stage3dActor): void {
+    const raw = Number.isFinite(actor.opacity) ? actor.opacity : 100
+    const factor = Math.min(100, Math.max(0, raw)) / 100
+    group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh
+      if (!mesh.isMesh || !mesh.material) return
+      const mats = Array.isArray(mesh.material)
+        ? mesh.material
+        : [mesh.material]
+      for (const m of mats) applyMaterialOpacity(m, factor)
+    })
+  }
+
   function info(actorId: string): Stage3dMotionInfo | null {
     const s = states.get(actorId)
     const ref = s?.actor?.motionRef
@@ -349,6 +517,7 @@ export function createStage3dActorLayer(opts: {
     rebuild,
     syncMotion,
     syncColor,
+    syncOpacity,
     drop(actorId: string): void {
       const s = states.get(actorId)
       if (s) {
@@ -371,13 +540,18 @@ export function createStage3dActorLayer(opts: {
     info,
     update(dt: number, nowMs: number): void {
       for (const [id, s] of states) {
-        if (!s.playing || !s.action || !s.mixer) continue
-        s.mixer.update(dt)
-        const t = s.action.time % Math.max(s.duration, 0.001)
-        if (nowMs - s.lastEmitMs >= EMIT_INTERVAL_MS) {
-          s.lastEmitMs = nowMs
-          opts.onMotionTime?.(id, t, s.duration)
+        if (!s.root) continue
+        const playing = s.playing && !!s.action && !!s.mixer
+        if (playing && s.action && s.mixer) {
+          s.mixer.update(dt)
+          const t = s.action.time % Math.max(s.duration, 0.001)
+          if (nowMs - s.lastEmitMs >= EMIT_INTERVAL_MS) {
+            s.lastEmitMs = nowMs
+            opts.onMotionTime?.(id, t, s.duration)
+          }
         }
+        // 播放中骨骼刚被 mixer 重写（fresh），静止帧先撤上一帧偏移再叠新值
+        applyPoseOffsets(s, playing)
       }
     },
     dispose(): void {

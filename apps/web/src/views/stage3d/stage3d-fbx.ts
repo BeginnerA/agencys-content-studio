@@ -1,5 +1,7 @@
 /**
- * 3D 导演台预设素材库的 FBX 加载层：角色骨架、动作片段、克隆与缓存。
+ * 3D 导演台的 FBX 加载层：角色骨架、动作片段、克隆与缓存，另含导入前的本地体检。
+ * 正文有两个来源——预设素材库条目（/stage3d-library/asset）与用户导入的项目资产（/assets/:id/file），
+ * 两者共用同一套装载、缩放与缓存逻辑，只是缓存键前缀不同。
  *
  * 素材正文走 /api/v1/stage3d-library/asset?id=&field=model 只读端点，id 由 catalog 归一为 ASCII，
  * 加载侧不需要再做路径拼接。FBX 单位是厘米，统一按包围盒反算到 catalog 记录的米制身高再落地。
@@ -25,6 +27,14 @@ export interface Stage3dCharacterTemplate {
 function assetUrl(id: string): string {
   return stage3dLibraryAssetUrl(id, 'model')
 }
+
+/** 导入到项目资产里的角色正文走通用资产文件端点 */
+function characterAssetUrl(assetId: number): string {
+  return `/api/v1/assets/${assetId}/file`
+}
+
+/** FBX 正文单位是厘米：装载兜底与身高量测共用同一个换算常数 */
+const FBX_CM_TO_M = 0.01
 
 let loader: FBXLoader | null = null
 function fbxLoader(): FBXLoader {
@@ -56,11 +66,11 @@ function prepareCharacterRoot(
   targetHeightM: number | null,
 ): { root: THREE.Group; heightM: number } {
   const measured = measureHeight(raw)
-  // 厘米制正文默认 0.01；catalog 有身高记录时按包围盒反算，保证场景比例与封面口径一致
+  // 厘米制正文默认按 cm→m 换算；给了目标身高就按包围盒反算，保证场景比例与封面口径一致
   const scale =
     measured.height > 0 && targetHeightM && targetHeightM > 0
       ? targetHeightM / measured.height
-      : 0.01
+      : FBX_CM_TO_M
   raw.scale.setScalar(scale)
   raw.position.y = -measured.minY * scale
   raw.updateMatrixWorld(true)
@@ -79,26 +89,142 @@ function prepareCharacterRoot(
 
 const characterCache = new Map<string, Promise<Stage3dCharacterTemplate>>()
 
-/** 加载角色体型模板（按 id 缓存；targetHeightM 传 catalog 的 heightM，null 用 0.01 原始换算） */
-export function loadStage3dCharacter(
-  id: string,
+/** 目标身高会烘进模板缩放，所以它属于缓存键：换身高要真的重新装载 */
+function templateCacheKey(
+  source: string,
+  targetHeightM: number | null,
+): string {
+  return `${source}@${targetHeightM ?? 'raw'}`
+}
+
+function loadCharacterTemplate(
+  cacheKey: string,
+  url: string,
   targetHeightM: number | null,
 ): Promise<Stage3dCharacterTemplate> {
-  const hit = characterCache.get(id)
+  const hit = characterCache.get(cacheKey)
   if (hit) return hit
   const task = fbxLoader()
-    .loadAsync(assetUrl(id))
+    .loadAsync(url)
     .then((fbx) => {
       const { root, heightM } = prepareCharacterRoot(fbx, targetHeightM)
       return { root, clips: fbx.animations ?? [], heightM }
     })
     .catch((err: unknown) => {
       // 失败不留在缓存里：重试要真的重发请求，而不是永远拿到同一个 rejection
-      characterCache.delete(id)
+      characterCache.delete(cacheKey)
       throw err
     })
-  characterCache.set(id, task)
+  characterCache.set(cacheKey, task)
   return task
+}
+
+/** 加载预设库角色体型模板（按条目 id 缓存；targetHeightM 传 catalog 的 heightM，null 按厘米换算） */
+export function loadStage3dCharacter(
+  id: string,
+  targetHeightM: number | null,
+): Promise<Stage3dCharacterTemplate> {
+  return loadCharacterTemplate(
+    templateCacheKey(`lib:${id}`, targetHeightM),
+    assetUrl(id),
+    targetHeightM,
+  )
+}
+
+/** 加载导入到项目资产里的 FBX 角色（正文在通用资产端点上，与预设库各占一份缓存） */
+export function loadStage3dCharacterAsset(
+  assetId: number,
+  targetHeightM: number | null,
+): Promise<Stage3dCharacterTemplate> {
+  return loadCharacterTemplate(
+    templateCacheKey(`asset:${assetId}`, targetHeightM),
+    characterAssetUrl(assetId),
+    targetHeightM,
+  )
+}
+
+export interface Stage3dCharacterInspection {
+  /** 能解析、有骨架、骨架按 Mixamo 命名、带网格体——四条齐备才允许保存为素材 */
+  ok: boolean
+  /** 不通过时给用户看的那句话；通过时为空 */
+  reason: string
+  /** 正文按厘米换算的原始身高（米），null = 量不出来 */
+  heightM: number | null
+  bones: number
+}
+
+function errMsg(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** Mixamo 的骨骼名形如 mixamorig:Hips（冒号是分隔符），按前缀忽略大小写判定，不拼死整名 */
+function isMixamoBoneName(name: string): boolean {
+  return name.toLowerCase().startsWith('mixamorig')
+}
+
+/**
+ * 导入前在本地验一个 FBX：用与入场同一个加载器解析正文（能解析才谈得上「检查通过」），
+ * 再数骨骼、认 Mixamo 命名、点网格体、量身高。身高取包围盒 Y 向跨度乘厘米换算，与装载端的兜底口径一致。
+ */
+export async function inspectStage3dCharacterFile(
+  file: File,
+): Promise<Stage3dCharacterInspection> {
+  const buffer = await file.arrayBuffer()
+  let root: THREE.Group
+  try {
+    root = fbxLoader().parse(buffer, '')
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `无法解析为 FBX：${errMsg(err)}`,
+      heightM: null,
+      bones: 0,
+    }
+  }
+  let bones = 0
+  let mixamo = 0
+  let meshes = 0
+  root.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) meshes += 1
+    if (!(obj as THREE.Bone).isBone) return
+    bones += 1
+    if (isMixamoBoneName(obj.name)) mixamo += 1
+  })
+  if (bones === 0) {
+    return {
+      ok: false,
+      reason: '文件里没有骨架，无法作为角色使用',
+      heightM: null,
+      bones,
+    }
+  }
+  if (mixamo === 0) {
+    return {
+      ok: false,
+      reason: '骨架不是 Mixamo 命名（mixamorig:*），预设动作无法驱动',
+      heightM: null,
+      bones,
+    }
+  }
+  // 只有骨架没有网格的是动作文件：放进来会得到一个看不见、也无法按身高缩放的空角色
+  if (meshes === 0) {
+    return {
+      ok: false,
+      reason: '文件里只有骨架没有网格体，像是动作文件而不是角色',
+      heightM: null,
+      bones,
+    }
+  }
+  const measured = measureHeight(root)
+  return {
+    ok: true,
+    reason: '',
+    heightM:
+      measured.height > 0
+        ? Math.round(measured.height * FBX_CM_TO_M * 1000) / 1000
+        : null,
+    bones,
+  }
 }
 
 /** 从模板派生一个可入场的实例（独立骨架，动作互不串扰；几何与材质仍与模板共享） */
